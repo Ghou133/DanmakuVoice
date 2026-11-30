@@ -2,7 +2,8 @@
 
 ## 2026-11-30 Store 1.3.8.0 发版准备
 
-- 按用户要求将应用版本升至 0.3.8、商店包版本升至 1.3.8.0，准备中英文通用商店更新文案。修复提交 `188dbbc` 的独立 Windows CI [46428476094](https://github.com/Ghou133/DanmakuVoice/actions/runs/46428476094) 已成功；本版本自身构建、源码公开及商店提交状态待实际完成后记录。
+- 应用版本 0.3.8、商店包版本 1.3.8.0，版本提交 `08d71d2391361f1389785c92bb89ef79eb485006`；修复提交的 [Windows CI 46428476094](https://github.com/Ghou133/DanmakuVoice/actions/runs/46428476094) 和发版提交的 [Windows CI 46451749756](https://github.com/Ghou133/DanmakuVoice/actions/runs/46451749756) 均成功。源码包已发布于 [store-v1.3.8.0](https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.3.8.0)，SHA-256 为 `03cf672404161286fda2b9bd5578ef6726503b7b059531a608b9a3fbc3da77a3`。
+- Partner Center Submission 9 已识别并验证 1.3.8.0 X64 包，提交审核后显示 Update in certification，当前处于 Pre-processing；设置为通过认证后发布。审核通过和商店上线尚待微软处理。
 - 真实网页登录窗口、扫码或安全验证、Cookie 回传和在线语音仍未实际验收；离线 CI 不替代这些验证。
 
 ## 2026-11-30：豆包官方网页登录窗口、扫码错误码细化与一键复制诊断信息
