@@ -2,6 +2,7 @@
 
 mod app;
 mod app_data;
+mod doubao_web_login;
 mod embedded_ffmpeg;
 mod local_service;
 mod overlay;
@@ -237,6 +238,7 @@ async fn finish_exit(
 }
 
 async fn shutdown_and_exit(app: &tauri::AppHandle, state: &Application) {
+    doubao_web_login::close_window(app);
     state.shutdown().await;
     app.exit(0);
 }
@@ -276,11 +278,27 @@ async fn dispatch(
         open_official_page(url)?;
         return state.snapshot();
     }
+    if action == "doubao.web.begin" {
+        doubao_web_login::open_and_watch(
+            &app,
+            &state,
+            payload.get("connection_id").and_then(Value::as_str),
+        )
+        .await?;
+        return state.snapshot();
+    }
+    if action == "doubao.web.cancel" {
+        state.cancel_doubao_web_login(None);
+        doubao_web_login::close_window(&app);
+        return state.snapshot();
+    }
     if action == "data.clear" {
         if payload.get("confirmed").and_then(Value::as_bool) != Some(true) {
             return Err("清除应用数据需要明确确认".into());
         }
         state.preflight_data_clear()?;
+        state.cancel_doubao_web_login(None);
+        doubao_web_login::close_window(&app);
         let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
         resources::clear_browsing_data(&window).await?;
     }

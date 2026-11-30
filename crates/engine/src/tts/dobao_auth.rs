@@ -187,15 +187,35 @@ impl DoubaoQrAuth {
                 cancellation,
             )
             .await?;
-        let data = body
-            .get("data")
-            .and_then(Value::as_object)
-            .ok_or_else(|| protocol("没有返回有效的登录二维码"))?;
-        let token = data
+        let Some(data) = body.get("data").and_then(Value::as_object) else {
+            let code = extract_error_code(&body, None);
+            return Err(protocol(if code.is_some() {
+                classify_qr_error(code, false)
+            } else {
+                crate::diagnostics::record(
+                    crate::diagnostics::DiagnosticCode::DoubaoQrFailed,
+                    None,
+                );
+                "没有返回有效的登录二维码"
+            }));
+        };
+        let Some(token) = data
             .get("token")
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty() && token.len() <= 8192)
-            .ok_or_else(|| protocol("没有返回有效的登录二维码"))?;
+        else {
+            let captcha = has_captcha(data);
+            let code = extract_error_code(&body, Some(data));
+            return Err(protocol(if captcha || code.is_some() {
+                classify_qr_error(code, captcha)
+            } else {
+                crate::diagnostics::record(
+                    crate::diagnostics::DiagnosticCode::DoubaoQrFailed,
+                    None,
+                );
+                "没有返回有效的登录二维码"
+            }));
+        };
         session.qr = qr_visual(data)?;
         session.token = Zeroizing::new(token.to_owned());
         session.expires_at = Instant::now() + QR_TTL;
@@ -223,19 +243,21 @@ impl DoubaoQrAuth {
                 cancellation,
             )
             .await?;
-        let data = body
-            .get("data")
-            .and_then(Value::as_object)
-            .ok_or_else(|| protocol("二维码登录状态暂时不可用"))?;
+        let Some(data) = body.get("data").and_then(Value::as_object) else {
+            let code = extract_error_code(&body, None);
+            return Err(protocol(classify_qr_error(code, false)));
+        };
         let redirect = data
             .get("redirect_url")
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty());
-        if data.get("status").and_then(Value::as_str) == Some("expired") {
+        let status = data.get("status").and_then(Value::as_str);
+        if status == Some("expired") {
             session.expire();
-        } else if data.get("status").and_then(Value::as_str) == Some("confirmed")
-            || redirect.is_some()
-        {
+        } else if matches!(status, Some("refused" | "canceled" | "cancelled")) {
+            session.expire();
+            return Err(protocol("手机端已取消扫码登录，请重新扫码"));
+        } else if status == Some("confirmed") || redirect.is_some() {
             if let Some(redirect) = redirect {
                 let redirect = Zeroizing::new(redirect.to_owned());
                 if let Err(error) = self
@@ -253,12 +275,17 @@ impl DoubaoQrAuth {
             );
             session.status = QrStatus::Confirmed;
             session.expires_at = Instant::now() + CONFIRMED_TTL;
-        } else if data.get("status").and_then(Value::as_str) == Some("scanned") {
+        } else if status == Some("scanned") {
             session.status = QrStatus::Scanned;
-        } else if body.get("error_code").is_some_and(nonzero_error)
+        } else if has_captcha(data)
+            || body.get("error_code").is_some_and(nonzero_error)
             || data.get("error_code").is_some_and(nonzero_error)
         {
-            return Err(protocol("二维码登录状态暂时不可用"));
+            let code = extract_error_code(&body, Some(data));
+            if matches!(code, Some(2046 | 2047)) {
+                session.expire();
+            }
+            return Err(protocol(classify_qr_error(code, has_captcha(data))));
         }
         Ok(session.status)
     }
@@ -424,6 +451,39 @@ fn has_login_cookie(jar: &BTreeMap<String, Zeroizing<String>>) -> bool {
 
 fn nonzero_error(value: &Value) -> bool {
     value != 0 && value != "0" && !value.is_null()
+}
+
+fn parse_error_code(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().filter(|&code| code != 0),
+        Value::String(text) => text.trim().parse::<u64>().ok().filter(|&code| code != 0),
+        _ => None,
+    }
+}
+
+fn extract_error_code(body: &Value, data: Option<&serde_json::Map<String, Value>>) -> Option<u64> {
+    data.and_then(|map| map.get("error_code"))
+        .and_then(parse_error_code)
+        .or_else(|| body.get("error_code").and_then(parse_error_code))
+}
+
+fn has_captcha(data: &serde_json::Map<String, Value>) -> bool {
+    data.get("captcha")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn classify_qr_error(code: Option<u64>, captcha: bool) -> &'static str {
+    crate::diagnostics::record(crate::diagnostics::DiagnosticCode::DoubaoQrFailed, code);
+    if captcha || matches!(code, Some(1102 | 1104 | 1105 | 2026 | 2027)) {
+        return "豆包要求安全验证，请改用官方网页登录";
+    }
+    match code {
+        Some(2035) => "请求校验未通过，请刷新二维码或改用官方网页登录（2035）",
+        Some(2046 | 2047) => "二维码已失效，请重新扫码（2046）",
+        Some(7 | 1004 | 2001) => "豆包登录请求受限，请稍后重试或改用官方网页登录",
+        _ => "二维码登录状态暂时不可用，请刷新二维码或改用官方网页登录",
+    }
 }
 
 fn cookie_header(jar: &BTreeMap<String, Zeroizing<String>>) -> Zeroizing<String> {
@@ -762,5 +822,56 @@ mod tests {
         merge_set_cookies(&mut jar, &cleanup);
         assert!(!jar.contains_key("temp"));
         assert_eq!(jar.get("sessionid").map(|v| v.as_str()), Some("live-token"));
+    }
+
+    #[tokio::test]
+    async fn poll_qr_classifies_security_verification_csrf_and_phone_cancel() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let responses = [
+                r#"{"data":{"token":"tok-1","qrcode_index_url":"https://www.doubao.com/qr/tok-1"}}"#,
+                r#"{"data":{"error_code":1105,"captcha":"base64-challenge","description":"remote text"}}"#,
+                r#"{"data":{"error_code":2035,"description":"非法请求"}}"#,
+                r#"{"data":{"status":"refused","error_code":0}}"#,
+            ];
+            for json in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = super::super::test_http::read_request(&mut socket).await;
+                respond(
+                    &mut socket,
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: passport_csrf_token=csrf-1; Path=/",
+                    json,
+                )
+                .await;
+            }
+        });
+        let auth = DoubaoQrAuth::with_origin(origin).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut session = auth.start_qr_login(&cancellation).await.unwrap();
+
+        let err1 = auth
+            .poll_qr_login(&mut session, &cancellation)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err1.contains("豆包要求安全验证，请改用官方网页登录"));
+        assert!(!err1.contains("remote text"));
+
+        let err2 = auth
+            .poll_qr_login(&mut session, &cancellation)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err2.contains("（2035）"));
+
+        let err3 = auth
+            .poll_qr_login(&mut session, &cancellation)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err3.contains("手机端已取消扫码登录"));
+        assert_eq!(session.status(), QrStatus::Expired);
+        server.await.unwrap();
     }
 }

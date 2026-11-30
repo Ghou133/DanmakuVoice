@@ -334,6 +334,17 @@ HTTP 请求失败	HTTP request failed
 尚未播放语音	no speech has played
 未配置可用的主选声音	No usable preferred voice configured
 默认声音配置不可用	Default voice configuration unavailable
+豆包要求安全验证，请改用官方网页登录	Doubao requires security verification; use official web sign-in instead
+请求校验未通过，请刷新二维码或改用官方网页登录（2035）	Request verification failed; refresh the QR code or use official web sign-in (2035)
+二维码已失效，请重新扫码（2046）	QR code expired; scan again (2046)
+豆包登录请求受限，请稍后重试或改用官方网页登录	Doubao sign-in requests are limited; try again later or use official web sign-in
+二维码登录状态暂时不可用，请刷新二维码或改用官方网页登录	QR sign-in status is temporarily unavailable; refresh the QR code or use official web sign-in
+手机端已取消扫码登录，请重新扫码	QR sign-in was canceled on your phone; scan again
+请在打开的豆包官方页面中完成登录和验证	Finish signing in and verification in the official Doubao window
+无法打开豆包官方登录窗口：{0}	Could not open the official Doubao sign-in window: {0}
+读取官方登录窗口状态失败	Could not read the official sign-in window state
+无法读取官方登录窗口 Cookie	Could not read cookies from the official sign-in window
+豆包连接已更改，请重新打开登录窗口	The Doubao connection changed; reopen the sign-in window
 `.trim().split('\n').map(line => line.split('\t'));
 
 const escapePattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -1,5 +1,26 @@
 # 唯一进度记录
 
+## 2026-11-30：豆包官方网页登录窗口、扫码错误码细化与一键复制诊断信息
+
+- **背景**：用户反馈在豆包登录失效后重新扫码报 `豆包扫码登录响应无效：二维码登录状态暂时不可用[DV-TQ08]`，且无 GitHub 账号反馈困难。本机实测 `get_qrcode` 与 `check_qrconnect` 接口在常规网络下正常，确认纯无头扫码接口遇到风控滑块/安全验证时无法自行完成验证，且此前吞掉了上游 `error_code` 与 `captcha` 字段。
+- **修改**：
+  - **豆包官方网页登录窗口**（`crates/desktop/src/doubao_web_login.rs`、`crates/desktop/src/app.rs`、`crates/desktop/src/main.rs`、`crates/desktop/ui/app.js`）：
+    - 新增独立无痕 WebView2 登录窗口（标签 `doubao-login`，`capabilities/main.json` 仅授予 `main` 窗口 IPC 权限，外站零 IPC 权限，导航严格限制在 `https://` 豆包/字节官方登录域名与 `about:blank`）。
+    - 用户可在初次设置豆包页及「设置 → 声音 → 连接豆包 / 扫码中」点击「官方网页登录 / 改用官方网页登录」，亲手在官方网页完成扫码、短信或滑块等官方验证；检测到有效 `sessionid`/`sessionid_ss` 后等待伴随 Cookie 落齐，经 `validate_cookie_header` 校验并走现有 DPAPI 加密入库、自动恢复豆包播报、清空并关闭临时窗口、通过 `doubao-web-login-changed` 事件通知主界面更新。
+    - 取消扫码、切换设置、清除应用数据及退出程序时均自动取消并关闭该临时窗口；`--disable-network` 离线测试模式下拒绝打开。
+  - **豆包扫码错误码细化与结构化记录**（`crates/engine/src/tts/dobao_auth.rs`、`crates/engine/src/diagnostics.rs`）：
+    - 新增 `DiagnosticCode::DoubaoQrFailed` / `DoubaoWebLoginStarted` / `DoubaoWebLoginCompleted` / `DoubaoWebLoginFailed`，将 `check_qrconnect` / `get_qrcode` 的纯数字 `error_code` 记入结构化诊断日志（不记远端明文）。
+    - 细化 `poll_qr_login` / `start_qr_login` 提示：区分安全验证/验证码（`captcha` 非空或 `1102/1104/1105/2026/2027`）、CSRF 校验失败（`2035`）、二维码失效（`2046/2047`）、请求受限（`7/1004/2001`）与手机端取消扫码（`status: refused/canceled`），并在合适场景引导改用官方网页登录。
+  - **一键复制脱敏诊断信息**（`crates/engine/src/diagnostics.rs`、`crates/desktop/src/app.rs`、`crates/desktop/ui/app.js`、`i18n-en.mjs`、`i18n-diagnostics.mjs`）：
+    - 引擎新增 `diagnostics::recent_records()`（复用路径重定向防护，仅读取固定字段的最近记录）；桌面新增只读命令 `diagnostics.report`，汇总应用版本、系统架构、安装形态、运行状态开关、提取出的 `[DV-...]` / 纯数字错误码以及最近 30 条结构化事件（不含 Cookie、凭据、用户名、房间号或弹幕文本）。
+    - 「设置 → 通用」新增「故障排查 · 复制诊断信息」按钮，并补全对应中英文文案与诊断翻译。
+- **证据（本机实测）**：
+  - `cargo fmt --all -- --check` 通过；`cargo clippy --offline --locked --workspace --all-targets -- -D warnings` 零警告通过。
+  - `cargo test --offline --locked --workspace`（按名跳过 4 项已知需 Windows `SeCreateSymbolicLinkPrivilege` 1314 的符号链接测试）：引擎 366 通过 / 0 失败 / 3 忽略；桌面 226 通过 / 0 失败 / 4 忽略；`fish_system_proxy` 1 通过 / 2 忽略；`account_emote_endpoint` 0 通过 / 1 忽略。
+  - `node --check crates/desktop/ui/app.js` 与 `node --test crates/desktop/ui/*.test.mjs`：207/207 通过；`python -m unittest discover -s scripts -p 'test_*.py'`：28/28 通过。
+- **未验证与保留项**：
+  - 以上均为离线单测、静态检查与纯函数验证；**尚未在真实桌面窗口中交互验收 `doubao-login` WebView2 弹出窗口内完成真实豆包账号登录/滑块验证及 Cookie 回传**；当前版本保持 `0.3.7`，已按用户要求同步至 GitHub `main`，待后续微软商店发版流程递增版本号并复核独立 Windows CI。
+
 ## 2026-11-25：登录掉线排查与全仓审查修复
 
 - **背景**：用户私聊反馈豆包/账号登录异常且电脑弹提醒（无截图，已确认在最新版）。核对本程序不含 Windows 桌面通知插件，运行期不弹系统通知（仅启动致命失败弹 `MessageBoxW`），外部系统弹窗应来自豆包/B站客户端或系统安全软件；同时对引擎、桌面后端、前端与叠加层做了四路只读全仓审查，集中修复已确认的高置信度缺陷。

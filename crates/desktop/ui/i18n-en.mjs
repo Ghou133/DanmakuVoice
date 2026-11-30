@@ -1099,6 +1099,18 @@ B站目前只能按小时禁言	Bilibili only supports whole-hour mutes
 播报音量	Speech volume
 已静音	Muted
 已开播，但 OBS 没能自动推流，请检查「设置 → OBS」：	Live room opened, but OBS could not start streaming. Check Settings → OBS:\u0020
+官方网页登录	Official web sign-in
+改用官方网页登录	Sign in on official web page
+重新打开官方页面	Reopen official page
+取消网页登录	Cancel web sign-in
+返回扫码	Back to QR scan
+请在打开的豆包官方页面中完成登录和验证，登录成功后会自动返回。	Finish signing in and any verification in the official Doubao window. This page will update automatically once signed in.
+用豆包 App 重新扫码，或直接在官方网页中完成登录验证。	Scan again with the Doubao app, or sign in directly on the official web page.
+用豆包 App 扫码，或直接在官方网页中完成登录验证。	Scan with the Doubao app, or sign in directly on the official web page.
+故障排查	Troubleshooting
+仅包含版本、运行状态和错误码记录，不含登录信息、Cookie 或弹幕内容。	Includes only app version, runtime status, and error codes—no sign-in credentials, cookies, or chat content.
+复制诊断信息	Copy diagnostics
+诊断信息已复制	Diagnostics copied
 `.trim().split('\n').map(line => {
   const tab = line.indexOf('\t');
   return [line.slice(0, tab), line.slice(tab + 1)];

@@ -584,16 +584,58 @@ function applyLanguage() {
   return changed;
 }
 
+let lastDoubaoWebStatus = 'idle';
+function doubaoWebLoginActive(data = snapshot) { return Boolean(data?.doubao_web_login?.active); }
+function doubaoWebLoginFailure(data = snapshot) {
+  return data?.doubao_web_login?.status === 'failed' ? localizeDiagnostic(data.doubao_web_login.message || '') : '';
+}
+
+async function finishDoubaoWebLogin(next) {
+  if (settingsDialog.open && (
+    (editor?.type === 'qr' && editor.provider === 'doubao')
+    || (editor?.type === 'voice-add' && editor.provider === 'doubao')
+  )) {
+    const preferredId = editor.makePreferred
+      ? (next.presets || []).find(preset => preset.id === editor.preferredPresetId && preset.provider === 'doubao')?.id
+        || (next.presets || []).find(preset => preset.provider === 'doubao' && preset.connection_id === editor.id)?.id
+        || rememberedPreset('doubao')?.id
+      : null;
+    let preferenceError = null;
+    if (preferredId) {
+      try { await command('presets.default', { id: preferredId }, { quiet: true, silent: true }); }
+      catch (error) { preferenceError = error; }
+    }
+    editor = editor.returnTo === 'voice-add'
+      ? { type: 'voice-add', provider: 'doubao', connectionId: serviceConnection('doubao')?.id }
+      : null;
+    renderSettings();
+    if (preferenceError) showError(ui`豆包已连接，但设为首选失败：${preferenceError}`);
+    else showToast(preferredId ? t('豆包已连接并设为首选') : t('豆包已连接'));
+  } else if (step === 'doubaoQr') {
+    setupTts = true;
+    setStep('ready');
+  }
+}
+
 function acceptSnapshot(next) {
   snapshot = mergeSnapshot(snapshot, next);
   applyAppearance();
   const languageChanged = applyLanguage();
+  const webStatus = snapshot.doubao_web_login?.status || 'idle';
+  const webStatusChanged = webStatus !== lastDoubaoWebStatus;
+  const webCompleted = webStatus === 'complete' && lastDoubaoWebStatus === 'waiting';
+  lastDoubaoWebStatus = webStatus;
   if (!step) { step = replaySetup ? 'welcome' : startingStep(snapshot); setupTts = snapshot.setup?.tts_enabled ?? true; renderApp(); }
   else if (languageChanged) renderApp();
   if (languageChanged && settingsDialog.open) renderSettings();
   if (snapshot.onboarding_done && startingStep(snapshot) === 'main' && !replaySetup && step !== 'main') { stopQrPolling(); step = 'main'; renderApp(); }
   if (step === 'main') updateLive();
   if (settingsDialog.open) { updateVoiceSettings(); updateServiceIndicators(); updateOverlayStatus(); updateObsSettings(); }
+  if (webCompleted) void finishDoubaoWebLogin(snapshot);
+  else if (webStatusChanged) {
+    if (settingsDialog.open && ((editor?.type === 'qr' && editor.provider === 'doubao') || (editor?.type === 'voice-add' && editor.provider === 'doubao'))) renderSettings();
+    else if (step === 'doubaoQr') renderApp();
+  }
   updateQr();
 }
 
@@ -1271,7 +1313,13 @@ function renderStep() {
   if ((step === 'login' || step === 'connect') && snapshot.account?.user_id && snapshot.setup?.room_id && !setupRescan) return `${back}<i class="setup-eyebrow">sign in</i><h1>${esc(t('连接直播间'))}</h1><p class="setup-description">${esc(t('已经登录了，可以直接继续。'))}</p><dl class="setup-summary"><div><dt>${esc(t('直播间'))}</dt><dd>${esc(snapshot.account.name || t('我的直播间'))}<i>${esc(snapshot.setup.room_id)}</i></dd></div></dl><button type="button" class="button primary setup-enter" data-action="setup.continue">${esc(t('继续'))}${icon('arrow')}</button><button type="button" class="text-button setup-switch-account" data-action="setup.rescan">${esc(t('换一个账号'))}</button>${errorSlot()}`;
   if (step === 'login' || step === 'connect') return ui`${back}<i class="setup-eyebrow">sign in</i><h1>连接直播间</h1><p class="setup-description">用哔哩哔哩 App 扫码，自动找到你的直播间。</p>${qrMarkup('bilibili')}<ol class="qr-steps"><li><span>1</span>打开哔哩哔哩 App，扫描二维码</li><li><span>2</span>在手机上确认登录</li></ol><p class="setup-qr-foot">二维码两分钟后会过期 · <button type="button" class="text-button" data-action="qr.retry">换一张</button></p>${errorSlot()}`;
   if (step === 'tts') return ui`${back}<i class="setup-eyebrow">voices</i><h1>要读出弹幕吗？</h1><p class="setup-description">其他语音服务可以稍后在设置中添加。</p><div class="setup-voice-choices"><button type="button" data-action="setup.doubao"><span class="setup-choice-icon">${voiceWaveMarkup(false)}</span><strong>用豆包播报</strong><span>扫码连接豆包，使用默认音色播报新弹幕。</span></button><button type="button" data-action="setup.silent"><span class="setup-choice-icon silent">${voiceWaveMarkup(true)}</span><strong>暂时只看弹幕</strong><span>不需要音频设备，随时可以在设置中开启。</span></button></div>${errorSlot()}`;
-  if (step === 'doubaoQr') return ui`${back}<i class="setup-eyebrow">connect</i><h1>扫码连接豆包</h1>${qrMarkup('doubao')}<ol class="qr-steps"><li><span>1</span>打开豆包 App，扫描二维码</li><li><span>2</span>在手机上确认登录</li></ol><div class="setup-qr-foot"><button type="button" class="text-button" data-action="qr.retry">换一张</button><button type="button" class="text-button" data-action="setup.silent">暂时只看弹幕</button></div>${errorSlot()}`;
+  if (step === 'doubaoQr') {
+    const webActive = doubaoWebLoginActive();
+    const webError = doubaoWebLoginFailure();
+    return ui`${back}<i class="setup-eyebrow">connect</i><h1>扫码连接豆包</h1>${webActive
+      ? `<p class="lake-note" role="status">${esc(t('请在打开的豆包官方页面中完成登录和验证，登录成功后会自动返回。'))}</p><div class="setup-qr-foot">${button(t('重新打开官方页面'), 'doubao.web.begin', { class: 'primary small' })}<button type="button" class="text-button" data-action="doubao.web.cancel">${esc(t('返回扫码'))}</button></div>`
+      : `${qrMarkup('doubao')}<ol class="qr-steps"><li><span>1</span>打开豆包 App，扫描二维码</li><li><span>2</span>在手机上确认登录</li></ol><div class="setup-qr-foot"><button type="button" class="text-button" data-action="qr.retry">换一张</button><button type="button" class="text-button" data-action="doubao.web.begin">官方网页登录</button><button type="button" class="text-button" data-action="setup.silent">暂时只看弹幕</button></div>`}${webError ? `<div class="form-result error" role="alert">${esc(webError)}</div>` : ''}${errorSlot()}`;
+  }
   const room = snapshot.setup?.room_id;
   const preferred = snapshot.presets?.find(p => p.id === snapshot.rules?.default_preset_id);
   const voice = setupTts ? preferred ? presetLabel(preferred) : t('豆包') : t('暂时只看弹幕');
@@ -1382,6 +1430,7 @@ async function cancelQr() {
   stopQrPolling();
   qrFailure = '';
   if (provider) await command(`${provider === 'bilibili' ? 'bili' : 'doubao'}.qr.cancel`, {}, { quiet: true });
+  if (doubaoWebLoginActive()) await command('doubao.web.cancel', {}, { quiet: true }).catch(() => {});
 }
 
 function updateTitlebar() {
@@ -3784,7 +3833,15 @@ function renderVoiceConnect(provider, connection) {
   if (provider === 'doubao') {
     const scanning = editor?.type === 'qr';
     const expired = !!connection?.has_credential && doubaoLoginExpired();
-    return `<section class="voice-connect"><h2>${esc(t(expired ? '豆包登录已失效' : '连接豆包'))}</h2><p class="voice-add-lead">${esc(t(expired ? '用豆包 App 重新扫码，在手机上确认登录。' : '用豆包 App 扫码，在手机上确认登录。'))}</p>${scanning ? `${qrMarkup('doubao', true)}<p class="lake-note"><button type="button" class="text-button" data-action="qr.retry">${esc(t('换一张'))}</button></p>` : `<div class="voice-add-actions">${button(t(expired ? '重新扫码' : '扫码连接'), 'voice.doubao.connect', { id: connection?.id || '', class: 'primary' })}</div>`}<p class="voice-note">${esc(t('登录只存在这台电脑上，不会跟着备份导出。'))}</p></section>`;
+    const webActive = doubaoWebLoginActive();
+    const webError = doubaoWebLoginFailure();
+    const connectionId = editor?.id || connection?.id || '';
+    const body = webActive
+      ? `<p class="lake-note" role="status">${esc(t('请在打开的豆包官方页面中完成登录和验证，登录成功后会自动返回。'))}</p><div class="voice-add-actions">${button(t('重新打开官方页面'), 'voice.doubao.web', { id: connectionId, class: 'primary' })}${button(t('取消网页登录'), 'doubao.web.cancel', { class: 'quiet' })}</div>`
+      : scanning
+        ? `${qrMarkup('doubao', true)}<p class="lake-note"><button type="button" class="text-button" data-action="qr.retry">${esc(t('换一张'))}</button> · <button type="button" class="text-button" data-action="voice.doubao.web" data-id="${esc(connectionId)}">${esc(t('改用官方网页登录'))}</button></p>`
+        : `<div class="voice-add-actions">${button(t(expired ? '重新扫码' : '扫码连接'), 'voice.doubao.connect', { id: connectionId, class: 'primary' })}${button(t('官方网页登录'), 'voice.doubao.web', { id: connectionId })}</div>`;
+    return `<section class="voice-connect"><h2>${esc(t(expired ? '豆包登录已失效' : '连接豆包'))}</h2><p class="voice-add-lead">${esc(t(expired ? '用豆包 App 重新扫码，或直接在官方网页中完成登录验证。' : '用豆包 App 扫码，或直接在官方网页中完成登录验证。'))}</p>${body}${webError ? `<div class="form-result error" role="alert">${esc(webError)}</div>` : ''}<p class="voice-note">${esc(t('登录只存在这台电脑上，不会跟着备份导出。'))}</p></section>`;
   }
   if (provider === 'fish_audio') {
     return `<section class="voice-connect"><h2>${esc(t('连接 Fish Audio'))}</h2><p class="voice-add-lead">${esc(t('在 Fish Audio 新建一个 API 密钥，复制到这里。'))} ${button(t('打开密钥页面'), 'fish.open_keys', { class: 'quiet', icon: 'external' })}</p><form data-form="service-fish">${field('credential', t('API 密钥'), '', 'type="password" required autocomplete="off" spellcheck="false"')}<p class="voice-note">${esc(t('只存在这台电脑上，不会被导出。'))}</p><div class="voice-add-actions">${saveButton(t('连接'))}</div></form></section>`;
@@ -4043,6 +4100,22 @@ async function handleLakeVoiceAction(action, id, target) {
   if (action === 'voice.doubao.connect') {
     editor = { type: 'qr', provider: 'doubao', id: id || '', returnTo: 'voice-add' };
     renderSettings(); await startQr('doubao', id || undefined); return true;
+  }
+  if (action === 'voice.doubao.web') {
+    stopQrPolling();
+    qrFailure = '';
+    const prior = editor?.type === 'qr' && editor.provider === 'doubao' ? editor : null;
+    editor = {
+      type: 'qr',
+      provider: 'doubao',
+      id: id || prior?.id || '',
+      returnTo: prior?.returnTo || 'voice-add',
+      makePreferred: prior?.makePreferred,
+      preferredPresetId: prior?.preferredPresetId,
+    };
+    await command('doubao.web.begin', editor.id ? { connection_id: editor.id } : {});
+    renderSettings();
+    return true;
   }
   if (action === 'voice.local.connect') {
     if (!await flushAutosaves()) return true;
@@ -4464,7 +4537,7 @@ function renderAssetsSettings() {
 
 function renderLakeGeneral() {
   const language = snapshot.preferences?.language || 'zh-CN';
-  return `<div class="lake-settings-page lake-general"><form data-form="language" class="s-row"><span>${esc(t('语言'))}</span><div class="lake-language">${[['zh-CN', '简体中文'], ['en', 'English']].map(([id, label]) => `<label><input type="radio" name="language" value="${id}"${id === language ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div></form><form data-form="startup">${sSwitch('enabled', t('开机时启动'), snapshot.startup_enabled)}${autoStatus()}</form><section class="lake-backups"><h3>${esc(t('备份与迁移'))}</h3><p class="lake-note">${esc(t('登录和密钥不会导出。音效文件需要另行保留。'))}</p><div class="actions">${button(t('导出备份'), 'lake.backup.export', { class: 'small' })}${button(t('从备份恢复'), 'lake.backup.import', { class: 'small' })}</div><div id="operation-result" class="form-result" role="status"></div></section><footer class="lake-settings-footer lake-general-version">${lakeVersionRow(true)}</footer></div>`;
+  return `<div class="lake-settings-page lake-general"><form data-form="language" class="s-row"><span>${esc(t('语言'))}</span><div class="lake-language">${[['zh-CN', '简体中文'], ['en', 'English']].map(([id, label]) => `<label><input type="radio" name="language" value="${id}"${id === language ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div></form><form data-form="startup">${sSwitch('enabled', t('开机时启动'), snapshot.startup_enabled)}${autoStatus()}</form><section class="lake-backups"><h3>${esc(t('备份与迁移'))}</h3><p class="lake-note">${esc(t('登录和密钥不会导出。音效文件需要另行保留。'))}</p><div class="actions">${button(t('导出备份'), 'lake.backup.export', { class: 'small' })}${button(t('从备份恢复'), 'lake.backup.import', { class: 'small' })}</div><div id="operation-result" class="form-result" role="status"></div></section><section class="lake-backups"><h3>${esc(t('故障排查'))}</h3><p class="lake-note">${esc(t('仅包含版本、运行状态和错误码记录，不含登录信息、Cookie 或弹幕内容。'))}</p><div class="actions">${button(t('复制诊断信息'), 'lake.diagnostics.copy', { class: 'small' })}</div></section><footer class="lake-settings-footer lake-general-version">${lakeVersionRow(true)}</footer></div>`;
 }
 
 function collectLakeSettingsAutosave(form) {
@@ -4497,7 +4570,7 @@ function syncLakeTemplate(node) {
 
 async function handleLakeSettingsAction(action, id, target) {
   if (!action.startsWith('lake.')) return false;
-  if (!['lake.room.relogin', 'lake.room.edit', 'lake.reading.add', 'lake.reading.edit', 'lake.reading.delete', 'lake.advanced.section', 'lake.advanced.reset', 'lake.template.insert', 'lake.template.reset', 'lake.sound.add', 'lake.sound.pick', 'lake.sound.audition', 'lake.backup.export', 'lake.backup.import'].includes(action)) return false;
+  if (!['lake.room.relogin', 'lake.room.edit', 'lake.reading.add', 'lake.reading.edit', 'lake.reading.delete', 'lake.advanced.section', 'lake.advanced.reset', 'lake.template.insert', 'lake.template.reset', 'lake.sound.add', 'lake.sound.pick', 'lake.sound.audition', 'lake.backup.export', 'lake.backup.import', 'lake.diagnostics.copy'].includes(action)) return false;
   if (action === 'lake.room.relogin') { await openSettings('room'); await handleAction('bili.begin', '', target); return true; }
   if (action === 'lake.room.edit') { showLakeRoomNumber(true); return true; }
   if (action === 'lake.reading.edit') { await openLakeReadingRow(target.closest('.lake-reading-row')); return true; }
@@ -4568,6 +4641,12 @@ async function handleLakeSettingsAction(action, id, target) {
     if (!exporting && !await confirmAction(t('从这份备份恢复？'), t('当前接收和播报会停止。会先备份当前数据，再恢复声音、读法和规则；登录和密钥不会被导入。'), t('恢复'), false)) return true;
     const next = await command(exporting ? 'configuration.export' : 'configuration.import', { path, confirmed: !exporting });
     renderResult('#operation-result', next.result || t('已完成')); return true;
+  }
+  if (action === 'lake.diagnostics.copy') {
+    const next = await command('diagnostics.report', {}, { quiet: true });
+    await copyText(next?.result?.text || '');
+    showToast(t('诊断信息已复制'));
+    return true;
   }
   return false;
 }
@@ -5157,7 +5236,7 @@ async function handleAction(action, id, target) {
     finally { updateBusy = false; updateLakeVersionRows(); }
     return;
   }
-  if (settingsDialog.open && !['settings.close', 'settings.tab', 'editor.cancel', 'autosave.retry', 'autosave.discard', 'overlay.preview', 'overlay.copy', 'live.panel', 'obs.auto_detect'].includes(action) && !action.startsWith('dictionary.')) {
+  if (settingsDialog.open && !['settings.close', 'settings.tab', 'editor.cancel', 'autosave.retry', 'autosave.discard', 'overlay.preview', 'overlay.copy', 'live.panel', 'obs.auto_detect', 'lake.diagnostics.copy', 'doubao.web.cancel'].includes(action) && !action.startsWith('dictionary.')) {
     const replacesSettings = ['room.anonymous', 'bili.use_account', 'bili.logout', 'bili.begin', 'doubao.begin', 'fish.restore_builtin', 'service.configure', 'onboarding.reset'].includes(action);
     if (!await (replacesSettings ? allowLeaveSettings() : flushAutosaves())) return;
   }
@@ -5399,6 +5478,20 @@ async function handleAction(action, id, target) {
   if (action === 'qr.retry') {
     const inSettings = settingsDialog.open && editor?.type === 'qr';
     return startQr(inSettings ? editor.provider : step === 'doubaoQr' ? 'doubao' : 'bilibili', inSettings ? editor.id : undefined);
+  }
+  if (action === 'doubao.web.begin') {
+    stopQrPolling();
+    qrFailure = '';
+    await command('doubao.web.begin', id ? { connection_id: id } : {});
+    if (settingsDialog.open) renderSettings();
+    else renderApp();
+    return;
+  }
+  if (action === 'doubao.web.cancel') {
+    await command('doubao.web.cancel', {}, { quiet: true });
+    if (settingsDialog.open) renderSettings();
+    else if (step === 'doubaoQr') { renderApp(); void startQr('doubao'); }
+    return;
   }
   if (action === 'chat.bottom') { const scroll = document.querySelector('#chat-scroll'); scroll.scrollTop = scroll.scrollHeight; document.querySelector('#new-messages').hidden = true; return; }
   if (action === 'live.toggle') {
@@ -5881,6 +5974,18 @@ async function boot() {
         const saved = await flushExitEdits();
         try { await invoke('finish_exit', { saved, requestId: event.payload?.request_id }); }
         catch (error) { showToast(ui`退出前停止播报失败：${error?.message || error}`, true); }
+      });
+    }
+    if (!boot.doubaoWebListener && window.__TAURI__?.event?.listen) {
+      boot.doubaoWebListener = await window.__TAURI__.event.listen('doubao-web-login-changed', async () => {
+        if (disposed) return;
+        try {
+          const ticket = snapshotSequence.poll();
+          const next = await invoke('snapshot');
+          if (!snapshotSequence.fresh(ticket)) return;
+          snapshotSequence.accept(ticket);
+          acceptSnapshot(next);
+        } catch { /* Normal polling will still observe state if needed. */ }
       });
     }
     acceptSnapshot(await invoke('snapshot'));

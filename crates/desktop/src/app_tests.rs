@@ -4397,3 +4397,57 @@ async fn doubao_resume_command_succeeds_and_snapshot_exposes_pause_reason() {
     let next = app.dispatch("doubao.resume", json!({})).await.unwrap();
     assert!(next["doubao_pause_reason"].is_null());
 }
+
+#[test]
+fn doubao_web_login_lifecycle_saves_cookie_and_updates_snapshot() {
+    let (_directory, app) = isolated(false);
+    let initial = app.snapshot().unwrap();
+    assert_eq!(initial["doubao_web_login"]["active"], false);
+    assert_eq!(initial["doubao_web_login"]["status"], "idle");
+
+    let (generation, _cancel, english) = app.begin_doubao_web_login(None).unwrap();
+    assert!(!english);
+    let waiting = app.snapshot().unwrap();
+    assert_eq!(waiting["doubao_web_login"]["active"], true);
+    assert_eq!(waiting["doubao_web_login"]["status"], "waiting");
+
+    // Stale generation is ignored.
+    assert!(
+        !app.complete_doubao_web_login(generation + 1, b"sessionid=stale-123")
+            .unwrap()
+    );
+    // Valid completion saves the encrypted credential and sets the default Doubao voice.
+    assert!(
+        app.complete_doubao_web_login(generation, b"sessionid=web-login-token; sid_guard=g1")
+            .unwrap()
+    );
+    let done = app.snapshot().unwrap();
+    assert_eq!(done["doubao_web_login"]["active"], false);
+    assert_eq!(done["doubao_web_login"]["status"], "complete");
+    assert!(
+        done["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true)
+    );
+    // Cancel after completion does not overwrite complete status.
+    assert!(!app.cancel_doubao_web_login(Some(generation)));
+}
+
+#[tokio::test]
+async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
+    let (_directory, app) = isolated(true);
+    {
+        let mut state = app.lock().unwrap();
+        state.status = "豆包扫码登录响应无效：请求校验未通过（2035） [DV-TQ08]".into();
+        state.status_error = true;
+    }
+    let response = app.dispatch("diagnostics.report", json!({})).await.unwrap();
+    let text = response["result"]["text"].as_str().unwrap();
+    assert!(text.contains("App Version:"));
+    assert!(text.contains("[DV-TQ08]"));
+    assert!(text.contains("code:2035"));
+    assert!(!text.contains("sessionid"));
+    assert!(!text.contains("SESSDATA"));
+}

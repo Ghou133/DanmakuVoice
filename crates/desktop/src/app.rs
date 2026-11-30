@@ -17,7 +17,7 @@ use danmakuvoice_engine::{
     bilibili::{
         BiliAccountProfile, BiliSession, QrChallenge, QrLoginClient, QrPhase, QrPoll, RoomState,
     },
-    diagnostics,
+    diagnostics::{self, DiagnosticCode},
     legacy::{self, LegacyPreview},
     live::{
         LIVE_RECENT_EVENT_LIMIT, LiveController, LiveEventOutcome, LiveSnapshot, ProcessedLiveEvent,
@@ -173,6 +173,13 @@ struct QrView {
     message: String,
 }
 
+#[derive(Clone, Default, Serialize)]
+struct DoubaoWebLoginView {
+    active: bool,
+    status: &'static str,
+    message: String,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct DesktopPaths {
@@ -205,6 +212,10 @@ struct Controller {
     bili_qr: Option<Arc<AsyncMutex<QrChallenge>>>,
     doubao_qr: Option<Arc<AsyncMutex<DoubaoSession>>>,
     doubao_connection: Option<String>,
+    doubao_web_login: DoubaoWebLoginView,
+    doubao_web_connection: Option<String>,
+    doubao_web_generation: u64,
+    doubao_web_cancel: CancellationToken,
     live: Option<Arc<LiveController>>,
     last_live: LiveSnapshot,
     live_history: danmakuvoice_engine::live_history::LiveHistory,
@@ -346,6 +357,13 @@ impl Application {
             bili_qr: None,
             doubao_qr: None,
             doubao_connection: None,
+            doubao_web_login: DoubaoWebLoginView {
+                status: "idle",
+                ..Default::default()
+            },
+            doubao_web_connection: None,
+            doubao_web_generation: 0,
+            doubao_web_cancel: CancellationToken::new(),
             live: None,
             last_live: LiveSnapshot::default(),
             live_history: danmakuvoice_engine::live_history::LiveHistory::default(),
@@ -975,6 +993,7 @@ impl Application {
             "doubao_login_expired": dobao::DoubaoClient::login_rejected(),
             "doubao_pause_reason": dobao::DoubaoClient::process_pause_reason()
                 .map(dobao::DoubaoPauseReason::as_str),
+            "doubao_web_login": state.doubao_web_login,
             "overlay":state.overlay_view(),
             "obs":{"settings":state.obs_settings,"has_password":state.obs_has_password,"status":state.obs_view_status(),"detected":state.obs_detected,"local":state.obs_settings.is_local()}
         });
@@ -1075,7 +1094,11 @@ impl Application {
         if self.lock()?.reconfiguring
             && !matches!(
                 action,
-                "queue.stop" | "live.disconnect" | "bili.qr.cancel" | "doubao.qr.cancel"
+                "queue.stop"
+                    | "live.disconnect"
+                    | "bili.qr.cancel"
+                    | "doubao.qr.cancel"
+                    | "doubao.web.cancel"
             )
         {
             return Err("正在应用设置，请稍候".into());
@@ -1156,6 +1179,9 @@ impl Application {
                 }
             }
             "bili.qr.cancel" | "doubao.qr.cancel" => self.lock()?.cancel_qr(),
+            "doubao.web.cancel" => {
+                self.cancel_doubao_web_login(None);
+            }
             "onboarding.anonymous" => return Err(ANONYMOUS_DISABLED.into()),
             "onboarding.finish" => {
                 let enabled = bool_field(&payload, "tts_enabled", true);
@@ -1789,6 +1815,10 @@ impl Application {
                 file.write_all(&bytes).map_err(display)?;
                 file.sync_all().map_err(display)?;
                 return Ok(json!({"path":path}));
+            }
+            "diagnostics.report" => {
+                let text = build_diagnostics_report(&state);
+                return Ok(json!({"text": text}));
             }
             "migration.preview" => {
                 let path = absolute_path(required_str(&payload, "path")?)?;
@@ -2627,6 +2657,131 @@ impl Application {
         Ok(())
     }
 
+    pub fn begin_doubao_web_login(
+        &self,
+        requested_id: Option<&str>,
+    ) -> Result<(u64, CancellationToken, bool), String> {
+        self.require_network()?;
+        let mut state = self.lock()?;
+        if state.reconfiguring {
+            return Err("正在应用设置，请稍候".into());
+        }
+        let connections = state.store.connections().map_err(display)?;
+        let id = if let Some(id) = requested_id {
+            if !connections
+                .iter()
+                .any(|c| c.id == id && c.settings.provider() == Provider::Doubao)
+            {
+                return Err("豆包连接不存在".into());
+            }
+            id.to_owned()
+        } else {
+            connections
+                .iter()
+                .find(|c| c.settings.provider() == Provider::Doubao)
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string())
+        };
+        state.cancel_qr();
+        state.doubao_web_cancel.cancel();
+        state.doubao_web_generation = state.doubao_web_generation.wrapping_add(1).max(1);
+        let generation = state.doubao_web_generation;
+        let cancel = CancellationToken::new();
+        state.doubao_web_cancel = cancel.clone();
+        state.doubao_web_connection = Some(id);
+        state.doubao_web_login = DoubaoWebLoginView {
+            active: true,
+            status: "waiting",
+            message: "请在打开的豆包官方页面中完成登录和验证".into(),
+        };
+        let english =
+            state.prefs.language == danmakuvoice_engine::storage::LanguagePreference::English;
+        Ok((generation, cancel, english))
+    }
+
+    pub fn complete_doubao_web_login(
+        &self,
+        generation: u64,
+        cookie: &[u8],
+    ) -> Result<bool, String> {
+        let cookie_text = std::str::from_utf8(cookie).map_err(|_| "豆包登录信息无效".to_owned())?;
+        dobao::validate_cookie_header(cookie_text).map_err(display)?;
+        let mut state = self.lock()?;
+        if state.shutdown.is_cancelled()
+            || state.doubao_web_generation != generation
+            || state.doubao_web_cancel.is_cancelled()
+        {
+            return Ok(false);
+        }
+        let id = state
+            .doubao_web_connection
+            .clone()
+            .ok_or("豆包连接已更改，请重新打开登录窗口")?;
+        let connection = doubao_connection_for_login(&state.store, &id)?;
+        let cancel = state.doubao_web_cancel.clone();
+        if !save_confirmed_doubao_credential(
+            &mut state.store,
+            &connection,
+            cookie,
+            &cancel,
+            dobao::DoubaoClient::resume_after_confirmed_login,
+        )? {
+            return Ok(false);
+        }
+        state.store.load_or_create_dobao_device().map_err(display)?;
+        state.ensure_doubao_default(&id)?;
+        state.doubao_web_cancel.cancel();
+        state.doubao_web_connection = None;
+        state.doubao_web_login = DoubaoWebLoginView {
+            active: false,
+            status: "complete",
+            message: "豆包已连接".into(),
+        };
+        state.config_snapshot = None;
+        state.config_revision = state.config_revision.wrapping_add(1);
+        state.status.clear();
+        state.status_error = false;
+        diagnostics::record(DiagnosticCode::DoubaoWebLoginCompleted, None);
+        Ok(true)
+    }
+
+    pub fn cancel_doubao_web_login(&self, generation: Option<u64>) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        if let Some(expected) = generation
+            && state.doubao_web_generation != expected
+        {
+            return false;
+        }
+        state.doubao_web_cancel.cancel();
+        state.doubao_web_connection = None;
+        if state.doubao_web_login.active {
+            state.doubao_web_login = DoubaoWebLoginView {
+                active: false,
+                status: "cancelled",
+                message: String::new(),
+            };
+            return true;
+        }
+        false
+    }
+
+    pub fn fail_doubao_web_login(&self, generation: u64, message: String) {
+        if let Ok(mut state) = self.lock()
+            && state.doubao_web_generation == generation
+        {
+            state.doubao_web_cancel.cancel();
+            state.doubao_web_connection = None;
+            state.doubao_web_login = DoubaoWebLoginView {
+                active: false,
+                status: "failed",
+                message,
+            };
+            diagnostics::record(DiagnosticCode::DoubaoWebLoginFailed, None);
+        }
+    }
+
     /// One startup attempt; window focus and page reloads must never reconnect
     /// a room the user has deliberately disconnected.
     pub async fn auto_connect_saved_room(&self) {
@@ -2812,6 +2967,7 @@ impl Application {
             state.chat_send.invalidate();
         }
         self.lock()?.cancel_qr();
+        self.cancel_doubao_web_login(None);
         self.stop(true).await?;
         // End owned services before their stderr logs are removed below, and
         // outside the state lock because a process tree can take seconds.
@@ -3770,6 +3926,7 @@ impl Application {
     }
 
     pub async fn shutdown(&self) {
+        self.cancel_doubao_web_login(None);
         self.close_owned_local_services().reap().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.stop(true)).await;
         if let Ok(mut state) = self.lock() {
@@ -4179,6 +4336,8 @@ fn command_changes_configuration(action: &str) -> bool {
                 | "bili.qr.cancel"
                 | "doubao.qr.begin"
                 | "doubao.qr.cancel"
+                | "doubao.web.cancel"
+                | "diagnostics.report"
                 | "live.connect"
                 | "live.disconnect"
                 | "live.audience.refresh"
@@ -4220,6 +4379,159 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+fn extract_diagnostic_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'['
+            && let Some(end) = text[i + 1..].find(']')
+        {
+            let candidate = &text[i + 1..i + 1 + end];
+            if candidate.starts_with("DV-")
+                && candidate.len() <= 16
+                && candidate
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                let token = format!("[{candidate}]");
+                if !tokens.contains(&token) {
+                    tokens.push(token);
+                }
+            }
+            i += end + 2;
+            continue;
+        }
+        i += 1;
+    }
+    for open in ['(', '（'] {
+        let close = if open == '(' { ')' } else { '）' };
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            let after = &rest[start + open.len_utf8()..];
+            if let Some(end) = after.find(close) {
+                let candidate = after[..end].trim();
+                if !candidate.is_empty()
+                    && candidate.len() <= 12
+                    && candidate.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    let token = format!("code:{candidate}");
+                    if !tokens.contains(&token) {
+                        tokens.push(token);
+                    }
+                }
+                rest = &after[end + close.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+    }
+    tokens
+}
+
+fn build_diagnostics_report(state: &Controller) -> String {
+    let install_mode = match crate::package::installed_root() {
+        Ok(Some(_)) => "Microsoft Store (MSIX)",
+        Ok(None) => "Portable / Local",
+        Err(_) => "Unknown",
+    };
+    let live = state
+        .live
+        .as_ref()
+        .map(|live| live.snapshot())
+        .unwrap_or_else(|| state.last_live.clone());
+    let default_provider = state
+        .store
+        .load_rules()
+        .ok()
+        .and_then(|rules| {
+            let default_id = rules.default_preset_id?;
+            state
+                .store
+                .presets()
+                .ok()?
+                .into_iter()
+                .find(|preset| preset.id == default_id)
+                .map(|preset| format!("{:?}", preset.provider))
+        })
+        .unwrap_or_else(|| "None".to_owned());
+    let mut codes = Vec::new();
+    for source in [
+        state.status.as_str(),
+        state.qr.message.as_str(),
+        state.doubao_web_login.message.as_str(),
+    ] {
+        for token in extract_diagnostic_tokens(source) {
+            if !codes.contains(&token) {
+                codes.push(token);
+            }
+        }
+    }
+    let pause_reason = dobao::DoubaoClient::process_pause_reason()
+        .map(dobao::DoubaoPauseReason::as_str)
+        .unwrap_or("none");
+    let mut lines = vec![
+        "DanmakuVoice Diagnostics (no credentials, cookies, usernames or room IDs)".to_owned(),
+        format!("App Version: {}", env!("CARGO_PKG_VERSION")),
+        format!("OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        format!("Install Mode: {install_mode}"),
+        format!("Network Disabled: {}", state.network_disabled),
+        format!(
+            "Account Signed In: {} | Onboarding Done: {}",
+            state.bili_user_id.is_some(),
+            state.prefs.onboarding_done
+        ),
+        format!(
+            "Live: running={} connecting={} state={} errors={}",
+            live.running,
+            state.connecting,
+            room_state(&live.room_state).0,
+            live.errors
+        ),
+        format!(
+            "TTS: enabled={} default_provider={} doubao_expired={} doubao_pause={} doubao_web={}",
+            state.prefs.tts_enabled,
+            default_provider,
+            dobao::DoubaoClient::login_rejected(),
+            pause_reason,
+            state.doubao_web_login.status
+        ),
+        format!(
+            "Overlay: enabled={} running={} | Local Services: dots={} gpt_sovits={}",
+            state.overlay_settings.enabled,
+            state.overlay_server.is_some(),
+            state.local_services.dots.view().state,
+            state.local_services.gpt_sovits.view().state,
+        ),
+        format!(
+            "Active Error Codes: {}",
+            if codes.is_empty() {
+                "none".to_owned()
+            } else {
+                codes.join(", ")
+            }
+        ),
+    ];
+    match diagnostics::recent_records(state.store.data_dir(), 30) {
+        Ok(records) if !records.is_empty() => {
+            lines.push(format!("Recent Diagnostic Events ({}):", records.len()));
+            for record in records {
+                if let Some(number) = record.number {
+                    lines.push(format!(
+                        "  {}  {}  ({})",
+                        record.at_unix_ms, record.code, number
+                    ));
+                } else {
+                    lines.push(format!("  {}  {}", record.at_unix_ms, record.code));
+                }
+            }
+        }
+        Ok(_) => lines.push("Recent Diagnostic Events: none".to_owned()),
+        Err(_) => lines.push("Recent Diagnostic Events: unavailable".to_owned()),
+    }
+    lines.join("\n")
 }
 
 /// Render options sent to overlay pages. The token and port stay in the app.

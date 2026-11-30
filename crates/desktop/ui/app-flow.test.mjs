@@ -2527,3 +2527,75 @@ test('room settings expose a reachable connect button when logged in and disconn
   const html = vm.runInContext('renderRoomSettings()', context);
   assert.match(html, /data-action="live\.toggle"[^>]*>连接直播间/);
 });
+
+test('doubao connect view exposes official web sign-in and completes on snapshot transition', async () => {
+  const context = appContext();
+  const calls = [];
+  const toasts = [];
+  context.mockCommand = async (action, payload) => {
+    calls.push([action, payload]);
+    if (action === 'doubao.web.begin') {
+      vm.runInContext(`
+        snapshot.doubao_web_login = { active: true, status: 'waiting', message: '请在打开的豆包官方页面中完成登录和验证' };
+        lastDoubaoWebStatus = 'waiting';
+      `, context);
+    }
+    return vm.runInContext('snapshot', context);
+  };
+  context.mockToast = text => toasts.push(text);
+  vm.runInContext(`
+    snapshot.connections = [{ id: 'db-1', name: '豆包', settings: { provider: 'doubao' }, has_credential: true }];
+    snapshot.doubao_login_expired = true;
+    snapshot.doubao_web_login = { active: false, status: 'idle', message: '' };
+    settingsDialog.open = true;
+    editor = { type: 'voice-add', provider: 'doubao', connectionId: 'db-1' };
+    command = mockCommand;
+    renderSettings = () => {};
+    renderApp = () => {};
+    updateQr = () => {};
+    updateLive = () => {};
+    showToast = mockToast;
+  `, context);
+  const initialHtml = vm.runInContext("renderVoiceConnect('doubao', snapshot.connections[0])", context);
+  assert.match(initialHtml, /data-action="voice\.doubao\.web"[^>]*>官方网页登录/);
+
+  await vm.runInContext("handleLakeVoiceAction('voice.doubao.web', 'db-1')", context);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['doubao.web.begin', { connection_id: 'db-1' }]]);
+  const waitingHtml = vm.runInContext("renderVoiceConnect('doubao', snapshot.connections[0])", context);
+  assert.match(waitingHtml, /data-action="doubao\.web\.cancel"/);
+
+  vm.runInContext(`
+    acceptSnapshot({
+      ...snapshot,
+      doubao_login_expired: false,
+      doubao_web_login: { active: false, status: 'complete', message: '豆包已连接' },
+    });
+  `, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(toasts, ['豆包已连接']);
+});
+
+test('general settings expose copy diagnostics action and copy report text', async () => {
+  const context = appContext();
+  const copied = [];
+  const toasts = [];
+  context.mockCommand = async action => {
+    if (action === 'diagnostics.report') {
+      return { result: { text: 'DanmakuVoice Diagnostics\nApp Version: 0.3.7\nActive Error Codes: [DV-TQ08]' } };
+    }
+    return vm.runInContext('snapshot', context);
+  };
+  context.mockCopy = async text => copied.push(text);
+  context.mockToast = text => toasts.push(text);
+  vm.runInContext(`
+    command = mockCommand;
+    copyText = mockCopy;
+    showToast = mockToast;
+  `, context);
+  const html = vm.runInContext('renderLakeGeneral()', context);
+  assert.match(html, /data-action="lake\.diagnostics\.copy"[^>]*>复制诊断信息/);
+  await vm.runInContext("handleLakeSettingsAction('lake.diagnostics.copy', '', null)", context);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /\[DV-TQ08\]/);
+  assert.deepEqual(toasts, ['诊断信息已复制']);
+});

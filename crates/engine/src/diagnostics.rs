@@ -2,15 +2,16 @@
 //! credential, URL, file path or provider response is accepted by this API.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const ROTATED_FILES: usize = 4;
+const MAX_READ_TAIL_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +34,17 @@ pub enum DiagnosticCode {
     AudioDisconnected,
     LegacyImportApplied,
     LegacyImportFailed,
+    DoubaoQrFailed,
+    DoubaoWebLoginStarted,
+    DoubaoWebLoginCompleted,
+    DoubaoWebLoginFailed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+pub struct DiagnosticRecord {
+    pub at_unix_ms: u128,
+    pub code: String,
+    pub number: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -262,6 +274,46 @@ pub fn clear(data_dir: &Path) -> io::Result<()> {
     cleared
 }
 
+/// Read the last `limit` structured diagnostic records from `logs/current.jsonl`.
+/// Records contain only fixed timestamps, event codes and numeric counts.
+pub fn recent_records(data_dir: &Path, limit: usize) -> io::Result<Vec<DiagnosticRecord>> {
+    if limit == 0 || !entry_exists(data_dir)? {
+        return Ok(Vec::new());
+    }
+    let root = data_dir.canonicalize()?;
+    let directory = data_dir.join("logs");
+    if !entry_exists(&directory)? {
+        return Ok(Vec::new());
+    }
+    checked_local_entry(&directory, &root, true)?;
+    let file_path = directory.join("current.jsonl");
+    if !entry_exists(&file_path)? {
+        return Ok(Vec::new());
+    }
+    checked_local_entry(&file_path, &directory.canonicalize()?, false)?;
+    let mut file = File::open(&file_path)?;
+    let length = file.metadata()?.len();
+    let trimmed = length > MAX_READ_TAIL_BYTES;
+    if trimmed {
+        file.seek(SeekFrom::End(-(MAX_READ_TAIL_BYTES as i64)))?;
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    let slice = if trimmed {
+        raw.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        raw.as_str()
+    };
+    let mut parsed: Vec<DiagnosticRecord> = slice
+        .lines()
+        .filter_map(|line| serde_json::from_str::<DiagnosticRecord>(line).ok())
+        .collect();
+    if parsed.len() > limit {
+        parsed.drain(..parsed.len() - limit);
+    }
+    Ok(parsed)
+}
+
 fn entry_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -396,5 +448,24 @@ mod tests {
         );
         assert!(!recent.contains("Cookie"));
         assert!(!recent.contains("message"));
+    }
+
+    #[test]
+    fn recent_records_returns_bounded_tail_without_sensitive_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(recent_records(temp.path(), 10).unwrap().is_empty());
+        let mut log = DiagnosticLog::open(temp.path()).unwrap();
+        log.record(DiagnosticCode::AppStarted, None).unwrap();
+        log.record(DiagnosticCode::DoubaoQrFailed, Some(2035))
+            .unwrap();
+        log.record(DiagnosticCode::DoubaoWebLoginCompleted, None)
+            .unwrap();
+        drop(log);
+        let tail = recent_records(temp.path(), 2).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].code, "doubao_qr_failed");
+        assert_eq!(tail[0].number, Some(2035));
+        assert_eq!(tail[1].code, "doubao_web_login_completed");
+        assert_eq!(tail[1].number, None);
     }
 }
