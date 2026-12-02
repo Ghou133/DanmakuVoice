@@ -4442,21 +4442,39 @@ fn build_diagnostics_report(state: &Controller) -> String {
         .as_ref()
         .map(|live| live.snapshot())
         .unwrap_or_else(|| state.last_live.clone());
-    let default_provider = state
-        .store
-        .load_rules()
-        .ok()
-        .and_then(|rules| {
-            let default_id = rules.default_preset_id?;
-            state
-                .store
-                .presets()
-                .ok()?
-                .into_iter()
-                .find(|preset| preset.id == default_id)
-                .map(|preset| format!("{:?}", preset.provider))
-        })
+    let default_preset = state.store.load_rules().ok().and_then(|rules| {
+        let default_id = rules.default_preset_id?;
+        state
+            .store
+            .presets()
+            .ok()?
+            .into_iter()
+            .find(|preset| preset.id == default_id)
+    });
+    let default_provider = default_preset
+        .as_ref()
+        .map(|preset| format!("{:?}", preset.provider))
         .unwrap_or_else(|| "None".to_owned());
+    let default_voice_tuning = default_preset.as_ref().map_or_else(
+        || "none".to_owned(),
+        |preset| {
+            format!(
+                "volume={}% speed={:.1}x",
+                (preset.volume * 100.0).round() as i64,
+                preset.speed
+            )
+        },
+    );
+    let queue_history: Vec<_> = state
+        .scheduler
+        .as_ref()
+        .map(|scheduler| {
+            let queue_state = scheduler.state();
+            let queue = queue_state.borrow();
+            let start = queue.history.len().saturating_sub(10);
+            queue.history[start..].to_vec()
+        })
+        .unwrap_or_default();
     let mut codes = Vec::new();
     for source in [
         state.status.as_str(),
@@ -4469,6 +4487,21 @@ fn build_diagnostics_report(state: &Controller) -> String {
             }
         }
     }
+    if let Some(failed) = queue_history
+        .iter()
+        .rev()
+        .find(|record| record.state == scheduler::JobState::Failed)
+    {
+        for token in extract_diagnostic_tokens(&failed.detail) {
+            if !codes.contains(&token) {
+                codes.push(token);
+            }
+        }
+    }
+    let output_mode = match &state.prefs.output {
+        audio::OutputSelection::Default => "default",
+        audio::OutputSelection::Named(_) => "custom",
+    };
     let pause_reason = dobao::DoubaoClient::process_pause_reason()
         .map(dobao::DoubaoPauseReason::as_str)
         .unwrap_or("none");
@@ -4489,6 +4522,14 @@ fn build_diagnostics_report(state: &Controller) -> String {
             state.connecting,
             room_state(&live.room_state).0,
             live.errors
+        ),
+        format!(
+            "Audio: master_volume={}% muted={} effective_volume={}% output={} default_voice=({})",
+            (state.prefs.master_volume * 100.0).round() as i64,
+            state.prefs.muted,
+            (state.prefs.playback_volume() * 100.0).round() as i64,
+            output_mode,
+            default_voice_tuning,
         ),
         format!(
             "TTS: enabled={} default_provider={} doubao_expired={} doubao_pause={} doubao_web={}",
@@ -4514,21 +4555,50 @@ fn build_diagnostics_report(state: &Controller) -> String {
             }
         ),
     ];
-    match diagnostics::recent_records(state.store.data_dir(), 30) {
-        Ok(records) if !records.is_empty() => {
-            lines.push(format!("Recent Diagnostic Events ({}):", records.len()));
-            for record in records {
-                if let Some(number) = record.number {
-                    lines.push(format!(
-                        "  {}  {}  ({})",
-                        record.at_unix_ms, record.code, number
-                    ));
-                } else {
-                    lines.push(format!("  {}  {}", record.at_unix_ms, record.code));
+    if queue_history.is_empty() {
+        lines.push("Recent Playback: none".to_owned());
+    } else {
+        lines.push(format!("Recent Playback ({}):", queue_history.len()));
+        for record in &queue_history {
+            let state_label = format!("{:?}", record.state).to_lowercase();
+            let detail_codes = if record.state == scheduler::JobState::Failed {
+                extract_diagnostic_tokens(&record.detail).join(" ")
+            } else {
+                String::new()
+            };
+            if detail_codes.is_empty() {
+                lines.push(format!("  #{}  {}", record.id, state_label));
+            } else {
+                lines.push(format!(
+                    "  #{}  {}  {}",
+                    record.id, state_label, detail_codes
+                ));
+            }
+        }
+    }
+    match diagnostics::recent_records(state.store.data_dir(), 200) {
+        Ok(records) => {
+            let filtered: Vec<_> = records
+                .into_iter()
+                .filter(|record| record.code != "ui_activity" && record.code != "ui_memory_target")
+                .collect();
+            let tail = &filtered[filtered.len().saturating_sub(30)..];
+            if tail.is_empty() {
+                lines.push("Recent Diagnostic Events: none".to_owned());
+            } else {
+                lines.push(format!("Recent Diagnostic Events ({}):", tail.len()));
+                for record in tail {
+                    if let Some(number) = record.number {
+                        lines.push(format!(
+                            "  {}  {}  ({})",
+                            record.at_unix_ms, record.code, number
+                        ));
+                    } else {
+                        lines.push(format!("  {}  {}", record.at_unix_ms, record.code));
+                    }
                 }
             }
         }
-        Ok(_) => lines.push("Recent Diagnostic Events: none".to_owned()),
         Err(_) => lines.push("Recent Diagnostic Events: unavailable".to_owned()),
     }
     lines.join("\n")

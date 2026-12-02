@@ -4437,17 +4437,33 @@ fn doubao_web_login_lifecycle_saves_cookie_and_updates_snapshot() {
 
 #[tokio::test]
 async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
-    let (_directory, app) = isolated(true);
+    let (directory, app) = isolated(true);
+    {
+        let mut log = diagnostics::DiagnosticLog::open(directory.path()).unwrap();
+        log.record(diagnostics::DiagnosticCode::UiActivity, Some(1))
+            .unwrap();
+        log.record(diagnostics::DiagnosticCode::UiMemoryTarget, Some(0))
+            .unwrap();
+        log.record(diagnostics::DiagnosticCode::PlaybackFailed, Some(7))
+            .unwrap();
+    }
     {
         let mut state = app.lock().unwrap();
+        state.prefs.master_volume = 0.65;
+        state.prefs.muted = true;
         state.status = "豆包扫码登录响应无效：请求校验未通过（2035） [DV-TQ08]".into();
         state.status_error = true;
     }
     let response = app.dispatch("diagnostics.report", json!({})).await.unwrap();
     let text = response["result"]["text"].as_str().unwrap();
     assert!(text.contains("App Version:"));
+    assert!(text.contains("Audio: master_volume=65% muted=true effective_volume=0%"));
     assert!(text.contains("[DV-TQ08]"));
     assert!(text.contains("code:2035"));
+    assert!(text.contains("Recent Playback:"));
+    assert!(text.contains("playback_failed  (7)"));
+    assert!(!text.contains("ui_activity"));
+    assert!(!text.contains("ui_memory_target"));
     assert!(!text.contains("sessionid"));
     assert!(!text.contains("SESSDATA"));
 }

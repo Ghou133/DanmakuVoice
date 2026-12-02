@@ -46,6 +46,11 @@
 .lake-volume-waterline::before{width:100%;background:var(--lake-water-line)}.lake-volume-waterline>i{width:var(--volume,100%);background:linear-gradient(90deg,#f2a7c3,#c8b6f0);box-shadow:0 0 6px rgba(242,167,195,.6)}
 .lake-voice-control.adjusting .lake-volume-waterline::before,.lake-voice-control.adjusting .lake-volume-waterline>i{height:2.5px}
 .lake-voice-control.muted .lake-volume-waterline::before{background:repeating-linear-gradient(90deg,var(--lake-water-ink3) 0 4px,transparent 4px 7px)}.lake-voice-control.muted .lake-volume-waterline>i{display:none}.lake-voice-control.muted .lake-voice-name{opacity:.45}
+.lake-muted-badge{display:none;position:absolute;left:calc(100% + 8px);top:50%;transform:translateY(-50%);align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;border-radius:999px;border:1px solid rgba(255,122,150,.55);background:rgba(20,19,34,.58);color:#ff9ab0;font:500 12px/1 "Segoe UI Variable","Microsoft YaHei UI",sans-serif;white-space:nowrap;backdrop-filter:blur(10px);transition:opacity .2s,background .15s,border-color .15s;z-index:2}
+.lake-muted-badge svg{width:14px;height:14px;flex:none}
+.lake-muted-badge:hover{background:rgba(255,122,150,.22);border-color:#ff9ab0;color:var(--lake-water-ink)}
+.lake-voice-control.muted .lake-muted-badge{display:inline-flex}
+.lake-voice-control.muted.adjusting .lake-muted-badge{opacity:0;pointer-events:none}
 .lake-volume-hint{position:absolute;left:calc(100% + 12px);top:3px;display:flex;align-items:baseline;gap:8px;color:var(--lake-water-ink2);opacity:0;pointer-events:none;white-space:nowrap;transition:opacity .2s}
 .lake-volume-hint i{font:italic 24px var(--numeral)}.lake-volume-hint small{font-size:11px}.lake-voice-control.adjusting .lake-volume-hint{opacity:1}
 #live-shell.lake-mode #tts-menu{box-sizing:border-box;bottom:138px;width:340px;max-height:min(520px,calc(100% - 150px));overflow:auto;padding:16px 16px 14px;border-radius:20px;background:var(--lake-pop);border:1px solid var(--lake-pop-border);backdrop-filter:blur(24px)}

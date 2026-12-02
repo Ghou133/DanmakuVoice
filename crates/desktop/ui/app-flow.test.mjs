@@ -2599,3 +2599,33 @@ test('general settings expose copy diagnostics action and copy report text', asy
   assert.match(copied[0], /\[DV-TQ08\]/);
   assert.deepEqual(toasts, ['诊断信息已复制']);
 });
+
+test('main home shell renders a clickable muted badge beside the voice control', () => {
+  const context = appContext();
+  context.lakeSceneMarkup = () => '';
+  context.clearInterval = () => {};
+  context.setInterval = () => 1;
+  context.document.querySelector = () => ({
+    dataset: {},
+    insertAdjacentHTML() {},
+    addEventListener() {},
+    style: { setProperty() {} },
+    classList: { toggle() {}, remove() {}, add() {} },
+    setAttribute() {},
+    querySelector() { return null; },
+  });
+  vm.runInContext(`
+    step = 'main';
+    app.setAttribute = () => {};
+    app.querySelector = () => null;
+    snapshot.onboarding_done = true;
+    snapshot.preferences = { master_volume: 1, muted: true };
+    updateLive = () => {};
+    updateQr = () => {};
+    updateThemeControl = () => {};
+    updateLakeClock = () => {};
+    renderApp();
+  `, context);
+  const html = vm.runInContext('app.innerHTML', context);
+  assert.match(html, /id="lake-muted-badge"[^>]*data-action="audio\.mute"[^>]*>.*已静音/);
+});

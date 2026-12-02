@@ -1,5 +1,21 @@
 # 唯一进度记录
 
+## 2026-12-02：首页静音标识与诊断报告增强
+
+- **背景**：用户反馈豆包已登录但无声音且无报错，实查为误触主界面底部水线静音（旧样式仅表现为 1.5px 虚线与文字淡化，极易忽略）；同时排查中发现 `0.3.8` 诊断报告缺少音量/静音、队列失败记录与 `PlaybackFailed` 日志埋点，且被 `ui_activity` / `ui_memory_target` 刷满。
+- **修改**：
+  - **首页显眼静音标识**（`crates/desktop/ui/app.js`、`crates/desktop/ui/lake-redesign-main.css`）：
+    - 在首页左下角声音切换按钮旁新增 `#lake-muted-badge`（带静音喇叭图标与「已静音 / Muted」文案，`data-action="audio.mute"`）；仅在静音状态（`muted` 或主音量为 0）显示，滚轮调节音量时自动让位给音量数字提示，点击即可一键取消静音。
+  - **播报失败埋点与脱敏诊断报告增强**（`crates/engine/src/scheduler.rs`、`crates/desktop/src/app.rs`）：
+    - `scheduler.rs` 在播报任务失败或异常时正式写入 `DiagnosticCode::PlaybackFailed` 结构化事件。
+    - `diagnostics.report` 新增 `Audio:` 汇总行（主音量、是否静音、实际有效音量、默认/自定义输出模式、默认音色音量与语速）、新增 `Recent Playback` 最近 10 条队列成败及提取出的 `[DV-...]` / 纯数字错误码（并同步合入 `Active Error Codes`），且 `Recent Diagnostic Events` 过滤高频刷屏的 `ui_activity` 与 `ui_memory_target` 事件，仅保留最近 30 条有效诊断事件。仍严格不含 Cookie、凭据、用户名、房间号、设备名或弹幕文本。
+- **证据（本机实测）**：
+  - `cargo fmt --all -- --check` 通过；`cargo clippy --offline --locked --workspace --all-targets -- -D warnings` 零警告通过。
+  - `cargo test --offline --locked --workspace`（按名跳过 4 项已知需 Windows `SeCreateSymbolicLinkPrivilege` 1314 的符号链接测试）：引擎 366 通过 / 0 失败 / 3 忽略；桌面 226 通过 / 0 失败 / 4 忽略；`fish_system_proxy` 1 通过 / 2 忽略；`account_emote_endpoint` 0 通过 / 1 忽略。
+  - `node --check crates/desktop/ui/app.js` 与 `node --test crates/desktop/ui/*.test.mjs`：208/208 通过；`python -m unittest discover -s scripts -p 'test_*.py'`：28/28 通过。
+- **未验证与保留项**：
+  - 均为离线单测与静态检查，尚未在真实桌面窗口里目视验收首页静音徽章的日/夜间视觉效果；已按用户要求提交并同步至 GitHub `main`（应用版本保持 `0.3.8`）。
+
 ## 2026-11-30 Store 1.3.8.0 发版准备
 
 - 应用版本 0.3.8、商店包版本 1.3.8.0，版本提交 `08d71d2391361f1389785c92bb89ef79eb485006`；修复提交的 [Windows CI 46428476094](https://github.com/Ghou133/DanmakuVoice/actions/runs/46428476094) 和发版提交的 [Windows CI 46451749756](https://github.com/Ghou133/DanmakuVoice/actions/runs/46451749756) 均成功。源码包已发布于 [store-v1.3.8.0](https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.3.8.0)，SHA-256 为 `03cf672404161286fda2b9bd5578ef6726503b7b059531a608b9a3fbc3da77a3`。

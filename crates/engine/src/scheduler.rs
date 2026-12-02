@@ -375,8 +375,20 @@ impl Scheduler {
                     let id = self.current.take().unwrap().job.id;
                     match result {
                         Ok(Ok(outcome)) => self.record(id, JobState::Played, outcome.detail),
-                        Ok(Err(detail)) => self.record(id, JobState::Failed, crate::error_codes::tag(detail, "DV-Q01")),
-                        Err(_) => self.record(id, JobState::Failed, "播报任务异常，请重试 [DV-Q02]"),
+                        Ok(Err(detail)) => {
+                            crate::diagnostics::record(
+                                crate::diagnostics::DiagnosticCode::PlaybackFailed,
+                                Some(id),
+                            );
+                            self.record(id, JobState::Failed, crate::error_codes::tag(detail, "DV-Q01"));
+                        }
+                        Err(_) => {
+                            crate::diagnostics::record(
+                                crate::diagnostics::DiagnosticCode::PlaybackFailed,
+                                Some(id),
+                            );
+                            self.record(id, JobState::Failed, "播报任务异常，请重试 [DV-Q02]");
+                        }
                     }
                     self.start_next();
                     self.publish();
