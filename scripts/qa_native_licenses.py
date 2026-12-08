@@ -23,6 +23,31 @@ APP_FONTS = {"DanmakuVoiceSerifSC-Medium.woff2": "OFL.txt", "DanmakuVoiceSerifSC
              "DanmakuVoiceSerifSC-Black.woff2": "OFL.txt", "InstrumentSerif-Regular.woff2": "OFL-InstrumentSerif.txt",
              "InstrumentSerif-Italic.woff2": "OFL-InstrumentSerif.txt"}
 
+# Exact notices carried in source headers or input data rather than standalone
+# upstream license files. Checking these members does not fill a missing
+# root license/NOTICE or clear third-party obligations for generated bindings.
+APACHE_LINK = b"http://www.apache.org/licenses/LICENSE-2.0"
+PERMISSION_NOTICE = b"Permission is hereby granted"
+ANGLE_NOTICE = b"BSD-style license"
+EMBEDDED_NOTICES = {
+    ("accesskit", "0.24.1"): {"src/lib.rs": (b"LICENSE-APACHE", b"LICENSE-MIT", b"LICENSE.chromium")},
+    ("accesskit_consumer", "0.35.0"): {"src/lib.rs": (b"LICENSE-APACHE", b"LICENSE-MIT")},
+    ("accesskit_windows", "0.32.1"): {"src/lib.rs": (b"LICENSE-APACHE", b"LICENSE-MIT")},
+    ("accesskit_winit", "0.32.2"): {"src/lib.rs": (b"LICENSE-APACHE",)},
+    ("gl_generator", "0.14.0"): {"lib.rs": (APACHE_LINK,), "registry/mod.rs": (APACHE_LINK,)},
+    ("khronos_api", "3.1.0"): {
+        "src/lib.rs": (APACHE_LINK,),
+        "api/xml/gl.xml": (APACHE_LINK,),
+        "api/xml/glx.xml": (APACHE_LINK,),
+        "api/xml/wgl.xml": (APACHE_LINK,),
+        "api_egl/api/egl.xml": (PERMISSION_NOTICE,),
+        "api_angle/scripts/egl_angle_ext.xml": (ANGLE_NOTICE, b"LICENSE file"),
+        "api_angle/scripts/gl_angle_ext.xml": (ANGLE_NOTICE, b"LICENSE file"),
+        "api_webgl/specs/latest/1.0/webgl.idl": (PERMISSION_NOTICE,),
+        "api_webgl/specs/latest/2.0/webgl2.idl": (PERMISSION_NOTICE,),
+    },
+}
+
 
 def filehash(path):
     with path.open("rb") as f:
@@ -34,6 +59,7 @@ def scan(archive, package, version, checksum, declared_file=None):
     if not re.fullmatch(r"[0-9a-f]{64}", checksum or "") or filehash(archive) != checksum:
         raise ValueError("locked archive digest mismatch")
     notices, extras, seen = {}, {}, set()
+    required_notices = EMBEDDED_NOTICES.get((package, version), {})
     root_license = False
     vcs = None
     with tarfile.open(archive, "r|gz") as tar:
@@ -57,7 +83,16 @@ def scan(archive, package, version, checksum, declared_file=None):
                 notices[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
             if package == "epaint_default_fonts" and name in EP_FONTS.values() and m.size > 0:
                 extras[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
-    problems = []
+            if name in required_notices:
+                # The locked identity is checked before reading; bound the
+                # additional in-memory read even for malformed test archives.
+                if not 0 < m.size <= 8 * 1024 * 1024:
+                    raise ValueError(f"invalid embedded notice member size: {name}")
+                data = tar.extractfile(m).read()
+                if not all(marker in data for marker in required_notices[name]):
+                    raise ValueError(f"embedded notice content mismatch: {name}")
+                extras[name] = hashlib.sha256(data).hexdigest()
+    problems = [f"missing embedded notice member {name}" for name in sorted(required_notices.keys() - extras)]
     if package == "epaint_default_fonts":
         problems.extend(f"missing archive member {name}" for name in sorted((set(EP_FONTS) - notices.keys()) | (set(EP_FONTS.values()) - extras.keys())))
     return notices, root_license, vcs, problems, extras
@@ -148,6 +183,8 @@ def collect(manifest, package, binary, features, no_default):
             if name == "epaint_default_fonts":
                 row["bundled_font_licenses"] = EP_FONTS.copy()
                 row["bundled_font_sha256"] = extra_hashes
+            if (name, version) in EMBEDDED_NOTICES:
+                row["embedded_notice_member_sha256"] = extra_hashes
             if not p.get("license") and not p.get("license_file"):
                 reasons.append("no declared license or license-file")
             if not has_license:

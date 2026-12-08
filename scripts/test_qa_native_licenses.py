@@ -17,10 +17,10 @@ class ArchiveTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.archive = self.base/"fixture.crate"
 
-    def pack(self, files, package="fixture"):
+    def pack(self, files, package="fixture", version="0.1.0"):
         with tarfile.open(self.archive, "w:gz") as t:
             for name, content in files.items():
-                ti = tarfile.TarInfo(f"{package}-0.1.0/{name}")
+                ti = tarfile.TarInfo(f"{package}-{version}/{name}")
                 ti.size = len(content)
                 t.addfile(ti, io.BytesIO(content))
         return hashlib.sha256(self.archive.read_bytes()).hexdigest()
@@ -52,6 +52,22 @@ class ArchiveTests(unittest.TestCase):
         digest = self.pack(files,package)
         issues = scan(self.archive,package,"0.1.0",digest)[3]
         self.assertEqual(issues, ["missing archive member fonts/Hack-Regular.ttf","missing archive member fonts/UFL.txt"])
+
+    def test_embedded_notice_is_checked_but_not_a_root_license(self):
+        package, version = "accesskit", "0.24.1"
+        body = b"original header LICENSE-APACHE LICENSE-MIT LICENSE.chromium"
+        expected = hashlib.sha256(body).hexdigest()
+        digest = self.pack({"src/lib.rs":body},package,version)
+        _, full, _, issues, extras = scan(self.archive,package,version,digest)
+        self.assertFalse(full)
+        self.assertEqual(issues, [])
+        self.assertEqual(extras, {"src/lib.rs":expected})
+        digest = self.pack({"src/lib.rs":b"truncated header"},package,version)
+        with self.assertRaisesRegex(ValueError, "notice content mismatch"):
+            scan(self.archive,package,version,digest)
+        digest = self.pack({"Cargo.toml":b"not the header"},package,version)
+        result = scan(self.archive,package,version,digest)
+        self.assertEqual(result[3], ["missing embedded notice member src/lib.rs"])
 
     def test_missing_project_font_material_is_not_a_pass(self):
         with self.assertRaises(Inconclusive):

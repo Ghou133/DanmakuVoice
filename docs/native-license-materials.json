@@ -182,5 +182,165 @@
     "cargo_lock_sha256": "8e2657ced6afc130f68e4220d242e6d880cac8bc9fdff9ac4007b721b7b26785",
     "package_count": 249,
     "registry_count": 245
+  },
+  "same_revision_follow_up": {
+    "scope": "Official registry source inputs only. No repository hosting was contacted. Embedded notice headers are preserved evidence, not a replacement for upstream root text or missing referenced terms.",
+    "cargo_lock_sha256": "9741ab69149eee1008823fde5699d1773ef03afedad8e92888f57672a47d898e",
+    "locked_archives_cross_checked": 677,
+    "additional_existing_cache_archives_inspected": 18,
+    "additional_official_archives_matching_index_checksums": 17,
+    "additional_official_archives_at_open_revisions": 16,
+    "new_exact_root_license_or_notice_recovered": 0,
+    "still_open_package_count": 15,
+    "embedded_notice_member_sha256": {
+      "accesskit 0.24.1": {
+        "src/lib.rs": "da99bad8c05747eee4c1cee0850488c4e61170f7f55cbf6b39e79cd4e4a1acbf"
+      },
+      "accesskit_consumer 0.35.0": {
+        "src/lib.rs": "f7c619c1c2e4add099d4dece693b36be535262a1f696a188e6040ad6877e34bf"
+      },
+      "accesskit_windows 0.32.1": {
+        "src/lib.rs": "8a6f20ed5354c9834d88a59091c764f65aa31359f81c57386fe06e9d806e9396"
+      },
+      "accesskit_winit 0.32.2": {
+        "src/lib.rs": "cbe4ef8dde0a3aa3d9777e51f86eeff2eb4396e290ab5ea83494920b8005b631"
+      },
+      "gl_generator 0.14.0": {
+        "lib.rs": "6f47da878479b503b5202bda84ad8935607264ac03c0b68203109fad9cd479db",
+        "registry/mod.rs": "84eed5c113b322e5267b2b130987e6bb726b4e7c38ce50292cd6cc57b8e06994"
+      },
+      "khronos_api 3.1.0": {
+        "api/xml/gl.xml": "7dae830ddacefd2af92aef2b438ff89f90fb5496f596dec8282b212eb4fc51e3",
+        "api/xml/glx.xml": "338cee03c97e78aa167dd667407ab973f4bc656c58cf9002aa54fa78b2f9ff32",
+        "api/xml/wgl.xml": "41e0a2182217b099b1628757956cb103cea9660e830f4d2f9fa07bf3a3679feb",
+        "api_angle/scripts/egl_angle_ext.xml": "98c60fa9fe46f50dd4e101c2262b4293adeeae48a18c39ad63dc085e639b6096",
+        "api_angle/scripts/gl_angle_ext.xml": "dcf1ca2ce9536bd2ea6cab6e93ce0a37821793a9ed12f280f005a3459e2905e8",
+        "api_egl/api/egl.xml": "523fc17745545daca85c5b107b4a4c1a23dd3de39f70e499c77249e3dd6569ec",
+        "api_webgl/specs/latest/1.0/webgl.idl": "9bd8707845fb68ff349f95b320582160423ee4cdf47294cbd980933b3b25dae9",
+        "api_webgl/specs/latest/2.0/webgl2.idl": "4e9ba68c298e76e85f312f86d474975da4ce656e35c2ad4a8c706437d50253a1",
+        "src/lib.rs": "befbc0e187097e6c9da1ecbd79e0e1af462b6f6466108247745f6aa38abe0673"
+      }
+    },
+    "official_peer_archives": [
+      {
+        "name": "clipboard-win",
+        "version": "5.4.2",
+        "archive_sha256": "39ed3668f121a65e4ce95efeba22ad1f8ad6c6628397a5dd773118514a5e1804",
+        "archive_vcs_revision": "f832d4a85dd3727338634444aad5e4d0be638c29",
+        "matches_open_revision": false
+      },
+      {
+        "name": "accesskit_atspi_common",
+        "version": "0.18.0",
+        "archive_sha256": "842fd8203e6dfcf531d24f5bac792088edfba7d6b35844fead191603fb32a260",
+        "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_atspi_common",
+        "version": "0.19.0",
+        "archive_sha256": "7e98018dbef3583d751dbb96e07b8728fb99581360e1c3df408af16f4a80b821",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_consumer",
+        "version": "0.37.0",
+        "archive_sha256": "f950720ce064757a1b629caad3a408e8d2c63bb01f29b8a3ff8daa331053ffeb",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_ios",
+        "version": "0.1.1",
+        "archive_sha256": "02ecb52198c7cf5f8d3e9ffc03d2ca0a5c7201926befd96721437829da4c5c6a",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_macos",
+        "version": "0.26.0",
+        "archive_sha256": "534bc3fdc89a64a1db3c46b33c198fde2b7c3c7d094e5809c8c8bf2970c18243",
+        "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_macos",
+        "version": "0.26.2",
+        "archive_sha256": "17cb8b66cef272d48161b02a6317cc2bdd5f98bb0a5e79c68f704a5862aa396b",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_unix",
+        "version": "0.21.0",
+        "archive_sha256": "90e549dd7c6562b6a2ea807b44726e6241707db054a817dc4c7e2b8d3b39bfac",
+        "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_unix",
+        "version": "0.22.0",
+        "archive_sha256": "5376ba4cc23312587634abb5250b1ce8618f01a55915608209aafd01efb4bf8c",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_windows",
+        "version": "0.33.1",
+        "archive_sha256": "36e93ac7bf50b964f1cbb75f741629a4e950571baa1ef1274457ab5a80d9bcc2",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "accesskit_winit",
+        "version": "0.33.1",
+        "archive_sha256": "41fe5862066316f6caaf02cd3aecd54bced25503ac5dbbfd0d03a42bc1246217",
+        "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+        "matches_open_revision": true
+      },
+      {
+        "name": "gl",
+        "version": "0.12.0",
+        "archive_sha256": "bd1d817593520b978454bc6328ad152a7373013007c4174de3b890021a45bb8c",
+        "archive_vcs_revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+        "matches_open_revision": true
+      },
+      {
+        "name": "gl",
+        "version": "0.14.0",
+        "archive_sha256": "a94edab108827d67608095e269cf862e60d920f144a5026d3dbcfd8b877fb404",
+        "archive_vcs_revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+        "matches_open_revision": true
+      },
+      {
+        "name": "egui_extras",
+        "version": "0.36.2",
+        "archive_sha256": "05cbdc785020861553f230f23d330ba1fb72613b9d8e0e457f3bdc8ba6db6dcf",
+        "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+        "matches_open_revision": true
+      },
+      {
+        "name": "egui-wgpu",
+        "version": "0.36.2",
+        "archive_sha256": "5cef1f6d1bba40b09a4d0d62cb822b81030922cfbf65c5373398c3a3caafc5bd",
+        "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+        "matches_open_revision": true
+      },
+      {
+        "name": "egui_kittest",
+        "version": "0.36.2",
+        "archive_sha256": "5eb3f3effb2726fee23449293e67acbf6cc6ce35525b1722bd5743bb348114d5",
+        "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+        "matches_open_revision": true
+      },
+      {
+        "name": "egui_demo_lib",
+        "version": "0.36.2",
+        "archive_sha256": "0bbeffd534c5d9cc442792ece62c56078dea4454c2a572f8c5379d8ba32b3559",
+        "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+        "matches_open_revision": true
+      }
+    ]
   }
 }

@@ -169,3 +169,23 @@ The Windows offline Release preview was built from clean `2126472b62010652e22049
 Restricted-process isolated smoke observed the new temporary profile, first UI (226 ms) and verified controller snapshot (266 ms), exit code 0, no residual files. Those are single smoke markers, not product startup percentiles. The paired source ZIP matches that frozen commit (150,016,616 bytes; SHA-256 `62660f1f2aac8a942f34d33426ea3ce56f68856da9ec56c939976af4074c3980`); independent source verification succeeded for 677 locked archives. Fifteen exact upstream license material gaps still prevent distribution; only a local development preview is provided.
 
 On the same host, a fresh extraction and an initially empty CARGO_HOME rebuilt the native target offline using only the vendored archive and its lockfile. The rebuilt executable was SHA-256 eabde2b7ef01229382d593c505586c712bf3ccab56b7d5737c675a621238fa17, different from the separately audited local launch executable (222e8a728a93f3cf4f4558c5bde3b141948d4e89cb9dcbc817c0267488b2a8bf); this is source rebuild evidence, not bit-for-bit reproducibility. A second short run of the delivered executable captured 15 valid samples of its PID tree, no children observed. Sampling can miss transient children.
+
+### 上游材料查证与符号链接权限复验
+
+- 在原锁 `9741ab69…` 上查阅全部 677 个锁定归档及 18 个既有同家族缓存。
+  从正式 crates.io index/static 另取得并逐一核对 17 个邻近归档，16 个确认与缺口保持
+  **同一上游修订**（10 个 AccessKit、4 个 egui、2 个 gl-rs）。这些归档均未带适用的
+  根 LICENSE/NOTICE。clipboard-win 5.4.2 与 5.4.3 即使同日发行，修订不同且都缺根
+  文本；既有 5.4.1 补件仍不能升格为 5.4.3 证明。没有访问 GitHub。
+- 离线扫描器新增逐文件核对：4 个 AccessKit 源内归属/许可引用、2 个 gl-rs Apache
+  源头声明和 9 个 Khronos/ANGLE/WebGL 注册表、IDL 与源文件中的原始归属/许可引用。
+  这些内容已在锁定输入中逐个验证并留 SHA-256。EGL/WebGL 保留自身的许可声明；
+  AccessKit 的 `LICENSE.chromium` 与 ANGLE 的 BSD `LICENSE` 仍仅被引用，
+  没有实际归档正文。不能将通用 SPDX 文本、同作者其他版本或源码头部当成缺失文件。
+  扫描仍为 248 包、15 个待补材料、退出 1；逐包证据见
+  [许可材料清单](native-license-materials.json)。
+- 复用全仓日志所列 Windows 测试二进制，在专用 TEMP/TMP 精确独立重跑四项原断言：
+  FFmpeg 缓存目录、本地服务日志、引擎诊断日志、音色库目录均在创建符号链接时返回
+  1314，尚未执行后续产品断言。当前 Windows 开发者模式为关闭、当前令牌未授予
+  `SeCreateSymbolicLinkPrivilege`；没有修改系统设置，也没有跳过测试。两个另行
+  验证的目录 junction 夹具通过，但不是文件/目录 symlink 测试的等价替代。
