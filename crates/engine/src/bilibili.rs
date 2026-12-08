@@ -18,6 +18,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::ops::AsyncFnOnce;
 use std::time::{Duration, Instant};
 
 use flate2::read::ZlibDecoder;
@@ -277,7 +278,11 @@ impl QrChallenge {
     }
 
     pub fn time_left(&self) -> Duration {
-        QR_TTL.saturating_sub(self.created.elapsed())
+        self.time_left_at(Instant::now())
+    }
+
+    fn time_left_at(&self, now: Instant) -> Duration {
+        QR_TTL.saturating_sub(now.saturating_duration_since(self.created))
     }
 }
 
@@ -348,54 +353,24 @@ impl QrLoginClient {
     /// Performs exactly one poll. The UI chooses the cadence and may stop by
     /// dropping the challenge. A successful key cannot be polled again.
     pub async fn poll(&self, challenge: &mut QrChallenge) -> Result<QrPoll, BiliError> {
-        if matches!(challenge.phase, QrPhase::Complete | QrPhase::Expired) {
-            return Err(BiliError::QrFinished);
-        }
-        if challenge.time_left().is_zero() {
-            challenge.phase = QrPhase::Expired;
-            return Ok(QrPoll::Expired);
-        }
-        let response = self
-            .http
-            .get(QR_POLL_URL)
-            .query(&[("qrcode_key", challenge.key.as_str())])
-            .send()
-            .await
-            .map_err(|_| BiliError::Network)?;
-        let headers = response.headers().clone();
-        let value = read_json(response).await?;
-        let result = parse_qr_poll(&value, &headers)?;
-        match result {
-            ParsedQrPoll::WaitingForScan => {
-                challenge.phase = QrPhase::WaitingForScan;
-                Ok(QrPoll::WaitingForScan)
-            }
-            ParsedQrPoll::WaitingForConfirmation => {
-                challenge.phase = QrPhase::WaitingForConfirmation;
-                Ok(QrPoll::WaitingForConfirmation)
-            }
-            ParsedQrPoll::Expired => {
-                challenge.phase = QrPhase::Expired;
-                Ok(QrPoll::Expired)
-            }
-            ParsedQrPoll::Complete {
-                url,
-                refresh_token,
-                mut cookies,
-            } => {
-                // Since August 2026 the success URL can contain a one-time
-                // crossDomain ticket instead of Cookie query parameters.
-                // The QR key is consumed at this point, including when the
-                // ticket exchange fails and a fresh QR is needed.
-                challenge.phase = QrPhase::Complete;
-                if !cookies.complete() {
-                    let ticket_url = url.ok_or(BiliError::Protocol("登录成功但缺少会话"))?;
-                    self.exchange_ticket(&ticket_url, &mut cookies).await?;
-                }
-                let session = cookies.into_session(refresh_token)?;
-                Ok(QrPoll::Complete(session))
-            }
-        }
+        poll_challenge(
+            challenge,
+            Instant::now,
+            async |key| {
+                let response = self
+                    .http
+                    .get(QR_POLL_URL)
+                    .query(&[("qrcode_key", key)])
+                    .send()
+                    .await
+                    .map_err(|_| BiliError::Network)?;
+                let headers = response.headers().clone();
+                let value = read_json(response).await?;
+                Ok((value, headers))
+            },
+            async |url, cookies| self.exchange_ticket(url, cookies).await,
+        )
+        .await
     }
 
     async fn exchange_ticket(
@@ -463,6 +438,58 @@ impl QrLoginClient {
         let response = request.send().await.map_err(|_| BiliError::Network)?;
         let value = read_json(response).await?;
         parse_uid_room(&value)
+    }
+}
+
+async fn poll_challenge(
+    challenge: &mut QrChallenge,
+    now: impl Fn() -> Instant,
+    request_status: impl AsyncFnOnce(&str) -> Result<(Value, HeaderMap), BiliError>,
+    exchange: impl AsyncFnOnce(&str, &mut SessionCookies) -> Result<(), BiliError>,
+) -> Result<QrPoll, BiliError> {
+    if matches!(challenge.phase, QrPhase::Complete | QrPhase::Expired) {
+        return Err(BiliError::QrFinished);
+    }
+    if challenge.time_left_at(now()).is_zero() {
+        challenge.phase = QrPhase::Expired;
+        return Ok(QrPoll::Expired);
+    }
+    let (value, headers) = request_status(&challenge.key).await?;
+    // The status is only observed once its complete response was read. Do
+    // not accept a late confirmation or spend its ticket even if the poll
+    // started before the local monotonic QR deadline.
+    if challenge.time_left_at(now()).is_zero() {
+        challenge.phase = QrPhase::Expired;
+        return Ok(QrPoll::Expired);
+    }
+    match parse_qr_poll(&value, &headers)? {
+        ParsedQrPoll::WaitingForScan => {
+            challenge.phase = QrPhase::WaitingForScan;
+            Ok(QrPoll::WaitingForScan)
+        }
+        ParsedQrPoll::WaitingForConfirmation => {
+            challenge.phase = QrPhase::WaitingForConfirmation;
+            Ok(QrPoll::WaitingForConfirmation)
+        }
+        ParsedQrPoll::Expired => {
+            challenge.phase = QrPhase::Expired;
+            Ok(QrPoll::Expired)
+        }
+        ParsedQrPoll::Complete {
+            url,
+            refresh_token,
+            mut cookies,
+        } => {
+            // Timely confirmation consumes the QR key once, even if finding
+            // or exchanging the server's one-time crossDomain ticket fails.
+            // QR lifetime no longer applies to this acknowledged confirmation.
+            challenge.phase = QrPhase::Complete;
+            if !cookies.complete() {
+                let ticket_url = url.ok_or(BiliError::Protocol("登录成功但缺少会话"))?;
+                exchange(&ticket_url, &mut cookies).await?;
+            }
+            Ok(QrPoll::Complete(cookies.into_session(refresh_token)?))
+        }
     }
 }
 
@@ -2940,6 +2967,115 @@ mod tests {
         assert_eq!(restored.user_id(), 123);
         assert!(!format!("{restored:?}").contains("secret"));
         payload.zeroize();
+    }
+
+    #[tokio::test]
+    async fn qr_status_first_observed_at_deadline_cannot_confirm_or_exchange_a_ticket() {
+        use std::cell::Cell;
+
+        let direct = json!({"code":0,"data":{"code":0}});
+        let mut headers = HeaderMap::new();
+        for cookie in ["SESSDATA=fixture", "bili_jct=fixture-csrf", "DedeUserID=42"] {
+            headers.append(SET_COOKIE, cookie.parse().unwrap());
+        }
+        let ticket = json!({
+            "code":0,"data":{"code":0,"url":"https://passport.biligame.com/crossDomain?ticket=fixture-only"}
+        });
+        let scanned = json!({"code":0,"data":{"code":86090}});
+        for (status, headers) in [
+            (direct, headers),
+            (ticket, HeaderMap::new()),
+            (scanned, HeaderMap::new()),
+        ] {
+            let mut challenge = fixture_qr_challenge();
+            let deadline = challenge.created + QR_TTL;
+            let clock = Cell::new(deadline - Duration::from_millis(1));
+            let result = poll_challenge(
+                &mut challenge,
+                || clock.get(),
+                async |_| {
+                    tokio::task::yield_now().await;
+                    clock.set(deadline);
+                    Ok((status, headers))
+                },
+                async |_, _| panic!("expired status must not spend a cross-domain ticket"),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, QrPoll::Expired));
+            assert_eq!(challenge.phase(), QrPhase::Expired);
+            assert!(matches!(
+                poll_challenge(
+                    &mut challenge,
+                    || clock.get(),
+                    async |_| panic!("terminal expiry must not poll again"),
+                    async |_, _| unreachable!(),
+                )
+                .await,
+                Err(BiliError::QrFinished)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn timely_qr_confirmation_consumes_key_even_when_ticket_exchange_finishes_later() {
+        use std::cell::Cell;
+
+        for exchange_fails in [false, true] {
+            let mut challenge = fixture_qr_challenge();
+            let deadline = challenge.created + QR_TTL;
+            let clock = Cell::new(deadline - Duration::from_millis(1));
+            let result = poll_challenge(
+                &mut challenge,
+                || clock.get(),
+                async |_| {
+                    tokio::task::yield_now().await;
+                    Ok((
+                        json!({"code":0,"data":{"code":0,"url":"https://passport.biligame.com/crossDomain?ticket=fixture-only"}}),
+                        HeaderMap::new(),
+                    ))
+                },
+                async |_, cookies| {
+                    tokio::task::yield_now().await;
+                    clock.set(deadline + Duration::from_secs(1));
+                    if exchange_fails {
+                        return Err(BiliError::Network);
+                    }
+                    cookies.collect_pair("SESSDATA", "fixture");
+                    cookies.collect_pair("bili_jct", "fixture-csrf");
+                    cookies.collect_pair("DedeUserID", "42");
+                    Ok(())
+                },
+            )
+            .await;
+            if exchange_fails {
+                assert!(matches!(result, Err(BiliError::Network)));
+            } else {
+                assert!(matches!(result, Ok(QrPoll::Complete(session)) if session.user_id() == 42));
+            }
+            assert!(challenge.time_left_at(clock.get()).is_zero());
+            assert_eq!(challenge.phase(), QrPhase::Complete);
+            assert!(matches!(
+                poll_challenge(
+                    &mut challenge,
+                    || clock.get(),
+                    async |_| panic!("confirmed QR key must not poll again"),
+                    async |_, _| panic!("one-time ticket must not be retried"),
+                )
+                .await,
+                Err(BiliError::QrFinished)
+            ));
+        }
+    }
+
+    fn fixture_qr_challenge() -> QrChallenge {
+        QrChallenge {
+            qr_url: "https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=fixture"
+                .into(),
+            key: "synthetic_qr_key_0123456".into(),
+            created: Instant::now(),
+            phase: QrPhase::WaitingForScan,
+        }
     }
 
     #[tokio::test]

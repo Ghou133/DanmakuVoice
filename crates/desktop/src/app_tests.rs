@@ -2490,6 +2490,117 @@ fn qr_cancel_invalidates_pending_results_and_clears_display() {
 }
 
 #[tokio::test]
+async fn cancel_after_bili_confirmation_preserves_account_but_not_late_room() {
+    use tokio::{sync::oneshot, time::timeout};
+
+    const UID: u64 = 42;
+    const OLD_ROOM: u64 = 123;
+    const RESOLVED_ROOM: u64 = 900;
+    const TEST_BUDGET: Duration = Duration::from_secs(3);
+
+    let (_directory, app) = isolated(true);
+    app.dispatch("live.save", json!({"room_id": OLD_ROOM}))
+        .await
+        .unwrap();
+    let (generation, cancel) = {
+        let mut state = app.lock().unwrap();
+        let ticket = state.begin_qr("bilibili");
+        state.qr.image_data_url = Some("fixture-image-not-a-real-qr-code".into());
+        ticket
+    };
+    // Invented material for this temporary database only. The lookup is
+    // injected and network is disabled, including the account-profile task.
+    let session = BiliSession::from_secret_payload(
+        br#"{"user_id":42,"sessdata":"cancel-lookup-test-only","bili_jct":"fixture"}"#,
+    )
+    .unwrap();
+    let (lookup_started, entered) = oneshot::channel();
+    let (reply, resolve) = oneshot::channel();
+    let worker = {
+        let app = app.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let request = QrRequest::new(&app, generation);
+            app.apply_bili_poll(
+                request,
+                &cancel,
+                Ok(QrPoll::Complete(session)),
+                |session| async move {
+                    assert_eq!(session.user_id(), UID);
+                    lookup_started.send(()).unwrap();
+                    Ok(resolve.await.expect("room reply fixture dropped"))
+                },
+            )
+            .await
+        })
+    };
+
+    timeout(TEST_BUDGET, entered)
+        .await
+        .expect("the fixture never reached the room lookup")
+        .unwrap();
+
+    // Account commit precedes lookup. An old configured room can still
+    // participate in the aggregate snapshot, but is not this login's result.
+    let paused = app.snapshot().unwrap();
+    assert_eq!(paused["account"]["user_id"], UID);
+    assert_eq!(paused["setup"]["room_id"], OLD_ROOM);
+    assert_ne!(paused["qr"]["status"], "complete");
+    assert!(paused["qr"]["image_data_url"].is_null());
+    {
+        let state = app.lock().unwrap();
+        assert_eq!(state.qr_generation, generation);
+        assert!(state.qr_busy);
+        assert_eq!(
+            state
+                .store
+                .load_bili_session()
+                .unwrap()
+                .map(|s| s.user_id()),
+            Some(UID)
+        );
+        assert_eq!(
+            state.store.load_live_settings().unwrap().room_id,
+            Some(OLD_ROOM)
+        );
+    }
+
+    let cancelled = app.dispatch("bili.qr.cancel", json!({})).await.unwrap();
+    assert!(cancel.is_cancelled());
+    assert_eq!(cancelled["qr"]["status"], "idle");
+    timeout(TEST_BUDGET, worker)
+        .await
+        .expect("cancel did not release the blocked room lookup")
+        .unwrap()
+        .unwrap();
+    assert!(reply.send(RESOLVED_ROOM).is_err());
+    // Even if the old lookup did reach the commit boundary, its canceled
+    // generation is rejected for the very same account (not a UID mismatch).
+    assert!(
+        !app.commit_room_resolution(generation, &cancel, UID, RESOLVED_ROOM)
+            .await
+            .unwrap()
+    );
+
+    let state = app.lock().unwrap();
+    assert_ne!(state.qr_generation, generation);
+    assert_eq!(state.bili_user_id, Some(UID));
+    assert_eq!(
+        state
+            .store
+            .load_bili_session()
+            .unwrap()
+            .map(|s| s.user_id()),
+        Some(UID)
+    );
+    assert_eq!(
+        state.store.load_live_settings().unwrap().room_id,
+        Some(OLD_ROOM)
+    );
+    assert!(!state.qr_busy);
+}
+
+#[tokio::test]
 async fn failed_login_commit_releases_the_qr_request_and_expires_the_code() {
     let (_directory, app) = isolated(true);
     let (generation, cancel) = app.lock().unwrap().begin_qr("bilibili");
