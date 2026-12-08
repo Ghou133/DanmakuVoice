@@ -15,7 +15,7 @@ pub use app::preview_presets;
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};
 pub use danmakuvoice_engine::storage::{AppearancePreference, LanguagePreference};
-pub use overlay::{AssetLoader as OverlayAssetLoader, bundled_overlay_assets};
+pub use overlay::{AssetLoader as OverlayAssetLoader, PreviewOverlay, bundled_overlay_assets};
 pub use package::installed_root as installed_package_root;
 
 /// Deliberately limited actions for the fresh offline preview profile.

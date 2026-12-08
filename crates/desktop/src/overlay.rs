@@ -16,7 +16,8 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::broadcast,
-    time::timeout,
+    task::JoinSet,
+    time::{Instant, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -33,12 +34,17 @@ const FONTS: &[&str] = &[
 const PORT_ATTEMPTS: u16 = 10;
 const MAX_REQUEST_HEAD: usize = 8 * 1024;
 const MAX_CLIENTS: usize = 8;
+const MAX_PREVIEW_CONNECTIONS: usize = MAX_CLIENTS + 8;
+const PREVIEW_LIFETIME: Duration = Duration::from_secs(300);
 pub(crate) const REPLAY_ITEMS: usize = 12;
 pub(crate) const SPINE_REPLAY_ITEMS: usize = 12;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
 font-src 'self'; img-src 'self' https://*.hdslb.com data:; connect-src 'self'; base-uri 'none'; \
+form-action 'none'; frame-ancestors 'none'";
+const PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; \
 form-action 'none'; frame-ancestors 'none'";
 
 /// Reads an embedded WebView asset by its flat `frontendDist` name.
@@ -463,6 +469,97 @@ impl Drop for ClientGuard {
     }
 }
 
+/// Opt-in, short-lived local preview of the OBS overlay page.
+///
+/// Construction opens nothing. An explicit start binds a fresh OS-assigned
+/// IPv4 loopback port, starts a new empty hub and generates a fresh local-only
+/// URL. The preview does not read a profile, load a saved token, connect to
+/// OBS, or consume live messages. Stopping drops the URL and drains owned
+/// connections. Dropping this handle also signals cancellation.
+#[derive(Default)]
+pub struct PreviewOverlay {
+    active: Option<ActivePreview>,
+}
+
+struct ActivePreview {
+    server: OverlayServer,
+    token: String,
+    deadline: Instant,
+}
+
+impl PreviewOverlay {
+    /// Start only in direct response to opting into the preview. A repeated
+    /// start while the same instance is live does not extend its lifetime.
+    pub async fn start(&mut self) -> Result<(), String> {
+        self.start_for(PREVIEW_LIFETIME).await
+    }
+
+    async fn start_for(&mut self, duration: Duration) -> Result<(), String> {
+        if self.port().is_some() {
+            return Ok(());
+        }
+        self.stop().await;
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|error| format!("无法启动本地叠加层预览：{error} [DV-O01]"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let hub = OverlayHub::new();
+        hub.set_token(&token);
+        let deadline = Instant::now() + duration;
+        let server = OverlayServer::serve(
+            listener,
+            port,
+            hub,
+            bundled_overlay_assets(),
+            Some(deadline),
+        );
+        self.active = Some(ActivePreview {
+            server,
+            token,
+            deadline,
+        });
+        Ok(())
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.running().map(|active| active.server.port())
+    }
+
+    /// Return a fresh, short-lived local URL only while the preview is open.
+    /// The caller should display or copy it explicitly, never log or persist it.
+    pub fn url(&self) -> Option<String> {
+        self.running().map(|active| {
+            format!(
+                "http://127.0.0.1:{}/overlay?token={}",
+                active.server.port(),
+                active.token
+            )
+        })
+    }
+
+    fn running(&self) -> Option<&ActivePreview> {
+        self.active.as_ref().filter(|active| {
+            Instant::now() < active.deadline
+                && !active.server.cancel.is_cancelled()
+                && active
+                    .server
+                    .accept_task
+                    .as_ref()
+                    .is_some_and(|task| !task.is_finished())
+        })
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(active) = self.active.take() {
+            active.server.stop().await;
+        }
+    }
+}
+
 /// A running loopback listener. Dropping it stops accepting and closes the
 /// event streams it served.
 pub struct OverlayServer {
@@ -494,7 +591,7 @@ impl OverlayServer {
             match TcpListener::bind(("127.0.0.1", port)).await {
                 Ok(listener) => {
                     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-                    return Ok(Self::serve(listener, port, hub, assets));
+                    return Ok(Self::serve(listener, port, hub, assets, None));
                 }
                 Err(error) => last_error = Some(error),
             }
@@ -507,15 +604,32 @@ impl OverlayServer {
         ))
     }
 
-    fn serve(listener: TcpListener, port: u16, hub: Arc<OverlayHub>, assets: AssetLoader) -> Self {
+    fn serve(
+        listener: TcpListener,
+        port: u16,
+        hub: Arc<OverlayHub>,
+        assets: AssetLoader,
+        deadline: Option<Instant>,
+    ) -> Self {
         let cancel = CancellationToken::new();
         let accept_cancel = cancel.clone();
         let accept_task = tokio::spawn(async move {
+            let preview = deadline.is_some();
+            let expiry = async move {
+                match deadline {
+                    Some(deadline) => sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::pin!(expiry);
+            let mut owned = JoinSet::new();
             loop {
                 let accepted = tokio::select! {
                     biased;
                     _ = accept_cancel.cancelled() => break,
-                    accepted = listener.accept() => accepted,
+                    _ = &mut expiry => break,
+                    _ = owned.join_next(), if !owned.is_empty() => continue,
+                    accepted = listener.accept(), if !preview || owned.len() < MAX_PREVIEW_CONNECTIONS => accepted,
                 };
                 let Ok((stream, _)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -524,13 +638,25 @@ impl OverlayServer {
                 let hub = hub.clone();
                 let assets = assets.clone();
                 let cancel = accept_cancel.clone();
-                tokio::spawn(async move {
+                let connection = async move {
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {},
-                        _ = handle(stream, port, hub, assets, cancel.clone()) => {},
+                        _ = handle(stream, port, hub, assets, cancel.clone(), preview) => {},
                     }
-                });
+                };
+                if preview {
+                    owned.spawn(connection);
+                } else {
+                    // Preserve the legacy application's connection scheduling.
+                    tokio::spawn(connection);
+                }
+            }
+            if preview {
+                // Stop listening before draining bounded in-flight requests.
+                drop(listener);
+                accept_cancel.cancel();
+                while owned.join_next().await.is_some() {}
             }
         });
         Self {
@@ -721,10 +847,20 @@ async fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<String>> {
 }
 
 fn response_head(status: &str, content_type: &str, length: Option<usize>, cache: &str) -> String {
+    response_head_with_csp(status, content_type, length, cache, PAGE_CSP)
+}
+
+fn response_head_with_csp(
+    status: &str,
+    content_type: &str,
+    length: Option<usize>,
+    cache: &str,
+    csp: &str,
+) -> String {
     let mut head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: {cache}\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-         Content-Security-Policy: {PAGE_CSP}\r\n"
+         Content-Security-Policy: {csp}\r\n"
     );
     match length {
         Some(length) => head.push_str(&format!(
@@ -742,12 +878,15 @@ async fn handle(
     hub: Arc<OverlayHub>,
     assets: AssetLoader,
     cancel: CancellationToken,
+    preview: bool,
 ) {
+    let csp = if preview { PREVIEW_CSP } else { PAGE_CSP };
     let Ok(Ok(Some(head))) = timeout(Duration::from_secs(5), read_head(&mut stream)).await else {
         return;
     };
     let Some(request) = Request::parse(&head) else {
-        let head = response_head("400 Bad Request", "text/plain", Some(0), "no-store");
+        let head =
+            response_head_with_csp("400 Bad Request", "text/plain", Some(0), "no-store", csp);
         let _ = timeout(WRITE_TIMEOUT, stream.write_all(head.as_bytes())).await;
         return;
     };
@@ -758,7 +897,7 @@ async fn handle(
             body,
             cache,
         } => {
-            let head = response_head(status, content_type, Some(body.len()), cache);
+            let head = response_head_with_csp(status, content_type, Some(body.len()), cache, csp);
             let _ = timeout(WRITE_TIMEOUT, async {
                 stream.write_all(head.as_bytes()).await?;
                 stream.write_all(&body).await?;
@@ -1059,6 +1198,153 @@ mod tests {
         }
         let denied = get(port, "/overlay/fonts/../app.js", "").await;
         assert!(denied.starts_with("HTTP/1.1 404"));
+    }
+
+    async fn preview_sse(port: u16, token: &str) -> (String, tokio::io::BufReader<TcpStream>) {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "GET /overlay/events?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut client = tokio::io::BufReader::new(client);
+        let mut status = String::new();
+        timeout(Duration::from_secs(5), client.read_line(&mut status))
+            .await
+            .expect("preview did not answer")
+            .unwrap();
+        (status, client)
+    }
+
+    async fn preview_hello(client: &mut tokio::io::BufReader<TcpStream>) -> Value {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let mut line = String::new();
+                assert_ne!(client.read_line(&mut line).await.unwrap(), 0);
+                if let Some(json) = line.strip_prefix("data: ") {
+                    return serde_json::from_str(json).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("preview never sent a hello frame")
+    }
+
+    async fn assert_preview_socket_closes(mut socket: impl AsyncReadExt + Unpin) {
+        let mut bytes = Vec::new();
+        let result = timeout(Duration::from_secs(5), socket.read_to_end(&mut bytes))
+            .await
+            .expect("preview retained a connection after teardown");
+        if let Err(error) = result {
+            // Windows may reset a local socket that still has unread input.
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ephemeral_preview_requires_explicit_start_and_closes_page_clients() {
+        let mut preview = PreviewOverlay::default();
+        assert!(preview.port().is_none() && preview.url().is_none());
+        preview.stop().await;
+        preview.start().await.unwrap();
+        let port = preview.port().unwrap();
+        let address = preview.url().unwrap();
+        let prefix = format!("http://127.0.0.1:{port}/overlay?token=");
+        let token = address.strip_prefix(&prefix).unwrap();
+        assert_eq!(token.len(), 32);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(port, 0);
+        let deadline = preview.active.as_ref().unwrap().deadline;
+        preview.start().await.unwrap();
+        assert!(preview.url().as_deref() == Some(address.as_str()));
+        assert_eq!(preview.active.as_ref().unwrap().deadline, deadline);
+
+        assert!(get(port, "/overlay", "").await.starts_with("HTTP/1.1 403"));
+        let path = format!("/overlay?token={token}");
+        let page = get(port, &path, "").await;
+        assert!(page.starts_with("HTTP/1.1 200"));
+        assert!(page.contains(&format!("Content-Security-Policy: {PREVIEW_CSP}")));
+        let (status, mut events) = preview_sse(port, token).await;
+        assert!(status.starts_with("HTTP/1.1 200"));
+        let hello = preview_hello(&mut events).await;
+        assert_eq!(hello["items"], json!([]));
+        assert_eq!(hello["reading"], Value::Null);
+        assert_eq!(hello["status"], json!({}));
+        let mut idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        idle.write_all(b"GET /overlay HTTP/1.1\r\n").await.unwrap();
+        preview.stop().await;
+        preview.stop().await;
+        assert!(preview.url().is_none());
+        assert_preview_socket_closes(events).await;
+        assert_preview_socket_closes(idle).await;
+        assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
+
+        preview.start().await.unwrap();
+        let new_port = preview.port().unwrap();
+        // An old URL's token cannot authorize a subsequent preview, even
+        // if the OS happens to recycle the loopback port.
+        assert!(get(new_port, &path, "").await.starts_with("HTTP/1.1 403"));
+        preview.stop().await;
+    }
+
+    #[tokio::test]
+    async fn ephemeral_preview_bounds_streams_and_drop_cancels_clients() {
+        let mut preview = PreviewOverlay::default();
+        preview.start().await.unwrap();
+        let port = preview.port().unwrap();
+        let active = preview.active.as_ref().unwrap();
+        let mut streams = Vec::new();
+        for _ in 0..MAX_CLIENTS {
+            let (status, stream) = preview_sse(port, &active.token).await;
+            assert!(status.starts_with("HTTP/1.1 200"));
+            streams.push(stream);
+        }
+        let (status, extra) = preview_sse(port, &active.token).await;
+        assert!(status.starts_with("HTTP/1.1 503"));
+        assert_preview_socket_closes(extra).await;
+        drop(preview);
+        for stream in streams {
+            assert_preview_socket_closes(stream).await;
+        }
+        // Drop signals cancellation; unlike stop(), it cannot wait on the
+        // accept task. A stream task might observe that signal first.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match TcpListener::bind(("127.0.0.1", port)).await {
+                    Ok(_) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .expect("dropped preview retained the listener");
+    }
+
+    #[tokio::test]
+    async fn ephemeral_preview_lifetime_ends_while_a_page_is_open() {
+        let mut preview = PreviewOverlay::default();
+        preview.start_for(Duration::from_secs(2)).await.unwrap();
+        let port = preview.port().unwrap();
+        let (status, mut stream) = preview_sse(port, &preview.active.as_ref().unwrap().token).await;
+        assert!(status.starts_with("HTTP/1.1 200"));
+        preview_hello(&mut stream).await;
+        assert_preview_socket_closes(stream).await;
+        assert!(preview.url().is_none());
+        assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
+        preview.stop().await;
     }
 
     fn assets() -> AssetLoader {
