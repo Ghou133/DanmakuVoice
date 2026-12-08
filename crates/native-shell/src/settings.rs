@@ -98,6 +98,8 @@ mod tests {
             voices: Default::default(),
             readings: Default::default(),
             onboarding: Default::default(),
+            #[cfg(feature = "qa-fixtures")]
+            demo_preset: None,
             history: Default::default(),
         }
     }

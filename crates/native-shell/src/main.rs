@@ -13,6 +13,8 @@ mod readings;
 mod settings;
 #[cfg(windows)]
 mod tray;
+#[cfg(feature = "qa-fixtures")]
+mod voice_edit;
 mod voices;
 
 use danmaku_native_scene::{Scene, paint};
@@ -32,31 +34,49 @@ struct Options {
     fixture: bool,
     seconds: Option<u64>,
     scene_only: bool,
+    scene_time_ms: Option<u64>,
     capture: Option<PathBuf>,
     engine: bool,
+    voice_editor_fixture: bool,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
+        Self::parse_args(std::env::args_os().skip(1))
+    }
+
+    fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut res = Self::default();
-        let mut args = std::env::args_os().skip(1);
+
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--day") => res.day=true,
                 Some("--night") => res.day=false,
                 Some("--deep") => res.deep=true,
                 Some("--scene-only") => res.scene_only=true,
+                #[cfg(feature="qa-fixtures")]
+                Some("--scene-time-ms")=>res.scene_time_ms=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|*v<=60_000).ok_or("scene phase must be 0..60000 ms")?),
                 Some("--tray")=>res.tray=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture")=>res.fixture=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
                 Some("--offline-engine") => res.engine=true,
+                #[cfg(feature="qa-fixtures")]
+                Some("--voice-editor-fixture")=>res.voice_editor_fixture=true,
                 Some("--capture") => res.capture=Some(args.next().ok_or("--capture requires a new .png path")?.into()),
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
         }
         if res.scene_only && res.capture.is_none() {
             return Err("--scene-only requires --capture".into());
+        }
+        if res.scene_time_ms.is_some()
+            && (!res.scene_only || res.capture.is_none() || res.engine || res.fixture)
+        {
+            return Err("--scene-time-ms needs an isolated --scene-only --capture, without an engine or synthetic chat fixture".into());
+        }
+        if res.voice_editor_fixture && (!res.engine || res.scene_only || res.fixture) {
+            return Err("--voice-editor-fixture requires --offline-engine, without --scene-only or --fixture".into());
         }
         if res.fixture && res.engine {
             return Err("cannot mix synthetic and controller profiles".into());
@@ -112,6 +132,8 @@ struct App {
     history: history::HistoryPane,
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
+    #[cfg(feature = "qa-fixtures")]
+    voice_editor: crate::voice_edit::Editor,
     guide: Option<onboarding::Guide>,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
@@ -148,11 +170,30 @@ fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), 
 }
 
 impl App {
+    fn saving_fixture_voice(&self) -> bool {
+        #[cfg(feature = "qa-fixtures")]
+        {
+            self.voice_editor.saving()
+        }
+        #[cfg(not(feature = "qa-fixtures"))]
+        {
+            false
+        }
+    }
+
     fn navigate(&mut self, ctx: &egui::Context) {
         let Some(dest) = self.leave.dest else {
             return;
         };
         let timed_out = self.leave.timed_out(Instant::now());
+        if !timed_out
+            && dest == Nav::Exit
+            && self.saving_fixture_voice()
+            && self.bridge.as_ref().is_some_and(|b| b.pending)
+        {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
         if !timed_out
             && let Some(page) = &mut self.readings
             && let Some(b) = &mut self.bridge
@@ -209,7 +250,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested())
             && !self.exit_authorized
-            && self.readings.is_some()
+            && (self.readings.is_some() || self.saving_fixture_voice())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leave.request(Nav::Exit, Instant::now());
@@ -268,6 +309,10 @@ impl eframe::App for App {
                 }
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
             }
+            #[cfg(feature = "qa-fixtures")]
+            if let Some(receipt) = b.preset_reply.take() {
+                self.voice_editor.settle(receipt, b.view.as_ref());
+            }
             if let Some(r) = b.history_reply.take() {
                 self.history.accept(r);
             }
@@ -293,7 +338,9 @@ impl eframe::App for App {
         let r = ui.max_rect();
         let now = Instant::now();
         let active_anim = self.options.fixture || self.anim_until.is_some_and(|t| t > now);
-        let sec = if self.options.capture.is_some() || self.reduced {
+        let sec = if let Some(frozen_ms) = self.options.scene_time_ms {
+            (frozen_ms as f64) / 1000.
+        } else if self.options.capture.is_some() || self.reduced {
             0.
         } else {
             self.start.elapsed().as_secs_f64()
@@ -308,7 +355,8 @@ impl eframe::App for App {
             night: !self.options.day,
             deep: self.options.deep,
             elapsed_secs: sec,
-            reduced_motion: self.reduced || self.options.scene_only,
+            reduced_motion: self.reduced
+                || (self.options.scene_only && self.options.scene_time_ms.is_none()),
             ..Default::default()
         };
         if self.last_day.is_some_and(|day| day != self.options.day) && !self.reduced {
@@ -595,6 +643,27 @@ impl eframe::App for App {
                     .resizable(false)
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
+                        #[cfg(feature = "qa-fixtures")]
+                        if self.options.voice_editor_fixture {
+                            if let Some(b) = &mut self.bridge
+                                && let Some(v) = &b.view
+                                && let Some(preset) = &v.demo_preset
+                            {
+                                if let Some(edit) = self
+                                    .voice_editor
+                                    .show(ui, preset, v.revision, english, !b.pending)
+                                {
+                                    if b.submit_preset(edit.clone()) {
+                                        self.voice_editor.submitted(edit);
+                                    } else {
+                                        self.voice_editor.failed_queue();
+                                    }
+                                }
+                            } else {
+                                ui.label(&self.controller_status);
+                            }
+                            return;
+                        }
                         ui.heading(tr("原生窗口验证", "Native preview"));
                         ui.separator();
                         ui.label(&self.controller_status);
@@ -759,10 +828,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
                     .then(|| tray::Tray::start(cc.egui_ctx.clone(), false))
                     .transpose()?;
-            let drawer = options.settings;
-            let bridge = options
-                .engine
-                .then(|| bridge::Bridge::open(cc.egui_ctx.clone(), thread_cleanup));
+            let drawer = options.settings || options.voice_editor_fixture;
+            let bridge = options.engine.then(|| {
+                bridge::Bridge::open(
+                    cc.egui_ctx.clone(),
+                    thread_cleanup,
+                    options.voice_editor_fixture,
+                )
+            });
             let controller_status = if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
@@ -785,6 +858,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 history: Default::default(),
                 glass: Default::default(),
                 voice_open: false,
+                #[cfg(feature = "qa-fixtures")]
+                voice_editor: Default::default(),
                 guide: None,
                 readings: None,
                 first_snapshot: false,
@@ -846,5 +921,63 @@ mod history_count_tests {
             history_count(super::fixture::count(), false),
             "4 句沉在湖里"
         );
+    }
+}
+
+#[cfg(test)]
+mod fixture_arguments {
+    use super::Options;
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        Options::parse_args(args.iter().map(std::ffi::OsString::from))
+    }
+    #[test]
+    fn diagnostic_flags_are_gated_and_cannot_mutate_non_fixture_runs() {
+        let normal = parse(&["--offline-engine"]).unwrap();
+        assert!(!normal.voice_editor_fixture);
+        assert!(normal.scene_time_ms.is_none());
+        assert!(parse(&["--voice-editor-fixture"]).is_err());
+        assert!(parse(&["--scene-time-ms", "12"]).is_err());
+        #[cfg(feature = "qa-fixtures")]
+        {
+            assert!(
+                parse(&["--offline-engine", "--voice-editor-fixture"])
+                    .unwrap()
+                    .voice_editor_fixture
+            );
+            assert!(
+                parse(&[
+                    "--offline-engine",
+                    "--voice-editor-fixture",
+                    "--scene-only",
+                    "--capture",
+                    "unused.png"
+                ])
+                .is_err()
+            );
+            let mut sample = vec![
+                "--scene-only",
+                "--capture",
+                "unused.png",
+                "--scene-time-ms",
+                "4150",
+            ];
+            assert_eq!(parse(&sample).unwrap().scene_time_ms, Some(4150));
+            sample.push("--offline-engine");
+            assert!(parse(&sample).is_err());
+        }
+        #[cfg(not(feature = "qa-fixtures"))]
+        {
+            assert!(parse(&["--offline-engine", "--voice-editor-fixture"]).is_err());
+            assert!(
+                parse(&[
+                    "--scene-only",
+                    "--capture",
+                    "unused.png",
+                    "--scene-time-ms",
+                    "4150"
+                ])
+                .is_err()
+            );
+        }
     }
 }

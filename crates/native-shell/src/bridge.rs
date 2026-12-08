@@ -16,6 +16,8 @@ pub struct View {
     pub speech: bool,
     pub revision: u64,
     pub voices: crate::voices::VoicePanel,
+    #[cfg(feature = "qa-fixtures")]
+    pub demo_preset: Option<crate::voice_edit::Fields>,
     pub onboarding: crate::onboarding::OnboardingView,
     pub history: crate::history::HistoryHead,
     pub readings: crate::readings::ReadingsView,
@@ -46,6 +48,8 @@ impl View {
                 .or_else(|| v["setup"]["tts_enabled"].as_bool())
                 .ok_or("无播报字段")?,
             voices: crate::voices::VoicePanel::read(&v)?,
+            #[cfg(feature = "qa-fixtures")]
+            demo_preset: crate::voice_edit::Fields::read(&v)?,
             onboarding: crate::onboarding::OnboardingView::read(&v)?,
             history: crate::history::HistoryHead::read(&v)?,
             readings: crate::readings::ReadingsView::read(&v)?,
@@ -55,11 +59,18 @@ impl View {
 }
 
 enum Command {
+    #[cfg(feature = "qa-fixtures")]
+    Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    #[cfg(feature = "qa-fixtures")]
+    Preset {
+        receipt: Result<(), String>,
+        view: Option<Box<View>>,
+    },
     View(Result<View, String>),
     History(crate::history::HistoryReply),
 }
@@ -71,6 +82,8 @@ pub struct Bridge {
     pub view: Option<View>,
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
+    #[cfg(feature = "qa-fixtures")]
+    pub preset_reply: Option<Result<(), String>>,
 }
 #[derive(Clone, Default)]
 pub struct Cleanup(Arc<Mutex<Option<std::thread::JoinHandle<()>>>>);
@@ -101,7 +114,9 @@ impl Cleanup {
     }
 }
 impl Bridge {
-    pub fn open(ctx: eframe::egui::Context, cleanup: Cleanup) -> Self {
+    pub fn open(ctx: eframe::egui::Context, cleanup: Cleanup, demo_voice: bool) -> Self {
+        #[cfg(not(feature = "qa-fixtures"))]
+        debug_assert!(!demo_voice);
         let (tx, rx) = mpsc::sync_channel(1);
         let result = Arc::new(Mutex::new(None));
         let out = result.clone();
@@ -129,7 +144,14 @@ impl Bridge {
                     return;
                 }
             };
-            match controller.snapshot_since(None).and_then(View::read) {
+            let initial = || {
+                #[cfg(feature = "qa-fixtures")]
+                if demo_voice {
+                    return runtime.block_on(controller.ensure_demo_preset());
+                }
+                controller.snapshot_since(None)
+            };
+            match initial().and_then(View::read) {
                 Ok(v) => send(Reply::View(Ok(v))),
                 Err(e) => {
                     send(Reply::View(Err(e)));
@@ -141,6 +163,24 @@ impl Bridge {
                     break;
                 }
                 match action {
+                    #[cfg(feature = "qa-fixtures")]
+                    Command::Preset(edit) => {
+                        let (receipt, view) = match runtime
+                            .block_on(controller.edit_demo_preset(edit))
+                            .and_then(View::read)
+                        {
+                            Ok(view) => (Ok(()), Some(Box::new(view))),
+                            Err(e) => (
+                                Err(e),
+                                controller
+                                    .snapshot_since(None)
+                                    .and_then(View::read)
+                                    .ok()
+                                    .map(Box::new),
+                            ),
+                        };
+                        send(Reply::Preset { receipt, view });
+                    }
                     Command::Reading(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_reading(edit))
@@ -162,6 +202,8 @@ impl Bridge {
             view: None,
             error: None,
             history_reply: None,
+            #[cfg(feature = "qa-fixtures")]
+            preset_reply: None,
         }
     }
     pub fn receive(&mut self) -> Option<View> {
@@ -173,6 +215,15 @@ impl Bridge {
         self.pending = false;
         let v = match v {
             Reply::View(v) => v,
+            #[cfg(feature = "qa-fixtures")]
+            Reply::Preset { receipt, view } => {
+                self.preset_reply = Some(receipt);
+                return view.map(|v| {
+                    let v = *v;
+                    self.view = Some(v.clone());
+                    v
+                });
+            }
             Reply::History(r) => {
                 self.history_reply = Some(r);
                 return None;
@@ -206,6 +257,22 @@ impl Bridge {
             }
         } else {
             self.history_reply = Some(h.fail("控制器已关闭".into()));
+        }
+    }
+    #[cfg(feature = "qa-fixtures")]
+    pub fn submit_preset(&mut self, edit: danmakuvoice::preview_presets::PresetEdit) -> bool {
+        if self.pending || self.view.as_ref().is_none_or(|v| v.demo_preset.is_none()) {
+            return false;
+        }
+        if self
+            .tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(Command::Preset(edit)).is_ok())
+        {
+            self.pending = true;
+            true
+        } else {
+            false
         }
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
@@ -249,4 +316,71 @@ mod tests {
         c.finish(Duration::from_secs(2)).unwrap();
         assert!(c.0.lock().unwrap().is_none());
     }
+}
+
+#[cfg(all(test, feature = "qa-fixtures"))]
+#[test]
+fn voice_fixture_is_opt_in_and_bridge_waits_for_validated_receipt() {
+    use danmakuvoice::preview_presets::PresetEdit;
+    use std::time::{Duration, Instant};
+    fn wait(b: &mut Bridge) {
+        let start = Instant::now();
+        while b.pending {
+            b.receive();
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "offline worker did not reply"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    let ctx = eframe::egui::Context::default();
+    let normal_cleanup = Cleanup::default();
+    let mut normal = Bridge::open(ctx.clone(), normal_cleanup.clone(), false);
+    wait(&mut normal);
+    assert!(normal.view.as_ref().unwrap().demo_preset.is_none());
+    let demo_cleanup = Cleanup::default();
+    let mut demo = Bridge::open(ctx, demo_cleanup.clone(), true);
+    wait(&mut demo);
+    let view = demo.view.as_ref().unwrap();
+    assert!(view.demo_preset.is_some());
+    let edit = PresetEdit {
+        revision: view.revision,
+        name: "波光预设".into(),
+        speed: 1.25,
+        volume: 0.75,
+    };
+    assert!(demo.submit_preset(edit.clone()));
+    assert!(!demo.submit_preset(edit.clone()));
+    wait(&mut demo);
+    assert!(demo.preset_reply.take().unwrap().is_ok());
+    let committed = demo.view.as_ref().unwrap();
+    let fields = committed.demo_preset.as_ref().unwrap();
+    assert!(committed.revision > edit.revision);
+    assert_eq!(
+        (&*fields.name, fields.speed, fields.volume),
+        ("波光预设", 1.25, 0.75)
+    );
+    let stale = PresetEdit {
+        name: "stale".into(),
+        ..edit
+    };
+    assert!(demo.submit_preset(stale));
+    wait(&mut demo);
+    assert!(demo.preset_reply.take().unwrap().is_err());
+    assert_eq!(
+        demo.view
+            .as_ref()
+            .unwrap()
+            .demo_preset
+            .as_ref()
+            .unwrap()
+            .name,
+        "波光预设"
+    );
+    assert!(normal.view.as_ref().unwrap().demo_preset.is_none());
+    drop(demo);
+    drop(normal);
+    demo_cleanup.finish(Duration::from_secs(2)).unwrap();
+    normal_cleanup.finish(Duration::from_secs(2)).unwrap();
 }
