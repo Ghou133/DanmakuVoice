@@ -80,6 +80,11 @@ impl Draft {
         })
     }
 }
+pub enum Leave {
+    Close,
+    Stay,
+    Save(ReadingEdit),
+}
 #[derive(Default)]
 pub struct ReadingsPane {
     query: String,
@@ -88,6 +93,55 @@ pub struct ReadingsPane {
     failed: bool,
 }
 impl ReadingsPane {
+    fn settle(&mut self, v: &ReadingsView) {
+        if let Some(last) = self.pending.take() {
+            if v.acknowledged(&last) {
+                self.draft = None;
+                self.failed = false;
+            } else {
+                self.failed = true;
+            }
+        }
+    }
+    /// Use for Back, drawer dismissal and process exit. Do not call this when
+    /// an unrelated bridge request is in flight. A failed write is not a cue
+    /// to silently discard/rebase the draft or issue an automatic retry.
+    pub fn leave(&mut self, v: &ReadingsView) -> Leave {
+        if let Some(last) = &self.pending {
+            if !v.acknowledged(last) {
+                return Leave::Stay;
+            }
+            self.settle(v);
+        }
+        if self.failed {
+            return Leave::Stay;
+        }
+        let Some(d) = &self.draft else {
+            return Leave::Close;
+        };
+        if d.composing {
+            return Leave::Stay;
+        }
+        let Some(cmd) = d.command() else {
+            return Leave::Close;
+        }; // incomplete new or unchanged
+        if cmd.revision != v.revision {
+            self.failed = true;
+            return Leave::Stay;
+        }
+        self.pending = Some(cmd.clone());
+        Leave::Save(cmd)
+    }
+    /// Call ONLY after the submitting worker has finished (success or error).
+    /// If the normal visible frame processed the receipt first this is idempotent.
+    pub fn confirm_leave(&mut self, v: &ReadingsView) -> bool {
+        self.settle(v);
+        !self.failed
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|d| !d.composing && d.command().is_none())
+    }
     fn open(&mut self, group: Group, original: Option<Pair>, revision: u64) {
         let value = original.clone().unwrap_or(Pair {
             from: String::new(),
@@ -117,13 +171,8 @@ impl ReadingsPane {
         enabled: bool,
     ) -> Option<ReadingEdit> {
         let t = |zh, en| if english { en } else { zh };
-        if enabled && let Some(last) = self.pending.take() {
-            if v.acknowledged(&last) {
-                self.draft = None;
-                self.failed = false;
-            } else {
-                self.failed = true;
-            }
+        if enabled {
+            self.settle(v);
         }
         let mut selected = None;
         let mut command = None;
@@ -340,8 +389,8 @@ fn editor(
             d.had_focus = focus;
             if failed {
                 ui.weak(t(
-                    "未保存。草稿仍在，请核对后重试。",
-                    "Not saved. Review and retry, or discard the draft.",
+                    "未保存。请核对再重试；原行已变动时，请放下草稿后重新打开。",
+                    "Not saved. Review and retry. If the original row changed, discard the draft and reopen it.",
                 ));
                 ui.horizontal(|ui| {
                     if ui.button(t("重试", "Retry")).clicked() {
@@ -463,5 +512,58 @@ mod tests {
         assert!(!ReadingsView::read(&changed).unwrap().acknowledged(&e));
         changed["rules"]["message_words"] = json!([{"from":"改好","to":"新"}]);
         assert!(ReadingsView::read(&changed).unwrap().acknowledged(&e));
+    }
+    #[test]
+    fn leaving_flushes_completed_input_once_and_waits_for_readback() {
+        let mut v = ReadingsView {
+            revision: 7,
+            ..Default::default()
+        };
+        v.groups[0].push(pair("观众", "旧读法"));
+        let mut p = ReadingsPane {
+            draft: Some(new_draft()),
+            ..Default::default()
+        };
+        assert!(matches!(p.leave(&v), Leave::Save(_)));
+        assert!(matches!(p.leave(&v), Leave::Stay));
+        v.revision += 1;
+        v.groups[0][0] = pair("观众", "新读法");
+        assert!(p.confirm_leave(&v));
+        assert!(p.draft.is_none());
+        assert!(matches!(p.leave(&v), Leave::Close));
+    }
+    #[test]
+    fn failed_exit_write_preserves_draft_without_auto_retry_or_discard() {
+        let v = ReadingsView {
+            revision: 7,
+            ..Default::default()
+        };
+        let mut p = ReadingsPane {
+            draft: Some(new_draft()),
+            ..Default::default()
+        };
+        assert!(matches!(p.leave(&v), Leave::Save(_)));
+        assert!(!p.confirm_leave(&v));
+        assert!(p.failed);
+        assert!(p.pending.is_none());
+        assert!(p.draft.is_some());
+        assert!(matches!(p.leave(&v), Leave::Stay));
+        assert!(p.pending.is_none());
+        p.failed = false;
+        p.draft = None;
+        assert!(matches!(p.leave(&v), Leave::Close));
+    }
+    #[test]
+    fn navigating_away_drops_only_unfinished_new_rows_not_active_ime() {
+        let v = ReadingsView {
+            revision: 7,
+            ..Default::default()
+        };
+        let mut p = ReadingsPane::default();
+        p.open(Group::Word, None, 7);
+        p.draft.as_mut().unwrap().value.from = "半成品".into();
+        assert!(matches!(p.leave(&v), Leave::Close));
+        p.draft.as_mut().unwrap().composing = true;
+        assert!(matches!(p.leave(&v), Leave::Stay));
     }
 }

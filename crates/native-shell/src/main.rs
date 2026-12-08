@@ -68,7 +68,37 @@ impl Options {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nav {
+    Back,
+    CloseDrawer,
+    Voice,
+    Exit,
+}
+#[derive(Default)]
+struct LeaveQueue {
+    dest: Option<Nav>,
+    sent: bool,
+    exit_since: Option<Instant>,
+}
+impl LeaveQueue {
+    fn request(&mut self, n: Nav, now: Instant) {
+        if self.dest == Some(Nav::Exit) {
+            return;
+        }
+        self.dest = Some(n);
+        if n == Nav::Exit {
+            self.exit_since = Some(now);
+        }
+    }
+    fn timed_out(&self, now: Instant) -> bool {
+        self.exit_since
+            .is_some_and(|s| now.saturating_duration_since(s) >= Duration::from_secs(2))
+    }
+}
 struct App {
+    leave: LeaveQueue,
+    exit_authorized: bool,
     options: Options,
     start: Instant,
     last_day: Option<bool>,
@@ -117,8 +147,82 @@ fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), 
     w.finish().map_err(|e| e.to_string())
 }
 
+impl App {
+    fn navigate(&mut self, ctx: &egui::Context) {
+        let Some(dest) = self.leave.dest else {
+            return;
+        };
+        let timed_out = self.leave.timed_out(Instant::now());
+        if !timed_out
+            && let Some(page) = &mut self.readings
+            && let Some(b) = &mut self.bridge
+            && let Some(v) = &b.view
+        {
+            if b.pending {
+                if dest == Nav::Exit {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                return;
+            }
+            let may_leave = if self.leave.sent {
+                page.confirm_leave(&v.readings)
+            } else {
+                match page.leave(&v.readings) {
+                    readings::Leave::Close => true,
+                    readings::Leave::Stay => false,
+                    readings::Leave::Save(edit) => {
+                        self.leave.sent = true;
+                        b.edit_reading(edit);
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            };
+            // Page navigation keeps an invalid / failed draft visible so the
+            // user can repair it; process exit matches legacy all-settled.
+            if !may_leave && dest != Nav::Exit {
+                self.leave = Default::default();
+                self.drawer = true;
+                ctx.request_repaint();
+                return;
+            }
+        }
+        self.leave = Default::default();
+        self.readings = None;
+        self.guide = None;
+        match dest {
+            Nav::Back => self.drawer = true,
+            Nav::CloseDrawer => self.drawer = false,
+            Nav::Voice => {
+                self.drawer = false;
+                self.voice_open = true;
+            }
+            Nav::Exit => {
+                self.exit_authorized = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+        ctx.request_repaint();
+    }
+}
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.exit_authorized
+            && self.readings.is_some()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.leave.request(Nav::Exit, Instant::now());
+        }
+        // Minimized windows can receive a tray close without a visible ui()
+        // pass. Drive the same receipt/flush path here as in the active window.
+        if self.leave.dest == Some(Nav::Exit) {
+            if let Some(b) = &mut self.bridge {
+                b.receive();
+            }
+            self.navigate(ctx);
+        }
+
         #[cfg(windows)]
         if let Some(t) = &self.tray {
             while let Some(a) = t.try_recv() {
@@ -171,6 +275,9 @@ impl eframe::App for App {
                 self.controller_status = format!("隔离引擎错误：{e}");
             }
         }
+        if self.leave.dest.is_some() {
+            self.navigate(&ctx);
+        }
         let ready = self.bridge.as_ref().is_none_or(|b| !b.pending);
         let english = self
             .bridge
@@ -192,6 +299,11 @@ impl eframe::App for App {
             self.start.elapsed().as_secs_f64()
         };
         let scene = Scene {
+            speech_off: self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.view.as_ref())
+                .is_some_and(|v| !v.speech),
             speaking: self.options.fixture,
             night: !self.options.day,
             deep: self.options.deep,
@@ -411,7 +523,14 @@ impl eframe::App for App {
                     self.options.deep = false;
                 }
             }
-            chrome::show(ui, r, scene.night, english, &mut self.drawer);
+            let mut want_drawer = self.drawer;
+            chrome::show(ui, r, scene.night, english, &mut want_drawer);
+            if self.drawer && !want_drawer {
+                self.leave.request(Nav::CloseDrawer, now);
+            } else if want_drawer {
+                self.drawer = true;
+                self.voice_open = false;
+            }
             if let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
                 let name = v
                     .voices
@@ -421,8 +540,11 @@ impl eframe::App for App {
                     .put(rect(785., 634., 160., 35.), egui::Button::new(name))
                     .clicked()
                 {
-                    self.voice_open = !self.voice_open;
-                    self.drawer = false;
+                    if self.drawer {
+                        self.leave.request(Nav::Voice, now);
+                    } else {
+                        self.voice_open = !self.voice_open;
+                    }
                 }
             }
             if self.voice_open
@@ -449,9 +571,10 @@ impl eframe::App for App {
                 let panel =
                     danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings);
                 self.glass.paint(ui.painter(), r, panel, scene.night);
+                let mut open = true;
                 egui::Window::new(tr("预览设置", "Preview settings"))
                     .id("preview-settings".into())
-                    .open(&mut self.drawer)
+                    .open(&mut open)
                     .fixed_pos(panel.min + vec2(14., 12.))
                     .fixed_size((panel.size() - vec2(28., 24.)).max(vec2(50., 50.)))
                     .frame(egui::Frame::NONE)
@@ -480,7 +603,7 @@ impl eframe::App for App {
                                     .button(tr("返回预览设置", "Back to preview settings"))
                                     .clicked()
                                 {
-                                    self.readings = None;
+                                    self.leave.request(Nav::Back, now);
                                 }
                                 return;
                             }
@@ -519,7 +642,13 @@ impl eframe::App for App {
                         }
                         ui.weak("可点击天体切换晨雾/夜幕；滚轮下潜或浮回水面。");
                     });
+                if !open {
+                    self.leave.request(Nav::CloseDrawer, now);
+                }
             }
+        }
+        if self.leave.dest.is_some() {
+            self.navigate(&ctx);
         }
         if !self.drawer {
             self.guide = None;
@@ -628,6 +757,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             .into();
             Ok(Box::new(App {
+                leave: Default::default(),
+                exit_authorized: false,
                 options,
                 start,
                 last_day: None,
@@ -661,4 +792,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         result.get().ok_or("capture cancelled")?.clone()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    #[test]
+    fn application_exit_dominates_nav_and_keeps_original_deadline() {
+        let now = Instant::now();
+        let mut q = LeaveQueue::default();
+        q.request(Nav::Back, now);
+        q.sent = true;
+        q.request(Nav::Exit, now);
+        q.request(Nav::CloseDrawer, now + Duration::from_secs(1));
+        q.request(Nav::Exit, now + Duration::from_secs(1));
+        assert_eq!(q.dest, Some(Nav::Exit));
+        assert!(q.sent);
+        assert!(!q.timed_out(now + Duration::from_millis(1999)));
+        assert!(q.timed_out(now + Duration::from_secs(2)));
+    }
 }
