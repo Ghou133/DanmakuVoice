@@ -29,8 +29,11 @@ foreach ($name in $variables) { $saved[$name] = [Environment]::GetEnvironmentVar
 try {
     $env:CARGO_TARGET_DIR = $targetDir
     $env:CARGO_NET_OFFLINE = 'true'
-    [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $null, 'Process')
-    [Environment]::SetEnvironmentVariable('RUSTFLAGS', $(if (!$UseDynamicCrt) { '-C target-feature=+crt-static' }), 'Process')
+    # Cargo prefers CARGO_ENCODED_RUSTFLAGS even when present but empty.
+    # Set the effective source explicitly instead of relying on .NET's
+    # handling of a null environment value to remove an override.
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+    $env:CARGO_ENCODED_RUSTFLAGS = if ($UseDynamicCrt) { '' } else { @('-C', 'target-feature=+crt-static') -join [char]0x1f }
     $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '--target', $target)
     if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
     Push-Location -LiteralPath $root
@@ -52,7 +55,8 @@ try {
         target = $target
         rust = $rustVersion
         profile = 'release'
-        staticCrt = !$UseDynamicCrt.IsPresent
+        crtModeRequested = $(if ($UseDynamicCrt) { 'dynamic MSVC CRT' } else { 'Rust +crt-static' })
+        importAuditRequired = $true
         qaFixtures = $QaFixtures.IsPresent
         sha256 = (Get-FileHash -LiteralPath $deliveredExe -Algorithm SHA256).Hash.ToLowerInvariant()
         bytes = (Get-Item -LiteralPath $deliveredExe).Length
@@ -62,5 +66,8 @@ try {
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp
 } finally {
-    foreach ($name in $variables) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    foreach ($name in $variables) {
+        if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ("Env:$name") -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
 }

@@ -172,6 +172,7 @@ $cargoPath = if ($cargoCommand) { $cargoCommand.Source } else {
 }
 if (-not (Test-Path -LiteralPath $cargoPath)) { throw 'cargo.exe was not found' }
 $previousRustFlags = $env:RUSTFLAGS
+$previousEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("DanmakuVoice-vendor-{0}" -f [guid]::NewGuid().ToString('N'))
 $vendorRoot = Join-Path $scratch 'vendor'
 try {
@@ -184,7 +185,8 @@ try {
         '[source.bundled-crates]'
         "directory = $vendorLocation"
     ) | Set-Content -LiteralPath (Join-Path $scratch 'config.toml') -Encoding utf8NoBOM
-    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static') -join [char]0x1f
     Push-Location $sourceRoot
     try {
         & $cargoPath --config (Join-Path $scratch 'config.toml') build --offline --locked --release `
@@ -194,7 +196,10 @@ try {
         Pop-Location
     }
 } finally {
-    $env:RUSTFLAGS = $previousRustFlags
+    if ($null -eq $previousRustFlags) { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
+    else { $env:RUSTFLAGS = $previousRustFlags }
+    if ($null -eq $previousEncodedRustFlags) { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue }
+    else { $env:CARGO_ENCODED_RUSTFLAGS = $previousEncodedRustFlags }
     $tempPrefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     $resolvedScratch = [IO.Path]::GetFullPath($scratch)
     if (-not $resolvedScratch.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase)) {

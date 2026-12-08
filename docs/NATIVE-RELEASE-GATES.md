@@ -137,3 +137,27 @@ workspace 的旧 WebView 包冒充新版依赖。运行时图不是目标 PE 的
 本地原型 `bad9dc82bc6a3b21728d3f2321934c4ddcfe0301` 已从独立干净工作树生成完整源 ZIP，大小 149,998,600 字节，SHA-256 `d08c265c9e14253aa794ab034276db905132cf98011dbcbdd9f81439084e4663`。解包后独立 `build-from-source.ps1 -VerifyOnly` 验证 328 个旧宿主 Windows 构建归档和完整锁中的 677 个归档。这不是新主窗的许可证配对，也不代表商店材料完成。
 
 从带新入口的后续源包可运行 `pwsh -File scripts/build-from-source.ps1 -NativePreview`，显式选择独立原生包；不传开关保持旧构建。构建完成也不是对许可、签名、无 WebView2 系统或升级的豁免。
+
+### 第三次冻结本地预览的 CRT 门（bad9dc8，未过）
+
+SHA-256 `fb03de869fd04b41203f5bc3d7b062638d08376a71b281d44fdfe05a815ff293`，
+19,412,480 字节；真实 PE 是 x64 / Windows GUI，延迟导入目录为空，普通导入 32 个唯一 DLL，
+无以 WebView / Tauri / wry 命名的导入，**仍有 VCRUNTIME140.dll 和 8 个 api-ms-win-crt-* 契约**。
+VCRUNTIME 导入含 `__CxxFrameHandler3`、`_CxxThrowException`、`__C_specific_handler`
+和 `memcpy` 等。不能声称成品免 VC 运行库。用专用进程 TEMP/TMP 运行
+`--offline-engine --smoke` 验到初始化和真实隔离快照标记、临时档案确实创建、退出 0 后
+无残余；这不是冷启动比较或干净 Windows 镜像证据。
+
+冻结构建的 Cargo 指纹中原生壳、引擎、SQLite 和 ring 的 `rustflags` 均为空；
+两份实际原生静态档案的 linker directives 仍含 `/DEFAULTLIB:MSVCRT`。在同一 PowerShell /
+Cargo 使用不含依赖的独立小程序复现：将 `CARGO_ENCODED_RUSTFLAGS` 用
+`SetEnvironmentVariable(..., $null, 'Process')` “清空”后，该键实际存在但值为空，
+优先级盖过 `RUSTFLAGS`，编译器 `cfg(target_feature = "crt-static")` 为假且成品导入
+VCRUNTIME140.dll；使用 `Remove-Item Env:CARGO_ENCODED_RUSTFLAGS` 或明确设置非空的
+encoded flags 两组，Cargo 指纹获得完整目标特性，且小程序无该导入。不要据此跳过对
+后续真实预览重新测量。证据位于 `target/native-qa/pe-FB03DE869FD04B41/` 和
+`target/native-qa/crt-env-b008d8a3694c436da658224083aa4b2c/result.json`。
+
+### Windows CRT flags are an audited input, not a portability claim
+
+The first frozen script-requested-static preview (SHA-256 `fb03de869fd04b41203f5bc3d7b062638d08376a71b281d44fdfe05a815ff293`) still imported `VCRUNTIME140.dll` and UCRT API-set names. Its Cargo fingerprint had an empty `rustflags` list: on this PowerShell host, deleting an encoded override through a null environment setter did not reliably let `RUSTFLAGS` take effect. Scripts now explicitly use a single Cargo precedence slot, `CARGO_ENCODED_RUSTFLAGS`, with the token separator required by Cargo. A compiler probe required `cfg(target_feature = "crt-static")` and succeeded with that exact form. Recheck a subsequent binary's PE imports independently; passing the compiler probe alone does not prove deployability or absence of optional runtime DLLs.
