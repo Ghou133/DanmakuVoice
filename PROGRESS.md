@@ -9,6 +9,7 @@
 - 原生里程碑：Windows x64 Release 真机打开原生 GPU 主窗并捕获画面。旧宿主与原生宿主复用独立 `danmakuvoice-desktop-core`，解决全工作区特性统一将 Tauri 生成的旧链接输入传到新程序导致 LNK1120。复测所有目标均可链接，不掩盖原基线四个 1314。原生 Graph 检查与 PE 具名导入不见 Tauri/WebView2；尚未在没有 WebView2 的干净 Windows 验证。
 - Windows 当代短测、10 万条历史 A/B、24,000 条真实引擎 worker 合成事件、进程内音频与原始边界收在 [NATIVE-PERFORMANCE.md](docs/NATIVE-PERFORMANCE.md)。含账户/在线服务的全部产品功能、完整视觉和 Store 尚未过关。
 - 第一轮引擎优化已经分别提交；正式发行触发器和版本未改。新原生开发件必须自带同一提交身份，绝不当作 Microsoft Store 发行候选。
+- 本机已留原生 Windows 预览及配对源码（`2126472`）。静态 CRT 构建及实际 PE 导入已独审，隔离临时档案启动/退出通过。详情参见 [运行说明](docs/NATIVE-PREVIEW.md) 和 [已审证据及未验](docs/NATIVE-RELEASE-GATES.md)。后续继续在本地分支，不改变旧版默认启动。
 
 ## 2026-12-02：首页静音标识与诊断报告增强
 
