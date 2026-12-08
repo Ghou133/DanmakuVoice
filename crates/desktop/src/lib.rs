@@ -5,6 +5,7 @@ pub mod app;
 mod app_data;
 mod embedded_ffmpeg;
 mod local_service;
+mod native_qr_pixels;
 mod overlay;
 mod package;
 pub mod preview_backup;
@@ -13,10 +14,14 @@ pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
 
+pub use app::native_bili_qr::{
+    NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeBiliRoomFailure,
+};
 pub use app::preview_presets;
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};
 pub use danmakuvoice_engine::storage::{AppearancePreference, LanguagePreference};
+pub use native_qr_pixels::NativeQrPixels;
 pub use overlay::{AssetLoader as OverlayAssetLoader, PreviewOverlay, bundled_overlay_assets};
 pub use package::installed_root as installed_package_root;
 

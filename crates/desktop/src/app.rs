@@ -8,8 +8,11 @@ mod broadcast_sessions;
 mod chat_send;
 #[path = "moderation.rs"]
 mod moderation;
+#[path = "native_bili_qr.rs"]
+pub mod native_bili_qr;
 #[path = "preview_presets.rs"]
 pub mod preview_presets;
+
 use crate::embedded_ffmpeg;
 use crate::local_service::{self, Endpoint, Health, Kind, LocalServices};
 use crate::overlay::{AssetLoader, OverlayHub, OverlayServer};
@@ -43,6 +46,7 @@ use danmakuvoice_engine::{
     },
     voice_library::{ReferenceProfile, scan_sovits_models},
 };
+use native_bili_qr::{NativeAttemptState, NativeBiliRoomFailure, RoomLookupFailure};
 use qrcode::{Color, QrCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -171,6 +175,7 @@ impl Drop for QrRequest {
             && let Ok(mut state) = self.app.lock()
             && state.qr_generation == self.generation
         {
+            state.finish_native_error(self.generation, NativeBiliRoomFailure::Cancelled);
             state.qr_busy = false;
             state.qr.status = "expired";
             state.qr.message = "二维码已过期，点击刷新".into();
@@ -227,6 +232,7 @@ struct Controller {
     qr_busy: bool,
     qr_last_poll: Option<Instant>,
     bili_qr: Option<Arc<AsyncMutex<QrChallenge>>>,
+    native_bili_qr: Option<NativeAttemptState>,
     doubao_qr: Option<Arc<AsyncMutex<DoubaoSession>>>,
     doubao_connection: Option<String>,
     doubao_web_login: DoubaoWebLoginView,
@@ -389,6 +395,7 @@ impl Application {
             qr_busy: false,
             qr_last_poll: None,
             bili_qr: None,
+            native_bili_qr: None,
             doubao_qr: None,
             doubao_connection: None,
             doubao_web_login: DoubaoWebLoginView {
@@ -2036,6 +2043,7 @@ impl Controller {
     }
 
     fn cancel_qr(&mut self) {
+        self.native_bili_qr = None;
         self.qr_cancel.cancel();
         self.qr_cancel = CancellationToken::new();
         self.qr_generation = self.qr_generation.wrapping_add(1);
@@ -2357,8 +2365,20 @@ impl Application {
         uid: u64,
         room: u64,
     ) -> Result<bool, String> {
-        {
-            let state = self.lock()?;
+        self.commit_room_resolution_inner(generation, cancel, uid, room, None)
+            .await
+    }
+
+    async fn commit_room_resolution_inner(
+        &self,
+        generation: u64,
+        cancel: &CancellationToken,
+        uid: u64,
+        room: u64,
+        native_deadline: Option<Instant>,
+    ) -> Result<bool, String> {
+        let native_transition = {
+            let mut state = self.lock()?;
             if state.qr_generation != generation || cancel.is_cancelled() {
                 return Ok(false);
             }
@@ -2372,9 +2392,34 @@ impl Application {
             {
                 return Ok(false);
             }
-        }
-        let _transition = self.begin_reconfiguration()?;
-        self.stop(false).await?;
+            if let Some(deadline) = native_deadline {
+                if Instant::now() >= deadline {
+                    state.native_qr_room_failed(generation, NativeBiliRoomFailure::TimedOut);
+                    return Ok(false);
+                }
+                // Validate and reserve reconfiguration under the same lock.
+                if !state.native_qr_room_current(generation)? {
+                    state.native_qr_room_failed(generation, NativeBiliRoomFailure::Cancelled);
+                    return Ok(false);
+                }
+                if state.reconfiguring {
+                    return Err("正在应用设置，请稍候".into());
+                }
+                state.reconfiguring = true;
+                Some(ReconfigurationGuard(self.clone()))
+            } else {
+                None
+            }
+        };
+        let (_legacy_transition, _native_transition) = if let Some(transition) = native_transition {
+            let lease = Arc::new(transition);
+            self.finish_native_bili_stop(Some(lease.clone())).await?;
+            (None, Some(lease))
+        } else {
+            let transition = self.begin_reconfiguration()?;
+            self.stop(false).await?;
+            (Some(transition), None)
+        };
         let mut state = self.lock()?;
         if state.qr_generation != generation || cancel.is_cancelled() {
             return Ok(false);
@@ -2389,6 +2434,16 @@ impl Application {
         {
             return Ok(false);
         }
+        if let Some(deadline) = native_deadline {
+            if Instant::now() >= deadline {
+                state.native_qr_room_failed(generation, NativeBiliRoomFailure::TimedOut);
+                return Ok(false);
+            }
+            if !state.native_qr_room_current(generation)? {
+                state.native_qr_room_failed(generation, NativeBiliRoomFailure::Cancelled);
+                return Ok(false);
+            }
+        }
         let mut settings = state.store.load_live_settings().map_err(display)?;
         settings.room_id = Some(room);
         state.moderation.invalidate();
@@ -2396,14 +2451,40 @@ impl Application {
         state.store.save_live_settings(&settings).map_err(display)?;
         state.prefs.broadcaster_uid = Some(uid);
         state.save_preferences()?;
+        if native_deadline.is_some() {
+            state.native_qr_room_ready(generation, uid, room);
+        }
         state.status.clear();
         state.status_error = false;
         Ok(true)
     }
 
+    /// Once stop has updated pending_stops it must finish even if the native
+    /// host drops its login task. Only stop is detached, never the room write.
+    async fn finish_native_bili_stop(
+        &self,
+        lease: Option<Arc<ReconfigurationGuard>>,
+    ) -> Result<(), String> {
+        let app = self.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            app.stop(false).await
+        })
+        .await
+        .map_err(|_| "结束接收任务失败".to_owned())?
+    }
+
     async fn begin_bili(&self) -> Result<(), String> {
         self.require_network()?;
         let (generation, cancel) = self.lock()?.begin_qr("bilibili");
+        self.run_bili_begin(generation, cancel).await
+    }
+
+    async fn run_bili_begin(
+        &self,
+        generation: u64,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
         let request = QrRequest::new(self, generation);
         let client = QrLoginClient::new().map_err(display)?;
         let result = tokio::select! {_=cancel.cancelled()=>return Ok(()),result=client.begin()=>result.map_err(display)};
@@ -2413,7 +2494,15 @@ impl Application {
         }
         match result {
             Ok(challenge) => {
-                state.qr.image_data_url = Some(qr_url_png(challenge.qr_url())?);
+                if state.native_qr_status_mut(generation).is_some() {
+                    let expires_at = Instant::now() + challenge.time_left();
+                    let pixels =
+                        crate::NativeQrPixels::from_url(challenge.qr_url()).map_err(display)?;
+                    state.native_qr_issued(generation, pixels, expires_at);
+                    state.qr.image_data_url = None;
+                } else {
+                    state.qr.image_data_url = Some(qr_url_png(challenge.qr_url())?);
+                }
                 state.qr.message = "使用哔哩哔哩扫码登录".into();
                 state.bili_qr = Some(Arc::new(AsyncMutex::new(challenge)));
             }
@@ -2432,7 +2521,10 @@ impl Application {
         self.require_network()?;
         let (generation, cancel, challenge) = {
             let mut state = self.lock()?;
-            if state.bili_qr.is_none() || !state.qr_poll_ready("bilibili") {
+            if state.native_bili_qr.is_some()
+                || state.bili_qr.is_none()
+                || !state.qr_poll_ready("bilibili")
+            {
                 return Ok(());
             }
             (
@@ -2441,6 +2533,17 @@ impl Application {
                 state.bili_qr.clone().expect("checked QR"),
             )
         };
+        self.run_bili_poll(generation, cancel, challenge, None)
+            .await
+    }
+
+    async fn run_bili_poll(
+        &self,
+        generation: u64,
+        cancel: CancellationToken,
+        challenge: Arc<AsyncMutex<QrChallenge>>,
+        native_room_timeout: Option<Duration>,
+    ) -> Result<(), String> {
         let request = QrRequest::new(self, generation);
         let client = QrLoginClient::new().map_err(display)?;
         let (result, finished) = tokio::select! {
@@ -2452,11 +2555,17 @@ impl Application {
                 (res.map_err(display), finished)
             }=>result,
         };
-        let applied = self
-            .apply_bili_poll(request, &cancel, result, |session| async move {
+        let applied = if let Some(room_timeout) = native_room_timeout {
+            self.apply_native_bili_poll(request, &cancel, result, room_timeout, async |session| {
+                client.own_room_id(&session).await
+            })
+            .await
+        } else {
+            self.apply_bili_poll(request, &cancel, result, |session| async move {
                 client.own_room_id(&session).await.map_err(display)
             })
-            .await;
+            .await
+        };
         if applied.is_err() && finished {
             let mut state = self.lock()?;
             if state.qr_generation == generation && !cancel.is_cancelled() {
@@ -2481,6 +2590,29 @@ impl Application {
         F: FnOnce(BiliSession) -> Fut,
         Fut: std::future::Future<Output = Result<u64, String>>,
     {
+        self.apply_bili_poll_inner(request, cancel, result, None, |session| async move {
+            own_room(session)
+                .await
+                .map_err(|legacy_message| RoomLookupFailure {
+                    reason: NativeBiliRoomFailure::LookupFailed,
+                    legacy_message,
+                })
+        })
+        .await
+    }
+
+    async fn apply_bili_poll_inner<F, Fut>(
+        &self,
+        request: QrRequest,
+        cancel: &CancellationToken,
+        result: Result<QrPoll, String>,
+        native_room_timeout: Option<Duration>,
+        own_room: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(BiliSession) -> Fut,
+        Fut: std::future::Future<Output = Result<u64, RoomLookupFailure>>,
+    {
         let generation = request.generation;
         if let Ok(QrPoll::Complete(session)) = result {
             let uid = session.user_id();
@@ -2490,12 +2622,23 @@ impl Application {
                     return Ok(());
                 }
                 let had_live = state.live.as_ref().is_some_and(|l| l.snapshot().running);
+                let room_origin = if native_room_timeout.is_some() {
+                    Some((
+                        state.store.load_live_settings().map_err(display)?.room_id,
+                        state.prefs.broadcaster_uid,
+                    ))
+                } else {
+                    None
+                };
                 state.suspend_broadcast_observation(broadcast_sessions::observed_now())?;
                 state.store.save_bili_session(&session).map_err(display)?;
                 state.broadcast.invalidate();
                 state.moderation.invalidate();
                 state.chat_send.invalidate();
                 state.bili_user_id = Some(session.user_id());
+                if let Some(room_origin) = room_origin {
+                    state.native_qr_account_saved(generation, uid, room_origin);
+                }
                 state.prefs.broadcast_console = true;
                 state.save_preferences()?;
                 state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
@@ -2507,20 +2650,46 @@ impl Application {
                 state.bili_qr = None;
                 had_live
             };
+            let native_deadline = native_room_timeout.map(|timeout| Instant::now() + timeout);
             if had_live {
-                let _ = self.stop(false).await;
+                if native_room_timeout.is_some() {
+                    let _ = self.finish_native_bili_stop(None).await;
+                } else {
+                    let _ = self.stop(false).await;
+                }
             }
             let application = self.clone();
             tokio::spawn(async move {
                 application.refresh_bili_profile().await;
             });
-            let room = tokio::select! {_=cancel.cancelled()=>return Ok(()),result=own_room(session)=>result};
+            let room = if let Some(deadline) = native_deadline {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => Err(RoomLookupFailure::timed_out()),
+                    result = own_room(session) => result.and_then(|room| if room > 0 { Ok(room) } else {
+                        Err(RoomLookupFailure { reason: NativeBiliRoomFailure::Missing, legacy_message: "未找到本人直播间".into() })
+                    }),
+                }
+            } else {
+                tokio::select! {_=cancel.cancelled()=>return Ok(()),result=own_room(session)=>result}
+            };
             match room {
                 Ok(room) => {
-                    match self
-                        .commit_room_resolution(generation, cancel, uid, room)
+                    let committed = if native_deadline.is_some() {
+                        self.commit_room_resolution_inner(
+                            generation,
+                            cancel,
+                            uid,
+                            room,
+                            native_deadline,
+                        )
                         .await
-                    {
+                    } else {
+                        self.commit_room_resolution(generation, cancel, uid, room)
+                            .await
+                    };
+                    match committed {
                         Ok(false) => return Ok(()),
                         Ok(true) => {
                             let mut state = self.lock()?;
@@ -2552,8 +2721,9 @@ impl Application {
                     state.qr.status = "expired";
                     state.qr.message =
                         "登录成功，但未找到本账号直播间；可以在下方填写主播 UID".into();
+                    state.native_qr_room_failed(generation, error.reason);
                     request.finish(&mut state);
-                    return Err(error);
+                    return Err(error.legacy_message);
                 }
             }
             return Ok(());
@@ -2564,14 +2734,17 @@ impl Application {
         }
         match result {
             Ok(QrPoll::WaitingForScan) => {
+                state.native_qr_scanned(generation, false);
                 state.qr.status = "waiting";
                 state.qr.message = "使用哔哩哔哩扫码登录".into();
             }
             Ok(QrPoll::WaitingForConfirmation) => {
+                state.native_qr_scanned(generation, true);
                 state.qr.status = "scanned";
                 state.qr.message = "请在手机上确认登录".into();
             }
             Ok(QrPoll::Expired) => {
+                state.native_qr_expired(generation);
                 state.qr.status = "expired";
                 state.qr.message = "二维码已过期，点击刷新".into();
                 state.qr.image_data_url = None;
@@ -3979,6 +4152,9 @@ impl Application {
         state.start_cancel.cancel();
         state.audition_cancel.cancel();
         state.qr_cancel.cancel();
+        if state.native_bili_qr.take().is_some() {
+            state.bili_qr = None;
+        }
         state.qr_generation = state.qr_generation.wrapping_add(1);
         state.bili_profile_epoch = state.bili_profile_epoch.wrapping_add(1);
         state.broadcast.invalidate();

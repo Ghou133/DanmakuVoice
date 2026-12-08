@@ -1,0 +1,524 @@
+//! Typed Bilibili QR presentation for a separately authorized Application.
+//! This surface never transports a challenge key, URL, session, credentials,
+//! provider-supplied diagnostic strings or raw controller generations.
+use super::{Application, Controller, QrRequest, display};
+use crate::NativeQrPixels;
+use danmakuvoice_engine::bilibili::{BiliError, BiliSession, QrChallenge, QrPoll};
+use std::{
+    ops::AsyncFnOnce,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const ROOM_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+#[must_use = "retain the ticket to observe and cancel this exact QR attempt"]
+pub struct NativeBiliQrAttempt {
+    generation: u64,
+    authority: Arc<()>,
+}
+
+impl NativeBiliQrAttempt {
+    fn matches(&self, other: &Self) -> bool {
+        self.generation == other.generation && Arc::ptr_eq(&self.authority, &other.authority)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeBiliRoomFailure {
+    Missing,
+    LookupFailed,
+    TimedOut,
+    Cancelled,
+}
+
+#[derive(Clone)]
+pub enum NativeBiliQrStatus {
+    Preparing,
+    WaitingForScan {
+        pixels: Arc<NativeQrPixels>,
+        expires_at: Instant,
+    },
+    WaitingForConfirmation {
+        pixels: Arc<NativeQrPixels>,
+        expires_at: Instant,
+    },
+    /// The QR pixels have expired, but a poll begun in time may have received
+    /// confirmation and still be exchanging that confirmation ticket.
+    AwaitingConfirmationResult,
+    AccountSavedResolvingRoom {
+        uid: u64,
+    },
+    OwnRoomReady {
+        uid: u64,
+        room: u64,
+    },
+    AccountSavedWithoutRoom {
+        uid: u64,
+        reason: NativeBiliRoomFailure,
+    },
+    Expired,
+    Canceled,
+    Failed,
+}
+
+impl NativeBiliQrStatus {
+    fn terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Expired
+                | Self::Canceled
+                | Self::Failed
+                | Self::OwnRoomReady { .. }
+                | Self::AccountSavedWithoutRoom { .. }
+        )
+    }
+
+    fn expires_at(&self) -> Option<Instant> {
+        match self {
+            Self::WaitingForScan { expires_at, .. }
+            | Self::WaitingForConfirmation { expires_at, .. } => Some(*expires_at),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeBiliQrError {
+    Unavailable,
+    Stale,
+    /// The initial provider poll failed before consuming the QR key.
+    Retryable,
+    Failed,
+}
+
+pub(super) struct NativeAttemptState {
+    ticket: NativeBiliQrAttempt,
+    status: NativeBiliQrStatus,
+    room_origin: Option<(Option<u64>, Option<u64>)>,
+}
+
+enum Advance {
+    Issue,
+    Poll(Arc<tokio::sync::Mutex<QrChallenge>>),
+    Idle,
+}
+
+pub(super) struct RoomLookupFailure {
+    pub(super) reason: NativeBiliRoomFailure,
+    pub(super) legacy_message: String,
+}
+
+impl RoomLookupFailure {
+    fn engine(error: BiliError) -> Self {
+        Self {
+            reason: if matches!(error, BiliError::NoOwnRoom) {
+                NativeBiliRoomFailure::Missing
+            } else {
+                NativeBiliRoomFailure::LookupFailed
+            },
+            legacy_message: display(error),
+        }
+    }
+
+    pub(super) fn timed_out() -> Self {
+        Self {
+            reason: NativeBiliRoomFailure::TimedOut,
+            legacy_message: "查找本人直播间超时".into(),
+        }
+    }
+}
+
+impl Controller {
+    fn matching_native(&self, ticket: &NativeBiliQrAttempt) -> Option<&NativeAttemptState> {
+        self.native_bili_qr.as_ref().filter(|a| {
+            a.ticket.matches(ticket)
+                && (ticket.generation == self.qr_generation || a.status.terminal())
+        })
+    }
+
+    pub(super) fn native_qr_status_mut(
+        &mut self,
+        generation: u64,
+    ) -> Option<&mut NativeBiliQrStatus> {
+        self.native_bili_qr
+            .as_mut()
+            .filter(|a| a.ticket.generation == generation && generation == self.qr_generation)
+            .map(|a| &mut a.status)
+    }
+
+    pub(super) fn native_qr_issued(
+        &mut self,
+        generation: u64,
+        pixels: NativeQrPixels,
+        expires_at: Instant,
+    ) {
+        if let Some(status) = self.native_qr_status_mut(generation) {
+            *status = NativeBiliQrStatus::WaitingForScan {
+                pixels: Arc::new(pixels),
+                expires_at,
+            };
+        }
+    }
+
+    pub(super) fn native_qr_scanned(&mut self, generation: u64, scanned: bool) {
+        let Some(status) = self.native_qr_status_mut(generation) else {
+            return;
+        };
+        let (NativeBiliQrStatus::WaitingForScan { pixels, expires_at }
+        | NativeBiliQrStatus::WaitingForConfirmation { pixels, expires_at }) = status
+        else {
+            return;
+        };
+        let pixels = pixels.clone();
+        let expires_at = *expires_at;
+        *status = if scanned {
+            NativeBiliQrStatus::WaitingForConfirmation { pixels, expires_at }
+        } else {
+            NativeBiliQrStatus::WaitingForScan { pixels, expires_at }
+        };
+    }
+
+    pub(super) fn native_qr_expired(&mut self, generation: u64) {
+        if let Some(status) = self.native_qr_status_mut(generation) {
+            *status = NativeBiliQrStatus::Expired;
+        }
+    }
+
+    pub(super) fn native_qr_account_saved(
+        &mut self,
+        generation: u64,
+        uid: u64,
+        room_origin: (Option<u64>, Option<u64>),
+    ) {
+        if let Some(slot) = self
+            .native_bili_qr
+            .as_mut()
+            .filter(|a| a.ticket.generation == generation && generation == self.qr_generation)
+        {
+            slot.status = NativeBiliQrStatus::AccountSavedResolvingRoom { uid };
+            slot.room_origin = Some(room_origin);
+        }
+    }
+
+    pub(super) fn native_qr_room_current(&self, generation: u64) -> Result<bool, String> {
+        let Some(slot) = self.native_bili_qr.as_ref().filter(|a| {
+            a.ticket.generation == generation
+                && generation == self.qr_generation
+                && matches!(
+                    a.status,
+                    NativeBiliQrStatus::AccountSavedResolvingRoom { .. }
+                )
+        }) else {
+            return Ok(false);
+        };
+        let current = (
+            self.store.load_live_settings().map_err(display)?.room_id,
+            self.prefs.broadcaster_uid,
+        );
+        Ok(slot.room_origin == Some(current))
+    }
+
+    pub(super) fn native_qr_room_ready(&mut self, generation: u64, uid: u64, room: u64) {
+        if let Some(status @ NativeBiliQrStatus::AccountSavedResolvingRoom { .. }) =
+            self.native_qr_status_mut(generation)
+        {
+            *status = NativeBiliQrStatus::OwnRoomReady { uid, room };
+        }
+    }
+
+    pub(super) fn native_qr_room_failed(&mut self, generation: u64, reason: NativeBiliRoomFailure) {
+        if let Some(status @ NativeBiliQrStatus::AccountSavedResolvingRoom { .. }) =
+            self.native_qr_status_mut(generation)
+            && let NativeBiliQrStatus::AccountSavedResolvingRoom { uid } = *status
+        {
+            *status = NativeBiliQrStatus::AccountSavedWithoutRoom { uid, reason };
+        }
+    }
+
+    pub(super) fn finish_native_error(
+        &mut self,
+        generation: u64,
+        room_reason: NativeBiliRoomFailure,
+    ) {
+        self.native_qr_room_failed(generation, room_reason);
+        if let Some(status) = self.native_qr_status_mut(generation)
+            && !status.terminal()
+        {
+            *status = NativeBiliQrStatus::Failed;
+        }
+    }
+
+    // When no request is in flight, an expired image is also terminal. With
+    // a request in flight, hide the pixels but let the engine enforce its
+    // initial-response deadline and preserve timely ticket exchanges.
+    fn expire_native_if_idle(&mut self, ticket: &NativeBiliQrAttempt) {
+        if !self.qr_busy
+            && self.qr_generation == ticket.generation
+            && self
+                .matching_native(ticket)
+                .and_then(|slot| slot.status.expires_at())
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.native_qr_expired(ticket.generation);
+            self.qr.status = "expired";
+            self.qr.image_data_url = None;
+            self.bili_qr = None;
+        }
+    }
+}
+
+impl Application {
+    /// Reserve a capability without doing I/O. The usual offline preview
+    /// cannot reserve, and only advance can start an authorized request.
+    pub fn start_native_bili_qr(&self) -> Result<NativeBiliQrAttempt, NativeBiliQrError> {
+        self.reserve_native_bili_qr(false)
+    }
+
+    fn reserve_native_bili_qr(
+        &self,
+        fixture: bool,
+    ) -> Result<NativeBiliQrAttempt, NativeBiliQrError> {
+        let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+        if state.shutdown.is_cancelled()
+            || state.reconfiguring
+            || (fixture && !state.network_disabled)
+            || (!fixture && (state.network_disabled || state.isolated_preview))
+        {
+            return Err(NativeBiliQrError::Unavailable);
+        }
+        let (generation, _) = state.begin_qr("bilibili");
+        // Begin reserves the generation, not a worker request.
+        state.qr_busy = false;
+        let ticket = NativeBiliQrAttempt {
+            generation,
+            authority: Arc::new(()),
+        };
+        state.native_bili_qr = Some(NativeAttemptState {
+            ticket: ticket.clone(),
+            status: NativeBiliQrStatus::Preparing,
+            room_origin: None,
+        });
+        Ok(ticket)
+    }
+
+    /// Read only this ticket's data. Never return the successor's state.
+    /// Treat pixel Arcs as transient: discard them on cancel, expiry,
+    /// confirmation, display dismissal or attempt replacement.
+    pub fn native_bili_qr_status(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+    ) -> Option<NativeBiliQrStatus> {
+        let mut state = self.lock().ok()?;
+        state.expire_native_if_idle(ticket);
+        let slot = state.matching_native(ticket)?;
+        if slot
+            .status
+            .expires_at()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            Some(NativeBiliQrStatus::AwaitingConfirmationResult)
+        } else {
+            Some(slot.status.clone())
+        }
+    }
+
+    /// May be called while advance is awaiting HTTP/room resolution. It
+    /// invalidates the controller generation under the same lock as writes.
+    /// After account commit it cancels only the lookup, not the saved session.
+    pub fn cancel_native_bili_qr(&self, ticket: &NativeBiliQrAttempt) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        let Some(slot) = state.matching_native(ticket) else {
+            return false;
+        };
+        if slot.status.terminal() || ticket.generation != state.qr_generation {
+            return false;
+        }
+        let terminal = match slot.status {
+            NativeBiliQrStatus::AccountSavedResolvingRoom { uid } => {
+                NativeBiliQrStatus::AccountSavedWithoutRoom {
+                    uid,
+                    reason: NativeBiliRoomFailure::Cancelled,
+                }
+            }
+            _ => NativeBiliQrStatus::Canceled,
+        };
+        state.cancel_qr();
+        state.native_bili_qr = Some(NativeAttemptState {
+            ticket: ticket.clone(),
+            status: terminal,
+            room_origin: None,
+        });
+        true
+    }
+
+    /// Generate or poll this QR attempt. Redundant calls while busy or before
+    /// the controller poll cadence elapsed do not start another request.
+    pub async fn advance_native_bili_qr(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+    ) -> Result<(), NativeBiliQrError> {
+        let (operation, cancel) = {
+            let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+            if state.network_disabled
+                || state.isolated_preview
+                || state.shutdown.is_cancelled()
+                || state.reconfiguring
+            {
+                return Err(NativeBiliQrError::Unavailable);
+            }
+            state.expire_native_if_idle(ticket);
+            let Some(slot) = state.matching_native(ticket) else {
+                return Err(NativeBiliQrError::Stale);
+            };
+            let operation = match slot.status {
+                NativeBiliQrStatus::Preparing if !state.qr_busy => {
+                    state.qr_busy = true;
+                    Advance::Issue
+                }
+                NativeBiliQrStatus::WaitingForScan { .. }
+                | NativeBiliQrStatus::WaitingForConfirmation { .. } => {
+                    match state.bili_qr.clone() {
+                        Some(challenge) if state.qr_poll_ready("bilibili") => {
+                            Advance::Poll(challenge)
+                        }
+                        _ => Advance::Idle,
+                    }
+                }
+                _ => Advance::Idle,
+            };
+            (operation, state.qr_cancel.clone())
+        };
+        let result = match operation {
+            Advance::Issue => self.run_bili_begin(ticket.generation, cancel).await,
+            Advance::Poll(challenge) => {
+                self.run_bili_poll(ticket.generation, cancel, challenge, Some(ROOM_TIMEOUT))
+                    .await
+            }
+            Advance::Idle => return Ok(()),
+        };
+        self.finish_native_advance(ticket, result)
+    }
+
+    fn finish_native_advance(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        result: Result<(), String>,
+    ) -> Result<(), NativeBiliQrError> {
+        if result.is_ok() {
+            return Ok(());
+        }
+        let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+        let Some(slot) = state.matching_native(ticket) else {
+            return Err(NativeBiliQrError::Stale);
+        };
+        // The common poll worker cleared bili_qr if the engine consumed
+        // the challenge or if this error requires a new one. Only a still
+        // owned, nonterminal scan may retry at the ordinary cadence.
+        if slot.status.expires_at().is_some() && state.bili_qr.is_some() {
+            return Err(NativeBiliQrError::Retryable);
+        }
+        state.finish_native_error(ticket.generation, NativeBiliRoomFailure::LookupFailed);
+        match state.matching_native(ticket).map(|a| &a.status) {
+            Some(
+                NativeBiliQrStatus::AccountSavedWithoutRoom { .. } | NativeBiliQrStatus::Canceled,
+            ) => Ok(()),
+            _ => Err(NativeBiliQrError::Failed),
+        }
+    }
+
+    pub(super) async fn apply_native_bili_poll(
+        &self,
+        request: QrRequest,
+        cancel: &tokio_util::sync::CancellationToken,
+        result: Result<QrPoll, String>,
+        room_timeout: Duration,
+        own_room: impl AsyncFnOnce(BiliSession) -> Result<u64, BiliError>,
+    ) -> Result<(), String> {
+        self.apply_bili_poll_inner(
+            request,
+            cancel,
+            result,
+            Some(room_timeout),
+            |session| async move { own_room(session).await.map_err(RoomLookupFailure::engine) },
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_native_bili_qr_for_test(
+        &self,
+    ) -> Result<NativeBiliQrAttempt, NativeBiliQrError> {
+        self.reserve_native_bili_qr(true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn issue_native_bili_qr_for_test(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        expires_at: Instant,
+    ) -> Result<(), NativeBiliQrError> {
+        let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+        if !state.network_disabled {
+            return Err(NativeBiliQrError::Unavailable);
+        }
+        if !state
+            .matching_native(ticket)
+            .is_some_and(|slot| matches!(slot.status, NativeBiliQrStatus::Preparing))
+        {
+            return Err(NativeBiliQrError::Stale);
+        }
+        let pixels = NativeQrPixels::from_url("synthetic-only://fixture")
+            .map_err(|_| NativeBiliQrError::Failed)?;
+        state.native_qr_issued(ticket.generation, pixels, expires_at);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn poll_native_bili_qr_for_test(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        poll: impl AsyncFnOnce() -> Result<QrPoll, BiliError>,
+        own_room: impl AsyncFnOnce(BiliSession) -> Result<u64, BiliError>,
+    ) -> Result<(), NativeBiliQrError> {
+        self.poll_native_bili_qr_for_test_with_timeout(ticket, ROOM_TIMEOUT, poll, own_room)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn poll_native_bili_qr_for_test_with_timeout(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        room_timeout: Duration,
+        poll: impl AsyncFnOnce() -> Result<QrPoll, BiliError>,
+        own_room: impl AsyncFnOnce(BiliSession) -> Result<u64, BiliError>,
+    ) -> Result<(), NativeBiliQrError> {
+        let cancel = {
+            let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+            if !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err(NativeBiliQrError::Unavailable);
+            }
+            state.expire_native_if_idle(ticket);
+            let Some(slot) = state.matching_native(ticket) else {
+                return Err(NativeBiliQrError::Stale);
+            };
+            if slot.status.expires_at().is_none() || !state.qr_poll_ready("bilibili") {
+                return Ok(());
+            }
+            state.qr_cancel.clone()
+        };
+        let request = QrRequest::new(self, ticket.generation);
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            result = poll() => result.map_err(display),
+        };
+        let result = self
+            .apply_native_bili_poll(request, &cancel, result, room_timeout, own_room)
+            .await;
+        self.finish_native_advance(ticket, result)
+    }
+}

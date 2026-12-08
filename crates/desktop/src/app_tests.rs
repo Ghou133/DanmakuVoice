@@ -2600,6 +2600,696 @@ async fn cancel_after_bili_confirmation_preserves_account_but_not_late_room() {
     assert!(!state.qr_busy);
 }
 
+const N71C_OLD_ROOM: u64 = 1901;
+const N71C_OLD_BROADCASTER: u64 = 2901;
+const N71C_ACCOUNT: u64 = 2902;
+const N71C_FRESH_ROOM: u64 = 1902;
+const N71C_STALE_ROOM: u64 = 1903;
+const N71C_STEP_BUDGET: Duration = Duration::from_secs(5);
+const N71C_QR_LIFETIME: Duration = Duration::from_secs(180);
+
+fn n71c_open(directory: &TempDir) -> Application {
+    Application::new_isolated_preview(directory.path().to_owned()).unwrap()
+}
+
+async fn n71c_seed_offline_profile(app: &Application) {
+    assert!(app.network_disabled().unwrap());
+    let generation_before = app.lock().unwrap().qr_generation;
+    // The actual product entry points must refuse the isolated profile
+    // before creating a client or changing the QR generation.
+    assert!(matches!(
+        app.start_native_bili_qr(),
+        Err(crate::NativeBiliQrError::Unavailable)
+    ));
+    assert!(app.dispatch("bili.qr.begin", json!({})).await.is_err());
+    assert!(app.dispatch("bili.qr.poll", json!({})).await.is_err());
+    let snapshot = app.snapshot().unwrap();
+    assert_eq!(snapshot["qr"]["status"], "idle");
+    assert_eq!(app.lock().unwrap().qr_generation, generation_before);
+    assert!(snapshot["account"]["user_id"].is_null());
+
+    app.dispatch("live.save", json!({"room_id": N71C_OLD_ROOM}))
+        .await
+        .unwrap();
+    let mut state = app.lock().unwrap();
+    state.prefs.broadcaster_uid = Some(N71C_OLD_BROADCASTER);
+    state.save_preferences().unwrap();
+}
+
+fn n71c_synthetic_session(uid: u64) -> BiliSession {
+    let payload = json!({
+        "user_id": uid,
+        "sessdata": "n71c-test-only-synthetic-session",
+        "bili_jct": "n71c-test-only-synthetic-csrf"
+    });
+    BiliSession::from_secret_payload(&serde_json::to_vec(&payload).unwrap()).unwrap()
+}
+
+fn n71c_assert_persisted(app: &Application, account: u64, room: u64, broadcaster: u64) {
+    let state = app.lock().unwrap();
+    assert!(state.isolated_preview && state.network_disabled);
+    assert!(state.live.is_none() && state.audio.is_none() && state.overlay_server.is_none());
+    assert!(state.qr.image_data_url.is_none());
+    assert_eq!(state.bili_user_id, Some(account));
+    assert_eq!(
+        state
+            .store
+            .load_bili_session()
+            .unwrap()
+            .map(|s| s.user_id()),
+        Some(account),
+    );
+    assert_eq!(
+        state.store.load_live_settings().unwrap().room_id,
+        Some(room)
+    );
+    assert_eq!(
+        state
+            .store
+            .load_desktop_preferences()
+            .unwrap()
+            .broadcaster_uid,
+        Some(broadcaster),
+    );
+}
+
+#[tokio::test]
+async fn n71c_native_bili_rejects_foreign_superseded_and_duplicate_tickets() {
+    use crate::{NativeBiliQrError as Error, NativeBiliQrStatus as Status};
+    use danmakuvoice_engine::bilibili::BiliError;
+    use tokio::{sync::oneshot, time::timeout};
+
+    let directory = TempDir::new().unwrap();
+    let app = n71c_open(&directory);
+    n71c_seed_offline_profile(&app).await;
+    let earlier = app.start_native_bili_qr_for_test().unwrap();
+    let (earlier_generation, earlier_cancel) = {
+        let state = app.lock().unwrap();
+        (state.qr_generation, state.qr_cancel.clone())
+    };
+    assert!(matches!(
+        app.native_bili_qr_status(&earlier),
+        Some(Status::Preparing)
+    ));
+    assert_eq!(
+        app.advance_native_bili_qr(&earlier).await,
+        Err(Error::Unavailable)
+    );
+    app.issue_native_bili_qr_for_test(&earlier, Instant::now() + N71C_QR_LIFETIME)
+        .unwrap();
+
+    // A profile with the same numeric generation is not the ticket owner.
+    let other_directory = TempDir::new().unwrap();
+    let other_app = n71c_open(&other_directory);
+    let other = other_app.start_native_bili_qr_for_test().unwrap();
+    assert_eq!(other_app.lock().unwrap().qr_generation, earlier_generation);
+    assert!(other_app.native_bili_qr_status(&earlier).is_none());
+    assert!(!other_app.cancel_native_bili_qr(&earlier));
+    assert!(matches!(
+        other_app.native_bili_qr_status(&other),
+        Some(Status::Preparing)
+    ));
+
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let earlier_poll = {
+        let app = app.clone();
+        let earlier = earlier.clone();
+        tokio::spawn(async move {
+            app.poll_native_bili_qr_for_test(
+                &earlier,
+                async move || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok(QrPoll::Complete(n71c_synthetic_session(
+                        N71C_OLD_BROADCASTER,
+                    )))
+                },
+                async |_| -> Result<u64, BiliError> {
+                    panic!("a superseded confirmation must never ask for a room")
+                },
+            )
+            .await
+        })
+    };
+    timeout(N71C_STEP_BUDGET, entered_rx)
+        .await
+        .expect("earlier poll never reached the injected transport")
+        .unwrap();
+
+    // This overlapping poll must not call either fake transport operation.
+    app.poll_native_bili_qr_for_test(
+        &earlier,
+        async || -> Result<QrPoll, BiliError> { panic!("duplicate poll reached transport") },
+        async |_| -> Result<u64, BiliError> { panic!("duplicate poll reached room lookup") },
+    )
+    .await
+    .unwrap();
+
+    let current = app.start_native_bili_qr_for_test().unwrap();
+    let current_generation = app.lock().unwrap().qr_generation;
+    assert_eq!(current_generation, earlier_generation + 1);
+    assert!(app.native_bili_qr_status(&earlier).is_none());
+    assert!(!app.cancel_native_bili_qr(&earlier));
+    assert_eq!(
+        app.issue_native_bili_qr_for_test(&earlier, Instant::now() + N71C_QR_LIFETIME),
+        Err(Error::Stale)
+    );
+    // The old task can drop the receiver on cancel, or be woken by its
+    // already-ready reply. Neither can apply its stale confirmation.
+    let _ = release_tx.send(());
+    timeout(N71C_STEP_BUDGET, earlier_poll)
+        .await
+        .expect("superseding did not retire the earlier poll")
+        .unwrap()
+        .unwrap();
+    // A response that already crossed transport cancellation still meets
+    // the real apply boundary; it must not replace the newer generation.
+    app.apply_native_bili_poll(
+        QrRequest::new(&app, earlier_generation),
+        &earlier_cancel,
+        Ok(QrPoll::Complete(n71c_synthetic_session(
+            N71C_OLD_BROADCASTER,
+        ))),
+        N71C_STEP_BUDGET,
+        async |_| -> Result<u64, BiliError> { panic!("stale confirmation reached lookup") },
+    )
+    .await
+    .unwrap();
+    assert!(
+        app.lock()
+            .unwrap()
+            .store
+            .load_bili_session()
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        app.native_bili_qr_status(&current),
+        Some(Status::Preparing)
+    ));
+    assert!(!app.lock().unwrap().qr_busy);
+
+    let issued_until = Instant::now() + N71C_QR_LIFETIME;
+    app.issue_native_bili_qr_for_test(&current, issued_until)
+        .unwrap();
+    let Some(Status::WaitingForScan { pixels, expires_at }) = app.native_bili_qr_status(&current)
+    else {
+        panic!("fixture pixels were not published")
+    };
+    assert_eq!(expires_at, issued_until);
+    assert_eq!(pixels.as_gray8().len(), pixels.side() * pixels.side());
+    assert!(format!("{pixels:?}").contains("<redacted>"));
+    app.poll_native_bili_qr_for_test(
+        &current,
+        async || Ok(QrPoll::WaitingForConfirmation),
+        async |_| -> Result<u64, BiliError> { panic!("scan alone cannot resolve an account room") },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        app.native_bili_qr_status(&current),
+        Some(Status::WaitingForConfirmation { pixels: scanned, expires_at })
+            if expires_at == issued_until && Arc::ptr_eq(&pixels, &scanned)
+    ));
+    // Don't sleep for the product poll cadence; this is a distinct reply.
+    app.lock().unwrap().qr_last_poll = None;
+    app.poll_native_bili_qr_for_test(
+        &current,
+        async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+        async |account| {
+            assert_eq!(account.user_id(), N71C_ACCOUNT);
+            Ok(N71C_FRESH_ROOM)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        app.native_bili_qr_status(&current),
+        Some(Status::OwnRoomReady {
+            uid: N71C_ACCOUNT,
+            room: N71C_FRESH_ROOM
+        })
+    ));
+    app.lock().unwrap().qr_last_poll = None;
+    app.poll_native_bili_qr_for_test(
+        &current,
+        async || -> Result<QrPoll, BiliError> {
+            panic!("completed ticket was polled a second time")
+        },
+        async |_| -> Result<u64, BiliError> { panic!("completed ticket resolved a second room") },
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.lock().unwrap().qr_generation, current_generation);
+    assert!(matches!(
+        app.native_bili_qr_status(&current),
+        Some(Status::OwnRoomReady {
+            uid: N71C_ACCOUNT,
+            room: N71C_FRESH_ROOM
+        })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_FRESH_ROOM, N71C_ACCOUNT);
+    drop(app);
+    n71c_assert_persisted(
+        &n71c_open(&directory),
+        N71C_ACCOUNT,
+        N71C_FRESH_ROOM,
+        N71C_ACCOUNT,
+    );
+}
+
+#[tokio::test]
+async fn n71c_native_bili_cancel_after_confirmation_cannot_publish_late_same_uid_room() {
+    use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
+    use tokio::{sync::oneshot, time::timeout};
+
+    let directory = TempDir::new().unwrap();
+    let app = n71c_open(&directory);
+    n71c_seed_offline_profile(&app).await;
+    let attempt = app.start_native_bili_qr_for_test().unwrap();
+    let (generation, generation_cancel) = {
+        let state = app.lock().unwrap();
+        (state.qr_generation, state.qr_cancel.clone())
+    };
+    app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+        .unwrap();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let poll = {
+        let app = app.clone();
+        let attempt = attempt.clone();
+        tokio::spawn(async move {
+            app.poll_native_bili_qr_for_test(
+                &attempt,
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async move |account| {
+                    assert_eq!(account.user_id(), N71C_ACCOUNT);
+                    entered_tx.send(()).unwrap();
+                    Ok(reply_rx.await.unwrap())
+                },
+            )
+            .await
+        })
+    };
+    timeout(N71C_STEP_BUDGET, entered_rx)
+        .await
+        .expect("confirmed fixture did not reach room lookup")
+        .unwrap();
+
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::AccountSavedResolvingRoom { uid: N71C_ACCOUNT })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+    assert_eq!(app.snapshot().unwrap()["setup"]["room_id"], N71C_OLD_ROOM);
+
+    assert!(app.cancel_native_bili_qr(&attempt));
+    assert!(generation_cancel.is_cancelled());
+    timeout(N71C_STEP_BUDGET, poll)
+        .await
+        .expect("cancel did not release the held room lookup")
+        .unwrap()
+        .unwrap();
+    assert!(!app.cancel_native_bili_qr(&attempt));
+    assert!(reply_tx.send(N71C_STALE_ROOM).is_err());
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::AccountSavedWithoutRoom {
+            uid: N71C_ACCOUNT,
+            reason: Failure::Cancelled
+        })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+    n71c_assert_persisted(
+        &n71c_open(&directory),
+        N71C_ACCOUNT,
+        N71C_OLD_ROOM,
+        N71C_OLD_BROADCASTER,
+    );
+
+    // Also exercise the write barrier with already computed late results.
+    // The account matches exactly: this can't pass by rejecting a foreign UID.
+    assert!(
+        !app.commit_room_resolution(
+            generation,
+            &generation_cancel,
+            N71C_ACCOUNT,
+            N71C_STALE_ROOM
+        )
+        .await
+        .unwrap()
+    );
+    let new_attempt = app.start_native_bili_qr_for_test().unwrap();
+    app.issue_native_bili_qr_for_test(&new_attempt, Instant::now() + N71C_QR_LIFETIME)
+        .unwrap();
+    app.poll_native_bili_qr_for_test(
+        &new_attempt,
+        async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+        async |_| Ok(N71C_FRESH_ROOM),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !app.commit_room_resolution(
+            generation,
+            &generation_cancel,
+            N71C_ACCOUNT,
+            N71C_STALE_ROOM
+        )
+        .await
+        .unwrap()
+    );
+    assert!(app.native_bili_qr_status(&attempt).is_none());
+    assert!(matches!(
+        app.native_bili_qr_status(&new_attempt),
+        Some(Status::OwnRoomReady {
+            uid: N71C_ACCOUNT,
+            room: N71C_FRESH_ROOM
+        })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_FRESH_ROOM, N71C_ACCOUNT);
+}
+
+#[tokio::test]
+async fn n71c_native_bili_room_timeout_and_missing_room_keep_only_confirmed_account() {
+    use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
+    use danmakuvoice_engine::bilibili::BiliError;
+    use tokio::time::timeout;
+
+    for (timeout_lookup, expected) in [(true, Failure::TimedOut), (false, Failure::Missing)] {
+        let directory = TempDir::new().unwrap();
+        let app = n71c_open(&directory);
+        n71c_seed_offline_profile(&app).await;
+        let attempt = app.start_native_bili_qr_for_test().unwrap();
+        app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+            .unwrap();
+        let result = timeout(
+            N71C_STEP_BUDGET,
+            app.poll_native_bili_qr_for_test_with_timeout(
+                &attempt,
+                if timeout_lookup {
+                    Duration::ZERO
+                } else {
+                    N71C_STEP_BUDGET
+                },
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async |account| {
+                    assert_eq!(account.user_id(), N71C_ACCOUNT);
+                    if timeout_lookup {
+                        std::future::pending::<Result<u64, BiliError>>().await
+                    } else {
+                        Err(BiliError::NoOwnRoom)
+                    }
+                },
+            ),
+        )
+        .await
+        .expect("in-memory room fixture did not finish");
+        result.unwrap();
+        assert!(matches!(
+            app.native_bili_qr_status(&attempt),
+            Some(Status::AccountSavedWithoutRoom { uid: N71C_ACCOUNT, reason }) if reason == expected
+        ));
+        n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+        drop(app);
+        n71c_assert_persisted(
+            &n71c_open(&directory),
+            N71C_ACCOUNT,
+            N71C_OLD_ROOM,
+            N71C_OLD_BROADCASTER,
+        );
+    }
+}
+
+#[tokio::test]
+async fn n71c_native_bili_current_lookup_cannot_overwrite_a_later_room_setting() {
+    use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
+    use tokio::{sync::oneshot, time::timeout};
+
+    let directory = TempDir::new().unwrap();
+    let app = n71c_open(&directory);
+    n71c_seed_offline_profile(&app).await;
+    let attempt = app.start_native_bili_qr_for_test().unwrap();
+    let generation = app.lock().unwrap().qr_generation;
+    app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+        .unwrap();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let worker = {
+        let app = app.clone();
+        let attempt = attempt.clone();
+        tokio::spawn(async move {
+            app.poll_native_bili_qr_for_test(
+                &attempt,
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async move |_| {
+                    entered_tx.send(()).unwrap();
+                    Ok(reply_rx.await.unwrap())
+                },
+            )
+            .await
+        })
+    };
+    timeout(N71C_STEP_BUDGET, entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    app.dispatch("live.save", json!({"room_id": N71C_FRESH_ROOM}))
+        .await
+        .unwrap();
+    assert_eq!(app.lock().unwrap().qr_generation, generation);
+    reply_tx.send(N71C_STALE_ROOM).unwrap();
+    timeout(N71C_STEP_BUDGET, worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::AccountSavedWithoutRoom {
+            uid: N71C_ACCOUNT,
+            reason: Failure::Cancelled
+        })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_FRESH_ROOM, N71C_OLD_BROADCASTER);
+}
+
+#[tokio::test]
+async fn n71c_native_bili_aborted_worker_retires_poll_without_retiring_saved_account() {
+    use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
+    use danmakuvoice_engine::bilibili::BiliError;
+    use tokio::{sync::oneshot, time::timeout};
+
+    for confirmed in [false, true] {
+        let directory = TempDir::new().unwrap();
+        let app = n71c_open(&directory);
+        n71c_seed_offline_profile(&app).await;
+        let attempt = app.start_native_bili_qr_for_test().unwrap();
+        app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+            .unwrap();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let worker = {
+            let app = app.clone();
+            let attempt = attempt.clone();
+            tokio::spawn(async move {
+                if confirmed {
+                    app.poll_native_bili_qr_for_test(
+                        &attempt,
+                        async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                        async move |_| {
+                            entered_tx.send(()).unwrap();
+                            Ok(reply_rx.await.unwrap())
+                        },
+                    )
+                    .await
+                } else {
+                    app.poll_native_bili_qr_for_test(
+                        &attempt,
+                        async move || {
+                            entered_tx.send(()).unwrap();
+                            let _room: u64 = reply_rx.await.unwrap();
+                            Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT)))
+                        },
+                        async |_| -> Result<u64, BiliError> {
+                            panic!("aborted confirmation reached room lookup")
+                        },
+                    )
+                    .await
+                }
+            })
+        };
+        timeout(N71C_STEP_BUDGET, entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(app.lock().unwrap().qr_busy);
+        if confirmed {
+            assert!(matches!(
+                app.native_bili_qr_status(&attempt),
+                Some(Status::AccountSavedResolvingRoom { uid: N71C_ACCOUNT })
+            ));
+        }
+
+        // No UI cancel: abort drops the in-flight future and its QrRequest.
+        worker.abort();
+        let error = timeout(N71C_STEP_BUDGET, worker)
+            .await
+            .expect("the aborted QR task did not retire")
+            .unwrap_err();
+        assert!(error.is_cancelled());
+        assert!(reply_tx.send(N71C_STALE_ROOM).is_err());
+        {
+            let state = app.lock().unwrap();
+            assert!(!state.qr_busy);
+            assert!(state.qr.image_data_url.is_none());
+            assert_eq!(
+                state.store.load_live_settings().unwrap().room_id,
+                Some(N71C_OLD_ROOM),
+            );
+        }
+        if confirmed {
+            assert!(matches!(
+                app.native_bili_qr_status(&attempt),
+                Some(Status::AccountSavedWithoutRoom {
+                    uid: N71C_ACCOUNT,
+                    reason: Failure::Cancelled
+                })
+            ));
+            n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+            n71c_assert_persisted(
+                &n71c_open(&directory),
+                N71C_ACCOUNT,
+                N71C_OLD_ROOM,
+                N71C_OLD_BROADCASTER,
+            );
+        } else {
+            assert!(matches!(
+                app.native_bili_qr_status(&attempt),
+                Some(Status::Failed)
+            ));
+            assert!(
+                app.lock()
+                    .unwrap()
+                    .store
+                    .load_bili_session()
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let replacement = app.start_native_bili_qr_for_test().unwrap();
+        assert!(app.native_bili_qr_status(&attempt).is_none());
+        assert!(matches!(
+            app.native_bili_qr_status(&replacement),
+            Some(Status::Preparing)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn n71c_native_bili_abort_after_room_reply_finishes_stop_without_writing_room() {
+    use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
+    use tokio::time::{sleep, timeout};
+
+    let directory = TempDir::new().unwrap();
+    let app = n71c_open(&directory);
+    n71c_seed_offline_profile(&app).await;
+    let attempt = app.start_native_bili_qr_for_test().unwrap();
+    app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+        .unwrap();
+
+    let gate = app.lock().unwrap().activity_gate.clone();
+    let hold = gate.lock().await;
+    let worker = {
+        let app = app.clone();
+        let attempt = attempt.clone();
+        tokio::spawn(async move {
+            app.poll_native_bili_qr_for_test(
+                &attempt,
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async |_| Ok(N71C_STALE_ROOM),
+            )
+            .await
+        })
+    };
+    let stop_state = || {
+        let state = app.lock().unwrap();
+        (state.pending_stops, state.stopping, state.reconfiguring)
+    };
+    timeout(N71C_STEP_BUDGET, async {
+        while stop_state() != (1, true, true) {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("room reply never reached the gated stop");
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::AccountSavedResolvingRoom { uid: N71C_ACCOUNT })
+    ));
+
+    worker.abort();
+    assert!(
+        timeout(N71C_STEP_BUDGET, worker)
+            .await
+            .expect("aborted host poll did not retire")
+            .unwrap_err()
+            .is_cancelled()
+    );
+    assert_eq!(stop_state(), (1, true, true));
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::AccountSavedWithoutRoom {
+            uid: N71C_ACCOUNT,
+            reason: Failure::Cancelled
+        })
+    ));
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+
+    drop(hold);
+    timeout(N71C_STEP_BUDGET, async {
+        while stop_state() != (0, false, false) {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("detached stop did not release stop/reconfiguration state");
+    assert!(!app.lock().unwrap().qr_busy);
+    n71c_assert_persisted(&app, N71C_ACCOUNT, N71C_OLD_ROOM, N71C_OLD_BROADCASTER);
+}
+
+#[tokio::test]
+async fn n71c_native_bili_qr_deadline_before_poll_does_not_create_an_account() {
+    use crate::NativeBiliQrStatus as Status;
+    use danmakuvoice_engine::bilibili::BiliError;
+
+    let directory = TempDir::new().unwrap();
+    let app = n71c_open(&directory);
+    n71c_seed_offline_profile(&app).await;
+    let attempt = app.start_native_bili_qr_for_test().unwrap();
+    app.issue_native_bili_qr_for_test(&attempt, Instant::now())
+        .unwrap();
+    app.poll_native_bili_qr_for_test(
+        &attempt,
+        async || -> Result<QrPoll, BiliError> { panic!("elapsed QR reached transport") },
+        async |_| -> Result<u64, BiliError> { panic!("elapsed QR reached room lookup") },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        app.native_bili_qr_status(&attempt),
+        Some(Status::Expired)
+    ));
+    let state = app.lock().unwrap();
+    assert!(state.bili_user_id.is_none());
+    assert!(state.store.load_bili_session().unwrap().is_none());
+    assert_eq!(
+        state.store.load_live_settings().unwrap().room_id,
+        Some(N71C_OLD_ROOM)
+    );
+}
+
 #[tokio::test]
 async fn failed_login_commit_releases_the_qr_request_and_expires_the_code() {
     let (_directory, app) = isolated(true);
