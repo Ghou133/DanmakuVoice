@@ -1,0 +1,190 @@
+{
+  "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+  "baseline_commit": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "source_sha256": {
+    "baseline": "80cb66470cab784fb00f54e7fcb9c2726821c1d2609ba6c76f76a0edd84f051d",
+    "candidate": "6f1d4440a633705b665bcb532ad35e6e7df4e52c330a862ee35d348b1907a438"
+  },
+  "workload_sha256": "2aaaf84ecfe6b77a358e0b6497cd3c2a75a6b590a13df9f0c1ecbb09ecf594c0",
+  "rustc": [
+    "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "binary: rustc",
+    "commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985",
+    "commit-date: 2026-09-01",
+    "host: x86_64-pc-windows-msvc",
+    "release: 1.98.1",
+    "LLVM version: 22.1.8"
+  ],
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "os": [
+    "Windows",
+    "11",
+    "10.0.26300",
+    "AMD64"
+  ],
+  "logical_cpus": 32,
+  "rustflags": "-C target-feature=+crt-static",
+  "profile": "release",
+  "per_process_results": {
+    "baseline": [
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 21255200,
+        "full_page_mean_ns": 2025,
+        "rare_viewer_page_mean_ns": 3237900,
+        "absent_viewer_page_mean_ns": 3207292,
+        "cutoff_distinct_mean_ns": 47495,
+        "process_private_bytes_empty": 1228800,
+        "process_private_bytes_full": 39710720
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 20498300,
+        "full_page_mean_ns": 1955,
+        "rare_viewer_page_mean_ns": 3169935,
+        "absent_viewer_page_mean_ns": 3380187,
+        "cutoff_distinct_mean_ns": 47797,
+        "process_private_bytes_empty": 1146880,
+        "process_private_bytes_full": 39702528
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 19995400,
+        "full_page_mean_ns": 1967,
+        "rare_viewer_page_mean_ns": 3306445,
+        "absent_viewer_page_mean_ns": 3542350,
+        "cutoff_distinct_mean_ns": 44750,
+        "process_private_bytes_empty": 1142784,
+        "process_private_bytes_full": 39698432
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 19976900,
+        "full_page_mean_ns": 2242,
+        "rare_viewer_page_mean_ns": 3173920,
+        "absent_viewer_page_mean_ns": 3339307,
+        "cutoff_distinct_mean_ns": 43277,
+        "process_private_bytes_empty": 1196032,
+        "process_private_bytes_full": 39698432
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 20074100,
+        "full_page_mean_ns": 1990,
+        "rare_viewer_page_mean_ns": 3198600,
+        "absent_viewer_page_mean_ns": 3168042,
+        "cutoff_distinct_mean_ns": 45717,
+        "process_private_bytes_empty": 1191936,
+        "process_private_bytes_full": 39694336
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 20771200,
+        "full_page_mean_ns": 2017,
+        "rare_viewer_page_mean_ns": 3289945,
+        "absent_viewer_page_mean_ns": 3188275,
+        "cutoff_distinct_mean_ns": 53850,
+        "process_private_bytes_empty": 1150976,
+        "process_private_bytes_full": 39706624
+      }
+    ],
+    "candidate": [
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 18488200,
+        "full_page_mean_ns": 2075,
+        "rare_viewer_page_mean_ns": 332,
+        "absent_viewer_page_mean_ns": 92,
+        "cutoff_distinct_mean_ns": 100,
+        "process_private_bytes_empty": 1191936,
+        "process_private_bytes_full": 41480192
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 17688800,
+        "full_page_mean_ns": 1895,
+        "rare_viewer_page_mean_ns": 182,
+        "absent_viewer_page_mean_ns": 57,
+        "cutoff_distinct_mean_ns": 70,
+        "process_private_bytes_empty": 1200128,
+        "process_private_bytes_full": 41185280
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 17958800,
+        "full_page_mean_ns": 1887,
+        "rare_viewer_page_mean_ns": 177,
+        "absent_viewer_page_mean_ns": 55,
+        "cutoff_distinct_mean_ns": 70,
+        "process_private_bytes_empty": 1196032,
+        "process_private_bytes_full": 41242624
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 18280900,
+        "full_page_mean_ns": 1877,
+        "rare_viewer_page_mean_ns": 267,
+        "absent_viewer_page_mean_ns": 60,
+        "cutoff_distinct_mean_ns": 70,
+        "process_private_bytes_empty": 1200128,
+        "process_private_bytes_full": 41328640
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 18288800,
+        "full_page_mean_ns": 1837,
+        "rare_viewer_page_mean_ns": 195,
+        "absent_viewer_page_mean_ns": 55,
+        "cutoff_distinct_mean_ns": 67,
+        "process_private_bytes_empty": 1187840,
+        "process_private_bytes_full": 41312256
+      },
+      {
+        "events": 100000,
+        "query_repetitions": 40,
+        "ingest_including_fixture_ns": 18034100,
+        "full_page_mean_ns": 1895,
+        "rare_viewer_page_mean_ns": 185,
+        "absent_viewer_page_mean_ns": 57,
+        "cutoff_distinct_mean_ns": 67,
+        "process_private_bytes_empty": 1183744,
+        "process_private_bytes_full": 41439232
+      }
+    ]
+  },
+  "median": {
+    "baseline": {
+      "events": 100000.0,
+      "query_repetitions": 40.0,
+      "ingest_including_fixture_ns": 20286200.0,
+      "full_page_mean_ns": 2003.5,
+      "rare_viewer_page_mean_ns": 3218250.0,
+      "absent_viewer_page_mean_ns": 3273299.5,
+      "cutoff_distinct_mean_ns": 46606.0,
+      "process_private_bytes_empty": 1171456.0,
+      "process_private_bytes_full": 39700480.0
+    },
+    "candidate": {
+      "events": 100000.0,
+      "query_repetitions": 40.0,
+      "ingest_including_fixture_ns": 18157500.0,
+      "full_page_mean_ns": 1891.0,
+      "rare_viewer_page_mean_ns": 190.0,
+      "absent_viewer_page_mean_ns": 57.0,
+      "cutoff_distinct_mean_ns": 70.0,
+      "process_private_bytes_empty": 1193984.0,
+      "process_private_bytes_full": 41320448.0
+    }
+  }
+}

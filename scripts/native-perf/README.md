@@ -1,0 +1,30 @@
+# Native candidate: offline history A/B
+
+From the Windows checkout, with the pinned offline Rust toolchain, cached project dependencies, a matching MSVC SDK, Python 3.11+ and the baseline Git object already present:
+
+```powershell
+python scripts/native-perf/run_history.py --events 100000 --queries 40 --pairs 6 --output target/history-ab-01.json
+```
+
+The runner needs **no checkout switch, network, app launch, writable baseline, FFmpeg process, saved account, audio device, or user database**. It materializes the baseline engine, desktop manifest and workspace metadata from the *local Git object database* in a fresh temporary directory under `target/native-history-perf`. It builds two Windows x64 release test executables with the same dependencies, flags, manifest and fixture. Only `crates/engine/src/live_history.rs` differs. Input is taken once from each version and SHA-256 labeled. The test is appended only to the private copies. A missing dependency or compiler fails the run; do not swap toolchains or shorten the fixture to declare success. The JSON file is create-new. Build caches under `target` may be reused.
+
+Each matched pair launches two fresh processes. Order alternates across pairs. Each process ingests synthetic in-memory messages, then runs independent correctness-checked workloads: a newest-first 32-message page, a one-message viewer far back in history, an absent viewer and a recent unique-speaker count. Every query is warmed once. Latencies are **batch means** in ns per call; “median” is the median across process runs, not P50/P95 of individual calls. Ingest includes constructing the fixture and pushing it; `events / (ingest_including_fixture_ns * 1e-9)` is not network/SQLite throughput. Private committed bytes before/after ingest are for the test process; these are not application working set. The dataset favors repeated speakers (129 identities); this is not a survey of live Bilibili rooms.
+
+The candidate keeps a viewer's first event index inline and one increasing list of `usize` entries if they speak again (plus spare vector capacity), as well as their maximum observed timestamp. There is one viewer hash table, not separate speaker and count tables. This trades memory for random access; do not report universal memory savings. Unfiltered pages visit at most the clamped result count. For N events, V speaking viewers, K events for one viewer and L results, an existing viewer page now needs an expected O(1) table lookup plus O(log K + L); a missing viewer needs one lookup; interval distinct counts are O(V) without building a set. Rebuilding the index at broadcast rotation costs O(N). The full session remains in memory; no history/body is dropped or written to disk by this optimization.
+
+### Measured on 2026-12-08
+
+[Raw paired samples and build identities](history-ab-windows-20261208.json), Windows 11 build 26300 x64, rustc 1.98.1, 6 pairs, 100,000 synthetic events, 40 calls per query per process. Other builds were running on this computer; these latency figures are not release gates.
+
+| Metric | Baseline ff2747b5 | Candidate index |
+| --- | ---: | ---: |
+| Ingest including fixture creation | 20.286 ms | 18.158 ms |
+| Newest 32-message page | 2.004 µs | 1.891 µs |
+| Rare viewer (only first message) | 3.218 ms | 0.190 µs |
+| No such viewer | 3.273 ms | 0.057 µs |
+| Unique speakers since last two messages | 46.606 µs | 0.070 µs |
+| Full test process private commit | 39,700,480 B | 41,320,448 B |
+
+The index increased the full fixture process's median private commit by **1.54 MiB**. It neither shrinks the stored event payload nor reduces the lifetime of the archive.
+
+For end-to-end startup, process-tree CPU/memory and GPU, use the separate isolated launch and GPU tools. `scripts/measure-native-gpu.ps1 -RootProcessId <PID> -Seconds 20 -OutputJson <new-file>` observes an *already running test instance*. English PDH counters avoid dependence on English display names. Engine utilization is the busiest hardware engine after aggregating same-engine PID shares for stable observed identities. An unavailable rate, disappearing/reused root or no matching instance is unknown, not zero. If a child exists only between snapshots, the sample cannot account for it. It is not a synthetic stressor or a replacement for Windows graphics/long-session/real-account acceptance.
