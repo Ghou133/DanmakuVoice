@@ -2,6 +2,8 @@
 //!
 //! It cannot construct a platform client, accept a real room/user/message,
 //! read a data directory, schedule audio, or attach to a production history.
+//! Unit tests can separately opt into the real announcement path with their
+//! own dedicated scheduler and an internally allocated temporary profile.
 
 use super::{LIVE_EVENT_CHANNEL_CAPACITY, LiveSnapshot, WorkerContext, run_events};
 use crate::{
@@ -18,6 +20,14 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+use super::{WorkerStorage, stop_live_jobs};
+#[cfg(test)]
+use crate::{
+    scheduler::SchedulerHandle,
+    storage::{DataStore, StorageError},
+};
 
 /// A fixture may outgrow the recent snapshot without creating an unbounded
 /// archive. Sustained throughput/soak remains a separate engine test.
@@ -108,6 +118,9 @@ pub enum SyntheticError {
     LimitReached,
     #[error("合成事件接收任务异常结束")]
     WorkerFailed,
+    #[cfg(test)]
+    #[error("无法初始化合成播报测试档案")]
+    FixtureSetup,
 }
 
 /// Owns a bounded sender and its private archive. Neither can be exported
@@ -122,11 +135,57 @@ pub struct SyntheticFeed {
     queued: u64,
 }
 
+#[cfg(test)]
+struct AnnouncementFixture {
+    storage: WorkerStorage,
+    scheduler: SchedulerHandle,
+}
+
+#[cfg(test)]
+impl AnnouncementFixture {
+    fn new(
+        scheduler: SchedulerHandle,
+        configure: impl FnOnce(&mut DataStore) -> Result<(), StorageError>,
+    ) -> Result<Self, SyntheticError> {
+        let directory = tempfile::Builder::new()
+            .prefix("danmakuvoice-live-announcement-fixture-")
+            .tempdir()
+            .map_err(|_| SyntheticError::FixtureSetup)?;
+        let mut store =
+            DataStore::open(directory.path()).map_err(|_| SyntheticError::FixtureSetup)?;
+        configure(&mut store).map_err(|_| SyntheticError::FixtureSetup)?;
+        Ok(Self {
+            storage: WorkerStorage::Fixture(Arc::new(directory)),
+            scheduler,
+        })
+    }
+}
+
 impl SyntheticFeed {
     /// Requires an active Tokio runtime with time enabled. This starts only an
     /// in-process event worker. The running flag describes that worker, not a
     /// network connection; its room state remains Stopped.
     pub fn start() -> Result<Self, SyntheticError> {
+        Self::start_inner(
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// For unit tests with a dedicated, already-started synthetic scheduler.
+    /// The configure closure receives only a newly allocated isolated store.
+    /// No caller-supplied profile path or application account is accepted.
+    #[cfg(test)]
+    pub(crate) fn start_for_announcements(
+        scheduler: SchedulerHandle,
+        configure: impl FnOnce(&mut DataStore) -> Result<(), StorageError>,
+    ) -> Result<Self, SyntheticError> {
+        Self::start_inner(Some(AnnouncementFixture::new(scheduler, configure)?))
+    }
+
+    fn start_inner(
+        #[cfg(test)] announcement: Option<AnnouncementFixture>,
+    ) -> Result<Self, SyntheticError> {
         let runtime = Handle::try_current().map_err(|_| SyntheticError::NoRuntime)?;
         let history = LiveHistory::default();
         history.begin_room(FIXTURE_ROOM);
@@ -148,16 +207,26 @@ impl SyntheticFeed {
             let (_playback, playback_changes) = watch::channel(0u64);
             let (_catalog, emote_catalog) =
                 watch::channel(Arc::new(ReceivedEmoteCatalog::default()));
+            #[cfg(test)]
+            let (data_dir, scheduler) = announcement.as_ref().map_or((None, None), |fixture| {
+                (
+                    Some(fixture.storage.clone()),
+                    Some(fixture.scheduler.clone()),
+                )
+            });
+            #[cfg(not(test))]
+            let (data_dir, scheduler) = (None, None);
+            let tts_enabled = Arc::new(Mutex::new(scheduler.is_some()));
             run_events(
                 events,
                 room_state,
                 WorkerContext {
                     history: worker_history,
-                    scheduler: None,
-                    tts_enabled: Arc::new(Mutex::new(false)),
+                    scheduler,
+                    tts_enabled,
                     playback_changes,
                     emote_catalog,
-                    data_dir: None,
+                    data_dir,
                     dobao_device: None,
                     updates: worker_updates,
                     cancel: worker_cancel,
@@ -165,6 +234,10 @@ impl SyntheticFeed {
                 },
             )
             .await;
+            #[cfg(test)]
+            if let Some(fixture) = announcement.as_ref() {
+                let _ = stop_live_jobs(Some(&fixture.scheduler)).await;
+            }
         });
         Ok(Self {
             sender: Some(sender),
@@ -244,9 +317,19 @@ impl Drop for SyntheticFeed {
 }
 
 #[cfg(test)]
+mod announcement_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::live::{LIVE_RECENT_EVENT_LIMIT, LiveEventOutcome};
+    use crate::{
+        model::{Provider, VoicePreset},
+        rules::{EventTemplates, RuleSet},
+        scheduler::{self, JobExecutor, JobOrigin, JobOutcome, JobState, SpeechJob},
+        storage::{ConnectionSettings, ServiceConnection},
+    };
+    use async_trait::async_trait;
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -269,6 +352,135 @@ mod tests {
         })
         .await
         .expect("display-only worker did not archive the synthetic event");
+    }
+
+    struct CaptureAnnouncement(mpsc::Sender<SpeechJob>);
+
+    #[async_trait]
+    impl JobExecutor for CaptureAnnouncement {
+        async fn execute(
+            &self,
+            job: SpeechJob,
+            cancel: CancellationToken,
+        ) -> Result<JobOutcome, String> {
+            self.0
+                .send(job)
+                .await
+                .map_err(|_| "fixture stopped".to_string())?;
+            cancel.cancelled().await;
+            Ok(JobOutcome::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_announcement_prepares_real_rule_job_and_removes_its_profile() {
+        let (tx, mut jobs) = mpsc::channel(1);
+        let scheduler = scheduler::spawn(Arc::new(CaptureAnnouncement(tx)));
+        scheduler.start().await.unwrap();
+        let mut setup_path = None;
+        let mut feed = SyntheticFeed::start_for_announcements(scheduler.clone(), |store| {
+            setup_path = Some(store.data_dir().to_owned());
+            store.save_connection(&ServiceConnection {
+                id: "fixture-local".into(),
+                name: "Synthetic capture only".into(),
+                // The capture executor has no network client.
+                settings: ConnectionSettings::Dots {
+                    endpoint: "http://127.0.0.1:9".into(),
+                    timeout_secs: 5,
+                },
+                has_credential: false,
+            })?;
+            store.save_preset(&VoicePreset {
+                id: "fixture-voice".into(),
+                name: "Synthetic voice".into(),
+                connection_id: "fixture-local".into(),
+                provider: Provider::Dots,
+                voice_id: "fixture.wav".into(),
+                speed: 1.0,
+                volume: 1.0,
+                sovits: None,
+            })?;
+            store.save_rules(&RuleSet {
+                default_preset_id: Some("fixture-voice".into()),
+                templates: EventTemplates {
+                    danmaku: "测试播报：{message}".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let directory = setup_path.unwrap();
+        assert!(directory.is_dir());
+        let mut updates = feed.subscribe();
+        assert_eq!(
+            feed.submit(SyntheticViewer::A, SyntheticKind::Chat).await,
+            Ok(1)
+        );
+        received(&mut updates, 1).await;
+        let job = timeout(Duration::from_secs(5), jobs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let snapshot = feed.snapshot();
+        assert_eq!(snapshot.enqueued, 1);
+        assert!(job.prepared.is_some());
+        assert_eq!(job.origin, JobOrigin::Live);
+        assert_eq!(job.preview.final_text, "测试播报：合成样例 1");
+        assert_eq!(job.preview.event, snapshot.recent_events[0]);
+        assert_eq!(
+            snapshot.recent_results[0].outcome,
+            LiveEventOutcome::Enqueued { job_id: job.id }
+        );
+        let stats = feed.history_stats();
+        let page = feed
+            .history_page(&stats.session_id, None, 100, None)
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].event, job.preview.event);
+        feed.stop().await.unwrap();
+        assert!(
+            !directory.exists(),
+            "isolated test profile survived completed shutdown"
+        );
+        let state = scheduler.state();
+        let state = state.borrow();
+        assert!(state.current.is_none() && state.pending.is_empty());
+        assert!(
+            state
+                .history
+                .iter()
+                .any(|record| record.id == job.id && record.state == JobState::Stopped)
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_storage_keeps_profile_until_in_flight_blocking_access_releases_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_owned();
+        let worker_storage = WorkerStorage::Fixture(Arc::new(directory));
+        let in_flight_storage = worker_storage.clone();
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+        let task = tokio::task::spawn_blocking(move || {
+            let store = DataStore::open(in_flight_storage.path()).unwrap();
+            entered.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(store);
+        });
+        timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort(); // Not effective once the blocking worker took ownership.
+        drop(worker_storage);
+        assert!(path.is_dir());
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

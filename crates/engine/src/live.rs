@@ -172,11 +172,30 @@ struct WorkerContext {
     playback_changes: watch::Receiver<u64>,
     emote_catalog: watch::Receiver<Arc<ReceivedEmoteCatalog>>,
     // No storage capability exists in the synthetic display-only worker.
-    data_dir: Option<PathBuf>,
+    data_dir: Option<WorkerStorage>,
     dobao_device: Option<DoubaoDevice>,
     updates: watch::Sender<LiveSnapshot>,
     cancel: CancellationToken,
     room_driven: bool,
+}
+
+#[derive(Clone)]
+enum WorkerStorage {
+    Profile(PathBuf),
+    // Tokio cannot abort a running spawn_blocking operation. Its owned clone
+    // must keep a test profile alive until that operation has closed SQLite.
+    #[cfg(test)]
+    Fixture(Arc<tempfile::TempDir>),
+}
+
+impl WorkerStorage {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Profile(path) => path,
+            #[cfg(test)]
+            Self::Fixture(directory) => directory.path(),
+        }
+    }
 }
 
 /// A single-room controller. A supplied device stays fixed; otherwise a stored
@@ -422,7 +441,7 @@ impl LiveController {
                 scheduler: self.scheduler.clone(),
                 tts_enabled: self.tts_enabled.clone(),
                 playback_changes: self.playback_changes.subscribe(),
-                data_dir: Some(self.data_dir.clone()),
+                data_dir: Some(WorkerStorage::Profile(self.data_dir.clone())),
                 dobao_device: self.dobao_device.clone(),
                 updates: self.updates.clone(),
                 cancel: cancel.clone(),
@@ -684,7 +703,7 @@ async fn run_events(
                 if pipeline.pending_gifts() == 0 {
                     continue;
                 }
-                let Some(data_dir) = data_dir.as_deref() else { continue; };
+                let Some(data_dir) = data_dir.as_ref() else { continue; };
                 let event_generation = playback_generation;
                 if !*tts_enabled.lock().await {
                     continue;
@@ -757,7 +776,7 @@ async fn run_events(
                     continue;
                 }
                 let event_generation = playback_generation;
-                let data_dir = match data_dir.as_deref() {
+                let data_dir = match data_dir.as_ref() {
                     Some(data_dir) if *tts_enabled.lock().await => data_dir,
                     _ => {
                         pipeline.remember_event_id(&event, Instant::now());
@@ -852,10 +871,10 @@ fn reconcile_playback_generation(
     true
 }
 
-async fn load_merge_settings(data_dir: &Path) -> Result<GiftMergeSettings, LiveFailure> {
-    let path = data_dir.to_path_buf();
+async fn load_merge_settings(data_dir: &WorkerStorage) -> Result<GiftMergeSettings, LiveFailure> {
+    let directory = data_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let store = DataStore::open(path).map_err(|_| LiveFailure::Storage)?;
+        let store = DataStore::open(directory.path()).map_err(|_| LiveFailure::Storage)?;
         store
             .load_live_settings()
             .map(|settings| settings.gift_merge)
@@ -866,11 +885,11 @@ async fn load_merge_settings(data_dir: &Path) -> Result<GiftMergeSettings, LiveF
 }
 
 async fn load_ingress_configuration(
-    data_dir: &Path,
+    data_dir: &WorkerStorage,
 ) -> Result<(GiftMergeSettings, RuleSet), LiveFailure> {
-    let path = data_dir.to_path_buf();
+    let directory = data_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let store = DataStore::open(path)?;
+        let store = DataStore::open(directory.path())?;
         store.with_read_snapshot(|store| {
             let merge = store.load_live_settings()?.gift_merge;
             let rules = store.load_rules()?;
@@ -889,7 +908,7 @@ struct SpeechGate<'a> {
 
 async fn dispatch_event(
     event: LiveEvent,
-    data_dir: &Path,
+    data_dir: &WorkerStorage,
     dobao_device: Option<&DoubaoDevice>,
     speech: SpeechGate<'_>,
     expected_generation: u64,
@@ -904,11 +923,11 @@ async fn dispatch_event(
         return true;
     }
     let scheduler = speech.scheduler.expect("enabled playback has a scheduler");
-    let path = data_dir.to_path_buf();
+    let directory = data_dir.clone();
     let preparation_event = event.clone();
     let device = dobao_device.cloned();
     let preparation = tokio::task::spawn_blocking(move || {
-        prepare_event(&path, preparation_event, device.as_ref())
+        prepare_event(directory.path(), preparation_event, device.as_ref())
     });
     let outcome = tokio::select! {
         biased;
@@ -1949,7 +1968,7 @@ mod tests {
         assert!(
             dispatch_event(
                 LiveEvent::danmaku(42, Some(7), "Alice", "before-toggle"),
-                Path::new("unused-for-stale-generation"),
+                &WorkerStorage::Profile("unused-for-stale-generation".into()),
                 None,
                 SpeechGate {
                     scheduler: Some(&scheduler),
@@ -2264,7 +2283,7 @@ mod tests {
                     tts_enabled: Arc::new(Mutex::new(false)),
                     playback_changes: playback_rx,
                     emote_catalog: watch::channel(Arc::new(ReceivedEmoteCatalog::default())).1,
-                    data_dir: Some(PathBuf::from("unused-receive-only")),
+                    data_dir: Some(WorkerStorage::Profile("unused-receive-only".into())),
                     dobao_device: None,
                     updates,
                     cancel: CancellationToken::new(),
