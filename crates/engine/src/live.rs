@@ -40,6 +40,8 @@ pub const LIVE_EVENT_CHANNEL_CAPACITY: usize = 128;
 pub const LIVE_RECENT_EVENT_LIMIT: usize = 100;
 pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
 
+#[cfg(feature = "qa-fixtures")]
+pub(crate) mod announcement;
 #[cfg(any(test, feature = "qa-fixtures"))]
 pub mod synthetic;
 
@@ -184,7 +186,7 @@ enum WorkerStorage {
     Profile(PathBuf),
     // Tokio cannot abort a running spawn_blocking operation. Its owned clone
     // must keep a test profile alive until that operation has closed SQLite.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "qa-fixtures"))]
     Fixture(Arc<tempfile::TempDir>),
 }
 
@@ -192,7 +194,7 @@ impl WorkerStorage {
     fn path(&self) -> &Path {
         match self {
             Self::Profile(path) => path,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "qa-fixtures"))]
             Self::Fixture(directory) => directory.path(),
         }
     }

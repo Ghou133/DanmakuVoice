@@ -654,7 +654,7 @@ fn fill_from<T: Copy, const N: usize>(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-fixtures"))]
 pub(crate) fn test_writer(sample_rate: u32, channels: u16, capacity: usize) -> AudioWriter {
     let frame_channels = usize::from(channels).max(1);
     let capacity_frames = capacity.div_ceil(frame_channels).max(1);
@@ -672,6 +672,14 @@ pub(crate) fn test_writer(sample_rate: u32, channels: u16, capacity: usize) -> A
         }),
         sample_rate,
         channels,
+    }
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl AudioWriter {
+    /// Run the same fill routine into caller-owned memory, without CPAL.
+    pub(crate) fn fill_fixture_output(&self, target: &mut [f32]) {
+        fill(target, &self.shared, |sample| sample);
     }
 }
 

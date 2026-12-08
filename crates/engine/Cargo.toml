@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-qa-fixtures = []
+qa-fixtures = ["dep:tempfile"]
 
 [dependencies]
 serde.workspace = true
@@ -31,6 +31,7 @@ flate2 = "1.1"
 base64 = "0.22"
 qrcode = { version = "0.14", default-features = false }
 regex = "1.13"
+tempfile = { version = "3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6.1"

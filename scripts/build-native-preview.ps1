@@ -50,7 +50,11 @@ try {
     $deliveredExe = Join-Path $output 'DanmakuVoice-native-preview.exe'
     [IO.File]::Copy($exe, $deliveredExe, $false)
     $stamp = [ordered]@{
-        kind = 'Isolated development preview, not a Store release candidate or upgrade'
+        kind = if ($QaFixtures) {
+            'Internal synthetic QA build, not a Store release candidate or upgrade'
+        } else {
+            'Isolated development preview, not a Store release candidate or upgrade'
+        }
         sourceCommit = $commit
         target = $target
         rust = $rustVersion
@@ -62,6 +66,10 @@ try {
         bytes = (Get-Item -LiteralPath $deliveredExe).Length
         offlineRun = 'DanmakuVoice-native-preview.exe --offline-engine'
         distribution = 'Local development use only. License/source and Store gates audited separately.'
+    }
+    if ($QaFixtures) {
+        $stamp['qaCoreFlowRun'] = 'DanmakuVoice-native-preview.exe --qa-core-flow'
+        $stamp['qaCoreFlowBoundary'] = 'Synthetic account and messages; no real service or speaker output.'
     }
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp

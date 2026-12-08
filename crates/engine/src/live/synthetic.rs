@@ -2,8 +2,8 @@
 //!
 //! It cannot construct a platform client, accept a real room/user/message,
 //! read a data directory, schedule audio, or attach to a production history.
-//! Unit tests can separately opt into the real announcement path with their
-//! own dedicated scheduler and an internally allocated temporary profile.
+//! The separately constructed QA announcement preview uses a built-in local
+//! fixture, not caller-provided audio, settings or network addresses.
 
 use super::{LIVE_EVENT_CHANNEL_CAPACITY, LiveSnapshot, WorkerContext, run_events};
 use crate::{
@@ -21,12 +21,20 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-fixtures"))]
 use super::{WorkerStorage, stop_live_jobs};
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-fixtures"))]
 use crate::{
     scheduler::SchedulerHandle,
     storage::{DataStore, StorageError},
+};
+
+#[cfg(feature = "qa-fixtures")]
+mod announcement_preview;
+#[cfg(feature = "qa-fixtures")]
+pub use announcement_preview::{
+    SyntheticAnnouncementError, SyntheticAnnouncementPreview, SyntheticAnnouncementReceipt,
+    SyntheticAnnouncementTag,
 };
 
 /// A fixture may outgrow the recent snapshot without creating an unbounded
@@ -34,7 +42,7 @@ use crate::{
 pub const MAX_FIXTURE_EVENTS: u64 = 1024;
 
 // Deliberately not a platform room ID.
-const FIXTURE_ROOM: u64 = u64::MAX;
+pub(super) const FIXTURE_ROOM: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntheticViewer {
@@ -102,10 +110,14 @@ impl SyntheticKind {
             }
             Self::Entry => EventKind::Entry,
         };
-        event.platform_event_id = Some(format!("synthetic-{sequence}"));
+        event.platform_event_id = Some(fixture_event_id(sequence));
         event.observed_at_ms = base_ms.saturating_add(sequence);
         event
     }
+}
+
+fn fixture_event_id(sequence: u64) -> String {
+    format!("synthetic-{sequence}")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
@@ -118,7 +130,7 @@ pub enum SyntheticError {
     LimitReached,
     #[error("合成事件接收任务异常结束")]
     WorkerFailed,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "qa-fixtures"))]
     #[error("无法初始化合成播报测试档案")]
     FixtureSetup,
 }
@@ -135,13 +147,13 @@ pub struct SyntheticFeed {
     queued: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-fixtures"))]
 struct AnnouncementFixture {
     storage: WorkerStorage,
     scheduler: SchedulerHandle,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa-fixtures"))]
 impl AnnouncementFixture {
     fn new(
         scheduler: SchedulerHandle,
@@ -167,7 +179,7 @@ impl SyntheticFeed {
     /// network connection; its room state remains Stopped.
     pub fn start() -> Result<Self, SyntheticError> {
         Self::start_inner(
-            #[cfg(test)]
+            #[cfg(any(test, feature = "qa-fixtures"))]
             None,
         )
     }
@@ -184,7 +196,7 @@ impl SyntheticFeed {
     }
 
     fn start_inner(
-        #[cfg(test)] announcement: Option<AnnouncementFixture>,
+        #[cfg(any(test, feature = "qa-fixtures"))] announcement: Option<AnnouncementFixture>,
     ) -> Result<Self, SyntheticError> {
         let runtime = Handle::try_current().map_err(|_| SyntheticError::NoRuntime)?;
         let history = LiveHistory::default();
@@ -207,14 +219,14 @@ impl SyntheticFeed {
             let (_playback, playback_changes) = watch::channel(0u64);
             let (_catalog, emote_catalog) =
                 watch::channel(Arc::new(ReceivedEmoteCatalog::default()));
-            #[cfg(test)]
+            #[cfg(any(test, feature = "qa-fixtures"))]
             let (data_dir, scheduler) = announcement.as_ref().map_or((None, None), |fixture| {
                 (
                     Some(fixture.storage.clone()),
                     Some(fixture.scheduler.clone()),
                 )
             });
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "qa-fixtures")))]
             let (data_dir, scheduler) = (None, None);
             let tts_enabled = Arc::new(Mutex::new(scheduler.is_some()));
             run_events(
@@ -234,7 +246,7 @@ impl SyntheticFeed {
                 },
             )
             .await;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "qa-fixtures"))]
             if let Some(fixture) = announcement.as_ref() {
                 let _ = stop_live_jobs(Some(&fixture.scheduler)).await;
             }

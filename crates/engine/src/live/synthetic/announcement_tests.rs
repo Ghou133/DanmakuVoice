@@ -176,7 +176,7 @@ async fn tagged_synthetic_events_use_readiness_and_whole_announcement_path() {
     // execute this non-executable temporary file. Accidental fallback fails.
     let never_spawn = tempfile::NamedTempFile::new().unwrap();
     let scheduler = scheduler::spawn(Arc::new(ObserveExecutor {
-        real: PlaybackExecutor::new(writer.clone(), never_spawn.path().to_owned()).unwrap(),
+        real: PlaybackExecutor::new(writer.clone(), never_spawn.path()).unwrap(),
         observed,
     }));
     scheduler.start().await.unwrap();

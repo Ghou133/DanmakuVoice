@@ -7,6 +7,8 @@ mod chrome;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
+mod core_flow_status;
+#[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
 mod history;
@@ -581,34 +583,25 @@ impl eframe::App for App {
                     Align2::LEFT_TOP,
                     if self.options.synthetic_feed {
                         #[cfg(feature = "qa-fixtures")]
-                        let label = match self
-                            .synthetic_feed
-                            .as_ref()
-                            .map(live_fixture::LiveFixture::status)
-                            .or_else(|| {
-                                self.core_flow
-                                    .as_ref()
-                                    .and_then(core_flow_host::CoreFlowHost::status)
-                            }) {
-                            Some(live_fixture::Status::Ready) => tr(
-                                "QA · 引擎合成弹幕 · 无音频",
-                                "QA · Synthetic engine feed · No audio",
-                            ),
-                            Some(live_fixture::Status::Failed(reason)) => {
-                                let _ = reason; // Never expose worker diagnostic strings in the scene.
-                                tr(
-                                    "QA · 合成数据加载失败",
-                                    "QA · Could not load synthetic data",
-                                )
-                            }
-                            Some(live_fixture::Status::Closed) => {
-                                tr("QA · 合成数据已关闭", "QA · Synthetic feed closed")
-                            }
-                            None if self.options.qa_core_flow => {
-                                tr("QA · 等待模拟登录", "QA · Waiting for simulated sign-in")
-                            }
-                            _ => tr("QA · 正在加载合成数据", "QA · Loading synthetic data"),
-                        };
+                        let label = self.core_flow.as_ref().map_or_else(
+                            || match self
+                                .synthetic_feed
+                                .as_ref()
+                                .map(live_fixture::LiveFixture::status)
+                            {
+                                Some(live_fixture::Status::Ready) => {
+                                    core_flow_status::Stage::Received.label(english)
+                                }
+                                Some(live_fixture::Status::Failed(_)) => {
+                                    core_flow_status::Stage::FeedFailed.label(english)
+                                }
+                                Some(live_fixture::Status::Closed) => {
+                                    core_flow_status::Stage::Closed.label(english)
+                                }
+                                _ => core_flow_status::Stage::Receiving.label(english),
+                            },
+                            |host| host.stage().label(english),
+                        );
                         #[cfg(not(feature = "qa-fixtures"))]
                         let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
                         label
