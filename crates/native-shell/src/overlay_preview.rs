@@ -24,35 +24,85 @@ pub enum SubmitError {
     Closed,
 }
 
-/// Not Debug: the address is an ephemeral capability and belongs only in the
-/// deliberately disclosed preview-link control, never diagnostic output.
+/// Opaque identity for one local listener. A stale control can retain this
+/// value without keeping the capability or making identities reusable.
+#[derive(Clone)]
+pub struct Generation(Arc<()>);
+
+impl Generation {
+    fn fresh() -> Self {
+        Self(Arc::new(()))
+    }
+}
+
+/// Safe to retain in a drawn frame: there is no URL in a status snapshot.
 #[derive(Clone)]
 pub enum Status {
     Idle,
     Starting,
-    Running { url: Arc<str>, port: u16 },
+    Running { generation: Generation, port: u16 },
     Stopping,
     Failed(String),
     Closed,
 }
 
+enum State {
+    Display(Status),
+    Active {
+        generation: Generation,
+        port: u16,
+        url: Arc<str>,
+        expires_at: Instant,
+    },
+}
+
+impl State {
+    fn visible(&self, now: Instant) -> Status {
+        match self {
+            Self::Display(s) => s.clone(),
+            Self::Active {
+                generation,
+                port,
+                expires_at,
+                ..
+            } if now < *expires_at => Status::Running {
+                generation: generation.clone(),
+                port: *port,
+            },
+            Self::Active { .. } => Status::Stopping,
+        }
+    }
+
+    fn copyable(&self, expected: &Generation, now: Instant) -> Option<Arc<str>> {
+        match self {
+            Self::Active {
+                generation,
+                url,
+                expires_at,
+                ..
+            } if now < *expires_at && Arc::ptr_eq(&generation.0, &expected.0) => Some(url.clone()),
+            _ => None,
+        }
+    }
+}
+
 struct Shared {
-    status: Mutex<Status>,
+    state: Mutex<State>,
     closing: AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Shared {
-    fn status(&self) -> MutexGuard<'_, Status> {
-        self.status.lock().unwrap_or_else(|err| err.into_inner())
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     fn publish(&self, status: Status) {
-        *self.status() = if self.closing.load(Ordering::Acquire) {
+        *self.state() = State::Display(if self.closing.load(Ordering::Acquire) {
             Status::Closed
         } else {
             status
-        };
+        });
         (self.wake)();
     }
 }
@@ -69,7 +119,7 @@ impl OverlayPreview {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel(1);
         let shared = Arc::new(Shared {
-            status: Mutex::new(Status::Idle),
+            state: Mutex::new(State::Display(Status::Idle)),
             closing: AtomicBool::new(false),
             wake: Box::new(wake),
         });
@@ -100,19 +150,32 @@ impl OverlayPreview {
     }
 
     pub fn status(&self) -> Status {
-        self.shared.status().clone()
+        self.shared.state().visible(Instant::now())
+    }
+
+    /// Resolve the link only for a click on the current generation, while
+    /// the worker's source deadline has not elapsed. The eventual OS
+    /// clipboard write can still lag this check; stop/expiry does not clear
+    /// the clipboard because other applications own its subsequent contents.
+    pub fn copyable_url(&self, expected: &Generation) -> Option<Arc<str>> {
+        let inner = self.shared.state();
+        if self.shared.closing.load(Ordering::Acquire) {
+            return None;
+        }
+        inner.copyable(expected, Instant::now())
     }
 
     pub fn submit(&self, command: Command) -> Result<(), SubmitError> {
         let tx = self.tx.as_ref().ok_or(SubmitError::Closed)?;
-        let mut status = self.shared.status();
-        if matches!(*status, Status::Starting | Status::Stopping) {
+        let mut state = self.shared.state();
+        let visible = state.visible(Instant::now());
+        if matches!(visible, Status::Starting | Status::Stopping) {
             return Err(SubmitError::Busy);
         }
-        if matches!(*status, Status::Closed) || tx.is_closed() {
+        if matches!(visible, Status::Closed) || tx.is_closed() {
             return Err(SubmitError::Closed);
         }
-        let action_status = match (&*status, command) {
+        let action_status = match (visible, command) {
             (Status::Running { .. }, Command::Start) | (Status::Idle, Command::Stop) => {
                 return Ok(());
             }
@@ -123,7 +186,7 @@ impl OverlayPreview {
             mpsc::error::TrySendError::Full(_) => SubmitError::Busy,
             mpsc::error::TrySendError::Closed(_) => SubmitError::Closed,
         })?;
-        *status = action_status;
+        *state = State::Display(action_status);
         Ok(())
     }
 
@@ -131,7 +194,7 @@ impl OverlayPreview {
     /// connections. This never waits on the GUI thread.
     pub fn close(&mut self) {
         self.shared.closing.store(true, Ordering::Release);
-        *self.shared.status() = Status::Closed;
+        *self.shared.state() = State::Display(Status::Closed);
         self.tx.take();
     }
 
@@ -178,34 +241,41 @@ async fn drive(mut rx: mpsc::Receiver<Command>, state: &Shared) {
         }
         let next = match event {
             Some(DriverEvent::Command(Command::Start)) => match overlay.start().await {
-                Ok(()) => match overlay.url().zip(overlay.port()) {
-                    Some((url, port)) => {
+                Ok(()) => match (overlay.url(), overlay.port(), overlay.expiry_at()) {
+                    (Some(url), Some(port), Some(expires_at)) => {
                         active = true;
-                        Status::Running {
+                        State::Active {
+                            generation: Generation::fresh(),
                             url: url.into(),
                             port,
+                            expires_at,
                         }
                     }
-                    None => Status::Failed("本地叠加层预览没有监听地址".into()),
+                    _ => {
+                        overlay.stop().await;
+                        active = false;
+                        State::Display(Status::Failed("本地叠加层预览没有有效的监听地址".into()))
+                    }
                 },
-                Err(error) => Status::Failed(error),
+                Err(error) => State::Display(Status::Failed(error)),
             },
             Some(DriverEvent::Command(Command::Stop) | DriverEvent::Expired) => {
                 overlay.stop().await;
                 active = false;
-                Status::Idle
+                State::Display(Status::Idle)
             }
             None => break,
         };
         {
-            let mut current = state.status();
+            let mut current = state.state();
             if state.closing.load(Ordering::Acquire) {
                 break;
             }
             // A pending user command wins over a stale expiry notification.
             if !matches!(
                 (&*current, &next),
-                (Status::Starting | Status::Stopping, Status::Idle) if matches!(event, Some(DriverEvent::Expired))
+                (State::Display(Status::Starting | Status::Stopping), State::Display(Status::Idle))
+                if matches!(event, Some(DriverEvent::Expired))
             ) {
                 *current = next;
             }
@@ -254,7 +324,7 @@ mod tests {
         let mut worker = OverlayPreview {
             tx: Some(tx),
             shared: Arc::new(Shared {
-                status: Mutex::new(Status::Idle),
+                state: Mutex::new(State::Display(Status::Idle)),
                 closing: AtomicBool::new(false),
                 wake: Box::new(|| {}),
             }),
@@ -275,6 +345,43 @@ mod tests {
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    // Model expiry and replacement without opening a real listener or putting
+    // anything on an OS clipboard. No UI repaint is required for revocation.
+    #[test]
+    fn copied_generation_is_rechecked_at_stop_expiry_and_replacement() {
+        let old = Generation::fresh();
+        let replacement = Generation::fresh();
+        let now = Instant::now();
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap();
+        let future = now + Duration::from_secs(60);
+        let make = |generation, expires_at| State::Active {
+            generation,
+            expires_at,
+            port: 1234,
+            url: Arc::from("only-local-test-capability"),
+        };
+        let (tx, _rx) = mpsc::channel(1);
+        let worker = OverlayPreview {
+            tx: Some(tx),
+            shared: Arc::new(Shared {
+                state: Mutex::new(make(old.clone(), future)),
+                closing: AtomicBool::new(false),
+                wake: Box::new(|| {}),
+            }),
+            worker: None,
+        };
+        assert!(matches!(worker.status(), Status::Running { .. }));
+        assert!(worker.copyable_url(&old).is_some());
+        *worker.shared.state() = make(old.clone(), past);
+        assert!(matches!(worker.status(), Status::Stopping));
+        assert!(worker.copyable_url(&old).is_none());
+        *worker.shared.state() = make(replacement.clone(), future);
+        assert!(worker.copyable_url(&old).is_none());
+        assert!(worker.copyable_url(&replacement).is_some());
+        worker.submit(Command::Stop).unwrap();
+        assert!(worker.copyable_url(&replacement).is_none());
     }
 
     fn page(port: u16, path: &str) -> String {
@@ -299,11 +406,12 @@ mod tests {
         let mut worker = OverlayPreview::new(|| {}).unwrap();
         assert!(matches!(worker.status(), Status::Idle));
         worker.submit(Command::Start).unwrap();
-        let Status::Running { port, url } =
+        let Status::Running { port, generation } =
             wait_status(&worker, |status| matches!(status, Status::Running { .. }))
         else {
             unreachable!()
         };
+        let url = worker.copyable_url(&generation).unwrap();
         let prefix = format!("http://127.0.0.1:{port}");
         let path = url.strip_prefix(&prefix).unwrap();
         // No follow-up command drives this request. The worker is already
@@ -312,6 +420,7 @@ mod tests {
         assert!(page(port, "/overlay").starts_with("HTTP/1.1 403"));
         worker.submit(Command::Stop).unwrap();
         wait_status(&worker, |status| matches!(status, Status::Idle));
+        assert!(worker.copyable_url(&generation).is_none());
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
 
         worker.submit(Command::Start).unwrap();
@@ -320,6 +429,7 @@ mod tests {
         else {
             unreachable!()
         };
+        assert!(worker.copyable_url(&generation).is_none());
         assert!(page(port, path).starts_with("HTTP/1.1 403"));
         worker.wait_closed(Duration::from_secs(5)).unwrap();
         assert!(matches!(worker.status(), Status::Closed));

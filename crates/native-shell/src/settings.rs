@@ -117,12 +117,30 @@ pub fn overlay_controls(
             ui.label(tr("正在关闭…", "Stopping…"));
             None
         }
-        Status::Running { url, port } => {
+
+        Status::Running { generation, port } => {
             ui.label(format!("{} {port}", tr("本地端口", "Local port")));
             if ui.button(tr("复制本地链接", "Copy local link")).clicked() {
-                // Never open a browser, log the capability, or show it in the
-                // UI. Only this explicit user gesture exposes it.
-                ui.ctx().copy_text(url.to_string());
+                // Resolve only a still-current capability. Never open a
+                // browser, show it in the UI, or clear the user's clipboard.
+                match preview
+                    .as_ref()
+                    .and_then(|worker| worker.copyable_url(&generation))
+                {
+                    Some(url) => {
+                        *error = None;
+                        ui.ctx().copy_text(url.to_string());
+                    }
+                    None => {
+                        *error = Some(
+                            tr(
+                                "链接已失效，未复制。请重新启动预览。",
+                                "This link expired and wasn’t copied. Restart the preview.",
+                            )
+                            .into(),
+                        )
+                    }
+                }
             }
             ui.button(tr("停止本地预览", "Stop local preview"))
                 .clicked()

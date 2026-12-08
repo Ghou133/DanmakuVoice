@@ -479,6 +479,8 @@ impl Drop for ClientGuard {
 #[derive(Default)]
 pub struct PreviewOverlay {
     active: Option<ActivePreview>,
+    #[cfg(test)]
+    accepted_sockets: Option<tokio::sync::watch::Sender<usize>>,
 }
 
 struct ActivePreview {
@@ -516,6 +518,8 @@ impl PreviewOverlay {
             hub,
             bundled_overlay_assets(),
             Some(deadline),
+            #[cfg(test)]
+            self.accepted_sockets.take(),
         );
         self.active = Some(ActivePreview {
             server,
@@ -527,6 +531,11 @@ impl PreviewOverlay {
 
     pub fn port(&self) -> Option<u16> {
         self.running().map(|active| active.server.port())
+    }
+
+    /// Monotonic deadline for guards on already published local URLs.
+    pub fn expiry_at(&self) -> Option<std::time::Instant> {
+        self.running().map(|active| active.deadline.into_std())
     }
 
     /// Return a fresh, short-lived local URL only while the preview is open.
@@ -600,7 +609,15 @@ impl OverlayServer {
             match TcpListener::bind(("127.0.0.1", port)).await {
                 Ok(listener) => {
                     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-                    return Ok(Self::serve(listener, port, hub, assets, None));
+                    return Ok(Self::serve(
+                        listener,
+                        port,
+                        hub,
+                        assets,
+                        None,
+                        #[cfg(test)]
+                        None,
+                    ));
                 }
                 Err(error) => last_error = Some(error),
             }
@@ -619,6 +636,7 @@ impl OverlayServer {
         hub: Arc<OverlayHub>,
         assets: AssetLoader,
         deadline: Option<Instant>,
+        #[cfg(test)] accepted_sockets: Option<tokio::sync::watch::Sender<usize>>,
     ) -> Self {
         let cancel = CancellationToken::new();
         let accept_cancel = cancel.clone();
@@ -657,6 +675,12 @@ impl OverlayServer {
                 };
                 if preview {
                     owned.spawn(connection);
+                    #[cfg(test)]
+                    if let Some(count) = &accepted_sockets {
+                        // Cumulative: the observer cannot miss a short
+                        // in-flight admission between two observations.
+                        count.send_modify(|accepted| *accepted += 1);
+                    }
                 } else {
                     // Preserve the legacy application's connection scheduling.
                     tokio::spawn(connection);
@@ -1244,7 +1268,7 @@ mod tests {
         .expect("preview never sent a hello frame")
     }
 
-    async fn assert_preview_socket_closes(mut socket: impl AsyncReadExt + Unpin) {
+    async fn read_until_preview_socket_closes(mut socket: impl AsyncReadExt + Unpin) -> Vec<u8> {
         let mut bytes = Vec::new();
         let result = timeout(Duration::from_secs(5), socket.read_to_end(&mut bytes))
             .await
@@ -1259,6 +1283,11 @@ mod tests {
                 "{error}"
             );
         }
+        bytes
+    }
+
+    async fn assert_preview_socket_closes(socket: impl AsyncReadExt + Unpin) {
+        read_until_preview_socket_closes(socket).await;
     }
 
     #[tokio::test]
@@ -1344,6 +1373,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ephemeral_preview_bounds_incomplete_headers_and_cancels_an_excess_request() {
+        async fn send(port: u16, complete: bool) -> TcpStream {
+            let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let end = if complete { "\r\n" } else { "" };
+            let request = format!("GET /overlay HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{end}");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            socket
+        }
+
+        async fn saw_count(observer: &mut tokio::sync::watch::Receiver<usize>, expected: usize) {
+            let value = timeout(
+                Duration::from_secs(3),
+                observer.wait_for(|seen| *seen >= expected),
+            )
+            .await
+            .expect("did not accept the expected loopback client")
+            .unwrap();
+            assert_eq!(*value, expected);
+        }
+
+        async fn remains_pending(
+            observer: &mut tokio::sync::watch::Receiver<usize>,
+            current: usize,
+        ) {
+            // This follows positive acknowledgments for each accepted socket,
+            // not a blind sleep after connecting a guessed number of peers.
+            assert!(
+                timeout(
+                    Duration::from_millis(75),
+                    observer.wait_for(|seen| *seen > current),
+                )
+                .await
+                .is_err(),
+                "server admitted an extra request while all header readers were occupied",
+            );
+        }
+
+        const EXPECTED_LIMIT: usize = 16;
+        assert_eq!(MAX_PREVIEW_CONNECTIONS, EXPECTED_LIMIT);
+        let (accepted_sockets, mut observer) = tokio::sync::watch::channel(0);
+        let mut preview = PreviewOverlay {
+            accepted_sockets: Some(accepted_sockets),
+            ..PreviewOverlay::default()
+        };
+        preview.start().await.unwrap();
+        let port = preview.port().unwrap();
+        let mut partial = Vec::new();
+        for count in 1..=EXPECTED_LIMIT {
+            partial.push(send(port, false).await);
+            saw_count(&mut observer, count).await;
+        }
+        let pending = send(port, true).await;
+        remains_pending(&mut observer, EXPECTED_LIMIT).await;
+
+        // Free exactly one slot to distinguish bounded admission from a
+        // broken server or a request which never actually reached loopback.
+        drop(partial.pop().unwrap());
+        saw_count(&mut observer, EXPECTED_LIMIT + 1).await;
+        let response = read_until_preview_socket_closes(pending).await;
+        assert!(response.starts_with(b"HTTP/1.1 403 Forbidden"));
+
+        partial.push(send(port, false).await);
+        saw_count(&mut observer, EXPECTED_LIMIT + 2).await;
+        let canceled = send(port, true).await;
+        remains_pending(&mut observer, EXPECTED_LIMIT + 2).await;
+        preview.stop().await;
+        assert_eq!(*observer.borrow(), EXPECTED_LIMIT + 2);
+        assert!(read_until_preview_socket_closes(canceled).await.is_empty());
+        for socket in partial {
+            assert!(read_until_preview_socket_closes(socket).await.is_empty());
+        }
+        assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn ephemeral_preview_lifetime_ends_while_a_page_is_open() {
         let mut preview = PreviewOverlay::default();
         preview.start_for(Duration::from_secs(2)).await.unwrap();
@@ -1356,6 +1460,7 @@ mod tests {
             .expect("preview did not signal expiry");
         assert_preview_socket_closes(stream).await;
         assert!(preview.url().is_none());
+        assert!(preview.expiry_at().is_none());
         assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
         preview.stop().await;
     }
