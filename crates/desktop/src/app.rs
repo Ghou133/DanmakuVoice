@@ -908,6 +908,17 @@ impl Application {
         Ok(())
     }
 
+    /// Export only an already-allocated isolated profile. This avoids the
+    /// dispatcher's user-status side effects and has no destination parameter.
+    pub(crate) fn configuration_export_bytes(&self) -> Result<Vec<u8>, String> {
+        let state = self.lock()?;
+        if !state.isolated_preview || !state.network_disabled {
+            return Err("配置导出预览需要隔离离线档案".into());
+        }
+        let export = state.store.export_configuration().map_err(display)?;
+        serde_json::to_vec_pretty(&export).map_err(display)
+    }
+
     pub fn network_disabled(&self) -> Result<bool, String> {
         Ok(self.lock()?.network_disabled)
     }

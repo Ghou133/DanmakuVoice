@@ -7,6 +7,7 @@ mod embedded_ffmpeg;
 mod local_service;
 mod overlay;
 mod package;
+pub mod preview_backup;
 pub mod preview_readings;
 #[cfg(windows)]
 mod startup;
