@@ -5,6 +5,8 @@ mod backup;
 mod bridge;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
+mod core_flow_host;
+#[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
 mod history;
@@ -41,6 +43,7 @@ struct Options {
     tray: bool,
     fixture: bool,
     synthetic_feed: bool,
+    qa_core_flow: bool,
     seconds: Option<u64>,
     scene_only: bool,
     scene_time_ms: Option<u64>,
@@ -68,6 +71,7 @@ impl Options {
                 Some("--tray")=>res.tray=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture")=>res.fixture=true,
                 #[cfg(feature="qa-fixtures")] Some("--synthetic-feed")=>res.synthetic_feed=true,
+                #[cfg(feature="qa-fixtures")] Some("--qa-core-flow")=>res.qa_core_flow=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -80,6 +84,12 @@ impl Options {
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
         }
+        if res.qa_core_flow && res.synthetic_feed {
+            return Err("--qa-core-flow and --synthetic-feed are separate QA scenarios".into());
+        }
+        // Both QA modes render through the same synthetic archive projection,
+        // but only the standalone feed starts immediately.
+        res.synthetic_feed |= res.qa_core_flow;
         if res.synthetic_feed
             && (res.engine
                 || res.fixture
@@ -91,7 +101,7 @@ impl Options {
                 || res.overlay_preview_fixture
                 || res.voice_editor_fixture)
         {
-            return Err("--synthetic-feed is an independent QA scene (no engine, settings, capture, smoke, tray or other fixture)".into());
+            return Err("Each synthetic flow is an independent QA scene (no engine, settings, capture, smoke, tray or other fixture)".into());
         }
         if res.scene_only && res.capture.is_none() {
             return Err("--scene-only requires --capture".into());
@@ -187,6 +197,8 @@ struct App {
     bridge: Option<bridge::Bridge>,
     #[cfg(feature = "qa-fixtures")]
     synthetic_feed: Option<live_fixture::LiveFixture>,
+    #[cfg(feature = "qa-fixtures")]
+    core_flow: Option<core_flow_host::CoreFlowHost>,
     controller_status: String,
     capture_requested: bool,
     capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
@@ -340,6 +352,13 @@ impl eframe::App for App {
         }
 
         #[cfg(feature = "qa-fixtures")]
+        if let Some(mut host) = self.core_flow.take()
+            && let Err(error) = host.try_close(Duration::from_millis(250))
+        {
+            eprintln!("{error}");
+        }
+
+        #[cfg(feature = "qa-fixtures")]
         if let Some(mut preview) = self.overlay.take() {
             // This hook is not part of the render loop. Never wait on the
             // background process indefinitely.
@@ -353,15 +372,6 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        #[cfg(feature = "qa-fixtures")]
-        let synthetic_page = self
-            .synthetic_feed
-            .as_ref()
-            .and_then(|fixture| fixture.page());
-        #[cfg(feature = "qa-fixtures")]
-        let synthetic_projection = synthetic_page
-            .as_deref()
-            .map(live_fixture_scene::Projection::from_page);
         if let Some(b) = self.bridge.as_mut() {
             if let Some(v) = b.receive() {
                 if let Some(name) = v.voices.current_name() {
@@ -407,6 +417,31 @@ impl eframe::App for App {
             t.set_english(english);
         }
         let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(host) = &mut self.core_flow {
+            egui::Window::new(tr("QA 核心流程", "QA core flow"))
+                .id("qa-core-flow-controls".into())
+                .anchor(Align2::RIGHT_TOP, vec2(-34., 72.))
+                .default_width(286.)
+                .collapsible(false)
+                .resizable(false)
+                .show(&ctx, |ui| host.show(ui, english));
+        }
+        // Read after the controls so sign-out cannot render a retired page for one frame.
+        #[cfg(feature = "qa-fixtures")]
+        let synthetic_page = self
+            .synthetic_feed
+            .as_ref()
+            .and_then(live_fixture::LiveFixture::page)
+            .or_else(|| {
+                self.core_flow
+                    .as_ref()
+                    .and_then(core_flow_host::CoreFlowHost::page)
+            });
+        #[cfg(feature = "qa-fixtures")]
+        let synthetic_projection = synthetic_page
+            .as_deref()
+            .map(live_fixture_scene::Projection::from_page);
         let active = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
         let r = ui.max_rect();
         let now = Instant::now();
@@ -546,24 +581,34 @@ impl eframe::App for App {
                     Align2::LEFT_TOP,
                     if self.options.synthetic_feed {
                         #[cfg(feature = "qa-fixtures")]
-                        let label =
-                            match self.synthetic_feed.as_ref().map(|fixture| fixture.status()) {
-                                Some(live_fixture::Status::Ready) => tr(
-                                    "QA · 引擎合成弹幕 · 无音频",
-                                    "QA · Synthetic engine feed · No audio",
-                                ),
-                                Some(live_fixture::Status::Failed(reason)) => {
-                                    let _ = reason; // Never expose worker diagnostic strings in the scene.
-                                    tr(
-                                        "QA · 合成数据加载失败",
-                                        "QA · Could not load synthetic data",
-                                    )
-                                }
-                                Some(live_fixture::Status::Closed) => {
-                                    tr("QA · 合成数据已关闭", "QA · Synthetic feed closed")
-                                }
-                                _ => tr("QA · 正在加载合成数据", "QA · Loading synthetic data"),
-                            };
+                        let label = match self
+                            .synthetic_feed
+                            .as_ref()
+                            .map(live_fixture::LiveFixture::status)
+                            .or_else(|| {
+                                self.core_flow
+                                    .as_ref()
+                                    .and_then(core_flow_host::CoreFlowHost::status)
+                            }) {
+                            Some(live_fixture::Status::Ready) => tr(
+                                "QA · 引擎合成弹幕 · 无音频",
+                                "QA · Synthetic engine feed · No audio",
+                            ),
+                            Some(live_fixture::Status::Failed(reason)) => {
+                                let _ = reason; // Never expose worker diagnostic strings in the scene.
+                                tr(
+                                    "QA · 合成数据加载失败",
+                                    "QA · Could not load synthetic data",
+                                )
+                            }
+                            Some(live_fixture::Status::Closed) => {
+                                tr("QA · 合成数据已关闭", "QA · Synthetic feed closed")
+                            }
+                            None if self.options.qa_core_flow => {
+                                tr("QA · 等待模拟登录", "QA · Waiting for simulated sign-in")
+                            }
+                            _ => tr("QA · 正在加载合成数据", "QA · Loading synthetic data"),
+                        };
                         #[cfg(not(feature = "qa-fixtures"))]
                         let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
                         label
@@ -1019,7 +1064,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             });
             #[cfg(feature = "qa-fixtures")]
-            let synthetic_feed = if options.synthetic_feed {
+            let synthetic_feed = if options.synthetic_feed && !options.qa_core_flow {
                 let wake = cc.egui_ctx.clone();
                 Some(live_fixture::LiveFixture::open(move || {
                     wake.request_repaint()
@@ -1027,6 +1072,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
+            #[cfg(feature = "qa-fixtures")]
+            let core_flow = options
+                .qa_core_flow
+                .then(core_flow_host::CoreFlowHost::default);
             let controller_status = if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
@@ -1067,6 +1116,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bridge,
                 #[cfg(feature = "qa-fixtures")]
                 synthetic_feed,
+                #[cfg(feature = "qa-fixtures")]
+                core_flow,
                 controller_status,
                 capture_requested: false,
                 capture_result,
@@ -1138,6 +1189,9 @@ mod fixture_arguments {
         assert!(parse(&["--overlay-preview-fixture"]).is_err());
         assert!(normal.scene_time_ms.is_none());
         assert!(!normal.synthetic_feed);
+        assert!(!normal.qa_core_flow);
+        #[cfg(not(feature = "qa-fixtures"))]
+        assert!(parse(&["--qa-core-flow"]).is_err());
         #[cfg(not(feature = "qa-fixtures"))]
         assert!(parse(&["--synthetic-feed"]).is_err());
 
@@ -1193,6 +1247,22 @@ mod fixture_arguments {
                 assert!(parse(&["--synthetic-feed", other]).is_err());
             }
             assert!(parse(&["--synthetic-feed", "--capture", "unused.png"]).is_err());
+            let qa = parse(&["--qa-core-flow"]).unwrap();
+            assert!(qa.qa_core_flow && qa.synthetic_feed && !qa.engine);
+            for other in [
+                "--offline-engine",
+                "--synthetic-feed",
+                "--fixture",
+                "--settings",
+                "--voice-editor-fixture",
+                "--overlay-preview-fixture",
+                "--smoke",
+                "--tray",
+                "--scene-only",
+            ] {
+                assert!(parse(&["--qa-core-flow", other]).is_err());
+            }
+            assert!(parse(&["--qa-core-flow", "--capture", "unused.png"]).is_err());
             let mut sample = vec![
                 "--scene-only",
                 "--capture",

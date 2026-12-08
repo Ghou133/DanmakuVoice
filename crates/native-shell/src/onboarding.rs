@@ -463,6 +463,9 @@ impl Guide {
         }
     }
 }
+#[cfg(any(test, feature = "qa-fixtures"))]
+pub(crate) mod qa_login;
+
 #[cfg(test)]
 mod qr_fixture;
 
