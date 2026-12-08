@@ -66,3 +66,22 @@ fn one_cached_galley_is_mirrored_on_the_other_side_of_the_horizon() {
     let tex = ctx.tessellate(out.shapes, out.pixels_per_point);
     assert!(!tex.is_empty());
 }
+
+#[test]
+fn caption_requests_real_variable_weight() {
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let g = danmaku_native_scene::layout_caption(
+            ui.painter(),
+            "Nine words",
+            1040.,
+            620.,
+            egui::FontFamily::Proportional,
+        );
+        assert_eq!(
+            g.job.sections[0].format.coords,
+            egui::epaint::text::VariationCoords::new([("wght", 700.)])
+        );
+    });
+    out.textures_delta.clear();
+}

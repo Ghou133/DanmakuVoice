@@ -118,6 +118,9 @@ pub fn layout_caption(
         0.,
         egui::TextFormat {
             font_id: egui::FontId::new(style.font_size, bold),
+            // The three upstream WOFF2 filenames intentionally contain identical variable data.
+            // Selecting the "Bold" family without wght still draws the default (thin) outlines.
+            coords: egui::epaint::text::VariationCoords::new([("wght", 700.0)]),
             extra_letter_spacing: style.font_size * 0.03,
             line_height: Some(style.line_height),
             color: egui::Color32::WHITE,

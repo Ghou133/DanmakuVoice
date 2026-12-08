@@ -16,6 +16,10 @@ pub struct HistoryHead {
 }
 
 impl HistoryHead {
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
     pub fn read(s: &serde_json::Value) -> Result<Self, String> {
         let h = &s["live_history"];
         Ok(Self {

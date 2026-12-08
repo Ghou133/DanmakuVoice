@@ -6,6 +6,9 @@ const ROWS: [(&str, &str, &str); 4] = [
     ("预览丙", "Testing the lake reflection.", "20:00:01"),
     ("预览丁", "你好，水月。", "20:00:00"),
 ];
+pub fn count() -> u64 {
+    ROWS.len() as u64
+}
 pub fn line(sec: f64) -> (&'static str, f32) {
     let t = sec.max(0.);
     (

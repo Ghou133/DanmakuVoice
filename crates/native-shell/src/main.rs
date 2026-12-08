@@ -474,7 +474,20 @@ impl eframe::App for App {
                 p.text(
                     rect(52., 686., 1., 1.).min,
                     Align2::LEFT_BOTTOM,
-                    tr("0 句沉在湖里", "0 words in the lake"),
+                    {
+                        let n = self
+                            .bridge
+                            .as_ref()
+                            .and_then(|b| b.view.as_ref())
+                            .map_or(0, |v| v.history.total());
+                        #[cfg(feature = "qa-fixtures")]
+                        let n = if self.options.fixture {
+                            fixture::count()
+                        } else {
+                            n
+                        };
+                        history_count(n, english)
+                    },
                     body(14.),
                     muted,
                 );
@@ -810,5 +823,28 @@ mod navigation_tests {
         assert!(q.sent);
         assert!(!q.timed_out(now + Duration::from_millis(1999)));
         assert!(q.timed_out(now + Duration::from_secs(2)));
+    }
+}
+
+fn history_count(n: u64, english: bool) -> String {
+    if english {
+        format!("{n} {} in the lake", if n == 1 { "word" } else { "words" })
+    } else {
+        format!("{n} 句沉在湖里")
+    }
+}
+#[cfg(test)]
+mod history_count_tests {
+    use super::history_count;
+    #[test]
+    fn surface_uses_the_current_count_in_either_language() {
+        assert_eq!(history_count(0, false), "0 句沉在湖里");
+        assert_eq!(history_count(1, true), "1 word in the lake");
+        assert_eq!(history_count(113, true), "113 words in the lake");
+        #[cfg(feature = "qa-fixtures")]
+        assert_eq!(
+            history_count(super::fixture::count(), false),
+            "4 句沉在湖里"
+        );
     }
 }

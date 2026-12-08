@@ -21,7 +21,7 @@ const {chromium}=require('playwright');
   const list=new Set(await fs.readdir(ui));const fonts=new Set(await fs.readdir(path.join(ui,'fonts')));
   await ctx.route('**/*',async r=>{const u=new URL(r.request().url());
     if(u.origin!=='http://127.0.0.1'||r.request().method()!=='GET')return r.abort();
-    const name=u.pathname==='/'?'index.html':u.pathname.slice(1);if(!list.has(name)&&!(name.startsWith('fonts/')&&fonts.has(name.slice(6))))return r.abort();
+    let name=u.pathname==='/'?'index.html':u.pathname.slice(1);if(fonts.has(name)&&name.endsWith('.woff2'))name='fonts/'+name; if(!list.has(name)&&!(name.startsWith('fonts/')&&fonts.has(name.slice(6))))return r.abort();
     const ext=path.extname(name);const type={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.mjs':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.woff2':'font/woff2','.png':'image/png'}[ext];
     if(!type)return r.abort();await r.fulfill({contentType:type,body:await fs.readFile(path.join(ui,name))});
   });
@@ -39,9 +39,9 @@ const {chromium}=require('playwright');
   const pick=await page.evaluate(()=>{
     const el=document.querySelector('#lake-current .lake-message-text'),ref=document.querySelector('#lake-text-reflection');
     const measure=x=>{const r=x.getBoundingClientRect();return {text:x.textContent,x:r.x,y:r.y,w:r.width,h:r.height,letters:x.querySelectorAll('.lake-letter').length,unread:x.querySelectorAll('.lake-unread').length};};
-    return {upper:measure(el),mirror:measure(ref)};
+    return {fontFaces:[...document.fonts].filter(f=>f.status==='loaded').map(f=>({family:f.family,weight:f.weight})),upper:measure(el),mirror:measure(ref)};
   });
-  assert.equal(pick.upper.text,body);assert.equal(pick.mirror.text,body);assert.equal(pick.upper.letters,9);assert.equal(pick.mirror.unread,4);assert.equal(pick.upper.unread,pick.mirror.unread);
+  assert.ok(pick.fontFaces.some(f=>f.family.replaceAll('\u0022','')==='DanmakuVoice Serif SC' && f.weight==='700'),'reference must load original bold font');assert.equal(pick.upper.text,body);assert.equal(pick.mirror.text,body);assert.equal(pick.upper.letters,9);assert.equal(pick.mirror.unread,4);assert.equal(pick.upper.unread,pick.mirror.unread);
   assert.deepEqual(errors,[]);await fs.mkdir(dest,{recursive:true});await page.screenshot({path:path.join(dest,'legacy-fixture.png')});
   await fs.writeFile(path.join(dest,'legacy-fixture.json'),JSON.stringify({type:'isolated actual legacy application',browser:browser.version(),dpr:2,progress:0.55,...pick},null,2));
  }finally{await browser.close();}
