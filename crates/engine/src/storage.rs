@@ -3831,6 +3831,149 @@ mod tests {
         assert_eq!(marker, "{}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn v2_upgrade_reopens_with_dpapi_credential_but_rollback_requires_reauthentication() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("isolated-v2");
+        fs::create_dir(&data).unwrap();
+        let db_path = data.join("danmakuvoice.sqlite3");
+        let fixture = Connection::open(&db_path).unwrap();
+        // v2 already stores connection credentials, but has neither
+        // protected_secrets/reference_profiles nor bindings.user_name.
+        fixture
+            .execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+                 CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                     relative_path TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL,
+                     bytes INTEGER NOT NULL CHECK(bytes >= 0));
+                 CREATE TABLE connections (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                     provider TEXT NOT NULL, settings_json TEXT NOT NULL, protected_credential BLOB);
+                 CREATE TABLE presets (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                     connection_id TEXT NOT NULL, provider TEXT NOT NULL, settings_json TEXT NOT NULL,
+                     FOREIGN KEY(connection_id) REFERENCES connections(id) ON DELETE RESTRICT);
+                 CREATE TABLE bindings (id TEXT PRIMARY KEY, platform TEXT NOT NULL, user_id TEXT,
+                     legacy_user_name TEXT, preset_id TEXT NOT NULL,
+                     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                     FOREIGN KEY(preset_id) REFERENCES presets(id) ON DELETE RESTRICT);
+                 PRAGMA user_version=2;",
+            )
+            .unwrap();
+        let marker = r#"{"language":"en","master_volume":0.375}"#;
+        let secret = Uuid::new_v4().into_bytes();
+        // Use the actual current Windows user's DPAPI, with newly generated
+        // disposable bytes only. No provider account or live secret exists.
+        let protected = secrets::protect(&secret).unwrap();
+        assert!(!protected.is_empty());
+        assert_ne!(protected.as_slice(), secret.as_slice());
+        fixture
+            .execute(
+                "INSERT INTO settings(key,json) VALUES('desktop',?1)",
+                params![marker],
+            )
+            .unwrap();
+        fixture
+            .execute(
+                "INSERT INTO connections VALUES('synthetic-v2','Fixture only','fish_audio',?1,?2)",
+                params![
+                    r#"{"provider":"fish_audio","timeout_secs":30}"#,
+                    protected.as_slice()
+                ],
+            )
+            .unwrap();
+        assert_eq!(schema_version(&fixture).unwrap(), 2);
+        assert!(backup_has_credentials(&fixture).unwrap());
+        drop(fixture);
+
+        let upgraded = DataStore::open(&data).unwrap();
+        assert_eq!(schema_version(&upgraded.conn).unwrap(), CURRENT_SCHEMA);
+        let rollback_path = upgraded.upgrade_backup().unwrap().to_owned();
+        assert_eq!(rollback_path.parent(), Some(data.join("backups").as_path()));
+        assert!(
+            upgraded
+                .connection_credential("synthetic-v2")
+                .unwrap()
+                .is_some()
+        );
+        drop(upgraded);
+
+        let reopened = DataStore::open(&data).unwrap();
+        assert!(reopened.upgrade_backup().is_none());
+        assert_eq!(schema_version(&reopened.conn).unwrap(), CURRENT_SCHEMA);
+        let prefs = reopened.load_desktop_preferences().unwrap();
+        assert_eq!(prefs.language, LanguagePreference::English);
+        assert_eq!(prefs.master_volume, 0.375);
+        assert_eq!(
+            reopened.connections().unwrap(),
+            vec![ServiceConnection {
+                id: "synthetic-v2".into(),
+                name: "Fixture only".into(),
+                settings: ConnectionSettings::FishAudio { timeout_secs: 30 },
+                has_credential: true,
+            }]
+        );
+        let recovered = reopened
+            .connection_credential("synthetic-v2")
+            .unwrap()
+            .unwrap();
+        assert!(recovered.as_bytes() == secret.as_slice());
+        let live_bytes: Vec<u8> = reopened
+            .conn
+            .query_row(
+                "SELECT protected_credential FROM connections WHERE id='synthetic-v2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(live_bytes == protected);
+
+        // The rollback snapshot deliberately keeps old configuration and
+        // schema but no reusable authentication; inspect it read-only and do
+        // not open it as a live profile or imply package-level downgrade.
+        let rollback =
+            Connection::open_with_flags(&rollback_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(schema_version(&rollback).unwrap(), 2);
+        let modern_binding_column = "SELECT EXISTS(
+            SELECT 1 FROM pragma_table_info('bindings') WHERE name='user_name')";
+        assert!(
+            reopened
+                .conn
+                .query_row(modern_binding_column, [], |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+        assert!(
+            !rollback
+                .query_row(modern_binding_column, [], |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+        assert!(!backup_has_credentials(&rollback).unwrap());
+        let (name, removed): (String, Option<Vec<u8>>) = rollback
+            .query_row(
+                "SELECT name,protected_credential FROM connections WHERE id='synthetic-v2'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Fixture only");
+        assert!(removed.is_none());
+        let preserved: String = rollback
+            .query_row("SELECT json FROM settings WHERE key='desktop'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(preserved, marker);
+        drop(rollback);
+        let raw_backup = fs::read(&rollback_path).unwrap();
+        assert!(!raw_backup.windows(secret.len()).any(|part| part == secret));
+        assert!(
+            !raw_backup
+                .windows(protected.len())
+                .any(|part| part == protected)
+        );
+    }
+
     #[test]
     fn snapshots_preserve_configuration_but_never_credentials() {
         let temp = tempfile::tempdir().unwrap();
