@@ -148,7 +148,7 @@ impl SyntheticSignIn {
         ui: &mut egui::Ui,
         english: bool,
         now: Instant,
-        mut witness: impl FnMut(&str, &egui::Response),
+        mut witness: impl FnMut(&'static str, &egui::Response),
     ) -> Option<VerifiedSignIn> {
         let tr = |zh, en| if english { en } else { zh };
         ui.heading(tr("QA · 模拟登录", "QA · Simulated sign-in"));
@@ -162,8 +162,10 @@ impl SyntheticSignIn {
             return None;
         }
         self.guide.check_attempt(now, &self.view, None);
-        let mut button = |id: &str, ui: &mut egui::Ui, label: &str| {
-            let response = ui.button(label);
+        let mut button = |id: &'static str, ui: &mut egui::Ui, label: &str| {
+            // A different action can occupy this slot on the next frame.
+            // Never carry keyboard focus (or an Enter repeat) into that action.
+            let response = ui.push_id(id, |ui| ui.button(label)).inner;
             witness(id, &response);
             response.clicked()
         };
@@ -226,7 +228,9 @@ impl SyntheticSignIn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+    use egui::{
+        Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
+    };
 
     pub(super) fn press(
         fixture: &mut SyntheticSignIn,
@@ -314,6 +318,93 @@ mod tests {
             assert!(fixture.show(ui, true).is_none());
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn persistent_keyboard_focus_does_not_cross_qa_actions() {
+        type Action = (&'static str, Id, bool);
+        fn key(key: Key, pressed: bool, repeat: bool) -> Event {
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: Modifiers::NONE,
+            }
+        }
+        fn frame(
+            fixture: &mut SyntheticSignIn,
+            context: &Context,
+            now: Instant,
+            event: Option<Event>,
+        ) -> (Vec<Action>, Option<VerifiedSignIn>) {
+            let mut actions = Vec::new();
+            let mut verified = None;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 500.))),
+                    events: event.into_iter().collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    verified = fixture.draw(ui, true, now, |name, response| {
+                        actions.push((name, response.id, response.has_focus()));
+                    });
+                },
+            );
+            assert!(output.platform_output.commands.is_empty());
+            output.textures_delta.clear();
+            (actions, verified)
+        }
+        fn tab_to(fixture: &mut SyntheticSignIn, ctx: &Context, now: Instant, action: &str) -> Id {
+            for _ in 0..4 {
+                frame(fixture, ctx, now, Some(key(Key::Tab, true, false)));
+                let (visible, _) = frame(fixture, ctx, now, Some(key(Key::Tab, false, false)));
+                if let Some(&(_, id, _)) = visible.iter().find(|entry| entry.0 == action && entry.2)
+                {
+                    return id;
+                }
+            }
+            panic!("{action} was unreachable by Tab")
+        }
+        let mut fixture = SyntheticSignIn::new();
+        let ctx = Context::default();
+        let now = Instant::now();
+        frame(&mut fixture, &ctx, now, None);
+        let start = tab_to(&mut fixture, &ctx, now, "start");
+        let (_, receipt) = frame(&mut fixture, &ctx, now, Some(key(Key::Enter, true, false)));
+        assert!(receipt.is_none());
+        assert!(matches!(fixture.guide.status, Qr::Waiting));
+        // Deliver the next held-key repeat before release. The replaced Start
+        // button must not pass its focus/activation to the new Cancel button.
+        let (visible, receipt) = frame(&mut fixture, &ctx, now, Some(key(Key::Enter, true, true)));
+        assert!(receipt.is_none());
+        assert!(
+            matches!(fixture.guide.status, Qr::Waiting),
+            "held Enter on Start canceled the newly issued login"
+        );
+        let &(_, cancel, cancel_focused) = visible.iter().find(|row| row.0 == "cancel").unwrap();
+        assert_ne!(cancel, start);
+        assert!(!cancel_focused);
+        frame(&mut fixture, &ctx, now, Some(key(Key::Enter, false, false)));
+
+        let mut ids = vec![start, cancel];
+        for action in ["scan", "confirm", "verify"] {
+            let id = tab_to(&mut fixture, &ctx, now, action);
+            assert!(
+                !ids.contains(&id),
+                "{action} reused another action's widget id"
+            );
+            ids.push(id);
+            let (_, receipt) = frame(&mut fixture, &ctx, now, Some(key(Key::Enter, true, false)));
+            if action == "verify" {
+                assert_eq!(receipt.unwrap().scope(), (SYNTHETIC_UID, SYNTHETIC_ROOM));
+            } else {
+                assert!(receipt.is_none());
+            }
+            let (_, repeated) = frame(&mut fixture, &ctx, now, Some(key(Key::Enter, false, false)));
+            assert!(repeated.is_none());
+        }
     }
 
     #[test]
