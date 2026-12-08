@@ -148,7 +148,7 @@ pub struct UpdateChecker(Mutex<Option<(Instant, Result<UpdateInfo, String>)>>);
 
 impl UpdateChecker {
     pub async fn check(&self, network_disabled: bool) -> Result<UpdateInfo, String> {
-        if crate::package::installed_root()?.is_some() {
+        if danmakuvoice_desktop_core::installed_package_root()?.is_some() {
             return Ok(UpdateInfo::store_managed());
         }
         if network_disabled {

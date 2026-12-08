@@ -259,6 +259,19 @@ mod tests {
     }
 
     #[cfg(windows)]
+    include!("test_junction_fixture.rs");
+
+    #[cfg(windows)]
+    #[test]
+    fn ntfs_junction_cache_directory_is_rejected() {
+        let data = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        create_test_junction(&data.path().join("cache"), target.path());
+        assert!(ensure(data.path()).unwrap_err().contains("重定向"));
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn cache_directory_redirection_is_rejected() {
         let data = tempfile::tempdir().unwrap();

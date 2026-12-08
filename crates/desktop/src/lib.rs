@@ -1,0 +1,152 @@
+//! Shared desktop controller; the main-window host is selected by the binary.
+//! The separate controller package has no legacy WebView feature or build script.
+
+pub mod app;
+mod app_data;
+mod embedded_ffmpeg;
+mod local_service;
+mod overlay;
+mod package;
+pub mod preview_readings;
+#[cfg(windows)]
+mod startup;
+
+pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
+pub use danmakuvoice_engine::model::{EventKind, LiveEvent};
+pub use danmakuvoice_engine::storage::{AppearancePreference, LanguagePreference};
+pub use overlay::AssetLoader as OverlayAssetLoader;
+pub use package::installed_root as installed_package_root;
+
+/// Deliberately limited actions for the fresh offline preview profile.
+/// No arbitrary IPC, provider calls, account commands, or host-side effects.
+#[derive(Clone, Copy, Debug)]
+pub enum PreviewAction {
+    Appearance(AppearancePreference),
+    Language(LanguagePreference),
+    VolumePercent(u8),
+    Muted(bool),
+    Speech(bool),
+}
+
+/// Real-controller offline preview, isolated from user configuration and accounts.
+/// A fresh temporary profile is allocated internally; the caller cannot supply
+/// a production directory. This deliberately does not schedule host startup jobs.
+pub struct OfflinePreview {
+    app: app::Application,
+    changes: tokio::sync::Mutex<()>,
+    // Drop SQLite/other profile-backed controller resources before the directory.
+    _profile: tempfile::TempDir,
+}
+
+impl OfflinePreview {
+    pub fn open() -> Result<Self, String> {
+        let profile = tempfile::Builder::new()
+            .prefix("danmakuvoice-native-preview-")
+            .tempdir()
+            .map_err(|_| "无法创建独立预览目录 [DV-X13]".to_string())?;
+        let app = app::Application::new_isolated_preview(profile.path().to_path_buf())?;
+        Ok(Self {
+            app,
+            _profile: profile,
+            changes: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn snapshot_since(&self, revision: Option<u64>) -> Result<serde_json::Value, String> {
+        self.app.snapshot_since(revision)
+    }
+
+    /// Exposes the same session-bound archive as the legacy UI without an IPC
+    /// roundtrip or a fresh full snapshot.
+    pub fn history_page(
+        &self,
+        session: &str,
+        before: Option<u64>,
+        limit: usize,
+        viewer: Option<&str>,
+    ) -> Result<HistoryPage, String> {
+        self.app.history_page(session, before, limit, viewer)
+    }
+
+    /// Applies a narrow preference patch using the same validation, persistence,
+    /// volume semantics and response shape as the legacy primary window.
+    pub async fn apply(&self, action: PreviewAction) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        let _serialize = self.changes.lock().await;
+        let patch = match action {
+            PreviewAction::Appearance(appearance) => json!({"appearance": appearance}),
+            PreviewAction::Language(language) => json!({"language": language}),
+            PreviewAction::VolumePercent(percent) if percent <= 100 => {
+                json!({"master_volume": f64::from(percent) / 100.0, "muted": false})
+            }
+            PreviewAction::VolumePercent(_) => return Err("音量百分比必须在 0–100".into()),
+            PreviewAction::Muted(muted) => {
+                let snapshot = self.app.snapshot()?;
+                if !muted && snapshot["preferences"]["master_volume"].as_f64() == Some(0.0) {
+                    json!({"muted": false, "master_volume": 1.0})
+                } else {
+                    json!({"muted": muted})
+                }
+            }
+            PreviewAction::Speech(tts_enabled) => json!({"tts_enabled": tts_enabled}),
+        };
+        self.app
+            .dispatch("preferences.save", json!({"preferences": patch}))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preview_preferences_use_real_controller_but_are_not_shared() {
+        let a = OfflinePreview::open().unwrap();
+        let b = OfflinePreview::open().unwrap();
+        let changed = a
+            .apply(PreviewAction::Appearance(AppearancePreference::Dark))
+            .await
+            .unwrap();
+        assert_eq!(changed["preferences"]["appearance"], "dark");
+        assert_eq!(
+            b.snapshot_since(None).unwrap()["preferences"]["appearance"],
+            "system"
+        );
+
+        assert!(a.apply(PreviewAction::VolumePercent(101)).await.is_err());
+        a.apply(PreviewAction::VolumePercent(0)).await.unwrap();
+        a.apply(PreviewAction::Muted(true)).await.unwrap();
+        let unmuted = a.apply(PreviewAction::Muted(false)).await.unwrap();
+        assert_eq!(unmuted["preferences"]["muted"], false);
+        assert_eq!(unmuted["preferences"]["master_volume"].as_f64(), Some(1.0));
+    }
+
+    #[test]
+    fn preview_uses_independent_network_disabled_profiles() {
+        let a = OfflinePreview::open().unwrap();
+        let b = OfflinePreview::open().unwrap();
+        assert_ne!(a._profile.path(), b._profile.path());
+        assert_eq!(a.app.data_dir().unwrap(), a._profile.path());
+        assert!(a.app.network_disabled().unwrap());
+        assert!(b.app.network_disabled().unwrap());
+        let snapshot = a.snapshot_since(None).unwrap();
+        assert_eq!(snapshot["startup_enabled"], false);
+        assert_eq!(snapshot["update_channel"], "offline_preview");
+        assert_eq!(snapshot["devices"], serde_json::json!([]));
+        assert!(snapshot["obs"]["detected"].is_null());
+        let other_snapshot = b.snapshot_since(None).unwrap();
+        let session = snapshot["live_history"]["session_id"].as_str().unwrap();
+        let other = other_snapshot["live_history"]["session_id"]
+            .as_str()
+            .unwrap();
+        assert!(
+            a.history_page(session, None, 100, None)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(a.history_page(other, None, 100, None).is_err());
+        assert!(a.history_page(session, Some(0), 100, None).is_err());
+    }
+}

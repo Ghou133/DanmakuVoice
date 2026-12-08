@@ -1,0 +1,215 @@
+"""Offline inventory of Windows candidate source archives and notice materials.
+
+Inspects original locked registry archives in place, without extraction or downloads.
+Exit 1: unresolved materials; 2: inconclusive. Exit 0 is inventory-only, not legal
+approval or a binary/source correspondence check.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+import tarfile
+import tomllib
+
+from qa_native_graph import PACKAGE_ROW, TARGET, Inconclusive, cargo, check
+
+NOTICE = re.compile(r"^(?:licenses?|licences?|copying|notices?|attributions?|authors|patents|copyright|credits|unlicense|druid_license)(?:[._-].*)?$", re.I)
+ROOT_LICENSE = re.compile(r"^(?:licen[sc]e|copying|unlicense|druid_license)(?:[._-].*)?$", re.I)
+EP_FONTS = {"fonts/Hack-Regular.txt": "fonts/Hack-Regular.ttf", "fonts/OFL.txt": "fonts/NotoEmoji-Regular.ttf",
+            "fonts/UFL.txt": "fonts/Ubuntu-Light.ttf", "fonts/emoji-icon-font-mit-license.txt": "fonts/emoji-icon-font.ttf"}
+APP_FONTS = {"DanmakuVoiceSerifSC-Medium.woff2": "OFL.txt", "DanmakuVoiceSerifSC-Bold.woff2": "OFL.txt",
+             "DanmakuVoiceSerifSC-Black.woff2": "OFL.txt", "InstrumentSerif-Regular.woff2": "OFL-InstrumentSerif.txt",
+             "InstrumentSerif-Italic.woff2": "OFL-InstrumentSerif.txt"}
+
+
+def filehash(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def scan(archive, package, version, checksum, declared_file=None):
+    prefix = f"{package}-{version}/"
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum or "") or filehash(archive) != checksum:
+        raise ValueError("locked archive digest mismatch")
+    notices, extras, seen = {}, {}, set()
+    root_license = False
+    vcs = None
+    with tarfile.open(archive, "r|gz") as tar:
+        for m in tar:
+            if not m.isfile():
+                continue
+            if not m.name.startswith(prefix):
+                raise ValueError("archive root differs from locked identity")
+            name = m.name[len(prefix):]
+            path = PurePosixPath(name)
+            if name in seen or any(v in ("", ".", "..") for v in name.split("/")) or "\\" in name or ":" in name:
+                raise ValueError("unexpected archive member name")
+            seen.add(name)
+            if name == ".cargo_vcs_info.json":
+                vcs = json.load(tar.extractfile(m)).get("git", {}).get("sha1")
+            if ("/" not in name and ROOT_LICENSE.fullmatch(name)) or name == declared_file:
+                root_license = True
+            if NOTICE.fullmatch(path.name) or name == declared_file or (package == "epaint_default_fonts" and name in EP_FONTS):
+                if m.size == 0:
+                    raise ValueError("empty license or notice")
+                notices[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
+            if package == "epaint_default_fonts" and name in EP_FONTS.values() and m.size > 0:
+                extras[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
+    problems = []
+    if package == "epaint_default_fonts":
+        problems.extend(f"missing archive member {name}" for name in sorted((set(EP_FONTS) - notices.keys()) | (set(EP_FONTS.values()) - extras.keys())))
+    return notices, root_license, vcs, problems, extras
+
+
+def app_materials(root):
+    rows = {}
+    for path in ("LICENSE", "NOTICE.md", "crates/desktop/icons/ARTWORK.md",
+                 *(f"crates/desktop/ui/fonts/{name}" for name in sorted(set(APP_FONTS) | set(APP_FONTS.values())))):
+        p = root / path
+        if not p.is_file() or p.stat().st_size == 0:
+            raise Inconclusive("missing first-party material: " + path)
+        if path.endswith("woff2") and not p.read_bytes().startswith(b"wOF2"):
+            raise Inconclusive("invalid project font: " + path)
+        if "/OFL" in path and b"SIL OPEN FONT LICENSE" not in p.read_bytes().upper():
+            raise Inconclusive("missing OFL text: " + path)
+        rows[path] = filehash(p)
+    return rows
+
+
+def request_material(package):
+    # Missing upstream files are requirements, NOT downloads, links endorsed
+    # by the audit, or substitutions with similarly named texts.
+    if package == "accesskit":
+        return "Source cites repo LICENSE-APACHE / LICENSE-MIT and additional BSD-style LICENSE.chromium. Recover the selected license and referenced Chromium terms at archive_vcs_revision, check notices."
+    if package.startswith("accesskit_"):
+        return "Recover selected upstream project license at archive_vcs_revision; accesskit_winit declares Apache-only. Preserve notices."
+    if package in {"ecolor", "eframe", "egui", "egui-winit", "egui_glow", "emath", "epaint", "epaint_default_fonts"}:
+        return "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    if package == "khronos_api":
+        return "Recover applicable gl-rs license at this revision; retain Khronos registry and ANGLE XML code/header credits and review their referenced upstream licenses."
+    if package == "gl_generator":
+        return "Recover applicable gl-rs root license/notice at this revision; generated-code notices also need human review."
+    return "Recover applicable upstream project license and notices at archive_vcs_revision; do not assume another crate's generic text is the project license."
+
+
+def collect(manifest, package, binary, features, no_default):
+    gate = check(manifest, package, binary, features, no_default)
+    manifest = Path(manifest).resolve()
+    opts = ["--locked", "--offline", "--manifest-path", str(manifest)]
+    feat = ["--no-default-features"] if no_default else []
+    for feature in features:
+        feat += ["--features", feature]
+    members = json.loads(cargo(["metadata", *opts, "--no-deps", "--format-version=1"], manifest.parent))
+    pkg_manifest = next(p["manifest_path"] for p in members["packages"] if p["name"] == package)
+    root = Path(members["workspace_root"])
+    lock_digest = filehash(root/"Cargo.lock")
+    meta = json.loads(cargo(["metadata", "--manifest-path", pkg_manifest, "--locked", "--offline",
+                             "--format-version=1", "--filter-platform", TARGET, *feat], manifest.parent))
+    raw = cargo(["tree", *opts, "--target", TARGET, "--package", package, "--edges", "normal,build",
+                 "--prefix", "none", "--format", "{p}", "--color", "never", *feat], manifest.parent)
+    selected = set()
+    for line in raw.splitlines():
+        hit = PACKAGE_ROW.fullmatch(line)
+        if not hit:
+            raise Inconclusive("unexpected cargo tree format")
+        selected.add(hit.groups())
+    locked = {(p["name"], p["version"], p.get("source")): p for p in tomllib.loads((root/"Cargo.lock").read_text(encoding="utf-8"))["package"]}
+    supplements = json.loads((root/"third-party/license-supplements/manifest.json").read_text(encoding="utf-8-sig"))
+    sup = {(s["package"],s["version"]):s for s in supplements["entries"]}
+    rows, blockers = [], []
+    for name, version in sorted(selected):
+        candidates = [p for p in meta["packages"] if (p["name"],p["version"]) == (name,version)]
+        if len(candidates) != 1:
+            raise Inconclusive(f"unresolved/ambiguous package identity: {name} {version}")
+        p = candidates[0]
+        row = {"name":name, "version":version, "declared_license":p.get("license")}
+        rows.append(row)
+        if p["source"] is None:
+            local = Path(p["manifest_path"]).resolve()
+            if local.is_relative_to(root):
+                row["workspace_source"] = local.relative_to(root).as_posix()
+            else:
+                blockers.append(f"{name} {version}: external path dependency")
+            continue
+        reasons = []
+        try:
+            if p["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+                raise ValueError("unsupported source; audit separately")
+            installed = Path(p["manifest_path"]).parent
+            if installed.parent.parent.name != "src" or installed.name != f"{name}-{version}":
+                raise ValueError("standard Cargo archive cache unavailable")
+            crate = installed.parents[2]/"cache"/installed.parent.name/(installed.name + ".crate")
+            checksum = locked[(name, version, p["source"])]["checksum"]
+            notices, has_license, vcs, reasons, extra_hashes = scan(crate, name, version, checksum, p.get("license_file"))
+            row.update(archive_sha256=checksum, notices=notices,
+                       upstream_repository=p.get("repository"), archive_vcs_revision=vcs)
+            if name == "epaint_default_fonts":
+                row["bundled_font_licenses"] = EP_FONTS.copy()
+                row["bundled_font_sha256"] = extra_hashes
+            if not p.get("license") and not p.get("license_file"):
+                reasons.append("no declared license or license-file")
+            if not has_license:
+                s = sup.get((name,version))
+                if not s:
+                    reasons.append("no root license, declared license-file or pinned supplement; investigate crate source")
+                    row["material_request"] = request_material(name)
+                    row["impact"] = "candidate publication material unresolved; archive itself is present and verified"
+                else:
+                    if not vcs or s["crateVcsSha1"] != vcs or not s["files"]:
+                        raise ValueError("supplement has no verified matching source")
+                    if s["sourceRelation"] not in ("exact-crate-vcs","canonical-license-text","later-upstream-license-crate-declares-MIT"):
+                        raise ValueError("unknown supplement source relation")
+                    if s["selectedLicense"] not in re.findall(r"[A-Za-z0-9.-]+",p.get("license") or ""):
+                        raise ValueError("supplement license differs from crate declaration")
+                    row["supplements"] = {}
+                    for f in s["files"]:
+                        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",f["path"]) or ".." in f["path"].split("/"):
+                            raise ValueError("invalid supplement member")
+                        if s["sourceRelation"] == "exact-crate-vcs" and vcs not in f["sourceUrl"]:
+                            raise ValueError("supplement URL does not identify crate revision")
+                        path = root/"third-party/license-supplements"/f["path"]
+                        digest = filehash(path)
+                        if digest.lower() != f["sha256"].lower():
+                            raise ValueError("supplement digest mismatch")
+                        row["supplements"][f["path"]] = digest
+        except (OSError, tarfile.TarError, ValueError, KeyError) as exc:
+            # Avoid writing user paths (e.g. the local cache location) to a report.
+            reasons.append(str(exc) if type(exc) is ValueError else type(exc).__name__)
+        blockers.extend(f"{name} {version}: {s}" for s in reasons)
+    if filehash(root/"Cargo.lock") != lock_digest:
+        raise Inconclusive("Cargo.lock changed during inventory")
+    return {"schema":1, "scope":"local-input-inventory-only", "package":package,"binary":binary,"target":TARGET,
+            "features":list(features),"default_features":not no_default,"dependency_gate":gate,
+            "cargo_lock_sha256":lock_digest, "project_materials":app_materials(root),
+            "packages":rows, "blockers":blockers, "not_verified":["distribution bundle pairing","offline rebuild from delivered archives","legal review","MSIX"],
+            "result":"blocked" if blockers or gate["blocked"] else "inventory-complete"}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--manifest-path", default="Cargo.toml")
+    ap.add_argument("--package", default="danmakuvoice-native")
+    ap.add_argument("--bin", default="danmakuvoice-native")
+    ap.add_argument("--features",action="append",default=[])
+    ap.add_argument("--no-default-features",action="store_true")
+    ap.add_argument("--output",type=Path, help="new report file; never overwrite (default: stdout)")
+    args = ap.parse_args()
+    try:
+        report = collect(args.manifest_path,args.package,args.bin,args.features,args.no_default_features)
+        data = json.dumps(report, ensure_ascii=True, indent=2)+"\n"
+        if args.output:
+            with args.output.open("x",encoding="utf-8",newline="\n") as f:
+                f.write(data)
+            print(f"{len(report['packages'])} packages, {len(report['blockers'])} material blockers. {report['result']}")
+        else:
+            sys.stdout.write(data)
+        return 1 if report["result"] == "blocked" else 0
+    except (OSError, ValueError, TypeError, KeyError, tarfile.TarError) as exc:
+        print("Inconclusive:", str(exc) if isinstance(exc,Inconclusive) else type(exc).__name__, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,664 @@
+//! Native, side-by-side candidate. Never opens the user's real profile or
+//! performs a login, chat/OBS/platform action or a TTS request.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod bridge;
+mod chrome;
+#[cfg(feature = "qa-fixtures")]
+mod fixture;
+mod fonts;
+mod history;
+mod onboarding;
+mod pacing;
+mod readings;
+mod settings;
+#[cfg(windows)]
+mod tray;
+mod voices;
+
+use danmaku_native_scene::{Scene, paint};
+use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Rect, Sense, ViewportCommand, vec2};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+struct Options {
+    day: bool,
+    deep: bool,
+    smoke: bool,
+    settings: bool,
+    tray: bool,
+    fixture: bool,
+    seconds: Option<u64>,
+    scene_only: bool,
+    capture: Option<PathBuf>,
+    engine: bool,
+}
+impl Options {
+    fn parse() -> Result<Self, String> {
+        let mut res = Self::default();
+        let mut args = std::env::args_os().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--day") => res.day=true,
+                Some("--night") => res.day=false,
+                Some("--deep") => res.deep=true,
+                Some("--scene-only") => res.scene_only=true,
+                Some("--tray")=>res.tray=true,
+                #[cfg(feature="qa-fixtures")] Some("--fixture")=>res.fixture=true,
+                #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
+                Some("--settings")=>res.settings=true,
+                Some("--smoke") => res.smoke=true,
+                Some("--offline-engine") => res.engine=true,
+                Some("--capture") => res.capture=Some(args.next().ok_or("--capture requires a new .png path")?.into()),
+                _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
+            }
+        }
+        if res.scene_only && res.capture.is_none() {
+            return Err("--scene-only requires --capture".into());
+        }
+        if res.fixture && res.engine {
+            return Err("cannot mix synthetic and controller profiles".into());
+        }
+        if res.seconds.is_some() && !res.fixture {
+            return Err("--fixture-seconds requires --fixture".into());
+        }
+        Ok(res)
+    }
+}
+
+struct App {
+    options: Options,
+    start: Instant,
+    last_day: Option<bool>,
+    transition: Option<(Instant, egui::Pos2)>,
+    click_origin: Option<egui::Pos2>,
+    frame: usize,
+    anim_until: Option<Instant>,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
+    fallback: fonts::SystemFallback,
+    history: history::HistoryPane,
+    glass: danmaku_native_scene::GlassBackdrop,
+    voice_open: bool,
+    guide: Option<onboarding::Guide>,
+    readings: Option<readings::ReadingsPane>,
+    first_snapshot: bool,
+    reduced: bool,
+    drawer: bool,
+    draft: String,
+    bridge: Option<bridge::Bridge>,
+    controller_status: String,
+    capture_requested: bool,
+    capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
+}
+
+fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(
+        std::io::BufWriter::new(f),
+        image.size[0] as u32,
+        image.size[1] as u32,
+    );
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let bytes: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|p| p.to_srgba_unmultiplied())
+        .collect();
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(&bytes).map_err(|e| e.to_string())?;
+    w.finish().map_err(|e| e.to_string())
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if let Some(t) = &self.tray {
+            while let Some(a) = t.try_recv() {
+                match a {
+                    tray::TrayAction::Show => {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
+                    tray::TrayAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                }
+            }
+        }
+        if self
+            .options
+            .seconds
+            .is_some_and(|s| self.start.elapsed() >= Duration::from_secs(s))
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.glass.release(gl);
+        }
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(b) = self.bridge.as_mut() {
+            if let Some(v) = b.receive() {
+                if let Some(name) = v.voices.current_name() {
+                    self.fallback.ensure(&ctx, name);
+                }
+                if !self.first_snapshot {
+                    println!(
+                        "native_engine_ready_ms={}",
+                        self.start.elapsed().as_millis()
+                    );
+                    self.first_snapshot = true;
+                }
+                if let Some(day) = v.day {
+                    self.options.day = day;
+                }
+                self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
+            }
+            if let Some(r) = b.history_reply.take() {
+                self.history.accept(r);
+            }
+            if let Some(e) = &b.error {
+                self.controller_status = format!("隔离引擎错误：{e}");
+            }
+        }
+        let ready = self.bridge.as_ref().is_none_or(|b| !b.pending);
+        let english = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.view.as_ref())
+            .is_some_and(|v| v.english);
+        #[cfg(windows)]
+        if let Some(t) = &self.tray {
+            t.set_english(english);
+        }
+        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        let active = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        let r = ui.max_rect();
+        let now = Instant::now();
+        let active_anim = self.options.fixture || self.anim_until.is_some_and(|t| t > now);
+        let sec = if self.options.capture.is_some() || self.reduced {
+            0.
+        } else {
+            self.start.elapsed().as_secs_f64()
+        };
+        let scene = Scene {
+            speaking: self.options.fixture,
+            night: !self.options.day,
+            deep: self.options.deep,
+            elapsed_secs: sec,
+            reduced_motion: self.reduced || self.options.scene_only,
+            ..Default::default()
+        };
+        if self.last_day.is_some_and(|day| day != self.options.day) && !self.reduced {
+            self.transition = Some((
+                now,
+                self.click_origin.take().unwrap_or(
+                    danmaku_native_scene::Layout::new(r, self.options.deep)
+                        .orb
+                        .center(),
+                ),
+            ));
+            self.anim_until = Some(now + Duration::from_millis(950));
+            ctx.request_repaint();
+        }
+        self.last_day = Some(self.options.day);
+        let l = if let Some((at, origin)) = self.transition
+            && active
+            && !self.reduced
+            && at.elapsed().as_millis() < 950
+        {
+            danmaku_native_scene::paint_theme_transition(
+                ui.painter(),
+                r,
+                Scene {
+                    night: !scene.night,
+                    ..scene
+                },
+                scene,
+                origin,
+                at.elapsed().as_secs_f32(),
+            )
+        } else {
+            self.transition = None;
+            paint(ui.painter(), r, scene)
+        };
+        if !self.options.scene_only {
+            let ink = if scene.night {
+                Color32::from_rgb(231, 227, 249)
+            } else {
+                Color32::from_rgb(63, 51, 76)
+            };
+            let muted = if scene.night {
+                Color32::from_rgb(169, 160, 192)
+            } else {
+                Color32::from_rgb(97, 82, 106)
+            };
+            let sx = r.width() / 1040.;
+            let sy = r.height() / 740.;
+            let rect = |x: f32, y: f32, w: f32, h: f32| {
+                Rect::from_min_size(r.min + vec2(x * sx, y * sy), vec2(w * sx, h * sy))
+            };
+            let serif = |s| FontId::new(s, FontFamily::Name(fonts::DISPLAY.into()));
+            let body = |s| FontId::proportional(s);
+            if !self.drawer
+                && ui
+                    .interact(l.orb, ui.id().with("orb"), Sense::click())
+                    .on_hover_text("晨雾 / 夜幕")
+                    .clicked()
+            {
+                if let Some(b) = &mut self.bridge {
+                    self.click_origin = ctx.pointer_hover_pos();
+                    let theme = if self.options.day {
+                        danmakuvoice::AppearancePreference::Dark
+                    } else {
+                        danmakuvoice::AppearancePreference::Light
+                    };
+                    b.submit(danmakuvoice::PreviewAction::Appearance(theme));
+                } else {
+                    self.click_origin = ctx.pointer_hover_pos();
+                    self.options.day = !self.options.day;
+                }
+                self.anim_until = Some(now + Duration::from_millis(800));
+                ctx.request_repaint();
+            }
+            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            if active
+                && !self.drawer
+                && !self.voice_open
+                && (!self.options.deep
+                    || !ctx
+                        .pointer_hover_pos()
+                        .is_some_and(|p| danmaku_native_scene::history_list_rect(r).contains(p)))
+                && scroll.abs() > 1.
+            {
+                let deep = scroll < 0.;
+                if deep != self.options.deep {
+                    self.options.deep = deep;
+                    ctx.request_repaint();
+                }
+            }
+            let p = ui.painter().clone();
+            if !self.options.deep {
+                p.text(
+                    rect(50., 59., 1., 1.).min,
+                    Align2::LEFT_TOP,
+                    if self.options.day {
+                        "晨雾  /  afternoon"
+                    } else {
+                        "夜幕  /  evening"
+                    },
+                    serif(17.),
+                    muted,
+                );
+                p.text(
+                    rect(50., 94., 1., 1.).min,
+                    Align2::LEFT_TOP,
+                    tr("超绝可爱弹幕姬", "DanmakuVoice"),
+                    serif(27.),
+                    ink,
+                );
+                p.text(
+                    rect(50., 141., 1., 1.).min,
+                    Align2::LEFT_TOP,
+                    if self.options.fixture {
+                        tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
+                    } else {
+                        tr("NATIVE PREVIEW  ·  离线预览", "NATIVE PREVIEW  ·  Offline")
+                    },
+                    body(12.),
+                    muted,
+                );
+            }
+            if !self.options.deep {
+                let (spoken, progress) = ("waiting for the first word…", None);
+                #[cfg(feature = "qa-fixtures")]
+                let (spoken, progress) = if self.options.fixture {
+                    let (s, f) = fixture::line(sec);
+                    (
+                        s,
+                        Some(if self.options.capture.is_some() {
+                            0.55
+                        } else {
+                            f
+                        }),
+                    )
+                } else {
+                    (spoken, progress)
+                };
+                let galley = if self.options.fixture {
+                    danmaku_native_scene::layout_caption(
+                        &p,
+                        spoken,
+                        r.width(),
+                        l.caption_width,
+                        FontFamily::Name(fonts::BOLD.into()),
+                    )
+                } else {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = l.caption_width;
+                    job.append(
+                        spoken,
+                        0.,
+                        egui::TextFormat {
+                            font_id: FontId::new(54., FontFamily::Name(fonts::ITALIC.into())),
+                            color: ink,
+                            line_height: Some(54. * 1.15),
+                            ..Default::default()
+                        },
+                    );
+                    p.layout_job(job)
+                };
+                danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                p.text(
+                    rect(52., 686., 1., 1.).min,
+                    Align2::LEFT_BOTTOM,
+                    tr("0 句沉在湖里", "0 words in the lake"),
+                    body(14.),
+                    muted,
+                );
+            } else {
+                p.text(
+                    rect(218., 105., 1., 1.).min,
+                    Align2::LEFT_TOP,
+                    tr("湖底", "Under the surface"),
+                    serif(24.),
+                    ink,
+                );
+                #[cfg(feature = "qa-fixtures")]
+                if self.options.fixture {
+                    fixture::history(ui, r, scene.night);
+                }
+                if let Some(b) = &mut self.bridge
+                    && let Some(v) = &b.view
+                {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("history")
+                            .max_rect(danmaku_native_scene::history_list_rect(r)),
+                    );
+                    if let Some(req) = self
+                        .history
+                        .show(&mut child, &v.history, english, !b.pending)
+                    {
+                        b.submit_history(req);
+                    }
+                } else if !self.options.fixture {
+                    p.text(
+                        rect(80., 280., 1., 1.).min,
+                        Align2::LEFT_TOP,
+                        tr("本场还没有弹幕", "No messages this session"),
+                        body(18.),
+                        muted,
+                    );
+                }
+                if ui
+                    .put(
+                        rect(80., 105., 110., 32.),
+                        egui::Button::new(tr("回到水面", "Back to the surface")),
+                    )
+                    .clicked()
+                {
+                    self.options.deep = false;
+                }
+            }
+            chrome::show(ui, r, scene.night, english, &mut self.drawer);
+            if let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
+                let name = v
+                    .voices
+                    .current_name()
+                    .unwrap_or(tr("还没有声音", "No voices yet"));
+                if ui
+                    .put(rect(785., 634., 160., 35.), egui::Button::new(name))
+                    .clicked()
+                {
+                    self.voice_open = !self.voice_open;
+                    self.drawer = false;
+                }
+            }
+            if self.voice_open
+                && !self.drawer
+                && let Some(b) = &mut self.bridge
+                && let Some(v) = &b.view
+            {
+                let panel = danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Voice);
+                self.glass.paint_sheet(ui.painter(), panel, scene.night);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("voices")
+                        .max_rect(panel.shrink(16.)),
+                );
+                child.heading(tr("声音", "Voices"));
+                if let Some(a) = v.voices.ui(&mut child, v.english, !b.pending, v.speech) {
+                    b.submit(a);
+                }
+                if child.button(tr("关闭", "Close")).clicked() {
+                    self.voice_open = false;
+                }
+            }
+            if self.drawer {
+                let panel =
+                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings);
+                self.glass.paint(ui.painter(), r, panel, scene.night);
+                egui::Window::new(tr("预览设置", "Preview settings"))
+                    .id("preview-settings".into())
+                    .open(&mut self.drawer)
+                    .fixed_pos(panel.min + vec2(14., 12.))
+                    .fixed_size((panel.size() - vec2(28., 24.)).max(vec2(50., 50.)))
+                    .frame(egui::Frame::NONE)
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(&ctx, |ui| {
+                        ui.set_width(300.);
+                        ui.heading(tr("原生窗口验证", "Native preview"));
+                        ui.separator();
+                        ui.label(&self.controller_status);
+                        if let Some(b) = &mut self.bridge
+                            && let Some(v) = &b.view
+                        {
+                            if self.readings.is_none()
+                                && self.guide.is_none()
+                                && ui.button(tr("记住的读法", "Saved readings")).clicked()
+                            {
+                                self.readings = Some(Default::default());
+                            }
+                            if let Some(page) = &mut self.readings {
+                                if let Some(edit) = page.show(ui, &v.readings, english, !b.pending)
+                                {
+                                    b.edit_reading(edit);
+                                }
+                                if ui
+                                    .button(tr("返回预览设置", "Back to preview settings"))
+                                    .clicked()
+                                {
+                                    self.readings = None;
+                                }
+                                return;
+                            }
+                            if self.guide.is_none()
+                                && ui.button(tr("查看首次引导", "Setup preview")).clicked()
+                            {
+                                self.guide = Some(Default::default());
+                            }
+                            if let Some(g) = &mut self.guide {
+                                g.show(ui, &v.onboarding, english);
+                                if ui
+                                    .button(tr("返回预览设置", "Back to preview settings"))
+                                    .clicked()
+                                {
+                                    self.guide = None;
+                                }
+                                return;
+                            }
+                        }
+                        if let Some(b) = &mut self.bridge
+                            && let Some(v) = &b.view
+                            && let Some(a) = settings::controls(ui, v, !b.pending)
+                        {
+                            b.submit(a);
+                        }
+                        ui.checkbox(&mut self.reduced, "减少动态效果");
+                        if ui.button("播放水波动画（两秒）").clicked() {
+                            self.anim_until = Some(now + Duration::from_secs(2));
+                        }
+                        ui.label(tr(
+                            "输入法试写（仅内存，不会发送）",
+                            "IME test (draft only; never sent)",
+                        ));
+                        if ui.text_edit_singleline(&mut self.draft).changed() {
+                            self.fallback.ensure(&ctx, &self.draft);
+                        }
+                        ui.weak("可点击天体切换晨雾/夜幕；滚轮下潜或浮回水面。");
+                    });
+            }
+        }
+        if !self.drawer {
+            self.guide = None;
+            self.readings = None;
+        }
+        if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
+            ctx.request_repaint_after(delay);
+        }
+        if let Some(s) = self.options.seconds {
+            ctx.request_repaint_after(Duration::from_secs(s).saturating_sub(self.start.elapsed()));
+        }
+        if self.frame == 0 {
+            println!(
+                "native_first_ui_ms={} scale={}",
+                self.start.elapsed().as_millis(),
+                ctx.pixels_per_point()
+            );
+        }
+        self.frame += 1;
+        if self.options.capture.is_some() && !self.capture_requested && ready {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            self.capture_requested = true;
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        if let Some(path) = &self.options.capture {
+            let img = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = img {
+                let _ = self.capture_result.set(save_capture(path, &img));
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else if self.start.elapsed() > Duration::from_secs(30) {
+                let _ = self
+                    .capture_result
+                    .set(Err("renderer screenshot timed out".into()));
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        } else if self.options.smoke {
+            if self.frame > 1 && ready {
+                if !self.capture_requested {
+                    self.capture_requested = true;
+                    println!("smoke: {}", self.controller_status);
+                    if let Some(b) = &self.bridge {
+                        let _ = self
+                            .capture_result
+                            .set(b.view.as_ref().map(|_| ()).ok_or_else(|| {
+                                b.error
+                                    .clone()
+                                    .unwrap_or_else(|| "no verified snapshot".into())
+                            }));
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let options = Options::parse()?;
+    let capture = options.capture.is_some();
+    let verify_engine = options.smoke && options.engine;
+    let result = std::sync::Arc::new(std::sync::OnceLock::new());
+    let capture_result = result.clone();
+    let cleanup = bridge::Cleanup::default();
+    let thread_cleanup = cleanup.clone();
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
+            .with_inner_size([1040., 740.])
+            .with_min_inner_size([780., 580.])
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../../desktop/icons/tray.rgba").to_vec(),
+                width: 32,
+                height: 32,
+            }),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    let app_result = eframe::run_native(
+        "DanmakuVoice · 原生离线预览",
+        native,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx, options.fixture)?;
+            #[cfg(windows)]
+            let tray =
+                (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
+                    .then(|| tray::Tray::start(cc.egui_ctx.clone(), false))
+                    .transpose()?;
+            let drawer = options.settings;
+            let bridge = options
+                .engine
+                .then(|| bridge::Bridge::open(cc.egui_ctx.clone(), thread_cleanup));
+            let controller_status = if bridge.is_some() {
+                "正在读取独立临时配置"
+            } else {
+                "未连接业务引擎（仅画面）"
+            }
+            .into();
+            Ok(Box::new(App {
+                options,
+                start,
+                last_day: None,
+                transition: None,
+                click_origin: None,
+                frame: 0,
+                anim_until: None,
+                #[cfg(windows)]
+                tray,
+                fallback: Default::default(),
+                history: Default::default(),
+                glass: Default::default(),
+                voice_open: false,
+                guide: None,
+                readings: None,
+                first_snapshot: false,
+                reduced: false,
+                drawer,
+                draft: String::new(),
+                bridge,
+                controller_status,
+                capture_requested: false,
+                capture_result,
+            }))
+        }),
+    );
+    let cleanup_result = cleanup.finish(Duration::from_secs(2));
+    app_result?;
+    cleanup_result?;
+    if capture || verify_engine {
+        result.get().ok_or("capture cancelled")?.clone()?;
+    }
+    Ok(())
+}

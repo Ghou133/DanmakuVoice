@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "candidate_package": "danmakuvoice-native",
+  "cargo_lock_sha256_at_check": "9741ab69149eee1008823fde5699d1773ef03afedad8e92888f57672a47d898e",
+  "interpretation": "Snapshot of verified local source inputs. Not obligations clearance, an executable SBOM or publish approval. Rerun scripts/qa_native_licenses.py after lock changes.",
+  "scan_facts": {
+    "packages_normal_and_build": 248,
+    "lock_verified_registries": 244,
+    "project_or_workspace_packages": 4,
+    "related_cache_archives_examined": 33,
+    "full_applicable_root_license_in_related_archives": 0,
+    "verified_egui_font_materials": {
+      "fonts/Hack-Regular.txt": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
+      "fonts/OFL.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+      "fonts/UFL.txt": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
+      "fonts/emoji-icon-font-mit-license.txt": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1"
+    },
+    "verified_project_licenses_and_fonts": {
+      "LICENSE": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef",
+      "NOTICE.md": "5c7c56c39e36a46743e9eaf53800d436c7387b7229e0bd752bc399013ddbfefe",
+      "crates/desktop/icons/ARTWORK.md": "fdca8894535542620c10628bbcf6fa5d65f7ced7622d68c09f8681771cf65645",
+      "crates/desktop/ui/fonts/DanmakuVoiceSerifSC-Black.woff2": "94bb75d5126f9b996091ff4f566eb8bbe1da35ad44800b3f53d1eab43ebc7f69",
+      "crates/desktop/ui/fonts/DanmakuVoiceSerifSC-Bold.woff2": "94bb75d5126f9b996091ff4f566eb8bbe1da35ad44800b3f53d1eab43ebc7f69",
+      "crates/desktop/ui/fonts/DanmakuVoiceSerifSC-Medium.woff2": "94bb75d5126f9b996091ff4f566eb8bbe1da35ad44800b3f53d1eab43ebc7f69",
+      "crates/desktop/ui/fonts/InstrumentSerif-Italic.woff2": "637ff4a1e63160ce37669fd74deeb12f8d1e880a3a61cf3b70be1eb87afeba42",
+      "crates/desktop/ui/fonts/InstrumentSerif-Regular.woff2": "30269111acdca64f03b626d1d2c5b5ec04091661d5bcf9405d3d687b979dd19e",
+      "crates/desktop/ui/fonts/OFL-InstrumentSerif.txt": "0fc586dde85353d29a1278c2ebd9650c069e397eea240b24dc7a4548c778146d",
+      "crates/desktop/ui/fonts/OFL.txt": "f1ce1d05087134d7240528b0a299f9e2e8bc1e604c449552af9ceb7ebbc30f2c"
+    },
+    "verified_egui_font_bytes": {
+      "fonts/Hack-Regular.ttf": "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125",
+      "fonts/NotoEmoji-Regular.ttf": "415dc6290378574135b64c808dc640c1df7531973290c4970c51fdeb849cb0c5",
+      "fonts/Ubuntu-Light.ttf": "80307b8da7649aa4ee4d484b232140e3ce1ec0ca093073d3c53c8f5a5ced7a70",
+      "fonts/emoji-icon-font.ttf": "f426bec371f484646d002717e2c555a95cd5145e635d83a48bbef83f3abf18ca"
+    }
+  },
+  "open_materials": [
+    {
+      "name": "accesskit",
+      "version": "0.24.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "d3b7f7f85a7e5f68090000ed7622545829afd484d210358702ae4cb97dd0c320",
+      "upstream_repository": "https://github.com/AccessKit/accesskit",
+      "archive_vcs_revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+      "material_request": "Source cites repo LICENSE-APACHE / LICENSE-MIT and additional BSD-style LICENSE.chromium. Recover the selected license and referenced Chromium terms at archive_vcs_revision, check notices."
+    },
+    {
+      "name": "accesskit_consumer",
+      "version": "0.35.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "53cf47daed85312e763fbf85ceca136e0d7abc68e0a7e12abe11f48172bc3b10",
+      "upstream_repository": "https://github.com/AccessKit/accesskit",
+      "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+      "material_request": "Recover selected upstream project license at archive_vcs_revision; accesskit_winit declares Apache-only. Preserve notices."
+    },
+    {
+      "name": "accesskit_windows",
+      "version": "0.32.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "eff7009f1a532e917d66970a1e80c965140c6cfbbabbdde3d64e5431e6c78e21",
+      "upstream_repository": "https://github.com/AccessKit/accesskit",
+      "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+      "material_request": "Recover selected upstream project license at archive_vcs_revision; accesskit_winit declares Apache-only. Preserve notices."
+    },
+    {
+      "name": "accesskit_winit",
+      "version": "0.32.2",
+      "declared_license": "Apache-2.0",
+      "archive_sha256": "1fe9a94394896352cc4660ca2288bd4ef883d83238853c038b44070c8f134313",
+      "upstream_repository": "https://github.com/AccessKit/accesskit",
+      "archive_vcs_revision": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+      "material_request": "Recover selected upstream project license at archive_vcs_revision; accesskit_winit declares Apache-only. Preserve notices."
+    },
+    {
+      "name": "clipboard-win",
+      "version": "5.4.3",
+      "declared_license": "BSL-1.0",
+      "archive_sha256": "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a",
+      "upstream_repository": "https://github.com/DoumanAsh/clipboard-win",
+      "archive_vcs_revision": "ed27008ae5d1f10cfbb266de039f0fb35fd05a56",
+      "material_request": "Recover applicable upstream project license and notices at archive_vcs_revision; do not assume another crate's generic text is the project license.",
+      "related_local_material": {
+        "path": "third-party/license-supplements/clipboard-win/LICENSE",
+        "version": "5.4.1",
+        "revision": "3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342",
+        "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "status": "Exact older-version text only; no verified correspondence to 5.4.3."
+      }
+    },
+    {
+      "name": "ecolor",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "0656a7530b9e2841ee7a5f983965bdd9840c32f4012f759cfd44b912cced6b34",
+      "upstream_repository": "https://github.com/emilk/egui",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "eframe",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "55ad41fac6e3149abb4866e93df37dbd33baa95db525c3368c944584e95a5dc2",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/eframe",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "egui",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "dc938cc27cd911415e1e4d151bc56ff9df063d8db081374e87aeb805ea74b2ba",
+      "upstream_repository": "https://github.com/emilk/egui",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "egui-winit",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "98466000559d66ba4db786a30448b01483946add4188e7f10f522a27b4fb89cc",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/egui-winit",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "egui_glow",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "606ed4167daf341e5753d703285c4c1d562324b2c07aa8f405cd7d066fe58f3b",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/egui_glow",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "emath",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "52c8d4141cf0f60fb2f7aefaf352d3ffa5171ef0ab09731c64391801e95e48f1",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/emath",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "epaint",
+      "version": "0.36.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "archive_sha256": "a0ec0308dc23130fc1a7d4623a8534c2ed069c6dc84e258ee4f3de99615aa1a3",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/epaint",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "epaint_default_fonts",
+      "version": "0.36.2",
+      "declared_license": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "archive_sha256": "773fa9c96dd0dbef887e39d0ed6177f141cce4d68e6041df77570aa3702dfa13",
+      "upstream_repository": "https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts",
+      "archive_vcs_revision": "49682f8baa058bf49e011035cfbd6e825f88a5ef",
+      "material_request": "Recover byte-exact applicable egui project license(s) and notices at the recorded revision. Bundled font licenses do not cover the Rust library."
+    },
+    {
+      "name": "gl_generator",
+      "version": "0.14.0",
+      "declared_license": "Apache-2.0",
+      "archive_sha256": "1a95dfc23a2b4a9a2f5ab41d194f8bfda3cabec42af4e39f08c339eb2a0c124d",
+      "upstream_repository": "https://github.com/brendanzab/gl-rs/",
+      "archive_vcs_revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+      "material_request": "Recover applicable gl-rs root license/notice at this revision; generated-code notices also need human review."
+    },
+    {
+      "name": "khronos_api",
+      "version": "3.1.0",
+      "declared_license": "Apache-2.0",
+      "archive_sha256": "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc",
+      "upstream_repository": "https://github.com/brendanzab/gl-rs/",
+      "archive_vcs_revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+      "material_request": "Recover applicable gl-rs license at this revision; retain Khronos registry and ANGLE XML code/header credits and review their referenced upstream licenses."
+    }
+  ],
+  "previous_local_graph": {
+    "cargo_lock_sha256": "8e2657ced6afc130f68e4220d242e6d880cac8bc9fdff9ac4007b721b7b26785",
+    "package_count": 249,
+    "registry_count": 245
+  }
+}

@@ -1,0 +1,174 @@
+//! Display-only, borrowed history rows. Identity checks, cursor ordering, archive
+//! ownership and viewer actions stay in the desktop controller. This widget never
+//! opens URLs, handles credentials, persists messages, or invents archive rows.
+use crate::rgb;
+use egui::{
+    self, Color32, FontFamily, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, TextureId, Ui, pos2, vec2,
+};
+pub struct HistoryEntry<'a> {
+    pub viewer: &'a str,
+    pub body: &'a str,
+    pub timestamp: &'a str,
+    /// Already validated/displayable texture, or the local fallback.
+    pub avatar: Option<TextureId>,
+    pub fallback_color: Color32,
+    pub gold: bool,
+}
+/// Window-relative content rectangle, before adding native scroll bars. The
+/// caller provides a cursor-paged list and preserves the anchor on new entries.
+pub fn history_list_rect(window: Rect) -> Rect {
+    let sx = window.width() / 1040.;
+    let sy = window.height() / 740.;
+    let origin = window.min + vec2(96. * sx, 164. * sy);
+    Rect::from_min_max(
+        origin,
+        pos2(
+            origin.x
+                + if window.width() <= 820. {
+                    window.width() * 0.54
+                } else {
+                    560. * sx
+                },
+            window.bottom(),
+        ),
+    )
+}
+fn avatar(ui: &Ui, center: Pos2, tex: Option<TextureId>, fallback: Color32, opacity: f32) {
+    if let Some(texture) = tex {
+        let mut m = Mesh::with_texture(texture);
+        let col = Color32::WHITE.gamma_multiply(opacity);
+        m.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: pos2(0.5, 0.5),
+            color: col,
+        });
+        for i in 0..24 {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / 24.).sin_cos();
+            let v = vec2(c, s);
+            m.vertices.push(egui::epaint::Vertex {
+                pos: center + 10. * v,
+                uv: pos2(0.5, 0.5) + 0.5 * v,
+                color: col,
+            });
+        }
+        for i in 0..24 {
+            m.indices.extend([0, i + 1, (i + 1) % 24 + 1]);
+        }
+        ui.painter().add(Shape::mesh(m));
+    } else {
+        ui.painter()
+            .circle_filled(center, 10., fallback.gamma_multiply(opacity));
+        let ink = rgb(0x493a59, 0.68 * opacity);
+        for x in [-3., 3.] {
+            ui.painter().circle_filled(center + vec2(x, -1.), 1., ink);
+        }
+        ui.painter().line_segment(
+            [center + vec2(-2., 3.), center + vec2(0., 4.)],
+            Stroke::new(1., ink),
+        );
+        ui.painter().line_segment(
+            [center + vec2(0., 4.), center + vec2(2., 3.)],
+            Stroke::new(1., ink),
+        );
+    }
+}
+/// Use a stable per-session event key in the parent's ui.push_id, not a viewport index.
+pub fn history_entry(
+    ui: &mut Ui,
+    row: &HistoryEntry<'_>,
+    index: usize,
+    night: bool,
+    display_font: FontFamily,
+) -> Response {
+    let width = ui.available_width().max(1.);
+    let color = Color32::PLACEHOLDER;
+    let galley = ui.painter().layout(
+        row.body.to_owned(),
+        FontId::new(18., display_font),
+        color,
+        (width - 54.).max(1.),
+    );
+    let (r, res) = ui.allocate_exact_size(vec2(width, 38. + galley.size().y), Sense::click());
+    res.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("{} {} {}", row.viewer, row.timestamp, row.body),
+        )
+    });
+    if !ui.is_rect_visible(r) {
+        return res;
+    }
+    let p = ui.painter().with_clip_rect(r);
+    let active = res.hovered() || res.has_focus();
+    let opacity = if active || index < 3 {
+        1.
+    } else if index < 6 {
+        0.82
+    } else {
+        0.65
+    };
+    if active {
+        p.rect_filled(r, 12, Color32::from_white_alpha(10));
+    }
+    if res.has_focus() {
+        p.rect_stroke(
+            r,
+            12,
+            Stroke::new(1., rgb(0xc8b6f0, 1.)),
+            StrokeKind::Inside,
+        );
+    }
+    let center = r.left_top() + vec2(22., 18.);
+    avatar(ui, center, row.avatar, row.fallback_color, opacity);
+    let meta = rgb(
+        if night { 0xf5f2f8 } else { 0xf8f4fc },
+        opacity * if night { 0.66 } else { 0.8 },
+    );
+    // Long untrusted viewer names never displace the timestamp out of the row.
+    let x = r.left() + 42.;
+    let right = r.right() - 12.;
+    let clock = p.layout_no_wrap(row.timestamp.to_owned(), FontId::proportional(14.), meta);
+    let time_x = (right - clock.size().x).max(x);
+    let name = p.layout_no_wrap(row.viewer.to_owned(), FontId::proportional(12.5), meta);
+    let desired_time = (x + name.size().x + 10.).min(time_x);
+    if desired_time > x {
+        p.with_clip_rect(Rect::from_min_max(
+            pos2(x, r.top()),
+            pos2(desired_time - 4., r.bottom()),
+        ))
+        .galley(pos2(x, center.y - name.size().y / 2.), name, meta);
+    }
+    p.galley(
+        pos2(desired_time, center.y - clock.size().y / 2.),
+        clock,
+        meta,
+    );
+    let ink = rgb(
+        if row.gold {
+            if night { 0xebcb93 } else { 0xffe0a6 }
+        } else if night {
+            0xf5f2f8
+        } else {
+            0xf8f4fc
+        },
+        opacity,
+    );
+    p.galley(pos2(x, r.top() + 32.), galley, ink);
+    res
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_geometry() {
+        let r = Rect::from_min_max(pos2(0., 0.), pos2(1040., 740.));
+        assert_eq!(
+            history_list_rect(r),
+            Rect::from_min_max(pos2(96., 164.), pos2(656., 740.))
+        );
+        let small = Rect::from_min_max(pos2(0., 0.), pos2(780., 580.));
+        assert!((history_list_rect(small).width() - 421.2).abs() < 0.01);
+    }
+}

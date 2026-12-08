@@ -1,18 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod app_data;
 mod doubao_web_login;
-mod embedded_ffmpeg;
-mod local_service;
-mod overlay;
-mod package;
 mod resources;
-#[cfg(windows)]
-mod startup;
 mod updates;
 
-use app::Application;
+use danmakuvoice_desktop_core::{
+    OverlayAssetLoader,
+    app::{Application, LaunchOptions},
+    installed_package_root,
+};
 use danmakuvoice_engine::tts::fish;
 use serde_json::Value;
 use std::{
@@ -264,7 +260,7 @@ async fn dispatch(
             "fish_discovery" => fish::DISCOVERY_URL,
             "project" => updates::REPOSITORY,
             "store_updates" => updates::STORE_UPDATES,
-            "releases" if package::installed_root()?.is_some() => updates::STORE_UPDATES,
+            "releases" if installed_package_root()?.is_some() => updates::STORE_UPDATES,
             "releases" => updates::RELEASES,
             "update_download" => {
                 update = updates.check(state.network_disabled()?).await?;
@@ -391,9 +387,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--fish-key-stdin") {
         args.remove(0);
-        return configure_fish_from_stdin(app::LaunchOptions::parse(args)?);
+        return configure_fish_from_stdin(LaunchOptions::parse(args)?);
     }
-    let options = app::LaunchOptions::parse(args)?;
+    let options = LaunchOptions::parse(args)?;
     #[cfg(windows)]
     if !webview2_runtime_available() {
         return Err(Box::new(MissingWebView2Runtime));
@@ -539,7 +535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let resolver = app.asset_resolver();
             tauri::async_runtime::spawn(async move {
                 // Overlay fonts are the WebView's embedded files; no second copy.
-                let assets: overlay::AssetLoader = Arc::new(move |name: &str| {
+                let assets: OverlayAssetLoader = Arc::new(move |name: &str| {
                     resolver.get(name.to_owned()).map(|asset| asset.bytes)
                 });
                 state.start_overlay(assets).await;
@@ -579,9 +575,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 // standard input keeps the key out of command lines, source, package files and
 // ordinary configuration exports. The same read-only verification and DPAPI
 // save path is used by the settings UI.
-fn configure_fish_from_stdin(
-    options: app::LaunchOptions,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn configure_fish_from_stdin(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
     if options.disable_network {
         return Err("Fish Audio 登录需要联网".into());
     }

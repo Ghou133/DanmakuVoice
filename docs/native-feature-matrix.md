@@ -1,0 +1,55 @@
+# 下一代原生功能对照（基线，而非通过报告）
+
+基线为本地 main 提交 `ff2747b5bf40dc2666fde36343b77f6155193dc6`。**每一行的原生端到端状态均为待验**。命令名来自旧 Rust 实现，不代表原生窗口已经调用或通过验收。业务真值仍在 engine/Application，UI 不重写网络协议、不触碰数据目录或凭据。每个测试用全新合成数据，网络写操作只进 mock，真实账号门槛另列。主窗原生化不改 OBS 浏览器来源。
+
+存在冲突时采用该版本可执行代码与回归测试，而非恢复下线页面。特别是：发消息独立于开播台；当前有 `60043` 含 voucher 的验证分支；官方豆包网页是独立授权窗口，并非主界面；静音徽章与脱敏诊断均已存在。
+
+表中旧 UI 符号默认位于 `crates/desktop/ui/app.js`；引擎在 `crates/engine/src`，桌面控制器在 `crates/desktop/src`。相同文件名注明 (desktop+engine)。命令只分配一次；不同页面可能复用同一命令（如 preferences.save、rules.save）。无额外命令的行仍是不可跳过的体验门槛。
+
+| ID | 用户能力 | 旧 UI / 符号 | Rust / 辅助代码 | 旧命令（一个命令一个反引号） | 原生对照与失败路径 | 原生状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| C01 | 首次欢迎、引导汇总与重开 | renderStep/onboarding.finish | app.rs; bilibili.rs | `onboarding.finish`、`onboarding.reset`、`onboarding.anonymous` | 空目录不请求二维码；只看模式不打开音频或 TTS；--setup 不删除账号；旧匿名入口继续拒绝。 | 待验 |
+| C02 | B站扫码、换号与房间 | startQr/poll/commitLakeRoomNumber | app.rs; bilibili.rs | `bili.qr.begin`、`bili.qr.poll`、`bili.qr.cancel`、`bili.use_account`、`bili.logout`、`live.save` | 用户发起才展示 QR；等待、过期、取消、无房间、登出均有反馈；换号/换房使旧请求失效，不使用旧身份。 | 待验 |
+| C03 | 接收、断开、重连与单独关闭朗读 | updateLive/renderRoomSettings | app.rs; live.rs; event_pipeline.rs | `live.connect`、`live.disconnect` | 模拟网络中断和同房重连；收听开关不等于断开；同一条消息只显示一次，排队语音固定当时路由。 | 待验 |
+| C04 | 湖面/倒影、主题、后台恢复 | syncLakeReadingProgress/updateLakePeek/revealTheme | app.rs; playback.rs; scheduler.rs | — | 两主题、长中英文、表情、静音、逐字进度/悬停三条；失焦和最小化停界面不停后台；恢复不重播已展示动画。连续帧另验。 | 待验 |
+| C05 | 下潜、游标与本场历史 | loadLakeHistory/renderLakeTranscript | app.rs; live_history.rs | `live.history` | 多于100条并有新事件时游标不重不漏、维持滚动锚点；UID与同名区别；换号/房间/场次轮转，晚到表情刷新不重排。 | 待验 |
+| C06 | 观众列表/搜索与脱敏 | openAudience/maybeLoadMoreAudience | app.rs; audience.rs | `live.audience.refresh`、`live.audience.more` | 离线/未播/不可确定数量分别显示；只按 UID 排除自己、匿名用户不猜身份；分页错误不吞已有列表。 | 待验 |
+| C07 | 观众卡片与专属声音 | renderViewerDrawer/flushViewerAlias/saveViewerVoice | app.rs; rules.rs; storage.rs | `bindings.save`、`bindings.delete` | 从任意消息进入；最近三句及计数取完整历史；UID优先、同名可选、跟随默认不留旧绑定；@ 预填不拆 Unicode。 | 待验 |
+| C08 | 本房管理权限与撤销 | refreshViewerModeration/moderateViewer/undoLakeMute | moderation.rs (desktop+engine) | `bili.moderation.refresh`、`bili.moderation.mute`、`bili.moderation.unmute`、`bili.moderation.blacklist`、`bili.moderation.unblacklist`、`bili.moderation.appoint`、`bili.moderation.dismiss` | 假权限矩阵含房主/房管/高管/未知；仅自选接收房间；10分钟禁用；拉黑二次点选；拒绝自身和过期账号，失败不重试。 | 待验 |
+| C09 | 发文字、表情包与输入法 | sendChatMessage/chatResponseGuard/renderChatEmoticons | chat_send.rs (desktop+engine); received_emotes.rs | `bili.chat.send`、`bili.chat.emoticons.refresh`、`bili.chat.emoticon.send` | 自有房间而非观看房间；中文组词回车不发送、UTF-16 长度、拒绝过期回应；表情独立发送不动草稿，失败保留，无伪造回显。 | 待验 |
+| C10 | 声音面板、静音与试听 | renderVoicePanel/adjustLakeVolume/updateVolumeControls | app.rs; scheduler.rs; playback.rs | `audition`、`preferences.save`、`audio.test` | 试听共享 FIFO 而不改默认；滚轮/音量水线/静音徽章；零音量有可见提示，无预设可播纯测试音；切换失败保留原声。 | 待验 |
+| C11 | 豆包连接、限流与回退授权 | renderVoiceAddDoubao/finishDoubaoWebLogin | app.rs; doubao_web_login.rs; tts/dobao_auth.rs; tts/dobao.rs | `doubao.qr.begin`、`doubao.qr.poll`、`doubao.qr.cancel`、`doubao.web.begin`、`doubao.web.cancel`、`doubao.resume` | 模拟登录过期、取消和限流；离线禁止外联；恢复不绕过失效登录。独立可选官方授权窗生命周期不能随主窗迁移删除，真人授权只由用户验收。 | 待验 |
+| C12 | Fish 账户、目录与自定义声音 | renderVoiceAddFish/scheduleFishLookup | app.rs; tts/fish.rs | `fish.connect`、`fish.voice.lookup`、`fish.voice.save`、`fish.settings.get`、`fish.settings.save`、`fish.voices.restore_builtin` | 假服务加载内建/自定义/不存在的音色，换词时拒绝旧搜索；目录试听不加预设；当前代理配置适用，不导出凭据。 | 待验 |
+| C13 | 本地服务路径、起停与所有权 | renderVoiceConnect/refreshLocalServices | local_service.rs; owned_process.rs | `local_services.save`、`local_services.check`、`local_services.start`、`local_services.stop` | 假服务未启动→手动启动→就绪再选；请求取消/超时/退出仅终止本应用拥有的进程，不停止用户自行启动的服务。 | 待验 |
+| C14 | dots 与 GPT-SoVITS 模型、参考音频 | renderVoiceAddDots/renderVoiceAddSovits/saveVoiceReference | app.rs; tts/dots.rs; tts/sovits.rs; voice_library.rs | `dots.voice.save`、`models.scan`、`references.list`、`references.save` | 本地测试夹具校验配对、语言、目录、参考文本；外部引用不移动；缺模型不选错文件，草稿失败可修复。 | 待验 |
+| C15 | 通用连接、预设编辑与目录试听 | renderVoiceManagement/renderVoiceInlineEdit/finishVoiceAdd | app.rs; voice_library.rs; storage.rs | `connections.save`、`connections.delete`、`connections.clear_credential`、`connections.probe`、`presets.save`、`presets.delete`、`presets.remove`、`presets.default`、`audition.catalog` | 默认声音、删除被引用预设的事务回滚、编辑语速/音量/名称；试听和添加相互独立，删除最后一项不偷偷换声。 | 待验 |
+| C16 | 名字/正文词/表情词的读法 | renderLakeReadings/commitLakeReadingRow | app.rs; rules.rs; storage.rs | — | 三组平级、各有搜索/增改删；原地回车/离项保存，Esc 放弃，未完成草稿不阻止离页；未配置官方表情不朗读。 | 待验 |
+| C17 | 消息筛选、门槛、入场及模板 | renderRulesSettings/syncLakeTemplate | app.rs; rules.rs; event_pipeline.rs; bilibili/entry.rs | `rules.save`、`rules.preview` | 弹幕/礼物/醒目留言/上舰/进场：边界金额、等级/门槛、连续礼物合并时间、变量/混排、测试预览不写直播队列；保留原始展示文本。 | 待验 |
+| C18 | 关键词音效与素材 | renderAssetsSettings/handleLakeSettingsAction | app.rs; rules.rs; playback.rs; storage.rs | `assets.import`、`assets.replace`、`assets.delete`、`assets.audition` | 原文先匹配音效；纯音效无需语音服务，整条计划一个 FIFO 位；替换/删登记后队列、备份对旧托管工件仍有效。 | 待验 |
+| C19 | 语言、草稿、保存重试 | changeLanguage/mountAutosaves/flushExitEdits | app.rs; ui/autosave.mjs; ui/i18n.mjs | — | 简中/英语即时切换但不改用户内容；刷新保持焦点、滚动、光标；保存失败有重试/丢弃，退出按 request_id 等待，旧请求不退出。 | 待验 |
+| C20 | 托盘、标题栏、DPI、前后台 | titlebar.js/refreshVisibility/boot | main.rs; resources.rs; startup.rs | — | 最小/最大化/还原/关闭、托盘显示/退出、状态保留；中文菜单更新；双屏混合 DPI、不同焦点、锁屏/休眠待真机。 | 待验 |
+| C21 | 自启动、配置导出/恢复、旧版导入 | renderLakeGeneral/handleLakeSettingsAction | app.rs; startup.rs; storage.rs; migration.rs; legacy.rs | `startup.set`、`configuration.export`、`configuration.import`、`migration.preview`、`migration.apply`、`migration.cancel` | 先备份后事务恢复；自家配置与显式旧版导入分开、未勾选均不迁移；不扫描旧凭据，素材哈希变化回滚；商店和非商店启动语义分开。 | 待验 |
+| C22 | 隐私、清除与诊断 | handleLakeSettingsAction/renderAbout | app.rs; diagnostics.rs; app_data.rs | `data.clear`、`diagnostics.report` | 仅测试新 --data-dir；清除前确认并检查合规浏览状态，不碰未知/外部文件；诊断音频状态/最近失败含码不含测试用户名、消息、密钥。 | 待验 |
+| C23 | 开播、下播、标题/分区和状态 | startBroadcast/stopBroadcast/saveBroadcastForm | broadcast.rs (desktop+engine); broadcast_sessions.rs | `bili.broadcast.refresh`、`bili.broadcast.start`、`bili.broadcast.stop`、`bili.broadcast.update` | 假房间仅自己的；待播标题原地变更，失败不清草稿；下播不停止接收；摘要未知时不虚构人数/时长，不自动重放写请求。 | 待验 |
+| C24 | 人脸验证与推流信息临时显示 | beginLakeFaceWait/scheduleLakeFaceWait | broadcast.rs (desktop+engine); broadcast/risk.rs | `bili.broadcast.face.check`、`bili.broadcast.credentials`、`bili.broadcast.forget` | 60024、60043带/不带 voucher 对应不同状态机；超时/换号/换房取消，最多一次自动续开；模拟字符串仅在明确操作临时展示，关面板/换号清理。 | 待验 |
+| C25 | OBS 配置、连接、码率、联动 | testObs/launchObs/renderObsLinkSection | app.rs; broadcast.rs; obs.rs; obs_process.rs | `obs.save`、`obs.password`、`obs.refresh`、`obs.test`、`obs.launch`、`obs.bitrate.get`、`obs.bitrate.set` | 只读探测和显式写分离；Simple 读写后回读，Advanced 不冒充可写；已在推流不覆盖输出；本地进程检测和远端 host 区分；失败不回滚 B站结果。 | 待验 |
+| C26 | OBS 叠加层、同步、预览 | addOverlayToObs/lakeOverlayApply/saveOverlayTitleForm | overlay.rs; obs.rs; broadcast.rs | `overlay.save`、`overlay.title.save`、`overlay.token.reset`、`overlay.test`、`obs.overlay.add`、`obs.overlay.sync` | 未启用不监听；回环白名单内资源，最小 SSE 数据；手工添加与自动只修复已有来源区分，不能启用隐藏源；拖动、缩放、双击、预览、暗角和历史清晰度分别比对。 | 待验 |
+| C27 | 队列与旧命令的兼容边界 | pendingLiveJobs/handleAction | app.rs; scheduler.rs; audio.rs | `queue.stop`、`queue.jump`、`queue.skip`、`queue.clear`、`devices.refresh` | 保留调度语义、设备切换和状态；不是把已从湖面去掉的队列/跳过按钮重新放回。旧后端控制面不等于当前 UI 必须新增入口。 | 待验 |
+| C28 | 版本/官方地址与系统对话框 | renderAbout/lakeVersionState/handleAction | main.rs; updates.rs; package.rs | `external.open` | 仅允许既有白名单目的地；商店版本由 Store 更新，不下载运行未验证二进制；Windows 原生文件选择、剪贴板、托盘及退出握手不由 engine 替代。 | 待验 |
+
+## 验收方式
+
+1. 用 `python scripts/native_parity.py` 按上述固定提交抽取 Rust 分派命令并检查分类是否漏项或重复。这个检查不执行动作，只证明表的静态覆盖。辅助壳层 IPC 包括 `snapshot`、`dispatch`、`check_update`、`ui_activity`、`finish_exit`；需验证安全快照的增量修订、异步排序和退出握手，而非照搬 Tauri。
+2. 旧行为证据：`crates/desktop/ui/*.test.mjs`，`crates/desktop/src/app_tests.rs`，`scripts/test-ui-{chat-send,moderation,broadcast,broadcast-focus,audience,lake-redesign,lake-redesign-obs,lake-settings,lake-voices,localization}.cjs`，`scripts/test-overlay-{reconnect,retention}.cjs`。浏览器夹具是旧 UI 对照，不是原生实机通过。
+3. C09/C23 已有无外部动作的 `crates/native-interaction` 状态机单元测试。原生控件、系统 IME、焦点/选区、控制器接线和模拟 I/O 的集成测试仍需单独证据。对每一行登记测试名、基/候选提交、环境、原生屏幕/动作和结果，再改状态；仅通过状态机不能勾选整行。
+4. 视觉跑晨雾/夜幕、780×580/1040×740、至少两档 DPI、中英文与长文本；动画需完整连续帧，静帧不证明过渡。涉及实机的双屏、运行中设备/休眠与用户可听反馈必须标注机型和限制。
+5. 身份和数据测试用合成 SQLite/素材目录、测试服务、临时键值/替身。真实 B 站/豆包 QR、真实发言/封禁/开播、已签名 Store 升级只留用户验证；不将账号、登录材料、弹幕、诊断原件或真实配置纳入证据包。
+
+## 已接入的离线切片（不替代整行验收）
+
+- C04/C10/C19：原生控件从安全快照读取、以受限命令写入独立临时配置；切换晨雾/夜幕、中文/English、播报开关、静音、主音量。无头 egui 测试用实际布局和指针事件操作五类控件，也验证等待时不发新意图；不是 Windows 视觉/IME 全流程结果。
+- C10/C11–15：原生声音面板读取完整快照的真实预设、默认 ID 和连接状态；未配置、授权失效、暂停、服务端点变更与本地就绪分别显示。空目录不造声音；不执行在线试听、启动本地服务或切换预设，仍不能算服务迁移完成。
+- C05/C07：原生湖底按需要在同一离线控制器读取强类型页；按序号定位、四页上限（每页 64）、收到新消息保持锚点；点用户名显示三句及总数。自动化覆盖首末页、元数据刷新、迟到回复、同一名字不同 UID、独立临时控制器真空档案；真实直播、表情图形/长句排版、观众编辑绑定未验。
+- C09/C23：无网络输入 reducer 已验证 UTF-16、输入法消费键、过期回执、标题/分区、字数和控制字符、语音表情 token 限制与草稿保护；未把该 reducer 的测试等同于主窗实际交互。
+- C01/C02/C11：离线原生向导展示欢迎、房间、语音选择、豆包扫码状态及摘要；无账号/房间时不放行。按钮测试使用合成回执验过期、取消和旧代次，实际空档案不显示伪造二维码，不写完成标志，不开始接收。未执行真实 B站或豆包授权。
+- C16 的三组读法已接入独立临时配置：搜索、增加、行内编辑、删除；通过原有 rules.save 执行合法性验证，陈旧修订或旧值不吻合拒绝保存，失败保留草稿。已验证重名替换与原 JS 同顺序、超长规则拒绝后原数据不变、输入法提交/回车/Esc。未覆盖观众声音绑定编辑及真实用户数据迁移。

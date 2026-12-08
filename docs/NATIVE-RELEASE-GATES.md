@@ -1,0 +1,133 @@
+# 原生候选的本地验收门槛
+
+本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
+这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
+
+## 先证明测的是正确二进制
+
+旧包的 Cargo 包名和二进制名都是 `danmakuvoice`。只看仓库中是否还有 WebView2，
+会把保留的旧版误算入新版；只查直接依赖，又会漏掉间接依赖。以下门只分析所选
+工作区包的 Windows x64 normal 边，不含仅开发、构建和过程宏依赖。默认特性和额外
+特性必须与构建命令相同。报告列出唯一包名/版本的数量（不是 DLL 数量）。
+
+```powershell
+# 新门的合成 Windows 目标夹具（仅 path 依赖，Cargo 离线）。
+python -B -m unittest discover -v -s scripts -p test_qa_native_graph.py
+# 旧版阴性对照：必须退出 1。若返回 0 或 2，都不能证明门生效。
+python -B scripts/qa_native_graph.py --package danmakuvoice --bin danmakuvoice
+# 候选：换为实际包名/二进制和构建特性。若候选是独立 workspace，提供其 Cargo.toml。
+# python -B scripts/qa_native_graph.py --manifest-path <manifest> --package <pkg> --bin <bin>
+```
+
+退出 0 仅代表在指定 Cargo 图中未发现已知旧壳包，1 表示命中，2 表示无法判定。
+验证器不启动程序，不读取用户配置，不输出依赖路径，不会安装新的工具链依赖来补全 Cargo 图。
+不是对手动 FFI、动态加载、桌面实际显示或 GPU 渲染的证明。OBS 浏览器源是外部消费者，
+无需也不应为了让图变绿而删除。另查确切 Release PE 的导入、随包副本、首次启动
+以及只属于该实例的进程树；在没有 WebView2 的干净 Windows 镜像上仍应可用。
+没有该镜像时，标注“未验证”，不要卸载用户正在使用的 Runtime。
+
+## 旧版与原生版不可共用的假设
+
+- `scripts/package-portable.ps1` 明确编译 `-p danmakuvoice` 并选取
+  `release/danmakuvoice.exe`；`scripts/build-from-source.ps1` 的离线重建也指定旧包。
+  在候选包与这两个入口对齐前，不能把原工作流的绿灯当成原生 EXE 的构建证明。
+- `scripts/smoke-portable.ps1` 的成功条件包含 WebView2 profile 和经哈希校验的 FFmpeg；
+  保留旧断言作对照。不要删除断言以让新候选通过；应分别测试新原生首帧和格式覆盖。
+  `scripts/test-native-window-lifecycle.ps1` 查的是旧“Tauri Window”类，且提供
+  `-FixtureDirectory` 会省略 `--disable-network`，不能把这条路径充当通用离线保证。
+- 只对明确支持隔离参数的 EXE 使用全新 `--data-dir <new> --disable-network`；
+  先核实参数由候选解析并且不落回生产配置。不要传不受支持的参数然后假定隔离成功。
+  未实现这些参数的原型应从构造上没有账号、服务调用和用户数据入口，使用纯内存模拟。
+- 基线必须记录源码提交或工作树快照和可执行文件 SHA-256，区分冷启动与文件缓存仍热的重复启动。
+  同机、同尺寸、同 DPI、同主题、同夹具、同采样和电源状态；CPU 明确单核百分比或整机归一；
+  GPU 用已知 PID/创建时间的计数器，错误/无计数器记缺测而非 0。记录首次可交互帧而非进程出现。
+  长时间比较记录资源趋势、句数、设备重连和取消恢复，不把短采样外推为整晚稳定。
+- 不切换本机真实自启动（其便携配置使用共享 HKCU Run），不更改 OBS 场景，不发直播、聊天或管理写入。
+  真机测试仅在有独立设备/系统用户、隔离数据且用户允许时做。模拟不证明物理首声、SAC 或签名升级。
+
+## 数据、发行与回滚
+
+| 门 | 合格证据 | 不能替代 |
+|---|---|---|
+| 合成旧库升级 | 引擎 `storage::tests::upgrade_backup_keeps_the_previous_schema_for_manual_recovery`；另测升级后设置、素材引用、待播语义 | 不能要求直接打开用户的 DB/WAL、导出真实凭据或清理旧素材 |
+| 配置导入 | `configuration_restore_is_atomic_and_does_not_import_credentials`、`apply_failure_restores_database_and_never_reads_credentials`，新壳保留预览确认；仅合成输入 | 不能从备份推导账号会话可跨用户恢复 |
+| 凭据边界 | 临时目录的 `credential_is_protected_and_excluded_from_export`、`qr_session_uses_dpapi_and_logout_clears_it`；快照/日志/备份不含凭据 | 不复制真实 DPAPI 密文，不以导出 JSON 充当凭据备份 |
+| 生命周期 | 新旧壳分别测关闭至托盘、从托盘退出、反复最小化恢复、休眠、设备变化、取消与退出清理 | 仅程序没有崩溃不算交互验收 |
+| 包身份 | 从成品 MSIX 解读 Name、Publisher、架构、版本与应用/StartupTask 标识；跟既有身份逐项比对；四段版本递增；虚拟化政策不变 | MakeAppx 过不等于微软签名、真实安装或升级成功 |
+| 对应源码/许可证 | 同一精确提交或已校验开发快照、同一 Cargo.lock，重新计算原生目标依赖许可及完整归档，用空缓存离线重建该**原生** bin；同时核对字体、图标，仍随包的 FFmpeg 及其对应源码 | 不能复用旧版依赖计数、源码资产或公开审计结论，也不要为未发布候选生成虚假的公开下载地址 |
+| 产物/回滚 | 新候选单独目录记录哈希；旧版保留独立对照；用合成数据演练退出新版后重新启动旧版；变更 schema 时先验跨版本兼容或恢复所需的事务一致备份 | 不覆盖已安装版，不静默还原旧库，不承诺降级安装同一 Store 包；不签名、不上架 |
+
+**开发快照的范围**：`scripts/source_inventory.py` 只收明确允许的源码目录。
+新运行时代码、验收脚本及必需素材须落在可收录路径或经过审查后扩展清单；
+不得通过宽泛打包用户目录补漏。候选功能清单、屏幕视觉比对、真实听音和
+长期资源曲线需各自留证。本门既不推定它们已通过，也不改变现有生产打包流程。
+
+### 本轮可复核的旧版对照
+
+基线 `ff2747b5bf40dc2666fde36343b77f6155193dc6`；Windows 10.0.26300、Cargo
+1.98.1、Python 3.14.0、Node v24.12.0。旧版 218 组 normal 包名/版本、命中 9 组；
+包括 Tauri 2.12.0、wry 0.57.0、webview2-com 0.39.1，预期拒收退出 1。
+原有 Python 28/28、Node 208/208；新增 Cargo 图夹具 5/5。这些结果不是
+整个工作区、原生 Release、签名商店升级或长期性能的验收结论。
+
+### 原生候选专项实测与待办
+
+- 同一台 Windows 的临时目录中，旧库升级保留旧 schema 备份、配置恢复不导入凭据、
+  旧版导入失败回滚、合成 DPAPI 凭据不进导出、合成扫码会话退出清除，五项精确名称测试通过。
+- 新增两个独立 NTFS directory junction 测试，分别检查 FFmpeg 缓存和本地服务日志目录拒绝重定向，
+  并验证目标目录无写入。运行 `cargo test --locked --offline -p danmakuvoice --lib ntfs_junction_`，
+  Windows 实测 2/2。它们不取代原有的 directory/file symlink 测试；目录 junction 不是文件
+  symlink，也没有用“创建失败就返回成功”掩盖 Windows 1314。
+- 实际锁定版本 `epaint_default_fonts 0.36.2` 声明
+  `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`。其归档还含
+  `fonts/Hack-Regular.txt`、`fonts/OFL.txt`、`fonts/UFL.txt`、
+  `fonts/emoji-icon-font-mit-license.txt`，不能只复制包元数据里的 SPDX 字符串。
+  旧打包器按包名 `danmakuvoice` 获取许可证根，不会证明新包 `danmakuvoice-native` 的完整性。
+- 独立图门之外，以同一份原生 EXE 的 SHA256 / 大小匹配 `dumpbin /HEADERS`、
+  `/DEPENDENTS` 和 `/IMPORTS` 的结果，检查 x64、普通及延迟加载 DLL。若有
+  VC runtime、可选 GPU 组件等依赖，必须有支持范围和分发证据；不能仅因本机装有 SDK
+  就报告干净系统可启动。动态发现的组件不一定出现在 PE 导入表。
+
+### 对应源码的本地缓存（已解除缓存阻塞）
+
+锁 `9741ab69149eee1008823fde5699d1773ef03afedad8e92888f57672a47d898e` 上，
+独立执行未加 `--filter-platform` 的 `cargo metadata --offline --locked --format-version 1`
+退出 0（683 包、683 解析节点）。重新读取 Cargo 缓存中的原始 `.crate`，
+Cargo.lock 内全部 **677/677** registry 归档的 SHA-256 相符，包括此前缺少的
+`accesskit_atspi_common 0.18.1`、`accesskit_consumer 0.36.0/0.38.0`、
+`accesskit_macos 0.26.3`、`accesskit_unix 0.21.1`。该独立核验的逐包证据在
+`target/native-qa/all-platform-lock-archive-check-9741ab69.json`。这只证明本机
+缓存可作为原始档案输入，不证明已生成交付源码 ZIP、空缓存重建或其他平台编译；
+旧版打包脚本仍不证明原生目标。Windows 原生依赖的 **15 项上游许可材料缺口仍未解除**。
+
+### 许可输入检查命令
+
+在有该项目锁定 Cargo 缓存的本机，使用全新的报告路径（目录须已存在）：
+
+```powershell
+python -B scripts/qa_native_licenses.py --output target/native-qa/verified-materials.json
+python -B -m unittest discover -s scripts -p test_qa_native_licenses.py
+```
+
+前者只检查本地输入，不提取、联网或打包应用。退出 1 表示需要补证，2 表示检查未能完成。
+运行时选包和特性图、包含构建脚本与过程宏在内的 Windows 全依赖图分别解析，不拿整个
+workspace 的旧 WebView 包冒充新版依赖。运行时图不是目标 PE 的精确导入表。仓库保留的
+[逐包材料缺口](native-license-materials.json) 是注明 lock 哈希的历史快照，Cargo.lock、
+原生功能开关或依赖发生变化后须重跑。输入全齐也不是法律认可、MSIX 可发布或对应源码
+已随二进制交付的声明；还要从真正的交付源码归档离线重建同一目标。
+
+### Windows 首个开发探针 PE（不是后续重建或发行结论）
+
+精确 SHA256 `87ad3787a746f0f358b17b76892cd5bf132ec83ac570f119b8c1fed7f4a1f4fa`，
+19,214,336 bytes；本机 Visual Studio 的 dumpbin 对冻结副本/同哈希 PE 验证：
+`8664 machine (x64)`、`3 subsystem (Windows CUI)`，并导入 `VCRUNTIME140.dll`。
+没有以 WebView / Tauri / wry 命名的直接导入。前两项分别是额外控制台窗口和
+干净系统 VC 运行库依赖的实际风险；后续图形子系统/CRT 修正要以新哈希复测，
+不能把这个输出用于新构建。OpenGL32、DWrite、UIAutomationCore 确实出现在旧探针的导入表。
+
+第二次快照 `013aaea39d70bb4ea0c4492126238789012d8b6947566b11d260f2531785fbe8`
+（19,347,968 bytes）已是 x64 / **Windows GUI**，多余控制台问题已在该确切产物修正。
+32 个唯一导入 DLL 中仍有 VCRUNTIME140.dll；没有 WebView/Tauri/wry 名字的直接导入。
+这不是 static-CRT 构建或缺 WebView2 系统上的启动证据。目标 PE 单独以
+`cargo build --offline --locked --release -p danmakuvoice-native` 选包；workspace
+整体构建会统一其他成员的默认特性，不能借用单包图冒充 workspace 构建证明。

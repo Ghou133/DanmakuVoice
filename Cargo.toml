@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/engine", "crates/desktop"]
+members = [
+    "crates/engine",
+    "crates/desktop",
+    "crates/desktop-core",
+    "crates/native-interaction",
+    "crates/native-scene",
+    "crates/native-shell",
+]
 resolver = "3"
 
 [workspace.package]

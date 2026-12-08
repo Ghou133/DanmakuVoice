@@ -1,0 +1,15 @@
+[package]
+name = "danmaku-native-scene"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+egui = { version = "=0.36.2", default-features = false }
+unicode-segmentation = '1.13'
+egui_glow = '=0.36.2'
+regex = { version = '1', default-features = false, features = ['std', 'unicode-script', 'unicode-bool'] }
+
+[dev-dependencies]
+egui = { version = '=0.36.2', default-features = false, features = ['default_fonts'] }

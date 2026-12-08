@@ -1,0 +1,40 @@
+[package]
+name = "danmakuvoice-desktop-core"
+description = "Host-independent desktop controller and local data boundary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# Keep one source tree and its historical relative asset paths. Neither
+# tauri-build's generated link inputs nor any WebView feature belongs here.
+path = "../desktop/src/lib.rs"
+
+[dependencies]
+danmakuvoice-engine = { path = "../engine" }
+qrcode = { version = "=0.14.1", default-features = false }
+png = "0.18"
+serde_json.workspace = true
+serde.workspace = true
+base64 = "0.22"
+sha2 = "0.10"
+tokio = { version = "1.53.1", features = ["sync", "rt-multi-thread", "macros", "time", "net"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
+windows = { version = "0.62", features = ["ApplicationModel"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+async-trait = "0.1"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }

@@ -192,6 +192,7 @@ struct Controller {
     prefs: DesktopPreferences,
     local_services: LocalServices,
     network_disabled: bool,
+    isolated_preview: bool,
     shutdown: CancellationToken,
     status: String,
     status_error: bool,
@@ -281,6 +282,20 @@ impl Application {
         Ok(ReconfigurationGuard(self.clone()))
     }
     pub fn new(data_dir: PathBuf, network_disabled: bool) -> Result<Self, String> {
+        Self::open_profile(data_dir, network_disabled, false)
+    }
+
+    pub(crate) fn new_isolated_preview(data_dir: PathBuf) -> Result<Self, String> {
+        // The diagnostics sink is process-global. A temporary preview must not
+        // attach or retarget it, especially when a preview profile is dropped.
+        Self::open_profile(data_dir, true, true)
+    }
+
+    fn open_profile(
+        data_dir: PathBuf,
+        network_disabled: bool,
+        isolated_preview: bool,
+    ) -> Result<Self, String> {
         let mut store = DataStore::open(&data_dir).map_err(display)?;
         let mut prefs = store.load_desktop_preferences().map_err(display)?;
         // Keep legacy room/UID choices, but never restore anonymous reception.
@@ -328,12 +343,15 @@ impl Application {
         // Prepare the built-in decoder on first launch. Audio setup retries if
         // a transient filesystem error prevented this optional warm-up.
         let _ = embedded_ffmpeg::ensure(&data_dir);
-        let _ = diagnostics::init(&data_dir);
+        if !isolated_preview {
+            let _ = diagnostics::init(&data_dir);
+        }
         let app = Self(Arc::new(Mutex::new(Controller {
             store,
             prefs,
             local_services,
             network_disabled,
+            isolated_preview,
             shutdown: CancellationToken::new(),
             status: startup_status,
             status_error: startup_status_error,
@@ -385,7 +403,11 @@ impl Application {
             default_device_resume_epoch: 0,
             explicit_stop_epoch: 0,
             startup_connection_attempted: false,
-            devices: devices_json(),
+            devices: if isolated_preview {
+                json!([])
+            } else {
+                devices_json()
+            },
             config_snapshot: None,
             config_revision: 0,
             migration: None,
@@ -398,7 +420,11 @@ impl Application {
             overlay_gate: Arc::new(AsyncMutex::new(())),
             obs_settings,
             obs_has_password,
-            obs_detected: broadcast::detect_obs(),
+            obs_detected: if isolated_preview {
+                None
+            } else {
+                broadcast::detect_obs()
+            },
             obs_status: json!({"state": "idle"}),
             obs_activity: broadcast::ObsActivity::default(),
         })));
@@ -911,15 +937,22 @@ impl Application {
                 .map(|v| json!({"id":v.id,"name":v.name}))
                 .collect();
             #[cfg(windows)]
-            let startup_enabled = std::env::current_exe()
-                .ok()
-                .and_then(|exe| crate::startup::is_enabled(&exe, state.store.data_dir()).ok())
-                .unwrap_or(false);
+            let startup_enabled = !state.isolated_preview
+                && std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| crate::startup::is_enabled(&exe, state.store.data_dir()).ok())
+                    .unwrap_or(false);
             #[cfg(not(windows))]
             let startup_enabled = false;
             state.config_snapshot = Some(json!({
                 "app_version": env!("CARGO_PKG_VERSION"),
-                "update_channel": if crate::package::installed_root()?.is_some() { "store" } else { "github" },
+                "update_channel": if state.isolated_preview {
+                    "offline_preview"
+                } else if crate::package::installed_root()?.is_some() {
+                    "store"
+                } else {
+                    "github"
+                },
                 "connections":connections,
                 "fish_audio_settings":fish_audio_settings,
                 "presets":state.store.presets().map_err(display)?,
@@ -990,8 +1023,10 @@ impl Application {
             "network_disabled":state.network_disabled,
             // The saved Doubao login still exists but the service rejected or paused it;
             // settings offer a new QR login or manual resume until resolved.
-            "doubao_login_expired": dobao::DoubaoClient::login_rejected(),
-            "doubao_pause_reason": dobao::DoubaoClient::process_pause_reason()
+            "doubao_login_expired": !state.isolated_preview && dobao::DoubaoClient::login_rejected(),
+            "doubao_pause_reason": (!state.isolated_preview)
+                .then(dobao::DoubaoClient::process_pause_reason)
+                .flatten()
                 .map(dobao::DoubaoPauseReason::as_str),
             "doubao_web_login": state.doubao_web_login,
             "overlay":state.overlay_view(),
@@ -1020,6 +1055,28 @@ impl Application {
             "gpt_sovits": state.local_services.gpt_sovits.view(),
         });
         Ok(snapshot)
+    }
+
+    /// Read the runtime archive without rebuilding or serializing the entire UI
+    /// snapshot. Session-bound cursors must never reveal another room's history.
+    pub fn history_page(
+        &self,
+        session: &str,
+        before: Option<u64>,
+        limit: usize,
+        viewer: Option<&str>,
+    ) -> Result<danmakuvoice_engine::live_history::HistoryPage, String> {
+        let state = self.lock()?;
+        if before == Some(0) {
+            return Err("历史游标无效".into());
+        }
+        if viewer.is_some_and(|value| value.len() > 300) {
+            return Err("观众标识过长".into());
+        }
+        state
+            .live_history
+            .page(session, before, limit, viewer)
+            .map_err(str::to_owned)
     }
 
     pub async fn dispatch(&self, action: &str, payload: Value) -> Result<Value, String> {
@@ -1105,7 +1162,6 @@ impl Application {
         }
         match action {
             "live.history" => {
-                let state = self.lock()?;
                 let session = required_str(&payload, "session_id")?;
                 let before = payload
                     .get("before")
@@ -1122,16 +1178,8 @@ impl Application {
                     .unwrap_or(100)
                     .clamp(1, 100) as usize;
                 let viewer = payload.get("viewer").and_then(Value::as_str);
-                if viewer.is_some_and(|value| value.len() > 300) {
-                    return Err("观众标识过长".into());
-                }
-                return serde_json::to_value(
-                    state
-                        .live_history
-                        .page(session, before, limit, viewer)
-                        .map_err(str::to_owned)?,
-                )
-                .map_err(display);
+                return serde_json::to_value(self.history_page(session, before, limit, viewer)?)
+                    .map_err(display);
             }
             action if action.starts_with("bili.chat.") => {
                 return self.chat_send_command(action, &payload).await;
@@ -2947,7 +2995,8 @@ impl Application {
         Ok(())
     }
 
-    pub(crate) fn preflight_data_clear(&self) -> Result<(), String> {
+    /// The host must close authorization windows and clear its own profile before dispatching data.clear.
+    pub fn preflight_data_clear(&self) -> Result<(), String> {
         let _transition = self.begin_reconfiguration()?;
         DataResetPlan::inspect(&self.data_dir()?)?;
         Ok(())

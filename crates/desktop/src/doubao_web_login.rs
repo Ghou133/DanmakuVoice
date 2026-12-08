@@ -17,7 +17,7 @@ use tauri::{Emitter, Manager};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::app::Application;
+use danmakuvoice_desktop_core::app::Application;
 
 pub const WINDOW_LABEL: &str = "doubao-login";
 pub const EVENT_CHANGED: &str = "doubao-web-login-changed";

@@ -1,0 +1,267 @@
+//! Mirror the same glyph atlas quads as the surface. No second shaping pass,
+//! no mirrored string, no raster upload and no message-fed textures or markup.
+use crate::{Layout, Scene, rgb};
+use egui::epaint::Vertex;
+use egui::{Color32, Galley, Mesh, Painter, Pos2, Rect, pos2};
+use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
+
+fn clusters(text: &str) -> Vec<usize> {
+    let mut indices = Vec::new();
+    for (idx, cluster) in text.graphemes(true).enumerate() {
+        indices.extend(std::iter::repeat_n(idx, cluster.chars().count()));
+    }
+    indices
+}
+fn append_paragraph(map: &mut Vec<usize>, offset: &mut usize, text: &str) {
+    let sub = clusters(text);
+    let count = sub.last().map_or(0, |n| n + 1);
+    map.extend(sub.into_iter().map(|i| *offset + i));
+    *offset += count;
+}
+fn reveal(index: usize, age: Option<f32>) -> f32 {
+    let Some(age) = age.filter(|v| v.is_finite()) else {
+        return 1.;
+    };
+    let t = ((age - index as f32 * 0.16) / 0.9).clamp(0., 1.);
+    // cubic-bezier(.2,.8,.2,1), solve x(t) with four Newton steps.
+    let mut u = t;
+    for _ in 0..4 {
+        let a = 1. - u;
+        let x = 0.6 * a * a * u + 0.6 * a * u * u + u * u * u;
+        u = (u - (x - t) / (0.6 * a * a + 2.4 * u * u)).clamp(0., 1.);
+    }
+    let a = 1. - u;
+    2.4 * a * a * u + 3. * a * u * u + u * u * u
+}
+fn point_between(a: Pos2, b: Pos2, t: f32) -> Pos2 {
+    a + (b - a) * t
+}
+fn horizontal(v: Vertex, w: Vertex, t: f32) -> Vertex {
+    Vertex {
+        pos: point_between(v.pos, w.pos, t),
+        uv: point_between(v.uv, w.uv, t),
+        color: v.color,
+    }
+}
+fn glyph_quad(m: &mut Mesh, quad: [Vertex; 4]) {
+    let k = m.vertices.len() as u32;
+    m.vertices.extend(quad);
+    m.indices.extend([k, k + 1, k + 2, k + 2, k + 1, k + 3]);
+}
+/// The host owns layout and the semantic identity of a phrase. Reuse its galley while
+/// font, DPI, width and text are unchanged. max_rows=3 belongs on the layout job.
+/// None = no verified playback clock / no entrance animation, respectively.
+/// Pass the window-session presentation age only for a genuinely new, visible phrase.
+pub fn paint_caption(
+    painter: &Painter,
+    layout: &Layout,
+    scene: Scene,
+    galley: &Arc<Galley>,
+    matched_progress: Option<f32>,
+    entrance_age: Option<f32>,
+) {
+    if scene.deep || galley.is_empty() {
+        return;
+    }
+    let used = galley.rows.len().min(3);
+    if used == 0 {
+        return;
+    }
+    // Use the visible shaped sequence. Whitespace/combining marks remain part of a
+    // grapheme, not a separate letter to light on each edge of the horizon.
+    let mut map = Vec::new();
+    let mut paragraph = String::new();
+    let mut offset = 0usize;
+    for (i, row) in galley.rows.iter().take(used).enumerate() {
+        paragraph.extend(row.glyphs.iter().map(|g| g.chr));
+        if row.ends_with_newline || i + 1 == used {
+            append_paragraph(&mut map, &mut offset, &paragraph);
+            paragraph.clear();
+        }
+    }
+    let count = map.last().map_or(0, |v| v + 1);
+    let lit = matched_progress
+        .filter(|r| r.is_finite())
+        .map_or(count, |r| (r.clamp(0., 1.) * count as f32).ceil() as usize);
+    let top_pos = pos2(
+        layout.caption_left,
+        layout.horizon_y - 16. - galley.rows[used - 1].rect().bottom(),
+    );
+    let field_h = (layout.horizon_y - top_pos.y).max(1.);
+    for mirror in [false, true] {
+        // Leave UVs in texels: egui resolves them at end-of-frame, after any
+        // other window widgets grew the shared font atlas.
+        let mut shaped = (**galley).clone();
+        shaped.rows.truncate(used);
+        shaped.num_vertices = 0;
+        shaped.num_indices = 0;
+        shaped.mesh_bounds = Rect::NOTHING;
+        let mut n = 0usize;
+        for (row, source) in shaped.rows.iter_mut().zip(&galley.rows) {
+            let mut mesh = Mesh::with_texture(source.visuals.mesh.texture_id);
+            let shift = source.pos.to_vec2();
+            for glyph in &source.glyphs {
+                let cluster = map[n];
+                n += 1;
+                if glyph.uv_rect.is_nothing() {
+                    continue;
+                }
+                let first = glyph.first_vertex as usize;
+                let Some(v) = source.visuals.mesh.vertices.get(first..first + 4) else {
+                    continue;
+                };
+                let entrance = if scene.reduced_motion {
+                    1.
+                } else {
+                    reveal(cluster, entrance_age)
+                };
+                if entrance <= 0. {
+                    continue;
+                }
+                let read = cluster < lit;
+                let ink = if mirror {
+                    if read { 0xf8f4fc } else { 0xffe6f0 }
+                } else if scene.night {
+                    0xf5f2f8
+                } else {
+                    0x2a2340
+                };
+                let color_alpha = entrance
+                    * if read {
+                        1.
+                    } else if mirror {
+                        0.28
+                    } else if scene.night {
+                        0.42
+                    } else {
+                        0.52
+                    };
+                let transform = |mut vert: Vertex, band: f32| {
+                    vert.pos += shift;
+                    if mirror {
+                        let depth = field_h - vert.pos.y;
+                        let fade = (1. - depth / (0.92 * field_h)).clamp(0., 1.) * 0.62;
+                        let tm = if scene.elapsed_secs.is_finite() {
+                            scene.elapsed_secs % 10.
+                        } else {
+                            0.
+                        };
+                        let distortion = if scene.reduced_motion {
+                            0.
+                        } else {
+                            2.2 * ((depth * 0.46 + (tm * std::f64::consts::TAU / 10.) as f32).sin())
+                        };
+                        vert.pos = pos2(vert.pos.x + distortion, field_h + depth * 0.78);
+                        vert.color = rgb(ink, color_alpha * fade * band);
+                    } else {
+                        vert.pos.y += 10. * (1. - entrance);
+                        vert.color = rgb(ink, color_alpha);
+                    }
+                    vert
+                };
+                if mirror {
+                    let height = v[2].pos.y - v[0].pos.y;
+                    if height <= 0. {
+                        continue;
+                    }
+                    // Split on the CSS 3px/2px stripe boundaries; each pair
+                    // interpolates both atlas UVs and any italic x shear.
+                    let mut y = v[0].pos.y;
+                    let bottom = v[2].pos.y;
+                    while y < bottom {
+                        let phase = (field_h - shift.y - y).rem_euclid(5.);
+                        let (step, alpha) = if phase < 0.0001 {
+                            (2., 0.4)
+                        } else if phase <= 3. {
+                            (phase, 1.)
+                        } else {
+                            (phase - 3., 0.4)
+                        };
+                        let next = (y + step.max(0.001)).min(bottom);
+                        let f = (y - v[0].pos.y) / height;
+                        let g = (next - v[0].pos.y) / height;
+                        glyph_quad(
+                            &mut mesh,
+                            [
+                                transform(horizontal(v[0], v[2], f), alpha),
+                                transform(horizontal(v[1], v[3], f), alpha),
+                                transform(horizontal(v[0], v[2], g), alpha),
+                                transform(horizontal(v[1], v[3], g), alpha),
+                            ],
+                        );
+                        y = next;
+                    }
+                } else {
+                    glyph_quad(
+                        &mut mesh,
+                        [
+                            transform(v[0], 1.),
+                            transform(v[1], 1.),
+                            transform(v[2], 1.),
+                            transform(v[3], 1.),
+                        ],
+                    );
+                }
+            }
+            shaped.num_vertices += mesh.vertices.len();
+            shaped.num_indices += mesh.indices.len();
+            row.pos = Pos2::ZERO;
+            let row = Arc::make_mut(&mut row.row);
+            row.visuals.mesh_bounds = mesh.calc_bounds();
+            row.visuals.glyph_vertex_range = 0..mesh.vertices.len();
+            row.visuals.glyph_index_start = 0;
+            shaped.mesh_bounds = shaped.mesh_bounds.union(row.visuals.mesh_bounds);
+            row.visuals.mesh = mesh;
+        }
+        if shaped.num_vertices == 0 {
+            continue;
+        }
+        shaped.rect = shaped.mesh_bounds;
+        let clip = Rect::from_min_max(
+            pos2(
+                layout.caption_left - 5.,
+                if mirror {
+                    layout.horizon_y
+                } else {
+                    top_pos.y - 2.
+                },
+            ),
+            pos2(
+                layout.caption_left + layout.caption_width + 5.,
+                if mirror {
+                    layout.horizon_y + field_h
+                } else {
+                    layout.horizon_y
+                },
+            ),
+        );
+        painter
+            .with_clip_rect(clip)
+            .galley(top_pos, Arc::new(shaped), Color32::WHITE);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hard_break_cannot_join_two_graphemes() {
+        let mut map = Vec::new();
+        let mut offset = 0;
+        append_paragraph(&mut map, &mut offset, "e");
+        append_paragraph(&mut map, &mut offset, "́");
+        assert_eq!(map, [0, 1]);
+        assert_eq!(clusters("é"), [0, 0]);
+    }
+    #[test]
+    fn complex_clusters_do_not_light_one_scalar_at_a_time() {
+        assert_eq!(clusters("湖e\u{301}👩‍💻🇨🇳"), [0, 1, 1, 2, 2, 2, 3, 3]);
+    }
+    #[test]
+    fn entrance_only_for_new_presentation() {
+        assert_eq!(reveal(17, None), 1.);
+        assert_eq!(reveal(1, Some(0.12)), 0.);
+        assert_eq!(reveal(0, Some(0.9)), 1.);
+        assert!(reveal(0, Some(0.5)) > 0.5);
+    }
+}

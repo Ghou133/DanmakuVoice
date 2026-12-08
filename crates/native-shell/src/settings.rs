@@ -1,0 +1,177 @@
+//! The five writable settings of the isolated native candidate. The controller
+//! is authoritative; no snapshot is edited in place and no provider call is made.
+use crate::bridge::View;
+use danmakuvoice::{AppearancePreference as Theme, LanguagePreference as Language, PreviewAction};
+use eframe::egui::{self, Response, Ui};
+
+pub fn controls(ui: &mut Ui, state: &View, enabled: bool) -> Option<PreviewAction> {
+    draw(ui, state, enabled, |_, _| {})
+}
+
+fn draw(
+    ui: &mut Ui,
+    state: &View,
+    enabled: bool,
+    mut widget: impl FnMut(&'static str, &Response),
+) -> Option<PreviewAction> {
+    let mut action = None;
+    let tr = |zh: &'static str, en: &'static str| if state.english { en } else { zh };
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.strong(tr("外观", "Appearance"));
+        ui.horizontal_wrapped(|ui| {
+            for (id, day, theme, label) in [
+                ("system", None, Theme::System, tr("跟随系统", "System")),
+                ("day", Some(true), Theme::Light, tr("晨雾", "Mist")),
+                ("night", Some(false), Theme::Dark, tr("夜幕", "Night")),
+            ] {
+                let resp = ui.selectable_label(state.day == day, label);
+                widget(id, &resp);
+                if resp.clicked() && state.day != day {
+                    action = Some(PreviewAction::Appearance(theme));
+                }
+            }
+        });
+        ui.separator();
+        ui.strong(tr("界面语言", "Interface language"));
+        ui.horizontal_wrapped(|ui| {
+            for (id, english, language, label) in [
+                ("zh", false, Language::Chinese, "简体中文"),
+                ("en", true, Language::English, "English"),
+            ] {
+                let resp = ui.selectable_label(state.english == english, label);
+                widget(id, &resp);
+                if resp.clicked() && state.english != english {
+                    action = Some(PreviewAction::Language(language));
+                }
+            }
+        });
+        ui.separator();
+        let mut speech = state.speech;
+        let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
+        widget("speech", &resp);
+        if resp.changed() {
+            action = Some(PreviewAction::Speech(speech));
+        }
+        let mut muted = state.muted || state.volume == 0;
+        let resp = ui.checkbox(&mut muted, tr("静音", "Mute"));
+        widget("mute", &resp);
+        if resp.changed() {
+            action = Some(PreviewAction::Muted(muted));
+        }
+
+        // Keep the drag position local until release: the bridge intentionally
+        // disables subsequent actions while a validated write is pending.
+        let id = ui.make_persistent_id("preview-volume-drag");
+        let dragging = ui.data(|d| d.get_temp::<u8>(id));
+        let mut volume = dragging.unwrap_or(state.volume);
+        let resp = ui.add(
+            egui::Slider::new(&mut volume, 0..=100)
+                .text(tr("播报音量", "Volume"))
+                .suffix("%"),
+        );
+        widget("volume", &resp);
+        if enabled && resp.dragged() {
+            ui.data_mut(|d| d.insert_temp(id, volume));
+        } else {
+            ui.data_mut(|d| d.remove::<u8>(id));
+            if enabled && (resp.changed() || resp.drag_stopped()) && volume != state.volume {
+                action = Some(PreviewAction::VolumePercent(volume));
+            }
+        }
+    });
+    if enabled { action } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    fn view() -> View {
+        View {
+            day: None,
+            english: false,
+            volume: 0,
+            muted: false,
+            speech: false,
+            revision: 1,
+            voices: Default::default(),
+            readings: Default::default(),
+            onboarding: Default::default(),
+            history: Default::default(),
+        }
+    }
+
+    // Drive real egui buttons using the preceding frame's laid-out bounds.
+    // This is a headless widget test, not evidence for Windows visual fidelity.
+    fn click(name: &str, enabled: bool, state: &View) -> Option<PreviewAction> {
+        let ctx = Context::default();
+        let mut bounds = None;
+        let mut action = None;
+        let mut pos = Pos2::ZERO;
+        for frame in 0..3 {
+            let events = match frame {
+                0 => vec![],
+                _ => vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: frame == 1,
+                        modifiers: Modifiers::default(),
+                    },
+                ],
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 600.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let next = draw(ui, state, enabled, |id, resp| {
+                    if id == name {
+                        bounds = Some(resp.rect);
+                    }
+                });
+                if next.is_some() {
+                    action = next;
+                }
+            });
+            output.textures_delta.clear(); // headless test: no renderer to consume uploads
+            let box_ = bounds.expect("widget present");
+            pos = if name == "volume" {
+                pos2(box_.left() + 35.0, box_.center().y)
+            } else {
+                box_.center()
+            };
+        }
+        action
+    }
+
+    #[test]
+    fn native_controls_emit_typed_actions_without_mutating_snapshot() {
+        let s = view();
+        assert!(matches!(
+            click("day", true, &s),
+            Some(PreviewAction::Appearance(Theme::Light))
+        ));
+        assert!(matches!(
+            click("en", true, &s),
+            Some(PreviewAction::Language(Language::English))
+        ));
+        assert!(matches!(
+            click("speech", true, &s),
+            Some(PreviewAction::Speech(true))
+        ));
+        assert!(matches!(
+            click("mute", true, &s),
+            Some(PreviewAction::Muted(false))
+        ));
+        assert!(matches!(
+            click("volume", true, &s),
+            Some(PreviewAction::VolumePercent(1..=100))
+        ));
+        assert!(click("zh", true, &s).is_none());
+        assert!(click("night", false, &s).is_none());
+    }
+}

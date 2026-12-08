@@ -1,5 +1,15 @@
 # 唯一进度记录
 
+## 2026-12-08 原生 Windows 重构：本地基线（未发行）
+
+- 本地 `next/native-rust` 自 `ff2747b5bf40dc2666fde36343b77f6155193dc6` 分出。所有修改在独立 Windows 工作树，未改 main、未推送、未发布。详见 [开发队列](docs/NATIVE-REFACTOR.md) 和 [功能对照](docs/native-feature-matrix.md)。
+- 旧版基线：Windows x64 MSVC / Rust 1.98.1，锁定离线 Release 构建通过；Node 208/208、Python 28/28。Rust 原始桌面 226 过 / 2 败 / 4 忽略；单跑原始 engine 366 过 / 2 败 / 3 忽略。四个失败都发生在 Windows 测试创建 NTFS 文件/目录符号链接时（OS 1314），不是声称通过。候选增加可在本机运行的目录 junction 回归，原符号链接验证仍保留。
+- 旧版在唯一新测试目录、`--disable-network` 下的启动探针通过，窗口关停退出 0。可见 HWND 是近似就绪，不等于首帧或可交互；单样本只确认测量脚本工作，不报告为性能对比。
+- 实际变更：本次运行的弹幕档案建立按观众索引，保留消息顺序、切房隔离和游标语义；单 Windows 定向测试 3/3，已交叉检查同房/换场及边界。原生候选、音频兼容快路径和后续基准的正式结果另记。
+- 原生里程碑：Windows x64 Release 真机打开原生 GPU 主窗并捕获画面。旧宿主与原生宿主复用独立 `danmakuvoice-desktop-core`，解决全工作区特性统一将 Tauri 生成的旧链接输入传到新程序导致 LNK1120。复测所有目标均可链接，不掩盖原基线四个 1314。原生 Graph 检查与 PE 具名导入不见 Tauri/WebView2；尚未在没有 WebView2 的干净 Windows 验证。
+- Windows 当代短测、10 万条历史 A/B、24,000 条真实引擎 worker 合成事件、进程内音频与原始边界收在 [NATIVE-PERFORMANCE.md](docs/NATIVE-PERFORMANCE.md)。含账户/在线服务的全部产品功能、完整视觉和 Store 尚未过关。
+- 第一轮引擎优化已经分别提交；正式发行触发器和版本未改。新原生开发件必须自带同一提交身份，绝不当作 Microsoft Store 发行候选。
+
 ## 2026-12-02：首页静音标识与诊断报告增强
 
 - **背景**：用户反馈豆包已登录但无声音且无报错，实查为误触主界面底部水线静音（旧样式仅表现为 1.5px 虚线与文字淡化，极易忽略）；同时排查中发现 `0.3.8` 诊断报告缺少音量/静音、队列失败记录与 `PlaybackFailed` 日志埋点，且被 `ui_activity` / `ui_memory_target` 刷满。

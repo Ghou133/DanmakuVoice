@@ -1153,6 +1153,19 @@ pub(crate) mod tests {
     }
 
     #[cfg(windows)]
+    include!("test_junction_fixture.rs");
+
+    #[cfg(windows)]
+    #[test]
+    fn ntfs_junction_service_log_directory_is_rejected() {
+        let data = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        create_test_junction(&data.path().join("logs"), target.path());
+        assert!(create_service_log(data.path(), Kind::Dots).is_err());
+        assert_eq!(std::fs::read_dir(target.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn service_log_redirection_is_rejected_and_rotation_preserves_link_targets() {
         let app_data = tempfile::tempdir().unwrap();
