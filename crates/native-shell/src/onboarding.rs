@@ -1,51 +1,93 @@
-//! Side-effect-free first-run preview. Nothing here calls login, polls a
-//! provider, starts receiving, writes onboarding_done or stores a QR image.
+//! Isolated first-run preview and QR request lifecycle. The native preview
+//! has no QR transport: it never requests, displays or saves provider secrets.
 use eframe::egui;
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+// Preview watchdogs, not assertions about either provider's protocol TTL.
+// A challenge can supply an earlier deadline and never extend these bounds.
+const GENERATION_LIMIT: Duration = Duration::from_secs(15);
+const SCAN_LIMIT: Duration = Duration::from_secs(5 * 60);
+const VERIFY_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Provider {
     Bili,
     Doubao,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no account transport is enabled")
+)]
+enum Confirmation {
+    Bili { uid: u64 },
+    Doubao,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no account transport is enabled")
+)]
+enum Verification {
+    Bili { uid: u64, room: u64 },
+    Doubao,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Qr {
     #[default]
     Idle,
-    Offline,
+    Generating,
     Waiting,
     Scanned,
+    Verifying(Confirmation),
+    Offline,
+    Canceled,
     Expired,
-    Complete,
+    Changed,
+    Failed,
 }
+
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only the Offline response is produced without a transport"
+    )
+)]
+enum QrEvent {
+    Issued { valid_until: Instant },
+    Scanned,
+    Confirmed(Confirmation),
+    Verified(Verification),
+    Expired,
+    ScanFailed,
+    VerificationFailed,
+    Offline,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OnboardingView {
     uid: Option<u64>,
     room: Option<u64>,
     doubao: bool,
     done: bool,
-    qr: Option<(Provider, Qr)>,
 }
 impl OnboardingView {
-    /// Only accepts the isolated offline facade. Do NOT materialize image_data_url,
-    /// transient QR message, credential, or any service connection settings here.
+    /// Only accepts the isolated offline facade. Do not consume uncorrelated
+    /// QR snapshot state, its image/message, or any actual credentials.
     pub fn read(s: &Value) -> Result<Self, String> {
         if s["network_disabled"].as_bool() != Some(true) {
             return Err("引导预览需要离线环境".into());
         }
-        let provider = match s["qr"]["provider"].as_str() {
-            Some("bilibili") => Some(Provider::Bili),
-            Some("doubao") => Some(Provider::Doubao),
-            _ => None,
-        };
-        let phase = match s["qr"]["status"].as_str() {
-            Some("waiting") => Qr::Waiting,
-            Some("scanned") => Qr::Scanned,
-            Some("expired") => Qr::Expired,
-            Some("complete") => Qr::Complete,
-            _ => Qr::Idle,
-        };
         Ok(Self {
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
@@ -57,11 +99,13 @@ impl OnboardingView {
                             && x["has_credential"].as_bool() == Some(true)
                     })
                 }),
-            qr: provider.map(|p| (p, phase)),
         })
     }
     fn target(&self) -> Option<(u64, u64)> {
         self.uid.zip(self.room)
+    }
+    fn account_scope(&self) -> (Option<u64>, Option<u64>) {
+        (self.uid, self.room)
     }
 }
 
@@ -74,61 +118,163 @@ enum Step {
     Doubao,
     Summary,
 }
+
+#[derive(Clone)]
 struct Read {
-    token: Arc<()>,
+    // Unique across retries, providers and different Guide instances. A stale
+    // reply retains its own Arc, so allocator reuse cannot match it.
+    token: Arc<AtomicBool>,
     provider: Provider,
 }
+impl Read {
+    fn retired(&self) -> bool {
+        self.token.load(Ordering::Acquire)
+    }
+}
+
+struct Attempt {
+    read: Read,
+    scope: (Option<u64>, Option<u64>),
+    deadline: Instant,
+}
+
 #[derive(Default)]
 pub struct Guide {
     step: Step,
-    pending: Option<Arc<()>>,
+    pending: Option<Attempt>,
     status: Qr,
     room: Option<(u64, u64)>,
     speech: bool,
 }
+impl Drop for Guide {
+    fn drop(&mut self) {
+        self.retire(Qr::Idle);
+    }
+}
 impl Guide {
-    fn page(&mut self, s: Step) {
-        self.step = s;
-        self.pending = None;
-        self.status = Qr::Idle;
-    }
-    fn begin(&mut self, p: Provider) -> Read {
-        let token = Arc::new(());
-        self.pending = Some(token.clone());
-        self.status = Qr::Waiting;
-        Read { token, provider: p }
-    }
-    fn accept(&mut self, read: &Read, status: Qr, view: &OnboardingView) {
-        let expected = match self.step {
-            Step::Room => Some(Provider::Bili),
-            Step::Doubao => Some(Provider::Doubao),
-            _ => None,
-        };
-        if expected != Some(read.provider)
-            || !self
-                .pending
-                .as_ref()
-                .is_some_and(|x| Arc::ptr_eq(&read.token, x))
-        {
-            return;
+    fn retire(&mut self, status: Qr) {
+        if let Some(a) = self.pending.take() {
+            a.read.token.store(true, Ordering::Release);
         }
         self.status = status;
-        match status {
-            Qr::Expired | Qr::Offline => self.pending = None,
-            Qr::Complete => {
-                self.pending = None;
-                if read.provider == Provider::Bili {
-                    if let Some(room) = view.target() {
-                        self.room = Some(room);
-                        self.page(Step::Voice);
-                    }
-                } else if self.room.is_some() && self.room == view.target() && view.doubao {
-                    self.speech = true;
-                    self.page(Step::Summary);
+    }
+
+    fn page(&mut self, s: Step) {
+        self.retire(Qr::Idle);
+        self.step = s;
+    }
+
+    fn begin(&mut self, provider: Provider, v: &OnboardingView, now: Instant) -> Read {
+        self.retire(Qr::Generating);
+        let read = Read {
+            token: Arc::new(AtomicBool::new(false)),
+            provider,
+        };
+        self.pending = Some(Attempt {
+            read: read.clone(),
+            scope: v.account_scope(),
+            deadline: now + GENERATION_LIMIT,
+        });
+        read
+    }
+
+    fn check_attempt(&mut self, now: Instant, v: &OnboardingView, confirming_uid: Option<u64>) {
+        let Some(a) = &mut self.pending else { return };
+        if now >= a.deadline {
+            self.retire(Qr::Expired);
+            return;
+        }
+        let current = v.account_scope();
+        if a.scope == current {
+            return;
+        }
+        let confirmed_uid = match self.status {
+            Qr::Verifying(Confirmation::Bili { uid }) => Some(uid),
+            _ => confirming_uid,
+        };
+        // Bili can publish the confirmed account before its room resolves.
+        // Allow that handoff or the first resolved room, never a subsequent
+        // account/room change. Doubao stays bound to the original room.
+        if confirmed_uid.is_some()
+            && current.0 == confirmed_uid
+            && (a.scope.0 != current.0 || a.scope.1.is_none())
+        {
+            a.scope = current;
+        } else {
+            self.retire(Qr::Changed);
+        }
+    }
+
+    /// The view is the host's current readback, not data carried by the reply.
+    /// Ignore unrelated replies before even looking at their timing or status.
+    /// A future transport must deliver a Bili Confirmed reply and the newly
+    /// published account view together, before drawing that view. An account
+    /// change rendered on its own has no authorization for this attempt.
+    fn accept(&mut self, read: &Read, event: QrEvent, now: Instant, v: &OnboardingView) -> bool {
+        if read.retired()
+            || !self.pending.as_ref().is_some_and(|a| {
+                a.read.provider == read.provider && Arc::ptr_eq(&read.token, &a.read.token)
+            })
+        {
+            return false;
+        }
+        let confirming_uid = match (self.status, read.provider, event) {
+            (
+                Qr::Waiting | Qr::Scanned,
+                Provider::Bili,
+                QrEvent::Confirmed(Confirmation::Bili { uid }),
+            ) if uid != 0 => Some(uid),
+            _ => None,
+        };
+        self.check_attempt(now, v, confirming_uid);
+        let Some(a) = &mut self.pending else {
+            return false;
+        };
+        match (self.status, event) {
+            (Qr::Generating, QrEvent::Issued { valid_until }) => {
+                if valid_until <= now {
+                    self.retire(Qr::Expired);
+                } else {
+                    a.deadline = valid_until.min(now + SCAN_LIMIT);
+                    self.status = Qr::Waiting;
                 }
             }
-            _ => {}
+            (Qr::Waiting, QrEvent::Scanned) => self.status = Qr::Scanned,
+            (Qr::Waiting | Qr::Scanned, QrEvent::Confirmed(c))
+                if matches!(
+                    (read.provider, c),
+                    (Provider::Bili, Confirmation::Bili { uid: 1.. })
+                        | (Provider::Doubao, Confirmation::Doubao)
+                ) =>
+            {
+                self.status = Qr::Verifying(c);
+                a.deadline = now + VERIFY_LIMIT;
+            }
+            (
+                Qr::Verifying(Confirmation::Bili { uid }),
+                QrEvent::Verified(Verification::Bili {
+                    uid: verified_uid,
+                    room,
+                }),
+            ) if uid == verified_uid && v.target() == Some((uid, room)) => {
+                self.room = v.target();
+                self.page(Step::Voice);
+            }
+            (Qr::Verifying(Confirmation::Doubao), QrEvent::Verified(Verification::Doubao))
+                if self.room.is_some() && self.room == v.target() && v.doubao =>
+            {
+                self.speech = true;
+                self.page(Step::Summary);
+            }
+            (Qr::Generating | Qr::Waiting | Qr::Scanned, QrEvent::Expired) => {
+                self.retire(Qr::Expired)
+            }
+            (Qr::Generating | Qr::Waiting | Qr::Scanned, QrEvent::ScanFailed)
+            | (Qr::Verifying(_), QrEvent::VerificationFailed) => self.retire(Qr::Failed),
+            (Qr::Generating, QrEvent::Offline) => self.retire(Qr::Offline),
+            _ => return false,
         }
+        true
     }
     fn guard_room(&mut self, v: &OnboardingView) {
         if matches!(self.step, Step::Voice | Step::Doubao | Step::Summary)
@@ -143,31 +289,29 @@ impl Guide {
             self.page(Step::Voice);
         }
     }
-    /// The live adapter is intentionally NOT installed here. Only the local
-    /// offline snapshot is observed. Unit tests can supply timed synthetic replies.
+    /// The normal native entry point never dispatches a login request. Tests
+    /// drive the same controls and inject scoped, synthetic replies directly.
     pub fn show(&mut self, ui: &mut egui::Ui, v: &OnboardingView, english: bool) {
-        if let Some(read) = self.draw(ui, v, english, |_, _| {}) {
-            // The snapshot may already describe an expired local QR but this
-            // offline click never generates one, logs anyone in or connects.
-            let prior_expired = v.qr == Some((read.provider, Qr::Expired));
-            self.accept(
-                &read,
-                if prior_expired {
-                    Qr::Expired
-                } else {
-                    Qr::Offline
-                },
-                v,
-            );
+        let now = Instant::now();
+        if let Some(read) = self.draw(ui, v, english, now, |_, _| {}) {
+            self.accept(&read, QrEvent::Offline, now, v);
+            ui.ctx().request_repaint();
+        }
+        if let Some(a) = &self.pending {
+            ui.ctx()
+                .request_repaint_after(a.deadline.saturating_duration_since(now));
         }
     }
+
     fn draw(
         &mut self,
         ui: &mut egui::Ui,
         v: &OnboardingView,
         english: bool,
+        now: Instant,
         mut widget: impl FnMut(&str, &egui::Response),
     ) -> Option<Read> {
+        self.check_attempt(now, v, None);
         self.guard_room(v);
         let t = |zh, en| if english { en } else { zh };
         let mut hit = |id: &str, ui: &mut egui::Ui, label: &str, enabled: bool| {
@@ -199,34 +343,28 @@ impl Guide {
                 if hit("start", ui, t("开始", "Start"), true) {
                     self.page(Step::Room);
                     if v.target().is_none() {
-                        return Some(self.begin(Provider::Bili));
+                        return Some(self.begin(Provider::Bili, v, now));
                     }
                 }
             }
             Step::Room => {
                 ui.weak("01 / 03");
                 ui.heading(t("连接直播间", "Connect a room"));
-                if let Some(target) = v.target() {
+                if let Some(target) = v.target().filter(|_| self.pending.is_none()) {
                     ui.label(format!("{}: {}", t("直播间", "Room"), target.1));
                     if hit("continue", ui, t("继续", "Continue"), true) {
                         self.room = Some(target);
                         self.page(Step::Voice);
                     }
                 } else {
-                    if v.uid.is_some() {
+                    if self.pending.is_none() && v.uid.is_some() {
                         ui.label(t(
                             "已登录，但没有找到直播间。",
                             "Signed in, but a room was not found.",
                         ));
                     }
-                    self.qr_status(ui, english);
-                    if hit(
-                        "retry",
-                        ui,
-                        t("重新检查", "Check again"),
-                        self.pending.is_none(),
-                    ) {
-                        return Some(self.begin(Provider::Bili));
+                    if self.qr_controls(ui, english, &mut hit) {
+                        return Some(self.begin(Provider::Bili, v, now));
                     }
                 }
             }
@@ -244,7 +382,7 @@ impl Guide {
                         self.page(Step::Summary);
                     } else {
                         self.page(Step::Doubao);
-                        return Some(self.begin(Provider::Doubao));
+                        return Some(self.begin(Provider::Doubao, v, now));
                     }
                 }
                 if hit("silent", ui, t("暂时只看弹幕", "Just show messages"), true) {
@@ -255,14 +393,8 @@ impl Guide {
             Step::Doubao => {
                 ui.weak("02 / 03");
                 ui.heading(t("连接豆包", "Connect Doubao"));
-                self.qr_status(ui, english);
-                if hit(
-                    "retry",
-                    ui,
-                    t("重新检查", "Check again"),
-                    self.pending.is_none(),
-                ) {
-                    return Some(self.begin(Provider::Doubao));
+                if self.qr_controls(ui, english, &mut hit) {
+                    return Some(self.begin(Provider::Doubao, v, now));
                 }
                 if hit("silent", ui, t("暂时只看弹幕", "Just show messages"), true) {
                     self.speech = false;
@@ -289,24 +421,48 @@ impl Guide {
         ));
         None
     }
-    fn qr_status(&self, ui: &mut egui::Ui, english: bool) {
-        let (zh, en) = match self.status {
-            Qr::Idle | Qr::Offline => (
+    fn qr_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        hit: &mut impl FnMut(&str, &mut egui::Ui, &str, bool) -> bool,
+    ) -> bool {
+        let t = |zh, en| if english { en } else { zh };
+        let label = match self.status {
+            Qr::Idle | Qr::Offline => t(
                 "离线模式无法生成二维码。",
                 "A QR code cannot be generated offline.",
             ),
-            Qr::Expired => ("二维码已过期。", "The QR code has expired."),
-            Qr::Waiting => ("等待扫码。", "Waiting for scan."),
-            Qr::Scanned => ("已扫码，请在手机确认。", "Scanned. Confirm on your phone."),
-            Qr::Complete => (
-                "已完成扫码，等待确认账户与房间。",
-                "Scan completed. Waiting for the account and room.",
+            Qr::Generating => t("正在准备二维码。", "Preparing a QR code."),
+            Qr::Waiting => t("等待扫码。", "Waiting for scan."),
+            Qr::Scanned => t("已扫码，请在手机确认。", "Scanned. Confirm on your phone."),
+            Qr::Verifying(Confirmation::Bili { .. }) => t(
+                "已确认扫码，等待核验账号与直播间。",
+                "Scan confirmed. Verifying the account and room.",
+            ),
+            Qr::Verifying(Confirmation::Doubao) => t(
+                "已确认扫码，等待核验豆包授权。",
+                "Scan confirmed. Verifying Doubao authorization.",
+            ),
+            Qr::Canceled => t("已取消扫码。", "Scan canceled."),
+            Qr::Expired => t("扫码请求已过期。", "The scan request has expired."),
+            Qr::Changed => t("账号或直播间已变化。", "The account or room changed."),
+            Qr::Failed => t(
+                "未完成登录，可重新检查。",
+                "Sign-in did not complete. Try again.",
             ),
         };
-        ui.label(if english { en } else { zh });
+        ui.label(label);
+        if self.pending.is_some() {
+            if hit("cancel", ui, t("取消扫码", "Cancel scan"), true) {
+                self.retire(Qr::Canceled);
+            }
+            false
+        } else {
+            hit("retry", ui, t("重新检查", "Check again"), true)
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,7 +476,7 @@ mod tests {
     }
 
     // Use the previous frame's widget bounds instead of hard-coded OS coordinates.
-    fn press(g: &mut Guide, v: &OnboardingView, target: &str) -> Option<Read> {
+    fn press(g: &mut Guide, v: &OnboardingView, target: &str, now: Instant) -> Option<Read> {
         let ctx = Context::default();
         let mut pos = Pos2::ZERO;
         let mut action = None;
@@ -346,7 +502,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let next = g.draw(ui, v, false, |id, r| {
+                    let next = g.draw(ui, v, false, now, |id, r| {
                         if id == target {
                             bounds = Some(r.rect)
                         }
@@ -365,69 +521,263 @@ mod tests {
         }
         action
     }
-    #[test]
-    fn missing_room_cannot_continue_and_cancel_drops_late_login() {
-        let v = snapshot(None, None, false);
-        let mut g = Guide::default();
-        let old = press(&mut g, &v, "start").unwrap();
-        assert_eq!(g.step, Step::Room);
-        press(&mut g, &v, "back");
-        assert_eq!(g.step, Step::Welcome);
-        let next = press(&mut g, &v, "start").unwrap();
-        g.accept(&old, Qr::Complete, &snapshot(Some(11), Some(77), false));
-        assert_eq!(g.step, Step::Room);
-        assert!(g.pending.is_some());
-        g.accept(&next, Qr::Complete, &snapshot(Some(11), None, false));
-        assert_eq!(g.step, Step::Room);
-        assert!(g.pending.is_none());
+
+    fn issued(g: &mut Guide, r: &Read, t: Instant, v: &OnboardingView) {
+        assert!(g.accept(
+            r,
+            QrEvent::Issued {
+                valid_until: t + Duration::from_secs(60)
+            },
+            t,
+            v,
+        ));
     }
+
+    const BILI_CONFIRMED: QrEvent = QrEvent::Confirmed(Confirmation::Bili { uid: 11 });
+    const BILI_VERIFIED: QrEvent = QrEvent::Verified(Verification::Bili { uid: 11, room: 77 });
+    const DOUBAO_CONFIRMED: QrEvent = QrEvent::Confirmed(Confirmation::Doubao);
+    const DOUBAO_VERIFIED: QrEvent = QrEvent::Verified(Verification::Doubao);
+
     #[test]
-    fn qr_expiry_retries_have_unique_generation_and_silent_path_needs_verified_room() {
-        let mut g = Guide::default();
+    fn creating_and_cancelling_uses_real_controls_and_rejects_old_replies() {
+        let t = Instant::now();
         let empty = snapshot(None, None, false);
-        let old = press(&mut g, &empty, "start").unwrap();
-        g.accept(&old, Qr::Expired, &empty);
-        let fresh = press(&mut g, &empty, "retry").unwrap();
-        g.accept(&old, Qr::Scanned, &empty);
+        let mut g = Guide::default();
+        let old = press(&mut g, &empty, "start", t).unwrap();
+        assert_eq!((g.step, g.status), (Step::Room, Qr::Generating));
+        assert!(!old.retired());
+        issued(&mut g, &old, t, &empty);
         assert_eq!(g.status, Qr::Waiting);
+        assert!(g.accept(&old, QrEvent::Scanned, t, &empty));
+        assert_eq!(g.status, Qr::Scanned);
+        press(&mut g, &empty, "cancel", t);
+        assert_eq!((g.step, g.status), (Step::Room, Qr::Canceled));
+        assert!(old.retired());
+        let retry = press(&mut g, &empty, "retry", t).unwrap();
+        issued(&mut g, &retry, t, &empty);
+        assert!(!g.accept(&old, QrEvent::Expired, t, &empty));
+        assert!(!g.accept(&old, BILI_VERIFIED, t, &snapshot(Some(11), Some(77), false)));
+        assert_eq!((g.step, g.status), (Step::Room, Qr::Waiting));
+
+        // Going Back and discarding the whole guide both retire the request.
+        press(&mut g, &empty, "back", t);
+        assert_eq!((g.step, g.status), (Step::Welcome, Qr::Idle));
+        assert!(retry.retired());
+        let discarded = press(&mut g, &empty, "start", t).unwrap();
+        drop(g);
+        assert!(discarded.retired());
+        let mut opened = Guide::default();
+        let fresh = press(&mut opened, &empty, "start", t).unwrap();
+        assert!(!opened.accept(&discarded, QrEvent::Scanned, t, &empty));
+        assert!(!fresh.retired());
+    }
+
+    #[test]
+    fn qr_and_verification_deadlines_are_inclusive_and_do_not_reuse_generation() {
+        let t = Instant::now();
+        let empty = snapshot(None, None, false);
+        let mut g = Guide::default();
+        let stuck = press(&mut g, &empty, "start", t).unwrap();
+        // This time only the render clock moves; the old request produces
+        // no events. "Retry" becomes available at its deadline anyway.
+        let t = t + GENERATION_LIMIT;
+        let stale = press(&mut g, &empty, "retry", t).unwrap();
+        assert!(stuck.retired());
+        assert!(!g.accept(&stuck, QrEvent::Scanned, t, &empty));
+        assert!(g.accept(&stale, QrEvent::Issued { valid_until: t }, t, &empty));
+        assert_eq!(g.status, Qr::Expired);
+        let timed_out = press(&mut g, &empty, "retry", t).unwrap();
+        let scan_deadline = t + Duration::from_secs(2);
+        assert!(g.accept(
+            &timed_out,
+            QrEvent::Issued {
+                valid_until: scan_deadline
+            },
+            t,
+            &empty,
+        ));
+        assert!(!g.accept(
+            &timed_out,
+            QrEvent::Issued {
+                valid_until: t + SCAN_LIMIT
+            },
+            t + Duration::from_secs(1),
+            &empty,
+        ));
+        assert!(!g.accept(&timed_out, BILI_CONFIRMED, scan_deadline, &empty));
+        assert_eq!(g.status, Qr::Expired);
+        assert!(timed_out.retired());
+
+        let newer = press(&mut g, &empty, "retry", scan_deadline).unwrap();
+        issued(&mut g, &newer, scan_deadline, &empty);
+        assert!(!g.accept(&timed_out, QrEvent::Scanned, scan_deadline, &empty));
+        assert!(g.accept(&newer, BILI_CONFIRMED, scan_deadline, &empty));
+        let room = snapshot(Some(11), Some(77), false);
+        assert!(!g.accept(
+            &newer,
+            BILI_CONFIRMED,
+            scan_deadline + Duration::from_secs(1),
+            &empty
+        ));
+        assert!(!g.accept(&newer, BILI_VERIFIED, scan_deadline + VERIFY_LIMIT, &room));
+        assert_eq!((g.step, g.status), (Step::Room, Qr::Expired));
+        assert!(g.room.is_none());
+    }
+
+    #[test]
+    fn verified_bili_room_needs_matching_readback_and_blocks_stale_phase_updates() {
+        let t = Instant::now();
+        let empty = snapshot(None, None, false);
+        let auth_only = snapshot(Some(11), None, false);
         let verified = snapshot(Some(11), Some(77), false);
-        g.accept(&fresh, Qr::Complete, &verified);
-        assert_eq!(g.step, Step::Voice);
-        press(&mut g, &verified, "silent");
+        let mut g = Guide::default();
+        let read = press(&mut g, &empty, "start", t).unwrap();
+        issued(&mut g, &read, t, &empty);
+        assert!(!g.accept(&read, DOUBAO_CONFIRMED, t, &empty));
+        assert!(!g.accept(&read, BILI_VERIFIED, t, &empty));
+        assert!(g.accept(&read, BILI_CONFIRMED, t, &auth_only));
+        assert!(!g.accept(&read, QrEvent::Expired, t, &auth_only));
+        assert!(!g.accept(&read, QrEvent::ScanFailed, t, &auth_only));
+        assert!(!g.accept(&read, QrEvent::Scanned, t, &auth_only));
+        assert!(!g.accept(&read, BILI_VERIFIED, t, &auth_only));
+        assert_eq!(g.step, Step::Room);
+        assert!(g.room.is_none());
+
+        let wrong_room = QrEvent::Verified(Verification::Bili { uid: 11, room: 78 });
+        assert!(!g.accept(&read, wrong_room, t, &verified));
+        assert!(g.accept(&read, BILI_VERIFIED, t, &verified));
+        assert_eq!((g.step, g.room), (Step::Voice, Some((11, 77))));
+        assert!(read.retired());
+        press(&mut g, &verified, "silent", t);
         assert_eq!(g.step, Step::Summary);
         assert!(!g.speech);
         g.guard_room(&snapshot(Some(11), Some(88), false));
         assert_eq!(g.step, Step::Room);
     }
+
     #[test]
-    fn doubao_completion_requires_current_token_and_a_credential_snapshot() {
+    fn uncorrelated_account_snapshot_before_confirmation_retires_attempt() {
+        let t = Instant::now();
+        let original = snapshot(None, None, false);
+        let auth_only = snapshot(Some(11), None, false);
+        let mut guide = Guide::default();
+        let read = press(&mut guide, &original, "start", t).unwrap();
+        issued(&mut guide, &read, t, &original);
+        assert!(guide.accept(&read, QrEvent::Scanned, t, &original));
+
+        // The host published the account one frame too early. This is
+        // indistinguishable from a different account operation. The real
+        // controls keep a new retry separate, so original replies fail closed.
+        let retry = press(&mut guide, &auth_only, "retry", t).unwrap();
+        assert!(read.retired());
+        assert!(!guide.accept(&read, BILI_CONFIRMED, t, &auth_only));
+        assert!(!retry.retired());
+        assert_eq!((guide.step, guide.status), (Step::Room, Qr::Generating));
+        assert!(guide.room.is_none());
+    }
+
+    #[test]
+    fn room_change_during_verification_retires_attempt_even_if_room_changes_back() {
+        let t = Instant::now();
+        let empty = snapshot(None, None, false);
+        let room = snapshot(Some(11), Some(77), false);
         let mut g = Guide::default();
-        let v = snapshot(Some(11), Some(77), false);
-        assert!(press(&mut g, &v, "start").is_none());
-        press(&mut g, &v, "continue");
-        let r = press(&mut g, &v, "speech").unwrap();
-        g.accept(&r, Qr::Complete, &v);
-        assert_eq!(g.step, Step::Doubao);
-        let new = press(&mut g, &v, "retry").unwrap();
+        let read = press(&mut g, &empty, "start", t).unwrap();
+        issued(&mut g, &read, t, &empty);
+        assert!(g.accept(&read, BILI_CONFIRMED, t, &room));
+        g.check_attempt(t, &snapshot(Some(11), Some(88), false), None);
+        assert_eq!(g.status, Qr::Changed);
+        assert!(!g.accept(&read, BILI_VERIFIED, t, &room));
+        assert_eq!(g.step, Step::Room);
+        assert!(g.room.is_none());
+    }
+
+    #[test]
+    fn doubao_requires_current_provider_ticket_current_room_and_current_authorization() {
+        let t = Instant::now();
+        let target = snapshot(Some(11), Some(77), false);
         let authorized = snapshot(Some(11), Some(77), true);
-        g.accept(&new, Qr::Complete, &authorized);
+        let mut g = Guide::default();
+        assert!(press(&mut g, &target, "start", t).is_none());
+        press(&mut g, &target, "continue", t);
+        let first = press(&mut g, &target, "speech", t).unwrap();
+        issued(&mut g, &first, t, &target);
+        assert!(!g.accept(&first, BILI_CONFIRMED, t, &target));
+        assert!(g.accept(&first, DOUBAO_CONFIRMED, t, &target));
+        assert!(!g.accept(&first, DOUBAO_VERIFIED, t, &target));
+        assert!(g.accept(&first, QrEvent::VerificationFailed, t, &target));
+        assert_eq!(g.status, Qr::Failed);
+        let retry = press(&mut g, &target, "retry", t).unwrap();
+        issued(&mut g, &retry, t, &target);
+        assert!(g.accept(&retry, DOUBAO_CONFIRMED, t, &target));
+        assert!(!g.accept(&first, DOUBAO_VERIFIED, t, &authorized));
+        assert!(g.accept(&retry, DOUBAO_VERIFIED, t, &authorized));
         assert_eq!(g.step, Step::Summary);
         assert!(g.speech);
-        g.guard_room(&v);
+        g.guard_room(&target);
         assert_eq!(g.step, Step::Voice);
+
+        let invalidated = press(&mut g, &target, "speech", t).unwrap();
+        issued(&mut g, &invalidated, t, &target);
+        let switched = snapshot(Some(21), Some(77), true);
+        assert!(!g.accept(&invalidated, DOUBAO_CONFIRMED, t, &switched));
+        assert!(invalidated.retired());
+        assert!(!g.accept(&invalidated, DOUBAO_CONFIRMED, t, &target));
+        assert_ne!(g.step, Step::Summary);
     }
+
     #[test]
-    fn real_isolated_snapshot_has_no_synthetic_login_or_online_path() {
+    fn real_preview_show_never_uses_qr_snapshot_or_dispatches_a_provider() {
         let c = danmakuvoice::OfflinePreview::open().unwrap();
-        let v = OnboardingView::read(&c.snapshot_since(None).unwrap()).unwrap();
+        let mut local = c.snapshot_since(None).unwrap();
+        // Aggregate QR fields have no native request token. Even injected
+        // compatibility metadata must not satisfy or expire this attempt.
+        local["qr"] =
+            json!({"provider": "bilibili", "status": "expired", "image_data_url": "not-a-qr"});
+        let v = OnboardingView::read(&local).unwrap();
         assert!(v.target().is_none());
         assert!(!v.done);
         assert!(!v.doubao);
         assert!(OnboardingView::read(&json!({"network_disabled":false})).is_err());
+        // The native UI entry point handles a click exactly as the running app
+        // does, without bypassing it by injecting the Offline response.
         let mut g = Guide::default();
-        let r = press(&mut g, &v, "start").unwrap();
-        g.accept(&r, Qr::Offline, &v);
-        assert_eq!(g.status, Qr::Offline);
-        assert_eq!(g.step, Step::Room);
+        let ctx = Context::default();
+        let mut bounds = None;
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            g.draw(ui, &v, true, Instant::now(), |id, r| {
+                if id == "start" {
+                    bounds = Some(r.rect);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        let pos = bounds.unwrap().center();
+        for pressed in [true, false] {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    events: vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| g.show(ui, &v, true),
+            );
+            out.textures_delta.clear();
+        }
+        assert_eq!((g.step, g.status), (Step::Room, Qr::Offline));
+        assert!(g.pending.is_none());
+        assert!(g.room.is_none());
+        assert!(
+            !c.snapshot_since(None).unwrap()["onboarding_done"]
+                .as_bool()
+                .unwrap()
+        );
     }
 }
