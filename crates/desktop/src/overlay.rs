@@ -558,6 +558,15 @@ impl PreviewOverlay {
             active.server.stop().await;
         }
     }
+
+    /// Await the local listener's cancellation/expiry without polling it.
+    /// Call only after start; when idle there is nothing to wait for. For
+    /// deterministic socket cleanup follow this with `stop().await`.
+    pub async fn wait_until_stopped(&self) {
+        if let Some(active) = &self.active {
+            active.server.cancel.cancelled().await;
+        }
+    }
 }
 
 /// A running loopback listener. Dropping it stops accepting and closes the
@@ -615,6 +624,7 @@ impl OverlayServer {
         let accept_cancel = cancel.clone();
         let accept_task = tokio::spawn(async move {
             let preview = deadline.is_some();
+            let _failure_cancel = preview.then(|| accept_cancel.clone().drop_guard());
             let expiry = async move {
                 match deadline {
                     Some(deadline) => sleep_until(deadline).await,
@@ -1341,6 +1351,9 @@ mod tests {
         let (status, mut stream) = preview_sse(port, &preview.active.as_ref().unwrap().token).await;
         assert!(status.starts_with("HTTP/1.1 200"));
         preview_hello(&mut stream).await;
+        timeout(Duration::from_secs(5), preview.wait_until_stopped())
+            .await
+            .expect("preview did not signal expiry");
         assert_preview_socket_closes(stream).await;
         assert!(preview.url().is_none());
         assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());

@@ -8,6 +8,8 @@ mod fixture;
 mod fonts;
 mod history;
 mod onboarding;
+#[cfg(feature = "qa-fixtures")]
+mod overlay_preview;
 mod pacing;
 mod readings;
 mod settings;
@@ -38,6 +40,7 @@ struct Options {
     capture: Option<PathBuf>,
     engine: bool,
     voice_editor_fixture: bool,
+    overlay_preview_fixture: bool,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
@@ -63,6 +66,8 @@ impl Options {
                 Some("--offline-engine") => res.engine=true,
                 #[cfg(feature="qa-fixtures")]
                 Some("--voice-editor-fixture")=>res.voice_editor_fixture=true,
+                #[cfg(feature="qa-fixtures")]
+                Some("--overlay-preview-fixture")=>res.overlay_preview_fixture=true,
                 Some("--capture") => res.capture=Some(args.next().ok_or("--capture requires a new .png path")?.into()),
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
@@ -77,6 +82,17 @@ impl Options {
         }
         if res.voice_editor_fixture && (!res.engine || res.scene_only || res.fixture) {
             return Err("--voice-editor-fixture requires --offline-engine, without --scene-only or --fixture".into());
+        }
+        if res.overlay_preview_fixture
+            && (!res.engine
+                || res.scene_only
+                || res.capture.is_some()
+                || res.smoke
+                || res.tray
+                || res.fixture
+                || res.voice_editor_fixture)
+        {
+            return Err("--overlay-preview-fixture requires only an isolated --offline-engine (no capture, smoke, tray or other fixture)".into());
         }
         if res.fixture && res.engine {
             return Err("cannot mix synthetic and controller profiles".into());
@@ -134,6 +150,10 @@ struct App {
     voice_open: bool,
     #[cfg(feature = "qa-fixtures")]
     voice_editor: crate::voice_edit::Editor,
+    #[cfg(feature = "qa-fixtures")]
+    overlay: Option<overlay_preview::OverlayPreview>,
+    #[cfg(feature = "qa-fixtures")]
+    overlay_error: Option<String>,
     guide: Option<onboarding::Guide>,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
@@ -286,6 +306,14 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(mut preview) = self.overlay.take() {
+            // This hook is not part of the render loop. Never wait on the
+            // background process indefinitely.
+            if let Err(error) = preview.wait_closed(Duration::from_millis(250)) {
+                eprintln!("{error}");
+            }
+        }
         if let Some(gl) = gl {
             self.glass.release(gl);
         }
@@ -644,6 +672,16 @@ impl eframe::App for App {
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
                         #[cfg(feature = "qa-fixtures")]
+                        if self.options.overlay_preview_fixture {
+                            settings::overlay_controls(
+                                ui,
+                                english,
+                                &mut self.overlay,
+                                &mut self.overlay_error,
+                            );
+                            return;
+                        }
+                        #[cfg(feature = "qa-fixtures")]
                         if self.options.voice_editor_fixture {
                             if let Some(b) = &mut self.bridge
                                 && let Some(v) = &b.view
@@ -735,6 +773,11 @@ impl eframe::App for App {
         if !self.drawer {
             self.guide = None;
             self.readings = None;
+            #[cfg(feature = "qa-fixtures")]
+            {
+                self.overlay = None;
+                self.overlay_error = None;
+            }
         }
         if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
             ctx.request_repaint_after(delay);
@@ -828,7 +871,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
                     .then(|| tray::Tray::start(cc.egui_ctx.clone(), false))
                     .transpose()?;
-            let drawer = options.settings || options.voice_editor_fixture;
+            let drawer =
+                options.settings || options.voice_editor_fixture || options.overlay_preview_fixture;
             let bridge = options.engine.then(|| {
                 bridge::Bridge::open(
                     cc.egui_ctx.clone(),
@@ -860,6 +904,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 voice_open: false,
                 #[cfg(feature = "qa-fixtures")]
                 voice_editor: Default::default(),
+                #[cfg(feature = "qa-fixtures")]
+                overlay: None,
+                #[cfg(feature = "qa-fixtures")]
+                overlay_error: None,
                 guide: None,
                 readings: None,
                 first_snapshot: false,
@@ -934,6 +982,8 @@ mod fixture_arguments {
     fn diagnostic_flags_are_gated_and_cannot_mutate_non_fixture_runs() {
         let normal = parse(&["--offline-engine"]).unwrap();
         assert!(!normal.voice_editor_fixture);
+        assert!(!normal.overlay_preview_fixture);
+        assert!(parse(&["--overlay-preview-fixture"]).is_err());
         assert!(normal.scene_time_ms.is_none());
         assert!(parse(&["--voice-editor-fixture"]).is_err());
         assert!(parse(&["--scene-time-ms", "12"]).is_err());
@@ -954,6 +1004,23 @@ mod fixture_arguments {
                 ])
                 .is_err()
             );
+            assert!(
+                parse(&["--offline-engine", "--overlay-preview-fixture"])
+                    .unwrap()
+                    .overlay_preview_fixture
+            );
+            for other in ["--voice-editor-fixture", "--tray", "--smoke", "--fixture"] {
+                assert!(parse(&["--offline-engine", "--overlay-preview-fixture", other]).is_err());
+            }
+            assert!(
+                parse(&[
+                    "--offline-engine",
+                    "--overlay-preview-fixture",
+                    "--capture",
+                    "unused.png"
+                ])
+                .is_err()
+            );
             let mut sample = vec![
                 "--scene-only",
                 "--capture",
@@ -968,6 +1035,7 @@ mod fixture_arguments {
         #[cfg(not(feature = "qa-fixtures"))]
         {
             assert!(parse(&["--offline-engine", "--voice-editor-fixture"]).is_err());
+            assert!(parse(&["--offline-engine", "--overlay-preview-fixture"]).is_err());
             assert!(
                 parse(&[
                     "--scene-only",

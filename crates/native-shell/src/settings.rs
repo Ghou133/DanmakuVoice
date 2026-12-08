@@ -82,6 +82,83 @@ fn draw(
     if enabled { action } else { None }
 }
 
+#[cfg(feature = "qa-fixtures")]
+pub fn overlay_controls(
+    ui: &mut Ui,
+    english: bool,
+    preview: &mut Option<crate::overlay_preview::OverlayPreview>,
+    error: &mut Option<String>,
+) {
+    use crate::overlay_preview::{Command, OverlayPreview, Status, SubmitError};
+
+    let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+    ui.heading(tr("OBS 本地叠加层预览", "Local OBS overlay preview"));
+    ui.label(tr(
+        "仅用于空白预览，不连接 OBS 或直播间。五分钟后自动关闭。",
+        "Empty preview only. Does not connect to OBS or a live room. Closes after five minutes.",
+    ));
+    let status = preview
+        .as_ref()
+        .map_or(Status::Idle, OverlayPreview::status);
+    let command = match status {
+        Status::Idle | Status::Failed(_) | Status::Closed => {
+            if let Status::Failed(message) = &status {
+                ui.label(message);
+            }
+            ui.button(tr("启动本地预览", "Start local preview"))
+                .clicked()
+                .then_some(Command::Start)
+        }
+        Status::Starting => {
+            ui.label(tr("正在启动…", "Starting…"));
+            None
+        }
+        Status::Stopping => {
+            ui.label(tr("正在关闭…", "Stopping…"));
+            None
+        }
+        Status::Running { url, port } => {
+            ui.label(format!("{} {port}", tr("本地端口", "Local port")));
+            if ui.button(tr("复制本地链接", "Copy local link")).clicked() {
+                // Never open a browser, log the capability, or show it in the
+                // UI. Only this explicit user gesture exposes it.
+                ui.ctx().copy_text(url.to_string());
+            }
+            ui.button(tr("停止本地预览", "Stop local preview"))
+                .clicked()
+                .then_some(Command::Stop)
+        }
+    };
+    if let Some(command) = command {
+        if matches!(command, Command::Start)
+            && preview
+                .as_ref()
+                .is_none_or(|p| matches!(p.status(), Status::Closed | Status::Failed(_)))
+        {
+            *error = None;
+            let ctx = ui.ctx().clone();
+            match OverlayPreview::new(move || ctx.request_repaint()) {
+                Ok(worker) => *preview = Some(worker),
+                Err(message) => *error = Some(message),
+            }
+        }
+        if let Some(worker) = preview
+            && let Err(err) = worker.submit(command)
+        {
+            *error = Some(
+                match err {
+                    SubmitError::Busy => tr("稍候再试。", "Try again in a moment."),
+                    SubmitError::Closed => tr("预览后台已关闭。", "The preview worker has closed."),
+                }
+                .into(),
+            );
+        }
+    }
+    if let Some(error) = error.as_deref() {
+        ui.label(error);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
