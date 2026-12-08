@@ -1,9 +1,14 @@
 param(
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$NativePreview
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$packageName = if ($NativePreview) { 'danmakuvoice-native' } else { 'danmakuvoice' }
+if ($NativePreview -and -not (Test-Path -LiteralPath (Join-Path $sourceRoot 'crates/native-shell/Cargo.toml'))) {
+    throw 'This source archive does not contain the native preview target.'
+}
 $inventoryPath = Join-Path $sourceRoot 'third-party\Rust\CRATE-ARCHIVES.json'
 $resolverInventoryPath = Join-Path $sourceRoot 'third-party\Rust\CRATE-RESOLVER-ARCHIVES.json'
 $archiveRoot = Join-Path $sourceRoot 'third-party\Rust\crate-archives'
@@ -183,7 +188,7 @@ try {
     Push-Location $sourceRoot
     try {
         & $cargoPath --config (Join-Path $scratch 'config.toml') build --offline --locked --release `
-            --target x86_64-pc-windows-msvc -p danmakuvoice
+            --target x86_64-pc-windows-msvc -p $packageName
         if ($LASTEXITCODE -ne 0) { throw "Locked Cargo build failed: $LASTEXITCODE" }
     } finally {
         Pop-Location
@@ -199,4 +204,8 @@ try {
         Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
     }
 }
-Write-Host 'Built source ZIP project offline with Cargo.lock; binary is under target/x86_64-pc-windows-msvc/release/'
+Write-Host "Built $packageName offline from the verified source ZIP and Cargo.lock."
+if ($NativePreview) {
+    Write-Host 'Native binary is an offline development preview, not an installable/released Store package.'
+}
+Write-Host 'The default binary path is target/x86_64-pc-windows-msvc/release/.'

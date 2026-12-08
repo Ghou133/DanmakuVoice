@@ -19,11 +19,15 @@
 
 Windows 比较入口为 `scripts/measure-native-launch.ps1` 和 `scripts/measure-native-gpu.ps1`；原始本机结果存于工作树旁的 `DanmakuVoice-next-evidence/ab-*-pass1`。独立程序树不包括开发者工具或旧日用程序。
 
+## 活跃渲染预览（无真实直播）
+
+QA v2（含显式测试 fixture）只绘制固定虚构朗读与动画。实机分别取 8 秒 CPU 与 8 秒 GPU 采样窗口，并观察目标 HWND 的实际前台状态；工具不抢焦点。前台样本的平均单核 CPU 8.89%（6 个有效间隔），最忙 GPU 引擎 3.11%（8 个有效采样）。最小化后 CPU 0.00%（7 个间隔）、GPU 0.00%（7 个有效采样）。只有一对短测，未观察到可见后台窗口，不能当作真正活跃直播、全应用吞吐或最终版收益。记录 SHA-256 `9f70a515a5ea89433345d798ffbbd9350421569408653536123158e336857fcb`，工作树旁的 `DanmakuVoice-next-evidence/native-v2-synthetic-pass1/summary.json`。
+
 ## 引擎和音频
 
 - [历史 A/B 原始记录](../scripts/native-perf/history-ab-windows-20261208.json)：六对真实 Windows Release 测试进程，每场 100,000 条合成消息，稀有观众分页批均值的跨进程中位数 3.218 ms → 0.190 µs，不存在的观众 3.273 ms → 0.057 µs。普通 32 条页 2.004 → 1.891 µs。稀疏固定 129 用户不代表实际房间分布；新索引在该数据集增加约 1.54 MiB 私有提交，不声称对历史存储普遍省内存。
 - [音频夹具、重跑命令与限制](../crates/engine/tests/fixtures/native_pcm/README.md)：Windows 48 kHz、双秒设备环的单/双声道分配由 7,680,640 B 降到 2,304,768 B；这是设备环，不是整应用内存。旧／新 Release 交替 99 对，双声道 480 帧写入和内存回调 P50 18.3 → 13.0 µs。逐个 PCM16 输入值对随包 FFmpeg 的输出验证同一转换。31 对 Windows Release 合成试验中，首 PCM 入环 P50 21.157 → 0.300 ms，P95 39.036 → 0.409 ms，原始样本与构建环境见同目录的 windows-measurements.json。真实服务首字节、设备收到首个样本及可听延迟未测，不用内存环测试代替。
-- 真实 Rust 接收 worker 的 opt-in 合成运行：`cargo test --release --offline --locked -p danmakuvoice-engine --lib live::tests::synthetic_receive_only_soak -- --ignored --exact --nocapture`。默认 120 秒，每秒 200 条，跟踪积压、最终数量、历史边界、转房旧游标与退出；没有声卡、网络、OBS 或真实账号。本机实际通过：120 批共 24,000 条，119.003 s，内部每 200 条发送到已处理的批时延 P50 433 µs、P95 682 µs、最慢 1,276 µs；没有错误或丢帧式丢消息，转房旧游标拒绝。该测试不是长期真实直播演练，也不能证明公网吞吐。
+- 真实 Rust 接收 worker 的 opt-in 合成运行：`cargo test --release --offline --locked -p danmakuvoice-engine --lib live::tests::synthetic_receive_only_soak -- --ignored --exact --nocapture`。默认 120 秒，每秒 200 条，跟踪积压、最终数量、历史边界、转房旧游标与退出；没有声卡、网络、OBS 或真实账号。本机实际通过：120 批共 24,000 条，119.003 s，内部每 200 条发送到已处理的批时延 P50 433 µs、P95 682 µs、最慢 1,276 µs；最终计数无漏接，转房旧游标拒绝。该测试不是长期真实直播演练，也不能证明公网吞吐。
 
 ## 尚待可比数据
 

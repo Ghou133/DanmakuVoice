@@ -131,3 +131,9 @@ workspace 的旧 WebView 包冒充新版依赖。运行时图不是目标 PE 的
 这不是 static-CRT 构建或缺 WebView2 系统上的启动证据。目标 PE 单独以
 `cargo build --offline --locked --release -p danmakuvoice-native` 选包；workspace
 整体构建会统一其他成员的默认特性，不能借用单包图冒充 workspace 构建证明。
+
+### 本地源归档里程碑
+
+本地原型 `bad9dc82bc6a3b21728d3f2321934c4ddcfe0301` 已从独立干净工作树生成完整源 ZIP，大小 149,998,600 字节，SHA-256 `d08c265c9e14253aa794ab034276db905132cf98011dbcbdd9f81439084e4663`。解包后独立 `build-from-source.ps1 -VerifyOnly` 验证 328 个旧宿主 Windows 构建归档和完整锁中的 677 个归档。这不是新主窗的许可证配对，也不代表商店材料完成。
+
+从带新入口的后续源包可运行 `pwsh -File scripts/build-from-source.ps1 -NativePreview`，显式选择独立原生包；不传开关保持旧构建。构建完成也不是对许可、签名、无 WebView2 系统或升级的豁免。
