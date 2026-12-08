@@ -21,8 +21,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const PAGE: &str = include_str!("../overlay/overlay.html");
-/// Fonts are embedded once with the WebView assets; Tauri stores each
-/// `frontendDist` file under its file name.
+/// Names shared by the loopback route, the legacy WebView asset resolver
+/// and the native static resolver; no user-provided file paths are accepted.
 const FONTS: &[&str] = &[
     "DanmakuVoiceSerifSC-Medium.woff2",
     "DanmakuVoiceSerifSC-Bold.woff2",
@@ -43,6 +43,34 @@ form-action 'none'; frame-ancestors 'none'";
 
 /// Reads an embedded WebView asset by its flat `frontendDist` name.
 pub type AssetLoader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
+/// Static asset resolver for a host without a WebView asset bundle.
+/// The overlay remains HTML, but this loader neither reads a filesystem path
+/// nor interprets a font name as a URL. Only the bundled licensed fonts used
+/// by that page are exposed.
+pub fn bundled_overlay_assets() -> AssetLoader {
+    Arc::new(|name| {
+        let bytes: &'static [u8] = match name {
+            "DanmakuVoiceSerifSC-Medium.woff2" => {
+                include_bytes!("../ui/fonts/DanmakuVoiceSerifSC-Medium.woff2")
+            }
+            "DanmakuVoiceSerifSC-Bold.woff2" => {
+                include_bytes!("../ui/fonts/DanmakuVoiceSerifSC-Bold.woff2")
+            }
+            "DanmakuVoiceSerifSC-Black.woff2" => {
+                include_bytes!("../ui/fonts/DanmakuVoiceSerifSC-Black.woff2")
+            }
+            "InstrumentSerif-Regular.woff2" => {
+                include_bytes!("../ui/fonts/InstrumentSerif-Regular.woff2")
+            }
+            "InstrumentSerif-Italic.woff2" => {
+                include_bytes!("../ui/fonts/InstrumentSerif-Italic.woff2")
+            }
+            _ => return None,
+        };
+        Some(bytes.to_vec())
+    })
+}
 
 #[derive(Clone, Debug)]
 struct Frame {
@@ -990,6 +1018,48 @@ mod tests {
         assert_eq!(hello["items"][1]["seq"], 2);
     }
     use tokio::io::AsyncBufReadExt;
+
+    #[test]
+    fn native_overlay_fonts_match_the_route_allowlist_without_host_files() {
+        let load = bundled_overlay_assets();
+        for &name in FONTS {
+            let bytes =
+                load(name).expect("each overlay font must be compiled into the native loader");
+            assert!(bytes.starts_with(b"wOF2"), "not a WOFF2 font: {name}");
+            assert!(
+                PAGE.contains(name),
+                "unused font in overlay allowlist: {name}"
+            );
+        }
+        for invalid in [
+            "",
+            "../InstrumentSerif-Regular.woff2",
+            "fonts/InstrumentSerif-Italic.woff2",
+            "app.js",
+            "instrumentserif-regular.woff2",
+        ] {
+            assert!(load(invalid).is_none(), "unexpected alias: {invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_overlay_loader_serves_fonts_over_the_same_loopback_route() {
+        let hub = OverlayHub::new();
+        hub.set_token("0123456789abcdef0123456789abcdef");
+        let server = OverlayServer::bind(0, hub, bundled_overlay_assets())
+            .await
+            .unwrap();
+        let port = server.port();
+        for &name in FONTS {
+            let path = format!("/overlay/fonts/{name}");
+            let response = get(port, &path, "").await;
+            assert!(response.starts_with("HTTP/1.1 200 OK"), "{name}");
+            assert!(response.contains("Content-Type: font/woff2"), "{name}");
+            assert!(response.contains("\r\n\r\nwOF2"), "{name}");
+        }
+        let denied = get(port, "/overlay/fonts/../app.js", "").await;
+        assert!(denied.starts_with("HTTP/1.1 404"));
+    }
 
     fn assets() -> AssetLoader {
         Arc::new(|name: &str| match name {
