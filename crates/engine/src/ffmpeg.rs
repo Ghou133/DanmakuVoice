@@ -184,6 +184,43 @@ pub async fn play_tts(
             initial_pcm.extend(parser.feed(&packet)?);
         }
     }
+    // Native PCM only handles exact rates with identity or verified mono ->
+    // stereo mixing. Every other layout, rate or tempo stays in FFmpeg. Keep the
+    // bundled-component integrity contract; this route simply does not spawn it.
+    let pcm_format = match encoding {
+        AudioEncoding::Wav => wav_parser.as_ref().and_then(WavPcmParser::format),
+        AudioEncoding::PcmS16Le {
+            sample_rate,
+            channels,
+        } => Some(crate::wav::PcmFormat {
+            sample_rate,
+            channels,
+        }),
+        AudioEncoding::AacAdts => None,
+    };
+    if playback.speed == 1.0
+        && let Some(format) = pcm_format
+        && matches!((format.channels, output.channels), (1, 1) | (1, 2) | (2, 2))
+        && format.sample_rate != 0
+        && format.sample_rate == output.sample_rate
+    {
+        ensure_ffmpeg(ffmpeg_path)?;
+        // For WAV the first packet was consumed to obtain its header and
+        // may already contain audio. For raw PCM it is still in the stream.
+        return play_matching_pcm16(
+            stream,
+            NativePcmInput {
+                parser: wav_parser,
+                pcm: initial_pcm,
+                channels: format.channels,
+            },
+            output,
+            job_id,
+            playback,
+            cancel,
+        )
+        .await;
+    }
     let mut command = base_command(ffmpeg_path)?;
     match encoding {
         AudioEncoding::Wav => {
@@ -264,6 +301,83 @@ pub async fn play_tts(
         result = pipeline => result.map(|_| ()),
     };
     finish_child(&mut child, result, cancel).await?;
+    output.wait_until_drained(job_id, cancel).await?;
+    Ok(())
+}
+
+struct NativePcmInput {
+    parser: Option<WavPcmParser>,
+    pcm: Vec<u8>,
+    channels: u16,
+}
+
+/// Inputs are bounded by the transport, and new packets are not requested
+/// until the existing bounded output ring accepts the current packet.
+async fn play_matching_pcm16(
+    mut stream: AudioStream,
+    input: NativePcmInput,
+    output: &AudioWriter,
+    job_id: u64,
+    playback: TtsPlayback<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), DecodeError> {
+    let NativePcmInput {
+        mut parser,
+        mut pcm,
+        channels,
+    } = input;
+    let frame_bytes = usize::from(channels) * 2;
+    let stereo_from_mono = channels == 1 && output.channels == 2;
+    let mut samples = Vec::new();
+    loop {
+        let complete = pcm.len() / frame_bytes * frame_bytes;
+        if complete != 0 {
+            samples.clear();
+            // First normalize exactly as FFmpeg. Mono -> stereo distributes
+            // center energy equally; voice gain follows mixing, not vice versa.
+            let floats = pcm[..complete]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| f32::from(i16::from_le_bytes(*pair)) * (1.0 / 32768.0));
+            if stereo_from_mono {
+                samples.extend(floats.flat_map(|v| {
+                    let gain = (v * std::f32::consts::FRAC_1_SQRT_2 * playback.voice_volume)
+                        .clamp(-1.0, 1.0);
+                    [gain, gain]
+                }));
+            } else {
+                samples.extend(floats.map(|v| (v * playback.voice_volume).clamp(-1.0, 1.0)));
+            }
+            output
+                .push_interleaved_marked(job_id, &samples, cancel, playback.speech_progress)
+                .await?;
+            pcm.drain(..complete);
+        }
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(DecodeError::Cancelled),
+            packet = stream.recv() => packet,
+        };
+        let Some(next) = next else { break };
+        let bytes = next.map_err(|err| DecodeError::Tts(err.to_string()))?;
+        let bytes = match &mut parser {
+            Some(parser) => parser.feed(&bytes)?,
+            None => bytes,
+        };
+        if pcm.is_empty() {
+            pcm = bytes;
+        } else {
+            // At most one partial interleaved frame is carried.
+            pcm.extend_from_slice(&bytes);
+        }
+    }
+    if let Some(parser) = parser {
+        parser.finish()?;
+    }
+    if !pcm.is_empty() {
+        return Err(DecodeError::Misaligned);
+    }
     output.wait_until_drained(job_id, cancel).await?;
     Ok(())
 }
@@ -461,6 +575,333 @@ mod tests {
                 .success()
         );
         assert!(output.contains("pipe-ok"));
+    }
+
+    async fn collect_synthetic_speech(
+        executable: &Path,
+        encoding: AudioEncoding,
+        chunks: Vec<Vec<u8>>,
+        rate: u32,
+        channels: u16,
+        gain: f32,
+    ) -> (Result<(), DecodeError>, Vec<f32>, bool) {
+        let token = CancellationToken::new();
+        let writer = test_writer(rate, channels, 8_192);
+        writer.activate(31);
+        let progress = AtomicBool::new(false);
+        let stream = spawn_stream(encoding, &token, move |sender, token| async move {
+            for chunk in chunks {
+                send_bytes(&sender, &token, &chunk).await;
+            }
+            Ok(())
+        });
+        let task = play_tts(
+            executable,
+            stream,
+            &writer,
+            31,
+            TtsPlayback {
+                speed: 1.0,
+                voice_volume: gain,
+                speech_progress: &progress,
+            },
+            &token,
+        );
+        tokio::pin!(task);
+        let mut samples = Vec::new();
+        let result = timeout(Duration::from_secs(8), async {
+            loop {
+                tokio::select! {
+                    result = &mut task => break result,
+                    _ = sleep(Duration::from_millis(1)) => samples.extend(writer.take_test_samples()),
+                }
+            }
+        }).await.expect("synthetic speech got stuck");
+        samples.extend(writer.take_test_samples());
+        (
+            result,
+            samples,
+            progress.load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    #[tokio::test]
+    async fn matching_pcm_s16_and_wav_keep_frame_order_gain_and_fragment_boundaries_without_a_process()
+     {
+        // This is a regular file as required by component preflight but not
+        // an executable. Any attempt to launch an external decoder fails.
+        let not_executable = tempfile::NamedTempFile::new().unwrap();
+        let source = [-32768_i16, 32767, -1, 0, 1, 16384, -16384, 1024];
+        let raw: Vec<_> = source.iter().flat_map(|s| s.to_le_bytes()).collect();
+        for (channels, output_channels) in [(1_u16, 1_u16), (1, 2), (2, 2)] {
+            let mut wav = streaming_wav()[..44].to_vec();
+            wav[22..24].copy_from_slice(&channels.to_le_bytes());
+            wav[28..32].copy_from_slice(&(24_000 * u32::from(channels) * 2).to_le_bytes());
+            wav[32..34].copy_from_slice(&(channels * 2).to_le_bytes());
+            wav.extend_from_slice(&raw);
+            for (encoding, bytes) in [
+                (
+                    AudioEncoding::PcmS16Le {
+                        sample_rate: 24_000,
+                        channels,
+                    },
+                    &raw,
+                ),
+                (AudioEncoding::Wav, &wav),
+            ] {
+                for boundary in [1, 3, 5, 47, 64] {
+                    let chunks = bytes.chunks(boundary).map(<[u8]>::to_vec).collect();
+                    let (result, actual, marked) = collect_synthetic_speech(
+                        not_executable.path(),
+                        encoding,
+                        chunks,
+                        24_000,
+                        output_channels,
+                        1.5,
+                    )
+                    .await;
+                    result.unwrap();
+                    assert!(marked);
+                    let expected: Vec<_> = source
+                        .iter()
+                        .flat_map(|&s| {
+                            let normalized = f32::from(s) / 32768.0;
+                            let mixing = if channels == output_channels {
+                                1.0
+                            } else {
+                                std::f32::consts::FRAC_1_SQRT_2
+                            };
+                            let v = (normalized * mixing * 1.5).clamp(-1.0, 1.0);
+                            std::iter::repeat_n(v, usize::from(output_channels / channels))
+                        })
+                        .collect();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn other_rates_layouts_tempos_and_aac_still_require_a_real_decoder() {
+        let bogus = tempfile::NamedTempFile::new().unwrap();
+        let pcm = |rate, channels| AudioEncoding::PcmS16Le {
+            sample_rate: rate,
+            channels,
+        };
+        for (encoding, output_rate, output_channels, speed) in [
+            (pcm(24_000, 1), 48_000, 2, 1.0),
+            (pcm(44_100, 2), 44_100, 1, 1.0),
+            (pcm(44_100, 1), 44_100, 6, 1.0),
+            (pcm(44_100, 1), 44_100, 2, 1.25),
+            (AudioEncoding::AacAdts, 44_100, 2, 1.0),
+        ] {
+            let cancel = CancellationToken::new();
+            let writer = test_writer(output_rate, output_channels, 16);
+            writer.activate(2);
+            let stream = spawn_stream(encoding, &cancel, |_, _| async { Ok(()) });
+            let marked = AtomicBool::new(false);
+            let result = play_tts(
+                bogus.path(),
+                stream,
+                &writer,
+                2,
+                TtsPlayback {
+                    voice_volume: 1.0,
+                    speed,
+                    speech_progress: &marked,
+                },
+                &cancel,
+            )
+            .await;
+            assert!(matches!(result, Err(DecodeError::Start(_))));
+            assert!(!marked.load(std::sync::atomic::Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test]
+    async fn matching_stream_surfaces_provider_error_without_erasing_already_queued_progress() {
+        use crate::tts::TtsError;
+        for has_audio in [false, true] {
+            let cancel = CancellationToken::new();
+            let writer = test_writer(44_100, 1, 128);
+            writer.activate(17);
+            let marker = AtomicBool::new(false);
+            let stream = spawn_stream(
+                AudioEncoding::PcmS16Le {
+                    sample_rate: 44_100,
+                    channels: 1,
+                },
+                &cancel,
+                move |tx, token| async move {
+                    if has_audio {
+                        send_bytes(&tx, &token, &[0, 64]).await;
+                    }
+                    Err(TtsError::Protocol {
+                        service: "fixture",
+                        reason: "lost stream",
+                    })
+                },
+            );
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let result = play_tts(
+                file.path(),
+                stream,
+                &writer,
+                17,
+                TtsPlayback {
+                    speed: 1.0,
+                    voice_volume: 1.0,
+                    speech_progress: &marker,
+                },
+                &cancel,
+            )
+            .await;
+            assert!(matches!(result, Err(DecodeError::Tts(_))));
+            assert_eq!(marker.load(std::sync::atomic::Ordering::Acquire), has_audio);
+            assert_eq!(
+                writer.take_test_samples(),
+                if has_audio { vec![0.5] } else { vec![] }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn matching_raw_pcm_rejects_partial_frame_without_padding_or_marking_speech() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let encoding = AudioEncoding::PcmS16Le {
+            sample_rate: 44_100,
+            channels: 2,
+        };
+        let (result, samples, marked) =
+            collect_synthetic_speech(file.path(), encoding, vec![vec![1, 0, 2]], 44_100, 2, 1.0)
+                .await;
+        assert!(matches!(result, Err(DecodeError::Misaligned)));
+        assert!(samples.is_empty());
+        assert!(!marked);
+    }
+
+    #[tokio::test]
+    async fn matching_pcm_starts_before_eof_and_cancels_backpressure_without_a_decoder() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cancel = CancellationToken::new();
+        let writer = test_writer(44_100, 1, 1);
+        writer.activate(9);
+        let marker = AtomicBool::new(false);
+        let stream = spawn_stream(
+            AudioEncoding::PcmS16Le {
+                sample_rate: 44_100,
+                channels: 1,
+            },
+            &cancel,
+            |tx, token| async move {
+                send_bytes(&tx, &token, &[1, 0, 2, 0]).await;
+                token.cancelled().await;
+                Ok(())
+            },
+        );
+        let play = play_tts(
+            file.path(),
+            stream,
+            &writer,
+            9,
+            TtsPlayback {
+                speed: 1.0,
+                voice_volume: 1.0,
+                speech_progress: &marker,
+            },
+            &cancel,
+        );
+        tokio::pin!(play);
+        let result = timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    result = &mut play => break result,
+                    _ = sleep(Duration::from_millis(1)) => {
+                        if writer.queued_samples() == 1 {
+                            assert!(marker.load(std::sync::atomic::Ordering::Acquire));
+                            cancel.cancel();
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("full ring stalled cancellation");
+        assert!(matches!(
+            result,
+            Err(DecodeError::Cancelled | DecodeError::Output(AudioError::Cancelled))
+        ));
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "requires compatible local FFmpeg; set DANMAKUVOICE_TEST_FFMPEG"
+    )]
+    async fn matching_pcm_matches_shipped_ffmpeg_for_all_s16_values() {
+        // Never silently pass without a reference decoder. On the release
+        // target use the tracked component, even in an ordinary cargo test.
+        let exe = std::env::var_os("DANMAKUVOICE_TEST_FFMPEG")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/embedded/ffmpeg.exe")
+            });
+        assert!(
+            exe.is_file(),
+            "reference decoder missing: {}",
+            exe.display()
+        );
+        let raw: Vec<u8> = (i16::MIN..=i16::MAX).flat_map(i16::to_le_bytes).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("fixture.s16");
+        std::fs::write(&input, &raw).unwrap();
+        for (channels, output_channels) in [(1_u16, 1_u16), (1, 2), (2, 2)] {
+            let writer = test_writer(44_100, output_channels, 256);
+            let mut reference = base_command(&exe).unwrap();
+            reference
+                .args([
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    &channels.to_string(),
+                    "-i",
+                ])
+                .arg(&input);
+            output_args(&mut reference, &writer, 1.0).unwrap();
+            let decoded = reference.output().await.unwrap();
+            assert!(decoded.status.success());
+            let expected: Vec<_> = decoded
+                .stdout
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b).to_bits())
+                .collect();
+            assert_eq!(
+                expected.len(),
+                65_536 * usize::from(output_channels) / usize::from(channels)
+            );
+            let (result, actual, marked) = collect_synthetic_speech(
+                &input,
+                AudioEncoding::PcmS16Le {
+                    sample_rate: 44_100,
+                    channels,
+                },
+                raw.chunks(1537).map(<[u8]>::to_vec).collect(),
+                44_100,
+                output_channels,
+                1.0,
+            )
+            .await;
+            result.unwrap();
+            assert!(marked);
+            assert_eq!(
+                actual.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     fn streaming_wav() -> Vec<u8> {

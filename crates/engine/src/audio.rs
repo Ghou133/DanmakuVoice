@@ -66,9 +66,56 @@ impl AudioError {
 const MAX_FRAME_CHANNELS: usize = 16;
 
 #[derive(Clone, Copy)]
-struct TaggedFrame {
+struct TaggedFrame<const N: usize = MAX_FRAME_CHANNELS> {
     job_id: u64,
-    values: [f32; MAX_FRAME_CHANNELS],
+    values: [f32; N],
+}
+
+// Ring capacity is counted in complete device frames, regardless of width.
+// Never enqueue channels independently: underruns and cancellation must not
+// shift the next stereo or multichannel frame.
+enum FrameRing {
+    Compact(ArrayQueue<TaggedFrame<2>>),
+    Wide(ArrayQueue<TaggedFrame<MAX_FRAME_CHANNELS>>),
+}
+
+impl FrameRing {
+    fn new(channels: usize, capacity: usize) -> Self {
+        if channels <= 2 {
+            Self::Compact(ArrayQueue::new(capacity))
+        } else {
+            Self::Wide(ArrayQueue::new(capacity))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Compact(queue) => queue.len(),
+            Self::Wide(queue) => queue.len(),
+        }
+    }
+
+    fn clear(&self) {
+        match self {
+            Self::Compact(queue) => while queue.pop().is_some() {},
+            Self::Wide(queue) => while queue.pop().is_some() {},
+        }
+    }
+
+    // Direct test injections and capture; production producers/callbacks
+    // dispatch once per submitted block, never expand a compact frame.
+    #[cfg(test)]
+    fn push(&self, frame: TaggedFrame) -> Result<(), ()> {
+        match self {
+            Self::Compact(q) => q
+                .push(TaggedFrame {
+                    job_id: frame.job_id,
+                    values: [frame.values[0], frame.values[1]],
+                })
+                .map_err(|_| ()),
+            Self::Wide(q) => q.push(frame).map_err(|_| ()),
+        }
+    }
 }
 
 struct Shared {
@@ -76,7 +123,7 @@ struct Shared {
     /// per-frame producers never take this control lock.
     control: Mutex<()>,
     channels: usize,
-    samples: ArrayQueue<TaggedFrame>,
+    samples: FrameRing,
     active_job: AtomicU64,
     volume_bits: AtomicU32,
     disconnected: AtomicBool,
@@ -139,7 +186,7 @@ impl AudioWriter {
 
     fn activate_unlocked(&self, job_id: u64) {
         self.shared.active_job.store(0, Ordering::Release);
-        while self.shared.samples.pop().is_some() {}
+        self.shared.samples.clear();
         self.shared.played_samples.store(0, Ordering::Relaxed);
         self.shared.pushed_samples.store(0, Ordering::Relaxed);
         self.shared.active_job.store(job_id, Ordering::Release);
@@ -169,7 +216,7 @@ impl AudioWriter {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.shared.active_job.store(0, Ordering::Release);
-        while self.shared.samples.pop().is_some() {}
+        self.shared.samples.clear();
     }
 
     /// Invalidate only this job. Its late samples are discarded by the CPAL
@@ -255,10 +302,31 @@ impl AudioWriter {
         stall_timeout: Duration,
         progress: Option<&AtomicBool>,
     ) -> Result<(), AudioError> {
+        match &self.shared.samples {
+            FrameRing::Compact(q) => {
+                self.push_frames(q, job_id, samples, cancel, stall_timeout, progress)
+                    .await
+            }
+            FrameRing::Wide(q) => {
+                self.push_frames(q, job_id, samples, cancel, stall_timeout, progress)
+                    .await
+            }
+        }
+    }
+
+    async fn push_frames<const N: usize>(
+        &self,
+        queue: &ArrayQueue<TaggedFrame<N>>,
+        job_id: u64,
+        samples: &[f32],
+        cancel: &CancellationToken,
+        stall_timeout: Duration,
+        progress: Option<&AtomicBool>,
+    ) -> Result<(), AudioError> {
         let channels = self.shared.channels;
         let mut marked_progress = false;
         for chunk in samples.chunks(channels) {
-            let mut values = [0.0f32; MAX_FRAME_CHANNELS];
+            let mut values = [0.0f32; N];
             for (slot, value) in values.iter_mut().zip(chunk.iter()) {
                 *slot = if value.is_finite() {
                     value.clamp(-1.0, 1.0)
@@ -276,7 +344,7 @@ impl AudioWriter {
                 if self.disconnected() {
                     return Err(AudioError::Disconnected);
                 }
-                if self.shared.samples.push(frame).is_ok() {
+                if queue.push(frame).is_ok() {
                     self.shared
                         .pushed_samples
                         .fetch_add(channels as u64, Ordering::Relaxed);
@@ -443,7 +511,7 @@ impl AudioOutput {
         let shared = Arc::new(Shared {
             control: Mutex::new(()),
             channels: frame_channels,
-            samples: ArrayQueue::new(capacity_frames),
+            samples: FrameRing::new(frame_channels, capacity_frames),
             active_job: AtomicU64::new(0),
             volume_bits: AtomicU32::new(master_volume.clamp(0.0, 2.0).to_bits()),
             disconnected: AtomicBool::new(false),
@@ -528,6 +596,18 @@ fn default_route_changed(
 }
 
 fn fill<T: Copy>(data: &mut [T], shared: &Shared, convert: impl Fn(f32) -> T) {
+    match &shared.samples {
+        FrameRing::Compact(q) => fill_from(data, shared, q, convert),
+        FrameRing::Wide(q) => fill_from(data, shared, q, convert),
+    }
+}
+
+fn fill_from<T: Copy, const N: usize>(
+    data: &mut [T],
+    shared: &Shared,
+    queue: &ArrayQueue<TaggedFrame<N>>,
+    convert: impl Fn(f32) -> T,
+) {
     let volume = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
     let channels = shared.channels;
     let mut empty = false;
@@ -536,7 +616,7 @@ fn fill<T: Copy>(data: &mut [T], shared: &Shared, convert: impl Fn(f32) -> T) {
     while offset < data.len() {
         let end = (offset + channels).min(data.len());
         let frame = loop {
-            match shared.samples.pop() {
+            match queue.pop() {
                 Some(tagged) if tagged.job_id == shared.active_job.load(Ordering::Acquire) => {
                     break Some(tagged);
                 }
@@ -556,7 +636,7 @@ fn fill<T: Copy>(data: &mut [T], shared: &Shared, convert: impl Fn(f32) -> T) {
         };
         let frame_len = end - offset;
         for (channel, slot) in data[offset..end].iter_mut().enumerate() {
-            let value = if channel < MAX_FRAME_CHANNELS {
+            let value = if channel < N {
                 frame.values[channel]
             } else {
                 0.0
@@ -582,7 +662,7 @@ pub(crate) fn test_writer(sample_rate: u32, channels: u16, capacity: usize) -> A
         shared: Arc::new(Shared {
             control: Mutex::new(()),
             channels: frame_channels,
-            samples: ArrayQueue::new(capacity_frames),
+            samples: FrameRing::new(frame_channels, capacity_frames),
             active_job: AtomicU64::new(0),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             disconnected: AtomicBool::new(false),
@@ -604,8 +684,18 @@ impl AudioWriter {
     pub(crate) fn take_test_samples(&self) -> Vec<f32> {
         let mut result = Vec::new();
         let channels = self.shared.channels.min(MAX_FRAME_CHANNELS);
-        while let Some(frame) = self.shared.samples.pop() {
-            result.extend_from_slice(&frame.values[..channels]);
+        fn take<const N: usize>(
+            queue: &ArrayQueue<TaggedFrame<N>>,
+            out: &mut Vec<f32>,
+            channels: usize,
+        ) {
+            while let Some(frame) = queue.pop() {
+                out.extend_from_slice(&frame.values[..channels.min(N)]);
+            }
+        }
+        match &self.shared.samples {
+            FrameRing::Compact(q) => take(q, &mut result, channels),
+            FrameRing::Wide(q) => take(q, &mut result, channels),
         }
         result
     }
@@ -627,6 +717,48 @@ mod tests {
             *slot = *value;
         }
         TaggedFrame { job_id, values }
+    }
+
+    #[tokio::test]
+    async fn compact_and_wide_rings_preserve_complete_frames_progress_and_reset() {
+        assert!(size_of::<TaggedFrame<2>>() < size_of::<TaggedFrame<MAX_FRAME_CHANNELS>>());
+        for channels in [1u16, 2, 3, 6, 8, 16] {
+            let count = usize::from(channels);
+            let writer = test_writer(1_000, channels, count * 3);
+            assert_eq!(
+                matches!(writer.shared.samples, FrameRing::Compact(_)),
+                channels <= 2
+            );
+            let cancel = CancellationToken::new();
+            let frame: Vec<_> = (1..=count).map(|i| i as f32 / 32.0).collect();
+            let second: Vec<_> = frame.iter().map(|v| -*v).collect();
+            let marked = AtomicBool::new(false);
+            writer.activate(1);
+            writer
+                .push_interleaved_marked(1, &frame, &cancel, &marked)
+                .await
+                .unwrap();
+            assert!(marked.load(Ordering::Acquire));
+            assert_eq!(writer.queued_samples(), count);
+            writer.activate(2); // old complete frame discarded, queue allocation reused
+            assert_eq!(writer.queued_samples(), 0);
+            assert_eq!(writer.progress().job_id, 2);
+            assert_eq!(writer.progress().played_ms, 0);
+            writer.push_interleaved(2, &second, &cancel).await.unwrap();
+            writer.deactivate_if(1); // late old job must not stop the new job
+            assert_eq!(writer.render_test_frames(count), second);
+            assert_eq!(writer.progress().played_ms, 1);
+            assert_eq!(writer.render_test_frames(count), vec![0.0; count]);
+            writer.push_interleaved(2, &frame, &cancel).await.unwrap();
+            writer.cancel_active();
+            assert_eq!(writer.render_test_frames(count), vec![0.0; count]);
+            let shared = Arc::downgrade(&writer.shared);
+            drop(writer);
+            assert!(
+                shared.upgrade().is_none(),
+                "device queue outlived its only owner"
+            );
+        }
     }
 
     #[test]
@@ -773,7 +905,7 @@ mod tests {
         let shared = Arc::new(Shared {
             control: Mutex::new(()),
             channels: 1,
-            samples: ArrayQueue::new(2),
+            samples: FrameRing::new(1, 2),
             active_job: AtomicU64::new(0),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             disconnected: AtomicBool::new(false),

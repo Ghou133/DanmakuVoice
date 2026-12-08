@@ -65,8 +65,13 @@ impl WavPcmParser {
             let size =
                 u32::from_le_bytes(self.buffer[4..8].try_into().expect("four bytes")) as usize;
             if tag == b"data" {
-                if self.format.is_none() {
-                    return Err(WavError::MissingFormat);
+                let format = self.format.ok_or(WavError::MissingFormat)?;
+                // Known-length PCM must contain integral interleaved frames.
+                // Otherwise a residual partial frame can never be consumed.
+                if size != u32::MAX as usize
+                    && !size.is_multiple_of(usize::from(format.channels) * 2)
+                {
+                    return Err(WavError::Truncated);
                 }
                 self.buffer.drain(..8);
                 self.in_data = true;
@@ -184,6 +189,26 @@ mod tests {
                 })
             );
             assert_eq!(output, input[44..]);
+        }
+    }
+
+    #[test]
+    fn declared_data_size_requires_whole_frames_but_streaming_sentinels_do_not() {
+        let mut header = wav()[..44].to_vec();
+        for (channels, odd_size) in [(1_u16, 3_u32), (2, 6)] {
+            header[22..24].copy_from_slice(&channels.to_le_bytes());
+            header[32..34].copy_from_slice(&(channels * 2).to_le_bytes());
+            header[40..44].copy_from_slice(&odd_size.to_le_bytes());
+            let mut parser = WavPcmParser::default();
+            assert_eq!(parser.feed(&header), Err(WavError::Truncated));
+            for declared in [0, u32::MAX, u32::from(channels) * 2] {
+                header[40..44].copy_from_slice(&declared.to_le_bytes());
+                let mut parser = WavPcmParser::default();
+                assert!(parser.feed(&header).unwrap().is_empty());
+                let frame = vec![0; usize::from(channels) * 2];
+                assert_eq!(parser.feed(&frame).unwrap(), frame);
+                assert_eq!(parser.finish(), Ok(()));
+            }
         }
     }
 

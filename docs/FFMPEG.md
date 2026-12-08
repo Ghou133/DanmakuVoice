@@ -7,6 +7,12 @@
 - 上游源码：[ffmpeg-9.0.2.tar.xz](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz)
 - 许可：LGPL 2.1 或更高版本，未启用 GPL/nonfree。
 
+## 原生开发支线的 PCM 快路径
+
+只在原速 (`speed == 1`)、输入/输出采样率完全相同且为 PCM16 时，以下声道布局不启动音频子进程：单声道→单声道、立体声→立体声、单声道→立体声（两路均按 FFmpeg 同等系数混音）。普通 PCM16 WAV 与裸 PCM16 可走此路径。按完整设备帧写入同一有界队列，对碎片化输入、坏帧、截断、取消、进度以及随包 FFmpeg 样本一致性有独立测试。
+
+AAC（含豆包）、重采样、非原速、其他声道映射、用户音效以及无法证明等价的输入继续使用已核验组件。新路径不改变组件完整性检查和随包授权义务，不能据此移除 MSIX 中的 FFmpeg。真实音频设备、服务端首字节和主观听感不等于内存 PCM 微基准，必须分别记录。复现见 [音频试验夹具](../crates/engine/tests/fixtures/native_pcm/)。
+
 ## 重建
 
 在 Ubuntu 22.04 / WSL 中执行 `scripts/build-minimal-ffmpeg-wsl.sh <输出目录>`。脚本固定官方源码哈希及裁剪参数，验证签名，不修改上游源码。使用 MinGW 交叉编译。`scripts/verify-minimal-ffmpeg.py` 检查支持的音频格式及变速音高；完整格式检查需提供参考编码器。
