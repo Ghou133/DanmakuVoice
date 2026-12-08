@@ -452,26 +452,33 @@ async fn read_pcm<R: AsyncRead + Unpin>(
     cancel: &CancellationToken,
     speech_progress: Option<&AtomicBool>,
 ) -> Result<(), DecodeError> {
-    let frame_bytes = usize::from(output.channels) * 4;
-    let mut carry = Vec::with_capacity(frame_bytes);
-    let mut samples = Vec::with_capacity(16 * 1024 / 4);
-    let mut input = [0u8; 16 * 1024];
+    const BLOCK_BYTES: usize = 16 * 1024;
+    let frame_bytes = usize::from(output.channels) * size_of::<f32>();
+    if frame_bytes == 0 {
+        return Err(DecodeError::Misaligned);
+    }
+    // Read the next pipe block immediately after the preceding partial
+    // frame. The bulk PCM goes directly to conversion: only the incomplete
+    // tail (at most one frame minus one byte) is ever moved.
+    let mut input = vec![0; BLOCK_BYTES + frame_bytes - 1];
+    let mut held = 0;
+    let mut samples = Vec::with_capacity(input.len() / size_of::<f32>());
     loop {
         let count = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(DecodeError::Cancelled),
-            count = reader.read(&mut input) => count.map_err(DecodeError::Pipe)?,
+            count = reader.read(&mut input[held..held + BLOCK_BYTES]) => count.map_err(DecodeError::Pipe)?,
         };
         if count == 0 {
             break;
         }
-        carry.extend_from_slice(&input[..count]);
-        let complete = (carry.len() / frame_bytes) * frame_bytes;
+        held += count;
+        let complete = held / frame_bytes * frame_bytes;
         if complete == 0 {
             continue;
         }
         samples.clear();
-        for bytes in carry[..complete].as_chunks::<4>().0 {
+        for bytes in input[..complete].as_chunks::<4>().0 {
             let sample = f32::from_le_bytes(*bytes);
             samples.push((sample * voice_volume).clamp(-1.0, 1.0));
         }
@@ -482,9 +489,10 @@ async fn read_pcm<R: AsyncRead + Unpin>(
         } else {
             output.push_interleaved(job_id, &samples, cancel).await?;
         }
-        carry.drain(..complete);
+        input.copy_within(complete..held, 0);
+        held -= complete;
     }
-    if !carry.is_empty() {
+    if held != 0 {
         return Err(DecodeError::Misaligned);
     }
     Ok(())
@@ -575,6 +583,87 @@ mod tests {
                 .success()
         );
         assert!(output.contains("pipe-ok"));
+    }
+
+    struct FragmentedPcm<'a> {
+        pending: &'a [u8],
+        limits: &'a [usize],
+        reads: usize,
+    }
+
+    impl AsyncRead for FragmentedPcm<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            out: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            let take = self.limits[self.reads % self.limits.len()]
+                .min(self.pending.len())
+                .min(out.remaining());
+            let (chunk, tail) = self.pending.split_at(take);
+            out.put_slice(chunk);
+            self.pending = tail;
+            self.reads += 1;
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_pipe_reuses_frame_tail_without_reordering_or_padding_pcm() {
+        let cancel = CancellationToken::new();
+        let pattern = [
+            0.125_f32,
+            -0.0,
+            1.1,
+            -1.1,
+            0.75,
+            -0.25,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for channels in [1, 2, 6, 16] {
+            let n = usize::from(channels);
+            let input: Vec<f32> = pattern.into_iter().cycle().take(5000 * n).collect();
+            let mut bytes: Vec<u8> = input.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let full_len = bytes.len();
+            bytes.extend([0x61; 3]); // an incomplete f32 at EOF
+            let want: Vec<_> = input
+                .into_iter()
+                .map(|s| {
+                    let v = (s * 1.25).clamp(-1.0, 1.0);
+                    if v.is_finite() { v.to_bits() } else { 0 }
+                })
+                .collect();
+            for limits in [&[16_384][..], &[1, 3, 2, 11, 63, 512, 8191, 16384][..]] {
+                let writer = test_writer(48_000, channels, want.len());
+                writer.activate(42);
+                let marker = AtomicBool::new(false);
+                for rejected_tail in [false, true] {
+                    let reader = FragmentedPcm {
+                        pending: if rejected_tail {
+                            &bytes
+                        } else {
+                            &bytes[..full_len]
+                        },
+                        limits,
+                        reads: 0,
+                    };
+                    let result = read_pcm(reader, &writer, 42, 1.25, &cancel, Some(&marker)).await;
+                    if rejected_tail {
+                        assert!(matches!(result, Err(DecodeError::Misaligned)));
+                    } else {
+                        result.unwrap();
+                    }
+                    assert!(marker.load(std::sync::atomic::Ordering::Acquire));
+                    let actual: Vec<_> = writer
+                        .take_test_samples()
+                        .iter()
+                        .map(|s| s.to_bits())
+                        .collect();
+                    assert_eq!(actual, want);
+                }
+            }
+        }
     }
 
     async fn collect_synthetic_speech(
