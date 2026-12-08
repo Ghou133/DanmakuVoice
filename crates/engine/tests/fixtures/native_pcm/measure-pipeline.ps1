@@ -69,5 +69,6 @@ try {
     }
 } finally {
     Pop-Location
-    [Environment]::SetEnvironmentVariable('DANMAKUVOICE_TEST_FFMPEG', $prior, 'Process')
+    if ($null -eq $prior) { Remove-Item Env:DANMAKUVOICE_TEST_FFMPEG -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('DANMAKUVOICE_TEST_FFMPEG', $prior, 'Process') }
 }
