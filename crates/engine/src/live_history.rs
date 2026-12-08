@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, hash_map::Entry},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,8 +21,7 @@ struct History {
     room_id: Option<u64>,
     started_at_ms: u64,
     events: Vec<LiveEvent>,
-    speakers: HashSet<String>,
-    viewer_messages: HashMap<String, u64>,
+    viewers: HashMap<String, ViewerMessages>,
     emote_catalog: Option<Arc<ReceivedEmoteCatalog>>,
     canonical_room_id: Option<u64>,
     metadata_revision: u64,
@@ -35,8 +34,7 @@ impl Default for History {
             room_id: None,
             started_at_ms: 0,
             events: Vec::new(),
-            speakers: HashSet::new(),
-            viewer_messages: HashMap::new(),
+            viewers: HashMap::new(),
             emote_catalog: None,
             canonical_room_id: None,
             metadata_revision: 0,
@@ -79,6 +77,54 @@ fn viewer_key(event: &LiveEvent) -> Option<String> {
     }
 }
 
+// A viewer who spoke only once needs no secondary heap allocation.
+enum Positions {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Positions {
+    fn slice(&self) -> &[usize] {
+        match self {
+            Self::One(first) => std::slice::from_ref(first),
+            Self::Many(positions) => positions,
+        }
+    }
+
+    fn push(&mut self, position: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, position]),
+            Self::Many(positions) => positions.push(position),
+        }
+    }
+}
+
+struct ViewerMessages {
+    positions: Positions,
+    last_observed_ms: u64,
+}
+
+fn index_viewer(viewers: &mut HashMap<String, ViewerMessages>, position: usize, event: &LiveEvent) {
+    if !matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat) {
+        return;
+    }
+    let Some(key) = viewer_key(event) else { return };
+    match viewers.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(ViewerMessages {
+                positions: Positions::One(position),
+                last_observed_ms: event.observed_at_ms,
+            });
+        }
+        Entry::Occupied(mut slot) => {
+            let viewer = slot.get_mut();
+            viewer.positions.push(position);
+            // Wall-clock timestamps need not be ordered by arrival.
+            viewer.last_observed_ms = viewer.last_observed_ms.max(event.observed_at_ms);
+        }
+    }
+}
+
 impl History {
     fn stats(&self) -> HistoryStats {
         HistoryStats {
@@ -86,7 +132,7 @@ impl History {
             room_id: self.room_id,
             started_at_ms: self.started_at_ms,
             messages: self.events.len() as u64,
-            unique_viewers: self.speakers.len() as u64,
+            unique_viewers: self.viewers.len() as u64,
             metadata_revision: self.metadata_revision,
         }
     }
@@ -116,21 +162,12 @@ impl LiveHistory {
         history
             .events
             .retain(|event| event.observed_at_ms >= since_ms);
-        history.speakers = history
-            .events
-            .iter()
-            .filter(|event| matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat))
-            .filter_map(viewer_key)
-            .collect();
-        history.viewer_messages = history
-            .events
-            .iter()
-            .filter(|event| matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat))
-            .filter_map(viewer_key)
-            .fold(HashMap::new(), |mut counts, key| {
-                *counts.entry(key).or_default() += 1;
-                counts
-            });
+        // Rotation renumbers retained events. Do not reuse stale cursor positions.
+        let mut viewers = HashMap::new();
+        for (position, event) in history.events.iter().enumerate() {
+            index_viewer(&mut viewers, position, event);
+        }
+        history.viewers = viewers;
     }
 
     pub(crate) fn set_emote_catalog(
@@ -150,12 +187,8 @@ impl LiveHistory {
 
     pub(crate) fn push(&self, event: LiveEvent) {
         let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat)
-            && let Some(key) = viewer_key(&event)
-        {
-            history.speakers.insert(key.clone());
-            *history.viewer_messages.entry(key).or_default() += 1;
-        }
+        let position = history.events.len();
+        index_viewer(&mut history.viewers, position, &event);
         history.events.push(event);
     }
 
@@ -169,15 +202,10 @@ impl LiveHistory {
     pub fn unique_viewers_since(&self, since_ms: u64) -> u64 {
         let history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         history
-            .events
-            .iter()
-            .filter(|event| {
-                event.observed_at_ms >= since_ms
-                    && matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat)
-            })
-            .filter_map(viewer_key)
-            .collect::<HashSet<_>>()
-            .len() as u64
+            .viewers
+            .values()
+            .filter(|viewer| viewer.last_observed_ms >= since_ms)
+            .count() as u64
     }
 
     /// Stable sequence cursors are unaffected by messages arriving at the top.
@@ -198,44 +226,55 @@ impl LiveHistory {
             .unwrap_or(history.events.len())
             .min(history.events.len());
         let limit = limit.clamp(1, 100);
-        let mut items = Vec::with_capacity(limit);
-        let mut has_more = false;
-        for index in (0..end).rev() {
-            let event = &history.events[index];
-            if viewer.is_some_and(|viewer| {
-                !matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat)
-                    || viewer_key(event).as_deref() != Some(viewer)
-            }) {
-                continue;
+        let item = |position: usize| HistoryItem {
+            sequence: position as u64 + 1,
+            event: history.events[position].clone(),
+        };
+        let (mut items, has_more, viewer_messages): (Vec<_>, _, _) = match viewer {
+            Some(key) => {
+                let all = history
+                    .viewers
+                    .get(key)
+                    .map_or(&[][..], |v| v.positions.slice());
+                let count = all.partition_point(|&position| position < end);
+                let slice = &all[count.saturating_sub(limit)..count];
+                (
+                    slice.iter().rev().copied().map(item).collect(),
+                    count > limit,
+                    Some(all.len() as u64),
+                )
             }
-            if items.len() == limit {
-                has_more = true;
-                break;
-            }
-            let mut event = event.clone();
-            if let Some(catalog) = &history.emote_catalog {
-                if let Some(canonical) = history.canonical_room_id {
+            None => (
+                (end.saturating_sub(limit)..end).rev().map(item).collect(),
+                end > limit,
+                None,
+            ),
+        };
+        let stats = history.stats();
+        let catalog = history.emote_catalog.clone();
+        let canonical_room_id = history.canonical_room_id;
+        drop(history);
+        // Enrichment can parse/copy metadata for an entire page. It uses the same
+        // revision captured above but does not block event ingestion or other readers.
+        if let Some(catalog) = catalog {
+            for item in &mut items {
+                if let Some(canonical) = canonical_room_id {
                     catalog.enrich_in_connected_room(
-                        &mut event,
-                        history.room_id.unwrap_or(canonical),
+                        &mut item.event,
+                        stats.room_id.unwrap_or(canonical),
                         canonical,
                     );
                 } else {
-                    catalog.enrich(&mut event);
+                    catalog.enrich(&mut item.event);
                 }
             }
-            items.push(HistoryItem {
-                sequence: index as u64 + 1,
-                event,
-            });
         }
         Ok(HistoryPage {
-            stats: history.stats(),
+            stats,
             before: items.last().map(|item| item.sequence),
             items,
             has_more,
-            viewer_messages: viewer
-                .map(|key| history.viewer_messages.get(key).copied().unwrap_or(0)),
+            viewer_messages,
         })
     }
 }
@@ -284,6 +323,99 @@ mod tests {
             .unwrap();
         assert_eq!(viewer.items.len(), 3);
         assert_eq!(viewer.viewer_messages, Some(24));
+    }
+
+    #[test]
+    fn indexed_pages_and_cutoffs_match_an_independent_linear_oracle_after_rotation() {
+        use std::collections::HashSet;
+        let history = LiveHistory::default();
+        history.begin_room(7);
+        let mut all = Vec::new();
+        let mut keys = Vec::new();
+        for i in 0..311u64 {
+            let (uid, name, key) = match i % 5 {
+                0 => (Some(3), "same", Some("uid:3")),
+                1 => (Some(5), "same", Some("uid:5")),
+                2 => (Some(0), " same ", Some("name:same")),
+                3 => (None, "另一个", Some("name:另一个")),
+                _ => (None, "  ", None),
+            };
+            let mut e = LiveEvent::danmaku(7, uid, name, &format!("fixture-{i}"));
+            e.observed_at_ms = i.wrapping_mul(47) % 211;
+            e.kind = [
+                EventKind::Danmaku,
+                EventKind::SuperChat,
+                EventKind::Entry,
+                EventKind::Gift,
+                EventKind::Guard,
+                EventKind::Danmaku,
+            ][(i % 6) as usize];
+            keys.push(
+                if matches!(e.kind, EventKind::Danmaku | EventKind::SuperChat) {
+                    key
+                } else {
+                    None
+                },
+            );
+            history.push(e.clone());
+            all.push(e);
+        }
+        for since in [0, 155, 400] {
+            let previous = history.stats().session_id;
+            history.begin_broadcast(since);
+            let kept: Vec<_> = all
+                .iter()
+                .zip(&keys)
+                .filter(|(e, _)| e.observed_at_ms >= since)
+                .collect();
+            let id = history.stats().session_id;
+            assert!(history.page(&previous, None, 1, None).is_err());
+            for cutoff in [0, 25, 155, 173, 211, u64::MAX] {
+                let expected: HashSet<_> = kept
+                    .iter()
+                    .filter(|(e, _)| e.observed_at_ms >= cutoff)
+                    .filter_map(|(_, key)| **key)
+                    .collect();
+                assert_eq!(history.unique_viewers_since(cutoff), expected.len() as u64);
+            }
+            for viewer in [
+                None,
+                Some("uid:3"),
+                Some("uid:5"),
+                Some("name:same"),
+                Some("name:另一个"),
+                Some("uid:0"),
+                Some("name:absent"),
+            ] {
+                let matches: Vec<_> = kept
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, (_, key))| viewer.is_none() || **key == viewer)
+                    .collect();
+                for before in [None, Some(0), Some(1), Some(3), Some(109), Some(u64::MAX)] {
+                    let available: Vec<_> = matches
+                        .iter()
+                        .filter(|(i, _)| before.is_none_or(|end| (*i as u64 + 1) < end))
+                        .collect();
+                    for limit in [0usize, 1, 4, 101] {
+                        let page = history.page(&id, before, limit, viewer).unwrap();
+                        let n = limit.clamp(1, 100);
+                        let expected: Vec<_> = available
+                            .iter()
+                            .take(n)
+                            .map(|(i, (e, _))| (*i as u64 + 1, *e))
+                            .collect();
+                        let actual: Vec<_> =
+                            page.items.iter().map(|v| (v.sequence, &v.event)).collect();
+                        assert_eq!(actual, expected);
+                        assert_eq!(page.has_more, available.len() > n);
+                        assert_eq!(page.before, expected.last().map(|(n, _)| *n));
+                        assert_eq!(page.viewer_messages, viewer.map(|_| matches.len() as u64));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
