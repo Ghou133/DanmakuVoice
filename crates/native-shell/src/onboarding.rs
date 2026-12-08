@@ -464,19 +464,27 @@ impl Guide {
     }
 }
 #[cfg(test)]
+mod qr_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
     use serde_json::json;
 
     // All identity data in these tests is synthetic; no login/HTTP agent exists.
-    fn snapshot(uid: Option<u64>, room: Option<u64>, doubao: bool) -> OnboardingView {
+    pub(super) fn snapshot(uid: Option<u64>, room: Option<u64>, doubao: bool) -> OnboardingView {
         OnboardingView::read(&json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":uid},"setup":{"room_id":room},
             "connections":[{"settings":{"provider":"doubao"},"has_credential":doubao}],"qr":{"status":"idle"}})).unwrap()
     }
 
     // Use the previous frame's widget bounds instead of hard-coded OS coordinates.
-    fn press(g: &mut Guide, v: &OnboardingView, target: &str, now: Instant) -> Option<Read> {
+    pub(super) fn press(
+        g: &mut Guide,
+        v: &OnboardingView,
+        target: &str,
+        now: Instant,
+    ) -> Option<Read> {
         let ctx = Context::default();
         let mut pos = Pos2::ZERO;
         let mut action = None;
