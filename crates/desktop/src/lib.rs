@@ -9,6 +9,7 @@ mod overlay;
 mod package;
 pub mod preview_backup;
 pub mod preview_readings;
+pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
 

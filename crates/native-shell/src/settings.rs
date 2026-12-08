@@ -191,6 +191,7 @@ mod tests {
             speech: false,
             revision: 1,
             voices: Default::default(),
+            rule_toggles: Default::default(),
             readings: Default::default(),
             onboarding: Default::default(),
             #[cfg(feature = "qa-fixtures")]

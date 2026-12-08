@@ -22,6 +22,7 @@ pub struct View {
     pub onboarding: crate::onboarding::OnboardingView,
     pub history: crate::history::HistoryHead,
     pub readings: crate::readings::ReadingsView,
+    pub rule_toggles: crate::rule_toggles::RuleToggles,
 }
 
 impl View {
@@ -54,6 +55,7 @@ impl View {
             onboarding: crate::onboarding::OnboardingView::read(&v)?,
             history: crate::history::HistoryHead::read(&v)?,
             readings: crate::readings::ReadingsView::read(&v)?,
+            rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
         })
     }
@@ -86,6 +88,7 @@ enum Command {
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
+    RuleToggle(danmakuvoice::preview_rule_toggles::RuleToggleEdit),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
@@ -218,6 +221,11 @@ impl Bridge {
                             .block_on(controller.edit_reading(edit))
                             .and_then(View::read),
                     )),
+                    Command::RuleToggle(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_rule_toggle(edit))
+                            .and_then(View::read),
+                    )),
                     Command::Setting(a) => send(Reply::View(
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
@@ -330,6 +338,9 @@ impl Bridge {
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
+    }
+    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RuleToggleEdit) {
+        self.queue_change(Command::RuleToggle(edit));
     }
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));

@@ -17,6 +17,7 @@ mod onboarding;
 mod overlay_preview;
 mod pacing;
 mod readings;
+mod rule_toggles;
 mod settings;
 #[cfg(windows)]
 mod tray;
@@ -176,6 +177,7 @@ struct App {
     overlay_error: Option<String>,
     guide: Option<onboarding::Guide>,
     backup_open: bool,
+    rule_toggles_open: bool,
     backup_pane: backup::BackupPane,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
@@ -793,6 +795,28 @@ impl eframe::App for App {
                         if let Some(b) = &mut self.bridge
                             && let Some(v) = &b.view
                         {
+                            if !self.rule_toggles_open
+                                && !self.backup_open
+                                && self.readings.is_none()
+                                && self.guide.is_none()
+                                && ui.button(tr("播报规则", "Announcement rules")).clicked()
+                            {
+                                self.rule_toggles_open = true;
+                            }
+                            if self.rule_toggles_open {
+                                if let Some(edit) =
+                                    v.rule_toggles.show(ui, v.revision, english, !b.pending)
+                                {
+                                    b.edit_rule_toggle(edit);
+                                }
+                                if ui
+                                    .button(tr("返回预览设置", "Back to preview settings"))
+                                    .clicked()
+                                {
+                                    self.rule_toggles_open = false;
+                                }
+                                return;
+                            }
                             if !self.backup_open
                                 && self.readings.is_none()
                                 && self.guide.is_none()
@@ -882,6 +906,7 @@ impl eframe::App for App {
         if !self.drawer {
             self.guide = None;
             self.readings = None;
+            self.rule_toggles_open = false;
             if self.backup_open {
                 self.backup_open = false;
                 self.backup_pane.hide_location();
@@ -1032,6 +1057,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 overlay_error: None,
                 guide: None,
                 backup_open: false,
+                rule_toggles_open: false,
                 backup_pane: Default::default(),
                 readings: None,
                 first_snapshot: false,
