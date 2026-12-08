@@ -1,0 +1,747 @@
+{
+  "scope": "Windows local; one empty scheduler at a time, fake IPv4 loopback HTTP, real in-process engine and memory ring only; no network provider or output device",
+  "runs": [
+    {
+      "profile": "test",
+      "local_head": "917db74b5c52036e4c12529afce77bea01488365",
+      "fixture_sha256": "2260922f680ec00e96c26f8516758f5a14e5afc65d5db0f3cbce731e41cbfa81",
+      "ffmpeg_sha256": "8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d",
+      "fixture_duration_s": 4.28,
+      "stats": {
+        "native": {
+          "submit_to_enqueue": {
+            "median_us": 21,
+            "max_us": 26
+          },
+          "enqueue_to_request": {
+            "median_us": 821,
+            "max_us": 900
+          },
+          "request_to_body": {
+            "median_us": 7413,
+            "max_us": 9443
+          },
+          "body_to_pcm": {
+            "median_us": 206,
+            "max_us": 229
+          },
+          "pcm_to_consume": {
+            "median_us": 5392,
+            "max_us": 6501
+          },
+          "submit_to_consume": {
+            "median_us": 12933,
+            "max_us": 14250
+          }
+        },
+        "matched_ffmpeg": {
+          "submit_to_enqueue": {
+            "median_us": 22,
+            "max_us": 26
+          },
+          "enqueue_to_request": {
+            "median_us": 850,
+            "max_us": 959
+          },
+          "request_to_body": {
+            "median_us": 7165,
+            "max_us": 8825
+          },
+          "body_to_pcm": {
+            "median_us": 29083,
+            "max_us": 30843
+          },
+          "pcm_to_consume": {
+            "median_us": 3604,
+            "max_us": 7817
+          },
+          "submit_to_consume": {
+            "median_us": 42064,
+            "max_us": 44951
+          }
+        },
+        "resampled_ffmpeg": {
+          "submit_to_enqueue": {
+            "median_us": 17,
+            "max_us": 23
+          },
+          "enqueue_to_request": {
+            "median_us": 595,
+            "max_us": 603
+          },
+          "request_to_body": {
+            "median_us": 7432,
+            "max_us": 9985
+          },
+          "body_to_pcm": {
+            "median_us": 29752,
+            "max_us": 30501
+          },
+          "pcm_to_consume": {
+            "median_us": 3538,
+            "max_us": 6292
+          },
+          "submit_to_consume": {
+            "median_us": 41173,
+            "max_us": 43316
+          }
+        }
+      },
+      "rows": {
+        "native": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 21,
+              "loopback_request": 882,
+              "first_nonempty_client_body": 8295,
+              "first_ring_output": 8524,
+              "first_nonzero_memory_callback": 13738,
+              "server_sent_chunked_end": 35336,
+              "queue_marked_played": 132102
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 21,
+              "loopback_request": 842,
+              "first_nonempty_client_body": 7539,
+              "first_ring_output": 7749,
+              "first_nonzero_memory_callback": 14250,
+              "server_sent_chunked_end": 35067,
+              "queue_marked_played": 129004
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 21,
+              "loopback_request": 790,
+              "first_nonempty_client_body": 10233,
+              "first_ring_output": 10446,
+              "first_nonzero_memory_callback": 12913,
+              "server_sent_chunked_end": 36782,
+              "queue_marked_played": 132922
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 23,
+              "loopback_request": 888,
+              "first_nonempty_client_body": 7342,
+              "first_ring_output": 7481,
+              "first_nonzero_memory_callback": 12873,
+              "server_sent_chunked_end": 34951,
+              "queue_marked_played": 131979
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 21,
+              "loopback_request": 831,
+              "first_nonempty_client_body": 8258,
+              "first_ring_output": 8464,
+              "first_nonzero_memory_callback": 13982,
+              "server_sent_chunked_end": 35698,
+              "queue_marked_played": 129213
+            }
+          },
+          {
+            "trial": 6,
+            "timestamp_us": {
+              "enqueued": 24,
+              "loopback_request": 924,
+              "first_nonempty_client_body": 9655,
+              "first_ring_output": 9883,
+              "first_nonzero_memory_callback": 12045,
+              "server_sent_chunked_end": 36911,
+              "queue_marked_played": 129549
+            }
+          },
+          {
+            "trial": 7,
+            "timestamp_us": {
+              "enqueued": 26,
+              "loopback_request": 919,
+              "first_nonempty_client_body": 7481,
+              "first_ring_output": 7654,
+              "first_nonzero_memory_callback": 13918,
+              "server_sent_chunked_end": 35233,
+              "queue_marked_played": 131341
+            }
+          },
+          {
+            "trial": 8,
+            "timestamp_us": {
+              "enqueued": 23,
+              "loopback_request": 836,
+              "first_nonempty_client_body": 6985,
+              "first_ring_output": 7132,
+              "first_nonzero_memory_callback": 12933,
+              "server_sent_chunked_end": 33079,
+              "queue_marked_played": 130368
+            }
+          },
+          {
+            "trial": 9,
+            "timestamp_us": {
+              "enqueued": 19,
+              "loopback_request": 699,
+              "first_nonempty_client_body": 9380,
+              "first_ring_output": 9575,
+              "first_nonzero_memory_callback": 11991,
+              "server_sent_chunked_end": 36696,
+              "queue_marked_played": 128549
+            }
+          }
+        ],
+        "matched_ffmpeg": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 25,
+              "loopback_request": 908,
+              "first_nonempty_client_body": 7074,
+              "first_ring_output": 35236,
+              "first_nonzero_memory_callback": 37380,
+              "server_sent_chunked_end": 33019,
+              "queue_marked_played": 156001
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 26,
+              "loopback_request": 985,
+              "first_nonempty_client_body": 7829,
+              "first_ring_output": 35515,
+              "first_nonzero_memory_callback": 35729,
+              "server_sent_chunked_end": 33100,
+              "queue_marked_played": 152578
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 22,
+              "loopback_request": 826,
+              "first_nonempty_client_body": 7991,
+              "first_ring_output": 37074,
+              "first_nonzero_memory_callback": 43402,
+              "server_sent_chunked_end": 34676,
+              "queue_marked_played": 162812
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 22,
+              "loopback_request": 921,
+              "first_nonempty_client_body": 6869,
+              "first_ring_output": 37676,
+              "first_nonzero_memory_callback": 42304,
+              "server_sent_chunked_end": 35486,
+              "queue_marked_played": 160136
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 21,
+              "loopback_request": 772,
+              "first_nonempty_client_body": 9597,
+              "first_ring_output": 39165,
+              "first_nonzero_memory_callback": 41322,
+              "server_sent_chunked_end": 36991,
+              "queue_marked_played": 161033
+            }
+          },
+          {
+            "trial": 6,
+            "timestamp_us": {
+              "enqueued": 24,
+              "loopback_request": 874,
+              "first_nonempty_client_body": 8651,
+              "first_ring_output": 36271,
+              "first_nonzero_memory_callback": 42635,
+              "server_sent_chunked_end": 33875,
+              "queue_marked_played": 158121
+            }
+          },
+          {
+            "trial": 7,
+            "timestamp_us": {
+              "enqueued": 22,
+              "loopback_request": 869,
+              "first_nonempty_client_body": 9533,
+              "first_ring_output": 38460,
+              "first_nonzero_memory_callback": 42064,
+              "server_sent_chunked_end": 36302,
+              "queue_marked_played": 160618
+            }
+          },
+          {
+            "trial": 8,
+            "timestamp_us": {
+              "enqueued": 22,
+              "loopback_request": 916,
+              "first_nonempty_client_body": 7537,
+              "first_ring_output": 37134,
+              "first_nonzero_memory_callback": 44951,
+              "server_sent_chunked_end": 35097,
+              "queue_marked_played": 159935
+            }
+          },
+          {
+            "trial": 9,
+            "timestamp_us": {
+              "enqueued": 19,
+              "loopback_request": 643,
+              "first_nonempty_client_body": 9036,
+              "first_ring_output": 39879,
+              "first_nonzero_memory_callback": 42047,
+              "server_sent_chunked_end": 37887,
+              "queue_marked_played": 158983
+            }
+          }
+        ],
+        "resampled_ffmpeg": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 17,
+              "loopback_request": 597,
+              "first_nonempty_client_body": 7972,
+              "first_ring_output": 37724,
+              "first_nonzero_memory_callback": 42097,
+              "server_sent_chunked_end": 35273,
+              "queue_marked_played": 157766
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 17,
+              "loopback_request": 620,
+              "first_nonempty_client_body": 8052,
+              "first_ring_output": 38553,
+              "first_nonzero_memory_callback": 40822,
+              "server_sent_chunked_end": 36407,
+              "queue_marked_played": 159186
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 23,
+              "loopback_request": 622,
+              "first_nonempty_client_body": 7115,
+              "first_ring_output": 37118,
+              "first_nonzero_memory_callback": 40656,
+              "server_sent_chunked_end": 34836,
+              "queue_marked_played": 162121
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 17,
+              "loopback_request": 576,
+              "first_nonempty_client_body": 8379,
+              "first_ring_output": 37024,
+              "first_nonzero_memory_callback": 43316,
+              "server_sent_chunked_end": 34646,
+              "queue_marked_played": 162918
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 18,
+              "loopback_request": 613,
+              "first_nonempty_client_body": 10598,
+              "first_ring_output": 38922,
+              "first_nonzero_memory_callback": 41173,
+              "server_sent_chunked_end": 36477,
+              "queue_marked_played": 162106
+            }
+          }
+        ]
+      }
+    },
+    {
+      "profile": "release",
+      "local_head": "532e2f4f3237e8099a4f69ae378b7e36d56ec128",
+      "fixture_sha256": "2260922f680ec00e96c26f8516758f5a14e5afc65d5db0f3cbce731e41cbfa81",
+      "ffmpeg_sha256": "8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d",
+      "fixture_duration_s": 4.17,
+      "stats": {
+        "native": {
+          "submit_to_enqueue": {
+            "median_us": 4,
+            "max_us": 5
+          },
+          "enqueue_to_request": {
+            "median_us": 466,
+            "max_us": 525
+          },
+          "request_to_body": {
+            "median_us": 7727,
+            "max_us": 9615
+          },
+          "body_to_pcm": {
+            "median_us": 159,
+            "max_us": 286
+          },
+          "pcm_to_consume": {
+            "median_us": 3417,
+            "max_us": 6721
+          },
+          "submit_to_consume": {
+            "median_us": 13359,
+            "max_us": 14333
+          }
+        },
+        "matched_ffmpeg": {
+          "submit_to_enqueue": {
+            "median_us": 4,
+            "max_us": 5
+          },
+          "enqueue_to_request": {
+            "median_us": 471,
+            "max_us": 523
+          },
+          "request_to_body": {
+            "median_us": 7460,
+            "max_us": 8323
+          },
+          "body_to_pcm": {
+            "median_us": 29919,
+            "max_us": 30896
+          },
+          "pcm_to_consume": {
+            "median_us": 2237,
+            "max_us": 7524
+          },
+          "submit_to_consume": {
+            "median_us": 41190,
+            "max_us": 44816
+          }
+        },
+        "resampled_ffmpeg": {
+          "submit_to_enqueue": {
+            "median_us": 4,
+            "max_us": 5
+          },
+          "enqueue_to_request": {
+            "median_us": 478,
+            "max_us": 492
+          },
+          "request_to_body": {
+            "median_us": 7635,
+            "max_us": 8309
+          },
+          "body_to_pcm": {
+            "median_us": 30531,
+            "max_us": 31171
+          },
+          "pcm_to_consume": {
+            "median_us": 2233,
+            "max_us": 3893
+          },
+          "submit_to_consume": {
+            "median_us": 41489,
+            "max_us": 41919
+          }
+        }
+      },
+      "rows": {
+        "native": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 428,
+              "first_nonempty_client_body": 7440,
+              "first_ring_output": 7525,
+              "first_nonzero_memory_callback": 13537,
+              "server_sent_chunked_end": 34895,
+              "queue_marked_played": 133446
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 456,
+              "first_nonempty_client_body": 9324,
+              "first_ring_output": 9542,
+              "first_nonzero_memory_callback": 12031,
+              "server_sent_chunked_end": 36288,
+              "queue_marked_played": 126665
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 469,
+              "first_nonempty_client_body": 9681,
+              "first_ring_output": 9942,
+              "first_nonzero_memory_callback": 13359,
+              "server_sent_chunked_end": 38076,
+              "queue_marked_played": 126476
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 470,
+              "first_nonempty_client_body": 8197,
+              "first_ring_output": 8344,
+              "first_nonzero_memory_callback": 13993,
+              "server_sent_chunked_end": 36552,
+              "queue_marked_played": 129168
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 529,
+              "first_nonempty_client_body": 9038,
+              "first_ring_output": 9324,
+              "first_nonzero_memory_callback": 12206,
+              "server_sent_chunked_end": 38408,
+              "queue_marked_played": 127130
+            }
+          },
+          {
+            "trial": 6,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 460,
+              "first_nonempty_client_body": 7757,
+              "first_ring_output": 7915,
+              "first_nonzero_memory_callback": 10506,
+              "server_sent_chunked_end": 35759,
+              "queue_marked_played": 129839
+            }
+          },
+          {
+            "trial": 7,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 474,
+              "first_nonempty_client_body": 7342,
+              "first_ring_output": 7501,
+              "first_nonzero_memory_callback": 13704,
+              "server_sent_chunked_end": 32875,
+              "queue_marked_played": 127433
+            }
+          },
+          {
+            "trial": 8,
+            "timestamp_us": {
+              "enqueued": 5,
+              "loopback_request": 477,
+              "first_nonempty_client_body": 10092,
+              "first_ring_output": 10256,
+              "first_nonzero_memory_callback": 12855,
+              "server_sent_chunked_end": 39560,
+              "queue_marked_played": 126084
+            }
+          },
+          {
+            "trial": 9,
+            "timestamp_us": {
+              "enqueued": 5,
+              "loopback_request": 521,
+              "first_nonempty_client_body": 7499,
+              "first_ring_output": 7612,
+              "first_nonzero_memory_callback": 14333,
+              "server_sent_chunked_end": 36568,
+              "queue_marked_played": 125886
+            }
+          }
+        ],
+        "matched_ffmpeg": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 465,
+              "first_nonempty_client_body": 7925,
+              "first_ring_output": 38348,
+              "first_nonzero_memory_callback": 43285,
+              "server_sent_chunked_end": 36415,
+              "queue_marked_played": 158768
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 5,
+              "loopback_request": 501,
+              "first_nonempty_client_body": 8141,
+              "first_ring_output": 39037,
+              "first_nonzero_memory_callback": 41190,
+              "server_sent_chunked_end": 36795,
+              "queue_marked_played": 158185
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 527,
+              "first_nonempty_client_body": 7472,
+              "first_ring_output": 37391,
+              "first_nonzero_memory_callback": 41320,
+              "server_sent_chunked_end": 35522,
+              "queue_marked_played": 156657
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 454,
+              "first_nonempty_client_body": 8777,
+              "first_ring_output": 37292,
+              "first_nonzero_memory_callback": 44816,
+              "server_sent_chunked_end": 35367,
+              "queue_marked_played": 162963
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 480,
+              "first_nonempty_client_body": 7407,
+              "first_ring_output": 34972,
+              "first_nonzero_memory_callback": 37209,
+              "server_sent_chunked_end": 32918,
+              "queue_marked_played": 153926
+            }
+          },
+          {
+            "trial": 6,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 475,
+              "first_nonempty_client_body": 8636,
+              "first_ring_output": 38682,
+              "first_nonzero_memory_callback": 40799,
+              "server_sent_chunked_end": 36523,
+              "queue_marked_played": 159120
+            }
+          },
+          {
+            "trial": 7,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 495,
+              "first_nonempty_client_body": 7634,
+              "first_ring_output": 35334,
+              "first_nonzero_memory_callback": 37509,
+              "server_sent_chunked_end": 33509,
+              "queue_marked_played": 155699
+            }
+          },
+          {
+            "trial": 8,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 454,
+              "first_nonempty_client_body": 7918,
+              "first_ring_output": 37870,
+              "first_nonzero_memory_callback": 42885,
+              "server_sent_chunked_end": 36010,
+              "queue_marked_played": 157731
+            }
+          },
+          {
+            "trial": 9,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 455,
+              "first_nonempty_client_body": 7541,
+              "first_ring_output": 35631,
+              "first_nonzero_memory_callback": 35723,
+              "server_sent_chunked_end": 33668,
+              "queue_marked_played": 151818
+            }
+          }
+        ],
+        "resampled_ffmpeg": [
+          {
+            "trial": 1,
+            "timestamp_us": {
+              "enqueued": 3,
+              "loopback_request": 423,
+              "first_nonempty_client_body": 8058,
+              "first_ring_output": 39229,
+              "first_nonzero_memory_callback": 41489,
+              "server_sent_chunked_end": 37128,
+              "queue_marked_played": 157649
+            }
+          },
+          {
+            "trial": 2,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 496,
+              "first_nonempty_client_body": 6530,
+              "first_ring_output": 34984,
+              "first_nonzero_memory_callback": 37074,
+              "server_sent_chunked_end": 32864,
+              "queue_marked_played": 151056
+            }
+          },
+          {
+            "trial": 3,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 445,
+              "first_nonempty_client_body": 8696,
+              "first_ring_output": 39686,
+              "first_nonzero_memory_callback": 41919,
+              "server_sent_chunked_end": 37683,
+              "queue_marked_played": 160210
+            }
+          },
+          {
+            "trial": 4,
+            "timestamp_us": {
+              "enqueued": 5,
+              "loopback_request": 483,
+              "first_nonempty_client_body": 8792,
+              "first_ring_output": 37694,
+              "first_nonzero_memory_callback": 41587,
+              "server_sent_chunked_end": 35514,
+              "queue_marked_played": 158427
+            }
+          },
+          {
+            "trial": 5,
+            "timestamp_us": {
+              "enqueued": 4,
+              "loopback_request": 482,
+              "first_nonempty_client_body": 8100,
+              "first_ring_output": 38631,
+              "first_nonzero_memory_callback": 40824,
+              "server_sent_chunked_end": 36536,
+              "queue_marked_played": 158925
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
