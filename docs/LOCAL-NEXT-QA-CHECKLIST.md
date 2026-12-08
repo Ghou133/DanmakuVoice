@@ -77,6 +77,8 @@ if ($LASTEXITCODE -ne 0) { throw 'QA dependency gate failed' }
 | 场景相位 `--scene-time-ms` | 仅 QA；需 `--scene-only --capture`，不得与离线控制器或聊天夹具混用，限 0–60000 毫秒。这是相位夹具，不是当前允许的无窗口操作。 |
 | `--voice-editor-fixture` | 仅 QA；需离线控制器，不能与场景/聊天夹具混用。只创建或编辑固定合成预设，实际写入专用临时库；无凭据、不可改 provider/voice 身份、默认音色或拨号；过期 revision 拒绝。 |
 | `--overlay-preview-fixture` | 仅 QA；需离线控制器，不混用 capture/smoke/tray 或其它夹具。进入界面不监听；明确点击启动才绑定随机 `127.0.0.1` 端口，有连接上限、超时与停止回收。不可接 OBS 客户端、读取旧配置或把短期能力网址写入日志。不得在本轮打开浏览器、OBS 或触发控件。 |
+| `--synthetic-feed` | 独立 QA 弹幕与归档，不使用调度器或音频，不与下面的核心流程混用。 |
+| `--qa-core-flow` | 独立 QA 核心流程。仅同一模拟登录确认后启动独占临时档案、单条合成弹幕和只绑定 IPv4 回环的假提供商，真实调度器完成后逐样本核对内存 PCM；不使用实际账户、扬声器或用户配置。退出后撤下旧会话，等待清理再启动已确认的新会话。无网络代理、重定向或用户指定地址。 |
 | 临时控制器 / 配置备份 | 顺着 `bridge.rs` → `OfflinePreview::open` → `Application::new_isolated_preview` 验证只能从内部 TempDir 创建、固定禁网、跳过全局诊断/设备/OBS 探测及 HKCU 自启动查询。普通 v4 导出如已在该提交存在，仅取该离线库、无凭据、目标由短命临时目录控制；不把引擎新增 API 等同于新窗口已接入导入/迁移。 |
 | 首次引导 | 当前窗口仅产生 Offline 回执；合成 ticket/UID/房间状态用 headless 控件测试验证；不消费旧快照二维码图/凭据。不声称完成线上 B 站或豆包授权。 |
 
