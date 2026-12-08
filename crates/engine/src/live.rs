@@ -40,6 +40,9 @@ pub const LIVE_EVENT_CHANNEL_CAPACITY: usize = 128;
 pub const LIVE_RECENT_EVENT_LIMIT: usize = 100;
 pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
 
+#[cfg(any(test, feature = "qa-fixtures"))]
+pub mod synthetic;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveFailure {
     Storage,
@@ -168,7 +171,8 @@ struct WorkerContext {
     tts_enabled: Arc<Mutex<bool>>,
     playback_changes: watch::Receiver<u64>,
     emote_catalog: watch::Receiver<Arc<ReceivedEmoteCatalog>>,
-    data_dir: PathBuf,
+    // No storage capability exists in the synthetic display-only worker.
+    data_dir: Option<PathBuf>,
     dobao_device: Option<DoubaoDevice>,
     updates: watch::Sender<LiveSnapshot>,
     cancel: CancellationToken,
@@ -418,7 +422,7 @@ impl LiveController {
                 scheduler: self.scheduler.clone(),
                 tts_enabled: self.tts_enabled.clone(),
                 playback_changes: self.playback_changes.subscribe(),
-                data_dir: self.data_dir.clone(),
+                data_dir: Some(self.data_dir.clone()),
                 dobao_device: self.dobao_device.clone(),
                 updates: self.updates.clone(),
                 cancel: cancel.clone(),
@@ -680,6 +684,7 @@ async fn run_events(
                 if pipeline.pending_gifts() == 0 {
                     continue;
                 }
+                let Some(data_dir) = data_dir.as_deref() else { continue; };
                 let event_generation = playback_generation;
                 if !*tts_enabled.lock().await {
                     continue;
@@ -689,7 +694,7 @@ async fn run_events(
                     let refresh = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => break 'session,
-                        result = load_merge_settings(&data_dir) => result,
+                        result = load_merge_settings(data_dir) => result,
                     };
                     if reconcile_playback_generation(
                         &mut pipeline, &mut playback_changes, &mut playback_generation) {
@@ -699,7 +704,7 @@ async fn run_events(
                         .map_err(|_| LiveFailure::Storage)) {
                         Ok(flushed) => {
                             for event in flushed {
-                                if !dispatch_event(event, &data_dir, dobao_device.as_ref(),
+                                if !dispatch_event(event, data_dir, dobao_device.as_ref(),
                                     SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
                                         generation: &playback_changes },
                                     event_generation, &updates, &cancel).await { break 'session; }
@@ -713,7 +718,7 @@ async fn run_events(
                     continue;
                 }
                 for event in pipeline.drain_due(Instant::now()) {
-                    if !dispatch_event(event, &data_dir, dobao_device.as_ref(),
+                    if !dispatch_event(event, data_dir, dobao_device.as_ref(),
                         SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
@@ -752,15 +757,18 @@ async fn run_events(
                     continue;
                 }
                 let event_generation = playback_generation;
-                if !*tts_enabled.lock().await {
-                    pipeline.remember_event_id(&event, Instant::now());
-                    record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
-                    continue;
-                }
+                let data_dir = match data_dir.as_deref() {
+                    Some(data_dir) if *tts_enabled.lock().await => data_dir,
+                    _ => {
+                        pipeline.remember_event_id(&event, Instant::now());
+                        record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
+                        continue;
+                    }
+                };
                 let ingress = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break 'session,
-                    result = load_ingress_configuration(&data_dir) => result,
+                    result = load_ingress_configuration(data_dir) => result,
                 };
                 if reconcile_playback_generation(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
@@ -784,7 +792,7 @@ async fn run_events(
                     }
                 };
                 for ready in flushed {
-                    if !dispatch_event(ready, &data_dir, dobao_device.as_ref(),
+                    if !dispatch_event(ready, data_dir, dobao_device.as_ref(),
                         SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
@@ -803,7 +811,7 @@ async fn run_events(
                     continue;
                 }
                 for ready in pipeline.ingest(event, Instant::now()) {
-                    if !dispatch_event(ready, &data_dir, dobao_device.as_ref(),
+                    if !dispatch_event(ready, data_dir, dobao_device.as_ref(),
                         SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
@@ -2256,7 +2264,7 @@ mod tests {
                     tts_enabled: Arc::new(Mutex::new(false)),
                     playback_changes: playback_rx,
                     emote_catalog: watch::channel(Arc::new(ReceivedEmoteCatalog::default())).1,
-                    data_dir: PathBuf::from("unused-receive-only"),
+                    data_dir: Some(PathBuf::from("unused-receive-only")),
                     dobao_device: None,
                     updates,
                     cancel: CancellationToken::new(),
