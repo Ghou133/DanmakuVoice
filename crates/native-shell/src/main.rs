@@ -18,6 +18,10 @@ mod history;
 mod live_fixture;
 #[cfg(feature = "qa-fixtures")]
 mod live_fixture_scene;
+#[cfg(feature = "native-login-trial")]
+mod native_login_trial_host;
+#[cfg(feature = "native-login-trial")]
+mod native_login_trial_view;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
@@ -49,6 +53,7 @@ struct Options {
     synthetic_feed: bool,
     qa_core_flow: bool,
     qa_controller_login: bool,
+    native_login_trial: bool,
     seconds: Option<u64>,
     scene_only: bool,
     scene_time_ms: Option<u64>,
@@ -78,6 +83,7 @@ impl Options {
                 #[cfg(feature="qa-fixtures")] Some("--synthetic-feed")=>res.synthetic_feed=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-core-flow")=>res.qa_core_flow=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-login")=>res.qa_controller_login=true,
+                #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>res.native_login_trial=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -94,6 +100,25 @@ impl Options {
                 }
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
+        }
+        if res.native_login_trial
+            && (res.qa_controller_login
+                || res.engine
+                || res.qa_core_flow
+                || res.synthetic_feed
+                || res.fixture
+                || res.tray
+                || res.smoke
+                || res.capture.is_some()
+                || res.scene_only
+                || res.scene_time_ms.is_some()
+                || res.seconds.is_some()
+                || res.deep
+                || res.settings
+                || res.overlay_preview_fixture
+                || res.voice_editor_fixture)
+        {
+            return Err("--native-login-trial is a separate temporary sign-in mode".into());
         }
         if res.qa_controller_login
             && (res.engine
@@ -1062,9 +1087,86 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(feature = "native-login-trial")]
+struct TrialWindow {
+    host: native_login_trial_host::NativeLoginTrialHost,
+    view: native_login_trial_view::NativeLoginTrialView,
+}
+
+#[cfg(feature = "native-login-trial")]
+impl eframe::App for TrialWindow {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.view.retire();
+            self.host.request_close();
+        } else if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            self.view.suspend_texture();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        use native_login_trial_view::LoginTrialAction;
+        if ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false)) {
+            self.view.suspend_texture();
+            return;
+        }
+        let snapshot = self.host.snapshot();
+        match self.view.show(ui, &snapshot, false) {
+            Some(LoginTrialAction::Begin) => {
+                let _ = self.host.begin();
+            }
+            Some(LoginTrialAction::Cancel(id)) => {
+                let _ = self.host.cancel(&id);
+            }
+            None => {}
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.view.retire();
+        self.host.request_close();
+    }
+}
+
+#[cfg(feature = "native-login-trial")]
+fn run_native_login_trial() -> Result<(), Box<dyn std::error::Error>> {
+    let cleanup = bridge::Cleanup::default();
+    let actor_cleanup = cleanup.clone();
+    let app_result = eframe::run_native(
+        "DanmakuVoice · 独立登录试验",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([620., 640.])
+                .with_min_inner_size([420., 500.]),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx, true)?;
+            let wake = cc.egui_ctx.clone();
+            let host = native_login_trial_host::NativeLoginTrialHost::open(
+                move || wake.request_repaint(),
+                actor_cleanup,
+            )?;
+            Ok(Box::new(TrialWindow {
+                host,
+                view: Default::default(),
+            }))
+        }),
+    );
+    let cleanup_result = cleanup.finish(Duration::from_secs(5));
+    app_result?;
+    cleanup_result?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let options = Options::parse()?;
+    #[cfg(feature = "native-login-trial")]
+    if options.native_login_trial {
+        return run_native_login_trial();
+    }
     let capture = options.capture.is_some();
     let verify_engine = options.smoke && options.engine;
     let result = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -1251,6 +1353,29 @@ mod fixture_arguments {
         assert!(!normal.synthetic_feed);
         assert!(!normal.qa_core_flow);
         assert!(!normal.qa_controller_login);
+        assert!(!normal.native_login_trial);
+        #[cfg(not(feature = "native-login-trial"))]
+        assert!(parse(&["--native-login-trial"]).is_err());
+        #[cfg(feature = "native-login-trial")]
+        {
+            assert!(parse(&["--native-login-trial"]).unwrap().native_login_trial);
+            for flag in [
+                "--qa-controller-login",
+                "--qa-core-flow",
+                "--synthetic-feed",
+                "--offline-engine",
+                "--tray",
+                "--smoke",
+                "--fixture",
+                "--settings",
+                "--deep",
+                "--scene-only",
+            ] {
+                assert!(parse(&["--native-login-trial", flag]).is_err());
+                assert!(parse(&[flag, "--native-login-trial"]).is_err());
+            }
+            assert!(parse(&["--native-login-trial", "--capture", "unused.png"]).is_err());
+        }
         for opt in ["--qa-controller-login", "--night", "--smoke"] {
             assert!(parse(&["--capture", opt]).is_err());
         }

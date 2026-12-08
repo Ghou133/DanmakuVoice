@@ -120,7 +120,7 @@ pub struct Cleanup(
     Arc<Mutex<Option<&'static str>>>,
 );
 impl Cleanup {
-    #[cfg(feature = "qa-fixtures")]
+    #[cfg(any(feature = "qa-fixtures", feature = "native-login-trial"))]
     pub(crate) fn register(&self, worker: std::thread::JoinHandle<()>) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
@@ -130,7 +130,7 @@ impl Cleanup {
         Ok(())
     }
 
-    #[cfg(feature = "qa-fixtures")]
+    #[cfg(any(feature = "qa-fixtures", feature = "native-login-trial"))]
     pub(crate) fn report_failure(&self, sanitized: &'static str) {
         self.1
             .lock()

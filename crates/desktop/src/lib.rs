@@ -14,6 +14,8 @@ pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
 
+#[cfg(feature = "native-login-trial")]
+pub use app::native_bili_qr::NativeLoginTrial;
 pub use app::native_bili_qr::{
     NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeBiliRoomFailure,
 };

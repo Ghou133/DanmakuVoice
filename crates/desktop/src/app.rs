@@ -214,6 +214,8 @@ struct Controller {
     local_services: LocalServices,
     network_disabled: bool,
     isolated_preview: bool,
+    #[cfg(feature = "native-login-trial")]
+    native_login_trial: bool,
     shutdown: CancellationToken,
     status: String,
     status_error: bool,
@@ -304,19 +306,27 @@ impl Application {
         Ok(ReconfigurationGuard(self.clone()))
     }
     pub fn new(data_dir: PathBuf, network_disabled: bool) -> Result<Self, String> {
-        Self::open_profile(data_dir, network_disabled, false)
+        Self::open_profile(data_dir, network_disabled, false, false)
     }
 
     pub(crate) fn new_isolated_preview(data_dir: PathBuf) -> Result<Self, String> {
         // The diagnostics sink is process-global. A temporary preview must not
         // attach or retarget it, especially when a preview profile is dropped.
-        Self::open_profile(data_dir, true, true)
+        Self::open_profile(data_dir, true, true, false)
+    }
+
+    #[cfg(feature = "native-login-trial")]
+    fn new_native_login_trial(data_dir: PathBuf) -> Result<Self, String> {
+        // Keep the entire shared controller offline. Only the typed native
+        // QR interface may use the fixed provider in this new private profile.
+        Self::open_profile(data_dir, true, true, true)
     }
 
     fn open_profile(
         data_dir: PathBuf,
         network_disabled: bool,
         isolated_preview: bool,
+        native_login_trial: bool,
     ) -> Result<Self, String> {
         let mut store = DataStore::open(&data_dir).map_err(display)?;
         let mut prefs = store.load_desktop_preferences().map_err(display)?;
@@ -364,7 +374,9 @@ impl Application {
         let local_services = LocalServices::new(paths.dots_dir, paths.gpt_sovits_dir);
         // Prepare the built-in decoder on first launch. Audio setup retries if
         // a transient filesystem error prevented this optional warm-up.
-        let _ = embedded_ffmpeg::ensure(&data_dir);
+        if !native_login_trial {
+            let _ = embedded_ffmpeg::ensure(&data_dir);
+        }
         if !isolated_preview {
             let _ = diagnostics::init(&data_dir);
         }
@@ -374,6 +386,8 @@ impl Application {
             local_services,
             network_disabled,
             isolated_preview,
+            #[cfg(feature = "native-login-trial")]
+            native_login_trial,
             shutdown: CancellationToken::new(),
             status: startup_status,
             status_error: startup_status_error,
@@ -451,8 +465,10 @@ impl Application {
             obs_status: json!({"state": "idle"}),
             obs_activity: broadcast::ObsActivity::default(),
         })));
-        app.lock()?.ensure_first_default(None)?;
-        app.lock()?.ensure_overlay_token()?;
+        if !native_login_trial {
+            app.lock()?.ensure_first_default(None)?;
+            app.lock()?.ensure_overlay_token()?;
+        }
         Ok(app)
     }
 
@@ -1114,7 +1130,14 @@ impl Application {
     }
 
     pub async fn dispatch(&self, action: &str, payload: Value) -> Result<Value, String> {
-        let shutdown = self.shutdown_token()?;
+        let shutdown = {
+            let state = self.lock()?;
+            #[cfg(feature = "native-login-trial")]
+            if state.native_login_trial {
+                return Err("原生临时登录试用不接受通用命令".into());
+            }
+            state.shutdown.clone()
+        };
         if shutdown.is_cancelled() {
             return Err("程序正在退出".into());
         }
@@ -2465,6 +2488,27 @@ impl Application {
         &self,
         lease: Option<Arc<ReconfigurationGuard>>,
     ) -> Result<(), String> {
+        #[cfg(feature = "native-login-trial")]
+        {
+            let state = self.lock()?;
+            if state.native_login_trial {
+                // This fresh login-only role cannot start live/audio or
+                // dispatch general commands. Do not spawn a stop actor that
+                // could retain the private database beyond worker teardown.
+                if !state.isolated_preview
+                    || !state.network_disabled
+                    || state.live.is_some()
+                    || state.scheduler.is_some()
+                    || state.audio.is_some()
+                    || state.connecting
+                    || state.stopping
+                    || state.pending_stops != 0
+                {
+                    return Err("临时登录试用无法处理正在运行的接收任务".into());
+                }
+                return Ok(());
+            }
+        }
         let app = self.clone();
         tokio::spawn(async move {
             let _lease = lease;

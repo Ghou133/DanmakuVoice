@@ -18,6 +18,12 @@ mod fixture;
 #[cfg(feature = "qa-native-login")]
 pub use fixture::{NativeLoginFixture, NativeLoginStage};
 
+#[cfg(feature = "native-login-trial")]
+#[path = "native_login_trial.rs"]
+mod trial;
+#[cfg(feature = "native-login-trial")]
+pub use trial::NativeLoginTrial;
+
 #[derive(Clone)]
 #[must_use = "retain the ticket to observe and cancel this exact QR attempt"]
 pub struct NativeBiliQrAttempt {
@@ -137,6 +143,17 @@ impl RoomLookupFailure {
 }
 
 impl Controller {
+    fn native_bili_trial_allowed(&self) -> bool {
+        #[cfg(feature = "native-login-trial")]
+        {
+            self.native_login_trial && self.network_disabled && self.isolated_preview
+        }
+        #[cfg(not(feature = "native-login-trial"))]
+        {
+            false
+        }
+    }
+
     fn matching_native(&self, ticket: &NativeBiliQrAttempt) -> Option<&NativeAttemptState> {
         self.native_bili_qr.as_ref().filter(|a| {
             a.ticket.matches(ticket)
@@ -289,8 +306,8 @@ impl Application {
         let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
         if state.shutdown.is_cancelled()
             || state.reconfiguring
-            || (fixture && !state.network_disabled)
-            || (!fixture && (state.network_disabled || state.isolated_preview))
+            || (fixture && (!state.network_disabled || state.native_bili_trial_allowed()))
+            || (!fixture && !state.native_bili_trial_allowed())
         {
             return Err(NativeBiliQrError::Unavailable);
         }
@@ -369,8 +386,7 @@ impl Application {
     ) -> Result<(), NativeBiliQrError> {
         let (operation, cancel) = {
             let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
-            if state.network_disabled
-                || state.isolated_preview
+            if !state.native_bili_trial_allowed()
                 || state.shutdown.is_cancelled()
                 || state.reconfiguring
             {
@@ -480,7 +496,10 @@ impl Application {
         pixels: NativeQrPixels,
     ) -> Result<(), NativeBiliQrError> {
         let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
-        if !state.network_disabled || state.shutdown.is_cancelled() {
+        if !state.network_disabled
+            || state.native_bili_trial_allowed()
+            || state.shutdown.is_cancelled()
+        {
             return Err(NativeBiliQrError::Unavailable);
         }
         if !state
@@ -527,7 +546,10 @@ impl Application {
     ) -> Result<(), NativeBiliQrError> {
         let cancel = {
             let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
-            if !state.network_disabled || state.shutdown.is_cancelled() {
+            if !state.network_disabled
+                || state.native_bili_trial_allowed()
+                || state.shutdown.is_cancelled()
+            {
                 return Err(NativeBiliQrError::Unavailable);
             }
             state.expire_native_if_idle(ticket);
