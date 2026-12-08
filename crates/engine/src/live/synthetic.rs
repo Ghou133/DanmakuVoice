@@ -34,6 +34,14 @@ pub enum SyntheticViewer {
 }
 
 impl SyntheticViewer {
+    /// Decode a canonical fixture history key. Unknown keys must not fall
+    /// back to an unfiltered history query.
+    pub fn from_history_key(key: &str) -> Option<Self> {
+        [Self::A, Self::B, Self::Guest]
+            .into_iter()
+            .find(|viewer| viewer.key() == key)
+    }
+
     fn identity(self) -> (Option<u64>, &'static str) {
         match self {
             Self::A => (Some(1), "合成观众甲"),
@@ -261,6 +269,31 @@ mod tests {
         })
         .await
         .expect("display-only worker did not archive the synthetic event");
+    }
+
+    #[test]
+    fn fixture_history_keys_match_exactly_without_promoting_unknown_viewers() {
+        for viewer in [
+            SyntheticViewer::A,
+            SyntheticViewer::B,
+            SyntheticViewer::Guest,
+        ] {
+            assert_eq!(
+                SyntheticViewer::from_history_key(viewer.key()),
+                Some(viewer)
+            );
+        }
+        for key in [
+            "",
+            "uid:0",
+            "uid:01",
+            "uid:3",
+            "UID:1",
+            "name:合成观众甲",
+            "name:合成匿名观众 ",
+        ] {
+            assert_eq!(SyntheticViewer::from_history_key(key), None);
+        }
     }
 
     #[tokio::test]
