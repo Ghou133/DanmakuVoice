@@ -1,6 +1,7 @@
 //! Native, side-by-side candidate. Never opens the user's real profile or
 //! performs a login, chat/OBS/platform action or a TTS request.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod backup;
 mod bridge;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
@@ -155,6 +156,8 @@ struct App {
     #[cfg(feature = "qa-fixtures")]
     overlay_error: Option<String>,
     guide: Option<onboarding::Guide>,
+    backup_open: bool,
+    backup_pane: backup::BackupPane,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
     reduced: bool,
@@ -340,6 +343,9 @@ impl eframe::App for App {
             #[cfg(feature = "qa-fixtures")]
             if let Some(receipt) = b.preset_reply.take() {
                 self.voice_editor.settle(receipt, b.view.as_ref());
+            }
+            if let Some(receipt) = b.backup_reply.take() {
+                self.backup_pane.finish(receipt);
             }
             if let Some(r) = b.history_reply.take() {
                 self.history.accept(r);
@@ -708,6 +714,30 @@ impl eframe::App for App {
                         if let Some(b) = &mut self.bridge
                             && let Some(v) = &b.view
                         {
+                            if !self.backup_open
+                                && self.readings.is_none()
+                                && self.guide.is_none()
+                                && ui
+                                    .button(tr("配置备份预览", "Configuration backup preview"))
+                                    .clicked()
+                            {
+                                self.backup_open = true;
+                            }
+                            if self.backup_open {
+                                if self.backup_pane.show(ui, english, !b.pending)
+                                    && b.submit_backup()
+                                {
+                                    self.backup_pane.submitted();
+                                }
+                                if ui
+                                    .button(tr("返回预览设置", "Back to preview settings"))
+                                    .clicked()
+                                {
+                                    self.backup_open = false;
+                                    self.backup_pane.hide_location();
+                                }
+                                return;
+                            }
                             if self.readings.is_none()
                                 && self.guide.is_none()
                                 && ui.button(tr("记住的读法", "Saved readings")).clicked()
@@ -773,6 +803,10 @@ impl eframe::App for App {
         if !self.drawer {
             self.guide = None;
             self.readings = None;
+            if self.backup_open {
+                self.backup_open = false;
+                self.backup_pane.hide_location();
+            }
             #[cfg(feature = "qa-fixtures")]
             {
                 self.overlay = None;
@@ -909,6 +943,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "qa-fixtures")]
                 overlay_error: None,
                 guide: None,
+                backup_open: false,
+                backup_pane: Default::default(),
                 readings: None,
                 first_snapshot: false,
                 reduced: false,

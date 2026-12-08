@@ -1,7 +1,8 @@
 //! Bounded single-owner actor; the egui thread never opens the DB, joins an
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
-use danmakuvoice::{OfflinePreview, PreviewAction};
+use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     mpsc::{self, SyncSender},
@@ -58,7 +59,30 @@ impl View {
     }
 }
 
+/// UI metadata only. The worker owns the temporary write and its lifetime.
+/// Deliberately no Debug: the local path is not for diagnostic output.
+pub struct BackupReceipt {
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+fn retain_backup(
+    lease: &mut Option<PreviewBackup>,
+    next: Result<PreviewBackup, String>,
+) -> Result<BackupReceipt, String> {
+    // Keep the former export until the new one has finished writing. On a
+    // failed save the old file remains valid; success then retires it.
+    let backup = next?;
+    let receipt = BackupReceipt {
+        path: backup.path().to_owned(),
+        size_bytes: backup.size_bytes(),
+    };
+    drop(lease.replace(backup));
+    Ok(receipt)
+}
+
 enum Command {
+    Backup,
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
@@ -66,6 +90,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    Backup(Result<BackupReceipt, String>),
     #[cfg(feature = "qa-fixtures")]
     Preset {
         receipt: Result<(), String>,
@@ -82,6 +107,7 @@ pub struct Bridge {
     pub view: Option<View>,
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
+    pub backup_reply: Option<Result<BackupReceipt, String>>,
     #[cfg(feature = "qa-fixtures")]
     pub preset_reply: Option<Result<(), String>>,
 }
@@ -158,11 +184,17 @@ impl Bridge {
                     return;
                 }
             }
+            // The metadata sent to the GUI neither owns nor extends this lease.
+            let mut backup_lease = None;
             while let Ok(action) = rx.recv() {
                 if closing.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }
                 match action {
+                    Command::Backup => send(Reply::Backup(retain_backup(
+                        &mut backup_lease,
+                        runtime.block_on(controller.export_configuration_preview()),
+                    ))),
                     #[cfg(feature = "qa-fixtures")]
                     Command::Preset(edit) => {
                         let (receipt, view) = match runtime
@@ -202,6 +234,7 @@ impl Bridge {
             view: None,
             error: None,
             history_reply: None,
+            backup_reply: None,
             #[cfg(feature = "qa-fixtures")]
             preset_reply: None,
         }
@@ -215,6 +248,10 @@ impl Bridge {
         self.pending = false;
         let v = match v {
             Reply::View(v) => v,
+            Reply::Backup(receipt) => {
+                self.backup_reply = Some(receipt);
+                return None;
+            }
             #[cfg(feature = "qa-fixtures")]
             Reply::Preset { receipt, view } => {
                 self.preset_reply = Some(receipt);
@@ -241,6 +278,22 @@ impl Bridge {
             }
         }
     }
+    pub fn submit_backup(&mut self) -> bool {
+        if self.pending || self.view.is_none() || self.backup_reply.is_some() {
+            return false;
+        }
+        if self
+            .tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(Command::Backup).is_ok())
+        {
+            self.pending = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn submit_history(&mut self, h: crate::history::HistoryRead) {
         if self.pending || self.view.is_none() {
             self.history_reply = Some(h.fail("请等待当前操作".into()));
@@ -302,6 +355,70 @@ impl Drop for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn await_reply(bridge: &mut Bridge) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while bridge.pending {
+            bridge.receive();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "isolated preview did not respond"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    fn backup_worker_owns_exactly_one_scoped_lease_without_touching_view() {
+        let cleanup = Cleanup::default();
+        let mut b = Bridge::open(eframe::egui::Context::default(), cleanup.clone(), false);
+        assert!(!b.submit_backup());
+        await_reply(&mut b);
+        let original_revision = b.view.as_ref().unwrap().revision;
+        assert!(b.submit_backup());
+        assert!(!b.submit_backup());
+        await_reply(&mut b);
+        assert!(!b.submit_backup()); // the prior result has not been taken
+        let first = b.backup_reply.take().unwrap().unwrap();
+        let actual = std::fs::read(&first.path).unwrap();
+        assert_eq!(first.size_bytes, actual.len() as u64);
+        let contents: serde_json::Value = serde_json::from_slice(&actual).unwrap();
+        assert_eq!(contents["format_version"], 4);
+        assert_eq!(b.view.as_ref().unwrap().revision, original_revision);
+
+        assert!(b.submit_backup());
+        await_reply(&mut b);
+        let second = b.backup_reply.take().unwrap().unwrap();
+        assert!(first.path != second.path);
+        assert!(!first.path.exists());
+        assert!(second.path.is_file());
+        assert_eq!(b.view.as_ref().unwrap().revision, original_revision);
+
+        drop(b);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+        assert!(!second.path.exists());
+    }
+
+    #[test]
+    fn a_failed_export_does_not_replace_a_valid_lease() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let preview = OfflinePreview::open().unwrap();
+        let mut lease = None;
+        let first = retain_backup(
+            &mut lease,
+            rt.block_on(preview.export_configuration_preview()),
+        )
+        .unwrap();
+        assert!(retain_backup(&mut lease, Err("simulated export error".into())).is_err());
+        assert!(lease.as_ref().unwrap().path() == first.path);
+        assert!(first.path.is_file());
+        drop(lease);
+        assert!(!first.path.exists());
+    }
+
     #[test]
     fn slow_worker_cannot_block_window_teardown_and_can_be_reaped() {
         use std::time::{Duration, Instant};
