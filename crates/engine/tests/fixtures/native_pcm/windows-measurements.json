@@ -1,0 +1,247 @@
+{
+  "baseline_git": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "os_version": "10.0.26300",
+  "arch": "AMD64",
+  "profile": "cargo test --release, committed workspace profile (size / fat LTO), not a packaged Store binary",
+  "rustc": "1.98.1",
+  "ffmpeg_sha256": "8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d",
+  "fixture": "Synthetic PCM16, no network, sound card, microphone, or TTS provider. Shared development machine; uncontrolled concurrent load.",
+  "first_ring": {
+    "units": "microseconds",
+    "sample_rate_hz": 44100,
+    "channels": 1,
+    "fixture_frames": 4410,
+    "warmup_pairs": 3,
+    "pairs": 31,
+    "median_old": 21157,
+    "median_new": 300,
+    "p95_old": 39036,
+    "p95_new": 409,
+    "samples": [
+      {
+        "trial": 1,
+        "baseline_us": 24089,
+        "candidate_us": 217
+      },
+      {
+        "trial": 2,
+        "baseline_us": 24544,
+        "candidate_us": 303
+      },
+      {
+        "trial": 3,
+        "baseline_us": 26282,
+        "candidate_us": 256
+      },
+      {
+        "trial": 4,
+        "baseline_us": 39036,
+        "candidate_us": 340
+      },
+      {
+        "trial": 5,
+        "baseline_us": 28295,
+        "candidate_us": 296
+      },
+      {
+        "trial": 6,
+        "baseline_us": 42226,
+        "candidate_us": 325
+      },
+      {
+        "trial": 7,
+        "baseline_us": 32136,
+        "candidate_us": 300
+      },
+      {
+        "trial": 8,
+        "baseline_us": 25954,
+        "candidate_us": 288
+      },
+      {
+        "trial": 9,
+        "baseline_us": 25438,
+        "candidate_us": 404
+      },
+      {
+        "trial": 10,
+        "baseline_us": 24278,
+        "candidate_us": 305
+      },
+      {
+        "trial": 11,
+        "baseline_us": 24236,
+        "candidate_us": 303
+      },
+      {
+        "trial": 12,
+        "baseline_us": 22332,
+        "candidate_us": 328
+      },
+      {
+        "trial": 13,
+        "baseline_us": 20775,
+        "candidate_us": 388
+      },
+      {
+        "trial": 14,
+        "baseline_us": 19661,
+        "candidate_us": 217
+      },
+      {
+        "trial": 15,
+        "baseline_us": 20219,
+        "candidate_us": 217
+      },
+      {
+        "trial": 16,
+        "baseline_us": 19393,
+        "candidate_us": 258
+      },
+      {
+        "trial": 17,
+        "baseline_us": 19583,
+        "candidate_us": 301
+      },
+      {
+        "trial": 18,
+        "baseline_us": 19610,
+        "candidate_us": 464
+      },
+      {
+        "trial": 19,
+        "baseline_us": 24822,
+        "candidate_us": 404
+      },
+      {
+        "trial": 20,
+        "baseline_us": 17336,
+        "candidate_us": 275
+      },
+      {
+        "trial": 21,
+        "baseline_us": 17596,
+        "candidate_us": 285
+      },
+      {
+        "trial": 22,
+        "baseline_us": 18470,
+        "candidate_us": 185
+      },
+      {
+        "trial": 23,
+        "baseline_us": 19526,
+        "candidate_us": 275
+      },
+      {
+        "trial": 24,
+        "baseline_us": 19454,
+        "candidate_us": 318
+      },
+      {
+        "trial": 25,
+        "baseline_us": 20534,
+        "candidate_us": 306
+      },
+      {
+        "trial": 26,
+        "baseline_us": 20780,
+        "candidate_us": 409
+      },
+      {
+        "trial": 27,
+        "baseline_us": 21157,
+        "candidate_us": 249
+      },
+      {
+        "trial": 28,
+        "baseline_us": 23621,
+        "candidate_us": 271
+      },
+      {
+        "trial": 29,
+        "baseline_us": 21140,
+        "candidate_us": 279
+      },
+      {
+        "trial": 30,
+        "baseline_us": 19698,
+        "candidate_us": 382
+      },
+      {
+        "trial": 31,
+        "baseline_us": 26477,
+        "candidate_us": 228
+      }
+    ]
+  },
+  "allocation_bytes": {
+    "sample_rate_hz": 48000,
+    "capacity_frames": 96000,
+    "rows": [
+      {
+        "channels": 1,
+        "old_alloc": 7680640,
+        "old_free": 7680640,
+        "new_alloc": 2304768,
+        "new_free": 2304768
+      },
+      {
+        "channels": 2,
+        "old_alloc": 7680640,
+        "old_free": 7680640,
+        "new_alloc": 2304768,
+        "new_free": 2304768
+      },
+      {
+        "channels": 6,
+        "old_alloc": 7680640,
+        "old_free": 7680640,
+        "new_alloc": 7680768,
+        "new_free": 7680768
+      },
+      {
+        "channels": 16,
+        "old_alloc": 7680640,
+        "old_free": 7680640,
+        "new_alloc": 7680768,
+        "new_free": 7680768
+      }
+    ]
+  },
+  "roundtrip_time_ns": {
+    "block_frames": 480,
+    "warmup_pairs": 4,
+    "pairs": 99,
+    "rows": [
+      {
+        "channels": 1,
+        "median_old_ns": 18300,
+        "median_new_ns": 12500,
+        "p95_old_ns": 20400,
+        "p95_new_ns": 13000
+      },
+      {
+        "channels": 2,
+        "median_old_ns": 18300,
+        "median_new_ns": 13000,
+        "p95_old_ns": 21400,
+        "p95_new_ns": 13200
+      },
+      {
+        "channels": 6,
+        "median_old_ns": 19600,
+        "median_new_ns": 19100,
+        "p95_old_ns": 20100,
+        "p95_new_ns": 19500
+      },
+      {
+        "channels": 16,
+        "median_old_ns": 21400,
+        "median_new_ns": 21200,
+        "p95_old_ns": 22300,
+        "p95_new_ns": 21400
+      }
+    ]
+  }
+}

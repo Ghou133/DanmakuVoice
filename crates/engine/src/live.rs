@@ -1620,6 +1620,105 @@ mod tests {
         controller.stop().await.unwrap();
     }
 
+    // Deliberately exercise the real bounded worker/archives rather than a
+    // benchmark that merely appends directly to the history vector.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "opt-in real worker soak with synthetic events (no login, network or audio)"]
+    async fn synthetic_receive_only_soak() {
+        use std::time::Instant;
+        const BURST: u64 = 200;
+        const ROOM: u64 = 42;
+        let seconds = std::env::var("DANMAKUVOICE_SOAK_SECONDS")
+            .ok()
+            .map(|value| value.parse::<u64>().expect("soak duration must be numeric"))
+            .unwrap_or(120);
+        assert!((10..=1800).contains(&seconds));
+        let profile = tempfile::tempdir().unwrap();
+        let data_dir = profile.path().join("must-not-exist");
+        let controller = LiveController::new_receive_only(&data_dir).unwrap();
+        let producer = controller.start_offline(ROOM).await.unwrap();
+        let mut sub = controller.subscribe();
+        let start = tokio::time::Instant::now();
+        let wall = Instant::now();
+        let mut samples = Vec::with_capacity(seconds as usize);
+        for tick in 0..seconds {
+            tokio::time::sleep_until(start + Duration::from_secs(tick)).await;
+            let batch_start = Instant::now();
+            let last = (tick + 1) * BURST;
+            timeout(Duration::from_secs(5), async {
+                for index in tick * BURST..last {
+                    let actor = (index % 127) + 1;
+                    let label = format!("fixture-viewer-{actor}");
+                    let mut event = LiveEvent::danmaku(
+                        ROOM,
+                        Some(actor),
+                        &label,
+                        &format!("fixture message {index}"),
+                    );
+                    event.observed_at_ms = tick * 1000 + index % BURST;
+                    producer.send(event).await.unwrap();
+                }
+                loop {
+                    let caught_up = {
+                        let state = sub.borrow_and_update();
+                        state.received == last
+                            && state.recent_results.last().is_some_and(|entry| {
+                                entry.event.message == format!("fixture message {}", last - 1)
+                            })
+                    };
+                    if caught_up {
+                        break;
+                    }
+                    sub.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("synthetic producer or engine stopped making progress");
+            samples.push(batch_start.elapsed().as_micros());
+        }
+        let expected = seconds * BURST;
+        let snapshot = controller.snapshot();
+        let history = controller.history.stats();
+        assert_eq!((snapshot.received, history.messages), (expected, expected));
+        assert_eq!(history.unique_viewers, 127);
+        assert_eq!(snapshot.recent_events.len(), LIVE_RECENT_EVENT_LIMIT);
+        assert_eq!(snapshot.recent_results.len(), LIVE_RECENT_EVENT_LIMIT);
+        assert_eq!((snapshot.enqueued, snapshot.errors), (0, 0));
+        let latest = controller
+            .history
+            .page(&history.session_id, None, 100, None)
+            .unwrap();
+        assert_eq!(latest.items.first().unwrap().sequence, expected);
+        let oldest = controller
+            .history
+            .page(&history.session_id, Some(2), 100, None)
+            .unwrap();
+        assert_eq!(oldest.items.first().unwrap().sequence, 1);
+        controller.stop().await.unwrap();
+        assert!(producer.is_closed(), "stopped worker still accepts packets");
+        let second = controller.start_offline(ROOM + 1).await.unwrap();
+        assert!(
+            controller
+                .history
+                .page(&history.session_id, None, 1, None)
+                .is_err()
+        );
+        assert_eq!(controller.history.stats().messages, 0);
+        controller.stop().await.unwrap();
+        assert!(second.is_closed());
+        assert!(!data_dir.exists(), "synthetic receive-only touched profile");
+        samples.sort_unstable();
+        let p95 = (samples.len() * 95).div_ceil(100) - 1;
+        eprintln!(
+            "synthetic_receive_only_soak events={expected} bursts={} events_per_burst={BURST} wall_s={:.3} batch_p50_us={} batch_p95_us={} batch_max_us={}",
+            samples.len(),
+            wall.elapsed().as_secs_f64(),
+            samples[samples.len() / 2],
+            samples[p95],
+            samples.last().unwrap(),
+        );
+    }
+
     #[tokio::test]
     async fn repeated_receive_only_sessions_bound_history_and_close_old_producers() {
         const SESSIONS: u64 = 16;

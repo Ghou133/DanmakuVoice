@@ -1,0 +1,66 @@
+# Local, isolated preview only. Never creates an MSIX, signs, installs, or publishes.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$UseDynamicCrt,
+    [switch]$QaFixtures
+)
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'This build entry point is for Windows PowerShell 7 and MSVC.' }
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory; previous evidence is never overwritten.' }
+
+function Get-CleanCommit {
+    $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read local Git status.' }
+    if ($status.Count) { throw 'Commit or separate the checkout changes before building a source-identifiable preview.' }
+    $gitId = git -C $root rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $gitId -notmatch '^[a-f0-9]{40,64}$') { throw 'Cannot identify local source commit.' }
+    return $gitId
+}
+
+$commit = Get-CleanCommit
+$target = 'x86_64-pc-windows-msvc'
+$targetDir = Join-Path $root 'target/native-preview-release'
+$variables = 'CARGO_TARGET_DIR', 'CARGO_NET_OFFLINE', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS'
+$saved = @{}
+foreach ($name in $variables) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+try {
+    $env:CARGO_TARGET_DIR = $targetDir
+    $env:CARGO_NET_OFFLINE = 'true'
+    [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $null, 'Process')
+    [Environment]::SetEnvironmentVariable('RUSTFLAGS', $(if (!$UseDynamicCrt) { '-C target-feature=+crt-static' }), 'Process')
+    $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '--target', $target)
+    if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
+    Push-Location -LiteralPath $root
+    try {
+        cargo @flags
+        if ($LASTEXITCODE -ne 0) { throw "Native preview build failed ($LASTEXITCODE)." }
+        $rustVersion = rustc --version
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot identify Rust toolchain.' }
+    } finally { Pop-Location }
+    if ((Get-CleanCommit) -cne $commit) { throw 'The build source changed while Cargo ran.' }
+    $exe = Join-Path (Join-Path (Join-Path $targetDir $target) 'release') 'danmakuvoice-native.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected Windows preview binary is missing.' }
+    New-Item -ItemType Directory -Path $output | Out-Null
+    $deliveredExe = Join-Path $output 'DanmakuVoice-native-preview.exe'
+    [IO.File]::Copy($exe, $deliveredExe, $false)
+    $stamp = [ordered]@{
+        kind = 'Isolated development preview, not a Store release candidate or upgrade'
+        sourceCommit = $commit
+        target = $target
+        rust = $rustVersion
+        profile = 'release'
+        staticCrt = !$UseDynamicCrt.IsPresent
+        qaFixtures = $QaFixtures.IsPresent
+        sha256 = (Get-FileHash -LiteralPath $deliveredExe -Algorithm SHA256).Hash.ToLowerInvariant()
+        bytes = (Get-Item -LiteralPath $deliveredExe).Length
+        offlineRun = 'DanmakuVoice-native-preview.exe --offline-engine'
+        distribution = 'Local development use only. License/source and Store gates audited separately.'
+    }
+    $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
+    [PSCustomObject]$stamp
+} finally {
+    foreach ($name in $variables) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+}
