@@ -7,6 +7,7 @@ use danmakuvoice::{
 };
 use eframe::egui;
 use std::{
+    fmt,
     sync::{Arc, Mutex, MutexGuard},
     thread,
 };
@@ -20,11 +21,46 @@ enum Command {
     ConfirmWithoutRoom,
 }
 
+/// A capability for one successful simulated sign-in, never for a numeric
+/// room or account. Repeated confirmations of the same fixture get new IDs.
+#[derive(Clone)]
+pub(crate) struct RoomAuthorization(Arc<()>);
+
+impl PartialEq for RoomAuthorization {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for RoomAuthorization {}
+impl fmt::Debug for RoomAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RoomAuthorization(..)")
+    }
+}
+
+struct Request {
+    command: Command,
+    attempt: RoomAuthorization,
+}
+
 struct Visible {
     stage: Stage,
+    attempt: Option<RoomAuthorization>,
     busy: bool,
     cancel: bool,
     closed: bool,
+}
+
+impl Visible {
+    fn idle() -> Self {
+        Self {
+            stage: Stage::Idle,
+            attempt: None,
+            busy: false,
+            cancel: false,
+            closed: false,
+        }
+    }
 }
 
 struct Shared {
@@ -34,7 +70,7 @@ struct Shared {
 
 pub struct ControllerLoginHost {
     shared: Arc<Shared>,
-    tx: Option<mpsc::Sender<Command>>,
+    tx: Option<mpsc::Sender<Request>>,
 }
 
 impl ControllerLoginHost {
@@ -42,12 +78,7 @@ impl ControllerLoginHost {
     /// Shutdown ownership is registered before any command can be accepted.
     pub fn open(wake: impl Fn() + Send + Sync + 'static, cleanup: Cleanup) -> Result<Self, String> {
         let shared = Arc::new(Shared {
-            status: Mutex::new(Visible {
-                stage: Stage::Idle,
-                busy: false,
-                cancel: false,
-                closed: false,
-            }),
+            status: Mutex::new(Visible::idle()),
             interrupt: Notify::new(),
         });
         let (tx, rx) = mpsc::channel(1);
@@ -67,7 +98,7 @@ impl ControllerLoginHost {
                             );
                         }
                     }
-                    Err(_) => publish(&state, Stage::Failed, &wake),
+                    Err(_) => publish_worker_failure(&state, &wake),
                 }
             })
             .map_err(|_| "无法启动模拟登录后台".to_owned())?;
@@ -78,6 +109,20 @@ impl ControllerLoginHost {
         })
     }
 
+    /// The consuming screen compares this exact capability, not account or
+    /// room IDs, with the current value before rendering queued results.
+    pub(crate) fn authorized_room(&self) -> Option<RoomAuthorization> {
+        let state = lock(&self.shared.status);
+        if state.closed
+            || state.cancel
+            || state.busy
+            || !matches!(state.stage, Stage::OwnRoomReady { .. })
+        {
+            return None;
+        }
+        state.attempt.clone()
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, english: bool) {
         let t = |zh, en| if english { en } else { zh };
         ui.label(t(
@@ -85,9 +130,20 @@ impl ControllerLoginHost {
             "Local QA simulation. No platform connection or real account saved.",
         ));
         ui.separator();
-        let (stage, busy, cancel, closed) = {
+        let (stage, busy, cancel, closed, ready_attempt) = {
             let view = lock(&self.shared.status);
-            (view.stage, view.busy, view.cancel, view.closed)
+            let ready_attempt = if matches!(view.stage, Stage::OwnRoomReady { .. }) {
+                view.attempt.clone()
+            } else {
+                None
+            };
+            (
+                view.stage,
+                view.busy,
+                view.cancel,
+                view.closed,
+                ready_attempt,
+            )
         };
         if closed {
             ui.label(t("模拟登录已关闭。", "Simulated sign-in closed."));
@@ -156,14 +212,8 @@ impl ControllerLoginHost {
                 ));
                 ui.label(format!("{}: {uid}", t("测试 UID", "Test UID")));
             }
-            Stage::OwnRoomReady { uid, room } => {
-                ui.strong(t(
-                    "已核验本次测试账号的房间。",
-                    "This test account’s room is verified.",
-                ));
-                ui.label(format!("{}: {uid}", t("测试 UID", "Test UID")));
-                ui.label(format!("{}: {room}", t("测试房间", "Test room")));
-            }
+            // Defer this until after actions may withdraw the room.
+            Stage::OwnRoomReady { .. } => {}
             Stage::AccountSavedWithoutRoom { uid, reason } => {
                 ui.strong(t(
                     "测试账号保留；房间未核验。",
@@ -185,6 +235,10 @@ impl ControllerLoginHost {
                     "本次模拟登录已取消。",
                     "This simulated sign-in was canceled.",
                 ));
+                ui.weak(t(
+                    "取消或撤销授权不会移除此前保存的测试账号。",
+                    "Canceling or withdrawing access does not remove any previously saved test account.",
+                ));
             }
             Stage::Failed => {
                 ui.label(t(
@@ -202,11 +256,13 @@ impl ControllerLoginHost {
         {
             action = Some(Command::Begin);
         }
-        if is_active(&stage) || busy {
-            let cancel_label = if matches!(stage, Stage::AccountSavedResolvingRoom { .. }) {
-                t("取消查找房间", "Cancel room lookup")
-            } else {
-                t("取消测试扫码", "Cancel test scan")
+        if can_cancel(stage, busy) {
+            let cancel_label = match stage {
+                Stage::OwnRoomReady { .. } => {
+                    t("撤销测试房间授权", "Withdraw test room authorization")
+                }
+                Stage::AccountSavedResolvingRoom { .. } => t("取消查找房间", "Cancel room lookup"),
+                _ => t("取消测试扫码", "Cancel test scan"),
             };
             if ui
                 .push_id("mock-cancel", |ui| ui.button(cancel_label))
@@ -225,6 +281,18 @@ impl ControllerLoginHost {
             self.submit(action);
             ui.ctx().request_repaint();
         }
+        // Draw verified details only for the exact authority that was
+        // current at the beginning of this frame and survived its actions.
+        if let (Stage::OwnRoomReady { uid, room }, Some(attempt)) = (stage, ready_attempt)
+            && self.authorized_room().as_ref() == Some(&attempt)
+        {
+            ui.strong(t(
+                "已核验本次测试账号的房间。",
+                "This test account’s room is verified.",
+            ));
+            ui.label(format!("{}: {uid}", t("测试 UID", "Test UID")));
+            ui.label(format!("{}: {room}", t("测试房间", "Test room")));
+        }
     }
 
     fn submit(&self, cmd: Command) -> bool {
@@ -235,13 +303,30 @@ impl ControllerLoginHost {
         if state.closed || state.cancel || state.busy || !valid_command(&state.stage, cmd) {
             return false;
         }
-        if tx.try_send(cmd).is_err() {
-            state.stage = Stage::Failed;
+        let attempt = if matches!(cmd, Command::Begin) {
+            RoomAuthorization(Arc::new(()))
+        } else if let Some(attempt) = &state.attempt {
+            attempt.clone()
+        } else {
             return false;
+        };
+        match tx.try_send(Request {
+            command: cmd,
+            attempt: attempt.clone(),
+        }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => return false,
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                state.attempt = None;
+                state.stage = Stage::Failed;
+                return false;
+            }
         }
         state.busy = true;
-        // Immediately distinguish queued Begin from a usable scan stage.
+        // An accepted Begin retires the old authorization in the same lock
+        // as queuing the new request, even before the actor can read it.
         if matches!(cmd, Command::Begin) {
+            state.attempt = Some(attempt);
             state.stage = Stage::Preparing;
         }
         true
@@ -250,9 +335,10 @@ impl ControllerLoginHost {
     fn cancel(&self) {
         {
             let mut state = lock(&self.shared.status);
-            if state.closed || state.cancel || (!state.busy && !is_active(&state.stage)) {
+            if state.closed || state.cancel || !can_cancel(state.stage, state.busy) {
                 return;
             }
+            state.attempt = None;
             state.cancel = true;
         }
         self.shared.interrupt.notify_one();
@@ -264,6 +350,7 @@ impl ControllerLoginHost {
         {
             let mut state = lock(&self.shared.status);
             state.closed = true;
+            state.attempt = None;
             state.busy = false;
             state.stage = Stage::Idle;
         }
@@ -300,6 +387,10 @@ fn is_active(stage: &Stage) -> bool {
     )
 }
 
+fn can_cancel(stage: Stage, busy: bool) -> bool {
+    busy || is_active(&stage) || matches!(stage, Stage::OwnRoomReady { .. })
+}
+
 fn valid_command(stage: &Stage, cmd: Command) -> bool {
     match cmd {
         Command::Begin => can_begin(stage),
@@ -314,10 +405,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-fn publish(shared: &Shared, stage: Stage, wake: &impl Fn()) {
+fn publish_worker_failure(shared: &Shared, wake: &impl Fn()) {
     let mut state = lock(&shared.status);
     if state.closed || state.cancel {
         return;
+    }
+    state.attempt = None;
+    state.stage = Stage::Failed;
+    state.busy = false;
+    drop(state);
+    wake();
+}
+
+fn publish(shared: &Shared, request: &Request, stage: Stage, wake: &impl Fn()) {
+    let mut state = lock(&shared.status);
+    if state.closed
+        || state.cancel
+        || !state.busy
+        || state.attempt.as_ref() != Some(&request.attempt)
+    {
+        return;
+    }
+    // A previously configured room is not proof. Only the actual confirm
+    // operation for this attempt may publish a verified room.
+    let stage = if matches!(stage, Stage::OwnRoomReady { .. })
+        && !matches!(request.command, Command::Confirm)
+    {
+        Stage::Failed
+    } else {
+        stage
+    };
+    if !is_active(&stage) && !matches!(stage, Stage::OwnRoomReady { .. }) {
+        state.attempt = None;
     }
     state.stage = stage;
     state.busy = false;
@@ -326,7 +445,7 @@ fn publish(shared: &Shared, stage: Stage, wake: &impl Fn()) {
 }
 
 async fn run(
-    mut rx: mpsc::Receiver<Command>,
+    mut rx: mpsc::Receiver<Request>,
     shared: &Shared,
     wake: &impl Fn(),
 ) -> Result<(), String> {
@@ -345,8 +464,8 @@ async fn run(
             // actor still owns its previous completed ticket. In that case
             // never show that previous ticket as the outcome of the new one.
             let queued = rx.try_recv().ok(); // capacity 1, no new submits while cancel is pending
-            let discarded_begin =
-                std::mem::take(&mut skipped_begin) || matches!(queued, Some(Command::Begin));
+            let discarded_begin = std::mem::take(&mut skipped_begin)
+                || queued.is_some_and(|request| matches!(request.command, Command::Begin));
             let stage = retire_attempt(fixture.as_mut(), discarded_begin);
             let mut state = lock(&shared.status);
             if state.closed {
@@ -370,7 +489,7 @@ async fn run(
             // just-expired ticket. Reflect that before parking indefinitely.
             publish_expiry(shared, &mut rx, fixture.snapshot(), wake);
         }
-        let cmd = tokio::select! {
+        let request = tokio::select! {
             biased;
             _=shared.interrupt.notified()=>continue,
             _=wait_for_deadline(deadline)=>{
@@ -379,7 +498,7 @@ async fn run(
                 }
                 continue;
             }
-            cmd=rx.recv()=>match cmd {Some(cmd)=>cmd,None=>break},
+            request=rx.recv()=>match request {Some(request)=>request,None=>break},
         };
         {
             let state = lock(&shared.status);
@@ -387,15 +506,18 @@ async fn run(
                 break;
             }
             if state.cancel {
-                skipped_begin = matches!(cmd, Command::Begin);
+                skipped_begin = matches!(request.command, Command::Begin);
+                continue;
+            }
+            if state.attempt.as_ref() != Some(&request.attempt) {
                 continue;
             }
         }
         // This lock check is the command's ownership boundary. If cancel
         // arrives afterward, settle the finite mock mutation then cancel
         // the same ticket. Never abandon a controller commit future.
-        let outcome = execute(&mut fixture, cmd).await;
-        publish(shared, outcome, wake);
+        let outcome = execute(&mut fixture, request.command).await;
+        publish(shared, &request, outcome, wake);
     }
     if let Some(fixture) = fixture {
         fixture
@@ -407,7 +529,7 @@ async fn run(
 
 fn publish_expiry(
     shared: &Shared,
-    rx: &mut mpsc::Receiver<Command>,
+    rx: &mut mpsc::Receiver<Request>,
     stage: Stage,
     wake: &impl Fn(),
 ) {
@@ -428,6 +550,7 @@ fn publish_expiry(
     // The status lock prevents replacing it with a new valid command here.
     let _ = rx.try_recv();
     state.stage = Stage::Expired;
+    state.attempt = None;
     state.busy = false;
     drop(state);
     wake();
@@ -441,7 +564,12 @@ fn retire_attempt(fixture: Option<&mut NativeLoginFixture>, discarded_begin: boo
         return Stage::Canceled;
     };
     fixture.cancel();
-    fixture.snapshot()
+    match fixture.snapshot() {
+        // The controller intentionally does not log out a completed mock
+        // account. Withdrawing its shell authorization must still hide room.
+        Stage::OwnRoomReady { .. } | Stage::Idle => Stage::Canceled,
+        stage => stage,
+    }
 }
 
 async fn wait_for_deadline(deadline: Option<std::time::Instant>) {
@@ -544,10 +672,10 @@ mod tests {
             .find_map(|shape| label_center(&shape.shape, label))
     }
 
-    fn press(host: &mut ControllerLoginHost, ctx: &egui::Context, label: &str) {
+    fn press(host: &mut ControllerLoginHost, ctx: &egui::Context, label: &str) -> egui::FullOutput {
         let pos = find_label(&frame(host, ctx, vec![]), label)
             .unwrap_or_else(|| panic!("QA control not displayed: {label}"));
-        for pressed in [true, false] {
+        let mut click = |pressed| {
             frame(
                 host,
                 ctx,
@@ -560,8 +688,16 @@ mod tests {
                         modifiers: egui::Modifiers::NONE,
                     },
                 ],
-            );
-        }
+            )
+        };
+        click(true);
+        click(false)
+    }
+
+    fn assert_room_details_hidden(out: &egui::FullOutput, uid: u64, room: u64) {
+        assert!(find_label(out, "This test account’s room is verified.").is_none());
+        assert!(find_label(out, &format!("Test UID: {uid}")).is_none());
+        assert!(find_label(out, &format!("Test room: {room}")).is_none());
     }
 
     fn reach_confirmation(host: &mut ControllerLoginHost, ctx: &egui::Context) {
@@ -594,12 +730,25 @@ mod tests {
         reach_confirmation(&mut host, &ctx);
         press(&mut host, &ctx, "Confirm test account");
         let valid = await_stage(&host, |s| matches!(s, Stage::OwnRoomReady { .. }));
+        assert!(host.authorized_room().is_some());
         let Stage::OwnRoomReady { uid, room } = valid else {
             unreachable!();
         };
         assert!(uid > 0 && room > 0);
         let rendered = frame(&mut host, &ctx, vec![]);
         assert!(find_label(&rendered, "This test account’s room is verified.").is_some());
+        assert!(find_label(&rendered, &format!("Test room: {room}")).is_some());
+
+        let withdrawn = press(&mut host, &ctx, "Withdraw test room authorization");
+        assert_room_details_hidden(&withdrawn, uid, room);
+        assert!(host.authorized_room().is_none());
+        await_stage(&host, |s| s == Stage::Canceled);
+        let canceled = frame(&mut host, &ctx, vec![]);
+        assert!(find_label(&canceled, "This simulated sign-in was canceled.").is_some());
+        assert!(find_label(
+            &canceled,
+            "Canceling or withdrawing access does not remove any previously saved test account.",
+        ).is_some());
 
         // Same worker/profile continues to hold the former room; a new
         // no-room result must not present it as the new ticket's room.
@@ -615,6 +764,7 @@ mod tests {
                 reason: RoomFailure::Missing
             }
         );
+        assert!(host.authorized_room().is_none());
         let rendered = frame(&mut host, &ctx, vec![]);
         assert!(find_label(&rendered, "Test account retained; room not verified.").is_some());
         assert!(find_label(&rendered, &format!("Test room: {room}")).is_none());
@@ -623,7 +773,22 @@ mod tests {
         press(&mut host, &ctx, "Cancel test scan");
         await_stage(&host, |s| s == Stage::Canceled);
         assert!(!host.submit(Command::Confirm));
+        reach_confirmation(&mut host, &ctx);
+        press(&mut host, &ctx, "Confirm test account");
+        await_stage(&host, |s| matches!(s, Stage::OwnRoomReady { .. }));
+        assert!(host.authorized_room().is_some());
+
+        let restarted = press(&mut host, &ctx, "Start simulated sign-in");
+        assert_room_details_hidden(&restarted, uid, room);
+        assert!(host.authorized_room().is_none());
+        await_stage(&host, |s| s == Stage::WaitingForScan);
+        press(&mut host, &ctx, "Simulate scan");
+        await_stage(&host, |s| s == Stage::WaitingForConfirmation);
+        press(&mut host, &ctx, "Confirm test account");
+        await_stage(&host, |s| matches!(s, Stage::OwnRoomReady { .. }));
+        assert!(host.authorized_room().is_some());
         host.request_close();
+        assert!(host.authorized_room().is_none());
         assert!(!host.submit(Command::Begin));
         cleanup.finish(Duration::from_secs(2)).unwrap();
     }
@@ -644,10 +809,65 @@ mod tests {
     }
 
     #[test]
+    fn exact_room_authorization_is_withdrawn_before_replacement_and_late_publication() {
+        // Drive the GUI/actor state boundary explicitly so the publication
+        // ordering is deterministic; the separate pane test uses the actual
+        // offline controller. Both attempts deliberately get the same room.
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut host = ControllerLoginHost {
+            shared: Arc::new(Shared {
+                status: Mutex::new(Visible::idle()),
+                interrupt: Notify::new(),
+            }),
+            tx: Some(tx),
+        };
+        let ready = Stage::OwnRoomReady {
+            uid: 1,
+            room: u64::MAX,
+        };
+        let mut submit = |host: &ControllerLoginHost, command| {
+            assert!(host.submit(command));
+            rx.try_recv()
+                .expect("accepted command is in the actor slot")
+        };
+        let begin = submit(&host, Command::Begin);
+        publish(&host.shared, &begin, Stage::WaitingForScan, &|| {});
+        let scan = submit(&host, Command::Scan);
+        publish(&host.shared, &scan, Stage::WaitingForConfirmation, &|| {});
+        let first_confirm = submit(&host, Command::Confirm);
+        assert!(host.authorized_room().is_none());
+        publish(&host.shared, &first_confirm, ready, &|| {});
+        let first = host.authorized_room().unwrap();
+        assert_eq!(first, first.clone());
+
+        let second_begin = submit(&host, Command::Begin);
+        assert!(host.authorized_room().is_none());
+        publish(&host.shared, &first_confirm, ready, &|| {}); // late A
+        assert!(host.authorized_room().is_none());
+        assert_eq!(lock(&host.shared.status).stage, Stage::Preparing);
+        publish(&host.shared, &second_begin, Stage::WaitingForScan, &|| {});
+        let scan = submit(&host, Command::Scan);
+        publish(&host.shared, &scan, Stage::WaitingForConfirmation, &|| {});
+        let second_confirm = submit(&host, Command::Confirm);
+        publish(&host.shared, &second_confirm, ready, &|| {});
+        let second = host.authorized_room().unwrap();
+        assert_ne!(first, second);
+
+        host.cancel();
+        assert!(host.authorized_room().is_none());
+        publish(&host.shared, &second_confirm, ready, &|| {});
+        assert!(host.authorized_room().is_none());
+        host.request_close();
+        publish(&host.shared, &second_confirm, ready, &|| {});
+        assert!(host.authorized_room().is_none());
+    }
+
+    #[test]
     fn publishing_expiry_discards_already_queued_scan_before_enabling_retry() {
         let shared = Shared {
             status: Mutex::new(Visible {
                 stage: Stage::WaitingForScan,
+                attempt: Some(RoomAuthorization(Arc::new(()))),
                 busy: true,
                 cancel: false,
                 closed: false,
@@ -655,7 +875,13 @@ mod tests {
             interrupt: Notify::new(),
         };
         let (tx, mut rx) = mpsc::channel(1);
-        tx.try_send(Command::Scan).ok().unwrap();
+        let attempt = lock(&shared.status).attempt.clone().unwrap();
+        tx.try_send(Request {
+            command: Command::Scan,
+            attempt,
+        })
+        .ok()
+        .unwrap();
         publish_expiry(&shared, &mut rx, Stage::Expired, &|| {});
         assert!(rx.try_recv().is_err());
         assert_eq!(lock(&shared.status).stage, Stage::Expired);

@@ -30,9 +30,17 @@ enum Phase {
     Closed,
 }
 
+enum StartProof {
+    // The self-contained --qa-core-flow must still verify its own attempt.
+    Simulated(VerifiedSignIn),
+    // The controller-driven QA flow validates its own attempt first and
+    // explicitly opens the same isolated memory worker.
+    ConfirmedRoom,
+}
+
 pub struct CoreFlowHost {
     phase: Phase,
-    waiting: Option<VerifiedSignIn>,
+    waiting: Option<StartProof>,
     retiring: Option<AnnouncementWorker>,
     control: RunControl,
 }
@@ -84,11 +92,21 @@ impl CoreFlowHost {
         if self.waiting.is_some() || !login.owns_verified(&receipt) {
             return;
         }
-        self.waiting = Some(receipt);
+        self.waiting = Some(StartProof::Simulated(receipt));
         self.start_current(ctx);
     }
 
-    fn start_current(&mut self, ctx: &egui::Context) {
+    /// Queue one isolated memory announcement after the caller verifies its
+    /// current controller attempt and room. Does not log in or receive from
+    /// the network: the actor receives only fixed synthetic fixture events.
+    /// Call start_current from the update loop to install the repaint wake.
+    pub(crate) fn begin_confirmed_room(&mut self) {
+        if matches!(self.phase, Phase::SignIn(_)) && self.waiting.is_none() {
+            self.waiting = Some(StartProof::ConfirmedRoom);
+        }
+    }
+
+    pub(crate) fn start_current(&mut self, ctx: &egui::Context) {
         // The retiring actor publishes its shutdown acknowledgment after
         // stopping the preview and dropping the runtime. It wakes egui once;
         // randomized delays, repaint polling and GUI-thread joins aren't needed.
@@ -98,13 +116,15 @@ impl CoreFlowHost {
             }
             self.retiring = None;
         }
-        let Some(receipt) = self.waiting.take() else {
+        let Some(proof) = self.waiting.take() else {
             return;
         };
         let Phase::SignIn(login) = &self.phase else {
             return;
         };
-        if !login.owns_verified(&receipt) {
+        if let StartProof::Simulated(receipt) = proof
+            && !login.owns_verified(&receipt)
+        {
             return;
         }
         let ctx = ctx.clone();
@@ -118,6 +138,15 @@ impl CoreFlowHost {
         match &self.phase {
             Phase::Flow(Ok(worker)) => worker.page(),
             _ => None,
+        }
+    }
+
+    /// Read a controller frame as one publication: a completed stage and
+    /// its history page can never come from different worker states.
+    pub(crate) fn presentation(&self) -> (Stage, Option<Arc<HistoryPage>>) {
+        match &self.phase {
+            Phase::Flow(Ok(worker)) => worker.presentation(),
+            _ => (self.stage(), None),
         }
     }
 
@@ -260,6 +289,20 @@ impl AnnouncementWorker {
         match &*lock(&self.published) {
             Published::Ready(done) => Some(done.page.clone()),
             _ => None,
+        }
+    }
+
+    fn presentation(&self) -> (Stage, Option<Arc<HistoryPage>>) {
+        match &*lock(&self.published) {
+            Published::Starting if self.workload_ended() => (Stage::AnnouncementFailed, None),
+            Published::Starting => (Stage::AnnouncementPending, None),
+            Published::Ready(done) => {
+                let stage = Stage::from_verified_frames(done.proof.frames);
+                let page = matches!(stage, Stage::MemoryPcm(_)).then(|| done.page.clone());
+                (stage, page)
+            }
+            Published::Failed(_) => (Stage::AnnouncementFailed, None),
+            Published::Closed => (Stage::Closed, None),
         }
     }
 
@@ -566,6 +609,71 @@ mod tests {
         host.accept(fresh, &ctx);
         assert!(host.page().is_none());
         assert_eq!(host.status(), Some(Status::Closed));
+    }
+
+    #[test]
+    fn controller_opens_only_after_explicit_begin_and_start_is_idempotent() {
+        let mut host = CoreFlowHost::default();
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            host.start_current(&ctx);
+            assert_eq!(host.stage(), Stage::AwaitSignIn);
+            assert!(host.page().is_none());
+        }
+        host.begin_confirmed_room();
+        host.begin_confirmed_room();
+        assert!(matches!(host.phase, Phase::SignIn(_)));
+        assert_eq!(host.status(), Some(Status::Starting));
+        let (stage, page) = host.presentation();
+        assert_eq!(stage, Stage::AnnouncementPending);
+        assert!(page.is_none());
+        let started = await_session(&mut host, &ctx);
+        assert_eq!(started.stats.messages, 1);
+        let (stage, page) = host.presentation();
+        assert_eq!(stage, Stage::from_verified_frames(480));
+        assert!(Arc::ptr_eq(&started, &page.unwrap()));
+        host.begin_confirmed_room();
+        let same = await_session(&mut host, &ctx);
+        assert!(Arc::ptr_eq(&started, &same));
+        host.try_close(Duration::from_secs(3)).unwrap();
+        host.begin_confirmed_room();
+        host.start_current(&ctx);
+        let (stage, page) = host.presentation();
+        assert_eq!(stage, Stage::Closed);
+        assert!(page.is_none());
+    }
+
+    #[test]
+    fn controller_reset_abandons_queued_start_and_never_publishes_a_retired_receipt() {
+        let (parked, arrived) = std::sync::mpsc::channel();
+        let (_keep_held, release) = oneshot::channel();
+        let mut host = CoreFlowHost {
+            control: RunControl {
+                hold: Some(TestHold { parked, release }),
+            },
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        host.begin_confirmed_room();
+        host.sign_out(); // erase a begin that has not reached the update loop
+        host.start_current(&ctx);
+        assert_eq!(host.stage(), Stage::AwaitSignIn);
+        host.begin_confirmed_room(); // only this newly confirmed room starts
+        host.start_current(&ctx);
+        arrived.recv_timeout(Duration::from_secs(9)).unwrap();
+        let Phase::Flow(Ok(worker)) = &host.phase else {
+            panic!("expected active controller-driven worker");
+        };
+        let old_publication = worker.published.clone();
+        host.sign_out();
+        assert!(host.retiring.is_some());
+        assert!(matches!(*lock(&old_publication), Published::Closed));
+        host.begin_confirmed_room();
+        let page = await_session(&mut host, &ctx);
+        assert_eq!(page.stats.messages, 1);
+        assert!(host.retiring.is_none());
+        assert!(matches!(*lock(&old_publication), Published::Closed));
+        host.try_close(Duration::from_secs(3)).unwrap();
     }
 
     #[test]

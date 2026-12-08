@@ -7,6 +7,10 @@ mod chrome;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
 #[cfg(feature = "qa-fixtures")]
+mod controller_receive;
+#[cfg(feature = "qa-fixtures")]
+mod controller_receive_view;
+#[cfg(feature = "qa-fixtures")]
 mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
@@ -254,10 +258,75 @@ struct App {
     #[cfg(feature = "qa-fixtures")]
     core_flow: Option<core_flow_host::CoreFlowHost>,
     #[cfg(feature = "qa-fixtures")]
-    controller_login: Option<controller_login_host::ControllerLoginHost>,
+    controller_login: Option<ControllerLoginQa>,
     controller_status: String,
     capture_requested: bool,
     capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
+}
+
+#[cfg(feature = "qa-fixtures")]
+type RetiredControllerReceive =
+    std::sync::Arc<std::sync::Mutex<Option<controller_receive::ControllerReceive>>>;
+
+#[cfg(feature = "qa-fixtures")]
+struct ControllerLoginQa {
+    login: controller_login_host::ControllerLoginHost,
+    receive: Option<controller_receive::ControllerReceive>,
+    retired: RetiredControllerReceive,
+}
+
+#[cfg(feature = "qa-fixtures")]
+struct ControllerLoginFrame {
+    page: Option<std::sync::Arc<danmakuvoice::HistoryPage>>,
+    label: &'static str,
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl ControllerLoginQa {
+    fn sync(&mut self, ctx: &egui::Context) {
+        if let Some(receive) = &mut self.receive {
+            receive.sync(ctx, self.login.authorized_room());
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, english: bool) -> Option<ControllerLoginFrame> {
+        self.login.show(ui, english);
+        // Apply the control action first: withdraw/restart masks both the old
+        // lake and the old verification result in the same frame.
+        self.sync(ui.ctx());
+        let receive = self.receive.as_ref()?;
+        let verified_room = receive.has_authorization();
+        let (stage, page) = receive.presentation();
+        let page = if verified_room { page } else { None };
+        let view = controller_receive_view::View::from_stage(
+            verified_room,
+            Some(stage),
+            page.as_ref().map(|page| page.stats.messages),
+        );
+        ui.separator();
+        view.show(ui, english);
+        Some(ControllerLoginFrame {
+            page,
+            label: view.label(english),
+        })
+    }
+
+    fn request_close(&mut self) {
+        self.login.request_close();
+        if let Some(mut receive) = self.receive.take() {
+            receive.request_close();
+            // No joins inside a window callback. main drains this exact
+            // receiver and the login actor under one post-window budget.
+            *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = Some(receive);
+        }
+    }
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl Drop for ControllerLoginQa {
+    fn drop(&mut self) {
+        self.request_close();
+    }
 }
 
 fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
@@ -362,6 +431,17 @@ impl App {
 }
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(qa) = &mut self.controller_login {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                qa.request_close();
+            } else if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+                // A reported-minimized viewport can receive a worker wake
+                // without a visible ui pass. When visible, defer to the
+                // after-controls sync so withdrawal wins that same frame.
+                qa.sync(ctx);
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.exit_authorized
             && (self.readings.is_some() || self.saving_fixture_voice())
@@ -489,7 +569,7 @@ impl eframe::App for App {
                 .show(&ctx, |ui| host.show(ui, english));
         }
         #[cfg(feature = "qa-fixtures")]
-        if let Some(host) = &mut self.controller_login {
+        let controller_login_frame = self.controller_login.as_mut().and_then(|qa| {
             egui::Window::new(tr(
                 "QA · 模拟控制器登录",
                 "QA · Simulated controller sign-in",
@@ -499,19 +579,26 @@ impl eframe::App for App {
             .default_width(286.)
             .collapsible(false)
             .resizable(false)
-            .show(&ctx, |ui| host.show(ui, english));
-        }
-        // Read after the controls so sign-out cannot render a retired page for one frame.
+            .show(&ctx, |ui| qa.show(ui, english))
+            .and_then(|window| window.inner.flatten())
+        });
+        // Read after all controls. This path never falls back to another
+        // fixture's archive when the active controller lost its authorization.
         #[cfg(feature = "qa-fixtures")]
-        let synthetic_page = self
-            .synthetic_feed
-            .as_ref()
-            .and_then(live_fixture::LiveFixture::page)
-            .or_else(|| {
-                self.core_flow
-                    .as_ref()
-                    .and_then(core_flow_host::CoreFlowHost::page)
-            });
+        let synthetic_page = if self.options.qa_controller_login {
+            controller_login_frame
+                .as_ref()
+                .and_then(|frame| frame.page.clone())
+        } else {
+            self.synthetic_feed
+                .as_ref()
+                .and_then(live_fixture::LiveFixture::page)
+                .or_else(|| {
+                    self.core_flow
+                        .as_ref()
+                        .and_then(core_flow_host::CoreFlowHost::page)
+                })
+        };
         #[cfg(feature = "qa-fixtures")]
         let synthetic_projection = synthetic_page
             .as_deref()
@@ -529,6 +616,7 @@ impl eframe::App for App {
         };
         let scene = Scene {
             speech_off: self.options.synthetic_feed
+                || self.options.qa_controller_login
                 || self
                     .bridge
                     .as_ref()
@@ -546,7 +634,7 @@ impl eframe::App for App {
             self.transition = Some((
                 now,
                 self.click_origin.take().unwrap_or(
-                    danmaku_native_scene::Layout::new(r, self.options.deep)
+                    danmaku_native_scene::Layout::new(r, scene.deep)
                         .orb
                         .center(),
                 ),
@@ -618,7 +706,7 @@ impl eframe::App for App {
             if active
                 && !self.drawer
                 && !self.voice_open
-                && (!self.options.deep
+                && (!scene.deep
                     || !ctx
                         .pointer_hover_pos()
                         .is_some_and(|p| danmaku_native_scene::history_list_rect(r).contains(p)))
@@ -630,12 +718,14 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
             }
+            // Input above only changes next-frame options. This frame's
+            // content must use the same scene as its already-painted lake.
             let p = ui.painter().clone();
-            if !self.options.deep {
+            if !scene.deep {
                 p.text(
                     rect(50., 59., 1., 1.).min,
                     Align2::LEFT_TOP,
-                    if self.options.day {
+                    if !scene.night {
                         "晨雾  /  afternoon"
                     } else {
                         "夜幕  /  evening"
@@ -653,7 +743,19 @@ impl eframe::App for App {
                 p.text(
                     rect(50., 141., 1., 1.).min,
                     Align2::LEFT_TOP,
-                    if self.options.synthetic_feed {
+                    if self.options.qa_controller_login {
+                        #[cfg(feature = "qa-fixtures")]
+                        let label = controller_login_frame.as_ref().map_or_else(
+                            || {
+                                controller_receive_view::View::from_stage(false, None, None)
+                                    .label(english)
+                            },
+                            |frame| frame.label,
+                        );
+                        #[cfg(not(feature = "qa-fixtures"))]
+                        let label = tr("NATIVE PREVIEW · 本地预览", "NATIVE PREVIEW · Offline");
+                        label
+                    } else if self.options.synthetic_feed {
                         #[cfg(feature = "qa-fixtures")]
                         let label = self.core_flow.as_ref().map_or_else(
                             || match self
@@ -686,7 +788,7 @@ impl eframe::App for App {
                     muted,
                 );
             }
-            if !self.options.deep {
+            if !scene.deep {
                 let (spoken, progress) = ("waiting for the first word…", None);
                 #[cfg(feature = "qa-fixtures")]
                 let (spoken, progress) = if self.options.fixture {
@@ -790,7 +892,10 @@ impl eframe::App for App {
                     {
                         b.submit_history(req);
                     }
-                } else if !self.options.fixture && !self.options.synthetic_feed {
+                } else if !self.options.fixture
+                    && !self.options.synthetic_feed
+                    && !self.options.qa_controller_login
+                {
                     p.text(
                         rect(80., 280., 1., 1.).min,
                         Align2::LEFT_TOP,
@@ -807,6 +912,7 @@ impl eframe::App for App {
                     .clicked()
                 {
                     self.options.deep = false;
+                    ctx.request_repaint();
                 }
             }
             let mut want_drawer = self.drawer;
@@ -1173,6 +1279,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let capture_result = result.clone();
     let cleanup = bridge::Cleanup::default();
     let thread_cleanup = cleanup.clone();
+    #[cfg(feature = "qa-fixtures")]
+    let retired_controller_receive: Option<RetiredControllerReceive> =
+        options.qa_controller_login.then(Default::default);
+    #[cfg(feature = "qa-fixtures")]
+    let app_retired_controller_receive = retired_controller_receive.clone();
     let cleanup_budget = if options.qa_controller_login {
         Duration::from_secs(5)
     } else {
@@ -1227,12 +1338,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .qa_core_flow
                 .then(core_flow_host::CoreFlowHost::default);
             #[cfg(feature = "qa-fixtures")]
-            let controller_login = if options.qa_controller_login {
+            let controller_login = if let Some(retired) = app_retired_controller_receive {
                 let wake = cc.egui_ctx.clone();
-                Some(controller_login_host::ControllerLoginHost::open(
-                    move || wake.request_repaint(),
-                    thread_cleanup,
-                )?)
+                Some(ControllerLoginQa {
+                    login: controller_login_host::ControllerLoginHost::open(
+                        move || wake.request_repaint(),
+                        thread_cleanup,
+                    )?,
+                    receive: Some(controller_receive::ControllerReceive::default()),
+                    retired,
+                })
             } else {
                 None
             };
@@ -1286,8 +1401,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }))
         }),
     );
-    let cleanup_result = cleanup.finish(cleanup_budget);
+    let cleanup_start = Instant::now();
+    #[cfg(feature = "qa-fixtures")]
+    let receive_cleanup_result = retired_controller_receive
+        .and_then(|retired| retired.lock().unwrap_or_else(|e| e.into_inner()).take())
+        .map_or(Ok(()), |mut receive| {
+            receive.try_close(cleanup_budget.saturating_sub(cleanup_start.elapsed()))
+        });
+    let cleanup_result = cleanup.finish(cleanup_budget.saturating_sub(cleanup_start.elapsed()));
     app_result?;
+    #[cfg(feature = "qa-fixtures")]
+    receive_cleanup_result?;
     cleanup_result?;
     if capture || verify_engine {
         result.get().ok_or("capture cancelled")?.clone()?;
@@ -1298,6 +1422,154 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    fn scene_harness(deep: bool) -> App {
+        App {
+            leave: LeaveQueue::default(),
+            exit_authorized: false,
+            options: Options {
+                deep,
+                ..Default::default()
+            },
+            start: Instant::now(),
+            last_day: None,
+            transition: None,
+            click_origin: None,
+            frame: 1,
+            anim_until: None,
+            #[cfg(windows)]
+            tray: None,
+            fallback: Default::default(),
+            history: Default::default(),
+            glass: Default::default(),
+            voice_open: false,
+            #[cfg(feature = "qa-fixtures")]
+            voice_editor: Default::default(),
+            #[cfg(feature = "qa-fixtures")]
+            overlay: None,
+            #[cfg(feature = "qa-fixtures")]
+            overlay_error: None,
+            guide: None,
+            backup_open: false,
+            rule_toggles_open: false,
+            backup_pane: Default::default(),
+            readings: None,
+            first_snapshot: false,
+            reduced: true,
+            drawer: false,
+            draft: String::new(),
+            bridge: None,
+            #[cfg(feature = "qa-fixtures")]
+            synthetic_feed: None,
+            #[cfg(feature = "qa-fixtures")]
+            core_flow: None,
+            #[cfg(feature = "qa-fixtures")]
+            controller_login: None,
+            controller_status: String::new(),
+            capture_requested: false,
+            capture_result: Default::default(),
+        }
+    }
+
+    fn scene_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> (Vec<String>, egui::Pos2) {
+        fn labels(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| labels(shape, out)),
+                _ => {}
+            }
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut orb = egui::Pos2::ZERO;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                orb = danmaku_native_scene::Layout::new(ui.max_rect(), app.options.deep)
+                    .orb
+                    .center();
+                eframe::App::ui(app, ui, &mut frame);
+            },
+        );
+        let mut text = Vec::new();
+        for item in &out.shapes {
+            labels(&item.shape, &mut text);
+        }
+        out.textures_delta.clear();
+        (text, orb)
+    }
+
+    #[test]
+    fn wheel_switches_the_lake_and_content_on_the_same_following_frame() {
+        for (starts_deep, delta) in [(false, -6.0), (true, 6.0)] {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, true).unwrap();
+            let mut app = scene_harness(starts_deep);
+            let (queued, _) = scene_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(24.0, 570.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: vec2(0.0, delta),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            assert_ne!(
+                app.options.deep, starts_deep,
+                "wheel did not change next frame"
+            );
+            assert_eq!(queued.iter().any(|text| text == "湖底"), starts_deep);
+            assert_ne!(
+                queued.iter().any(|text| text.contains("evening")),
+                starts_deep
+            );
+            let (applied, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert_ne!(applied.iter().any(|text| text == "湖底"), starts_deep);
+            assert_eq!(
+                applied.iter().any(|text| text.contains("evening")),
+                starts_deep
+            );
+        }
+    }
+
+    #[test]
+    fn orb_click_keeps_the_daypart_title_on_the_presented_palette_until_repaint() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, true).unwrap();
+        let mut app = scene_harness(false);
+        let (_, orb) = scene_frame(&mut app, &ctx, vec![]);
+        let click = |pressed| {
+            vec![
+                egui::Event::PointerMoved(orb),
+                egui::Event::PointerButton {
+                    pos: orb,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        scene_frame(&mut app, &ctx, click(true));
+        let (released, _) = scene_frame(&mut app, &ctx, click(false));
+        assert!(app.options.day, "orb did not change next frame");
+        assert!(released.iter().any(|text| text.contains("evening")));
+        assert!(!released.iter().any(|text| text.contains("afternoon")));
+        let (applied, _) = scene_frame(&mut app, &ctx, vec![]);
+        assert!(applied.iter().any(|text| text.contains("afternoon")));
+        assert!(!applied.iter().any(|text| text.contains("evening")));
+    }
+
     #[test]
     fn application_exit_dominates_nav_and_keeps_original_deadline() {
         let now = Instant::now();
