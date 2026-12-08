@@ -17,6 +17,8 @@ mod startup;
 pub use app::native_bili_qr::{
     NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeBiliRoomFailure,
 };
+#[cfg(feature = "qa-native-login")]
+pub use app::native_bili_qr::{NativeLoginFixture, NativeLoginStage};
 pub use app::preview_presets;
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};

@@ -2616,7 +2616,7 @@ impl Application {
         let generation = request.generation;
         if let Ok(QrPoll::Complete(session)) = result {
             let uid = session.user_id();
-            let had_live = {
+            let (had_live, refresh_profile) = {
                 let mut state = self.lock()?;
                 if state.qr_generation != generation || cancel.is_cancelled() {
                     return Ok(());
@@ -2648,7 +2648,7 @@ impl Application {
                 state.qr.image_data_url = None;
                 state.qr.message = "登录成功，正在寻找直播间".into();
                 state.bili_qr = None;
-                had_live
+                (had_live, !state.network_disabled)
             };
             let native_deadline = native_room_timeout.map(|timeout| Instant::now() + timeout);
             if had_live {
@@ -2658,10 +2658,14 @@ impl Application {
                     let _ = self.stop(false).await;
                 }
             }
-            let application = self.clone();
-            tokio::spawn(async move {
-                application.refresh_bili_profile().await;
-            });
+            // No detached owner of the fixture database: offline refresh
+            // would immediately return without looking up the account anyway.
+            if refresh_profile {
+                let application = self.clone();
+                tokio::spawn(async move {
+                    application.refresh_bili_profile().await;
+                });
+            }
             let room = if let Some(deadline) = native_deadline {
                 tokio::select! {
                     biased;

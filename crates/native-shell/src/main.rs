@@ -5,6 +5,8 @@ mod backup;
 mod bridge;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
+mod controller_login_host;
+#[cfg(feature = "qa-fixtures")]
 mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
@@ -46,6 +48,7 @@ struct Options {
     fixture: bool,
     synthetic_feed: bool,
     qa_core_flow: bool,
+    qa_controller_login: bool,
     seconds: Option<u64>,
     scene_only: bool,
     scene_time_ms: Option<u64>,
@@ -74,6 +77,7 @@ impl Options {
                 #[cfg(feature="qa-fixtures")] Some("--fixture")=>res.fixture=true,
                 #[cfg(feature="qa-fixtures")] Some("--synthetic-feed")=>res.synthetic_feed=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-core-flow")=>res.qa_core_flow=true,
+                #[cfg(feature="qa-fixtures")] Some("--qa-controller-login")=>res.qa_controller_login=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -82,9 +86,32 @@ impl Options {
                 Some("--voice-editor-fixture")=>res.voice_editor_fixture=true,
                 #[cfg(feature="qa-fixtures")]
                 Some("--overlay-preview-fixture")=>res.overlay_preview_fixture=true,
-                Some("--capture") => res.capture=Some(args.next().ok_or("--capture requires a new .png path")?.into()),
+                Some("--capture") => {
+                    let path = args.next().filter(|part| {
+                        !part.is_empty() && !part.to_str().is_some_and(|s| s.starts_with("--"))
+                    }).ok_or("--capture requires a new .png path")?;
+                    res.capture = Some(path.into());
+                }
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
+        }
+        if res.qa_controller_login
+            && (res.engine
+                || res.qa_core_flow
+                || res.synthetic_feed
+                || res.fixture
+                || res.tray
+                || res.smoke
+                || res.capture.is_some()
+                || res.scene_only
+                || res.scene_time_ms.is_some()
+                || res.seconds.is_some()
+                || res.deep
+                || res.settings
+                || res.overlay_preview_fixture
+                || res.voice_editor_fixture)
+        {
+            return Err("--qa-controller-login is an isolated QA scenario".into());
         }
         if res.qa_core_flow && res.synthetic_feed {
             return Err("--qa-core-flow and --synthetic-feed are separate QA scenarios".into());
@@ -201,6 +228,8 @@ struct App {
     synthetic_feed: Option<live_fixture::LiveFixture>,
     #[cfg(feature = "qa-fixtures")]
     core_flow: Option<core_flow_host::CoreFlowHost>,
+    #[cfg(feature = "qa-fixtures")]
+    controller_login: Option<controller_login_host::ControllerLoginHost>,
     controller_status: String,
     capture_requested: bool,
     capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
@@ -361,6 +390,11 @@ impl eframe::App for App {
         }
 
         #[cfg(feature = "qa-fixtures")]
+        if let Some(mut login) = self.controller_login.take() {
+            login.request_close();
+        }
+
+        #[cfg(feature = "qa-fixtures")]
         if let Some(mut preview) = self.overlay.take() {
             // This hook is not part of the render loop. Never wait on the
             // background process indefinitely.
@@ -428,6 +462,19 @@ impl eframe::App for App {
                 .collapsible(false)
                 .resizable(false)
                 .show(&ctx, |ui| host.show(ui, english));
+        }
+        #[cfg(feature = "qa-fixtures")]
+        if let Some(host) = &mut self.controller_login {
+            egui::Window::new(tr(
+                "QA · 模拟控制器登录",
+                "QA · Simulated controller sign-in",
+            ))
+            .id("qa-controller-login-controls".into())
+            .anchor(Align2::RIGHT_TOP, vec2(-34., 72.))
+            .default_width(286.)
+            .collapsible(false)
+            .resizable(false)
+            .show(&ctx, |ui| host.show(ui, english));
         }
         // Read after the controls so sign-out cannot render a retired page for one frame.
         #[cfg(feature = "qa-fixtures")]
@@ -1024,6 +1071,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let capture_result = result.clone();
     let cleanup = bridge::Cleanup::default();
     let thread_cleanup = cleanup.clone();
+    let cleanup_budget = if options.qa_controller_login {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(2)
+    };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
@@ -1041,7 +1093,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "DanmakuVoice · 原生离线预览",
         native,
         Box::new(move |cc| {
-            fonts::install(&cc.egui_ctx, options.fixture || options.synthetic_feed)?;
+            fonts::install(
+                &cc.egui_ctx,
+                options.fixture || options.synthetic_feed || options.qa_controller_login,
+            )?;
             #[cfg(windows)]
             let tray =
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
@@ -1052,7 +1107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bridge = options.engine.then(|| {
                 bridge::Bridge::open(
                     cc.egui_ctx.clone(),
-                    thread_cleanup,
+                    thread_cleanup.clone(),
                     options.voice_editor_fixture,
                 )
             });
@@ -1069,6 +1124,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let core_flow = options
                 .qa_core_flow
                 .then(core_flow_host::CoreFlowHost::default);
+            #[cfg(feature = "qa-fixtures")]
+            let controller_login = if options.qa_controller_login {
+                let wake = cc.egui_ctx.clone();
+                Some(controller_login_host::ControllerLoginHost::open(
+                    move || wake.request_repaint(),
+                    thread_cleanup,
+                )?)
+            } else {
+                None
+            };
             let controller_status = if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
@@ -1111,13 +1176,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 synthetic_feed,
                 #[cfg(feature = "qa-fixtures")]
                 core_flow,
+                #[cfg(feature = "qa-fixtures")]
+                controller_login,
                 controller_status,
                 capture_requested: false,
                 capture_result,
             }))
         }),
     );
-    let cleanup_result = cleanup.finish(Duration::from_secs(2));
+    let cleanup_result = cleanup.finish(cleanup_budget);
     app_result?;
     cleanup_result?;
     if capture || verify_engine {
@@ -1183,6 +1250,13 @@ mod fixture_arguments {
         assert!(normal.scene_time_ms.is_none());
         assert!(!normal.synthetic_feed);
         assert!(!normal.qa_core_flow);
+        assert!(!normal.qa_controller_login);
+        for opt in ["--qa-controller-login", "--night", "--smoke"] {
+            assert!(parse(&["--capture", opt]).is_err());
+        }
+        assert!(parse(&["--capture", "snapshot.png"]).is_ok());
+        #[cfg(not(feature = "qa-fixtures"))]
+        assert!(parse(&["--qa-controller-login"]).is_err());
         #[cfg(not(feature = "qa-fixtures"))]
         assert!(parse(&["--qa-core-flow"]).is_err());
         #[cfg(not(feature = "qa-fixtures"))]
@@ -1240,6 +1314,29 @@ mod fixture_arguments {
                 assert!(parse(&["--synthetic-feed", other]).is_err());
             }
             assert!(parse(&["--synthetic-feed", "--capture", "unused.png"]).is_err());
+            assert!(
+                parse(&["--qa-controller-login"])
+                    .unwrap()
+                    .qa_controller_login
+            );
+            for flag in [
+                "--qa-core-flow",
+                "--synthetic-feed",
+                "--offline-engine",
+                "--tray",
+                "--smoke",
+                "--fixture",
+                "--settings",
+                "--scene-only",
+                "--deep",
+                "--voice-editor-fixture",
+                "--overlay-preview-fixture",
+            ] {
+                assert!(parse(&["--qa-controller-login", flag]).is_err());
+                assert!(parse(&[flag, "--qa-controller-login"]).is_err());
+            }
+            assert!(parse(&["--qa-controller-login", "--capture", "unused.png"]).is_err());
+            assert!(parse(&["--qa-controller-login", "--fixture-seconds", "1"]).is_err());
             let qa = parse(&["--qa-core-flow"]).unwrap();
             assert!(qa.qa_core_flow && qa.synthetic_feed && !qa.engine);
             for other in [

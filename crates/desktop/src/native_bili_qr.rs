@@ -12,6 +12,12 @@ use std::{
 
 const ROOM_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(feature = "qa-native-login")]
+#[path = "native_login_fixture.rs"]
+mod fixture;
+#[cfg(feature = "qa-native-login")]
+pub use fixture::{NativeLoginFixture, NativeLoginStage};
+
 #[derive(Clone)]
 #[must_use = "retain the ticket to observe and cancel this exact QR attempt"]
 pub struct NativeBiliQrAttempt {
@@ -461,8 +467,20 @@ impl Application {
         ticket: &NativeBiliQrAttempt,
         expires_at: Instant,
     ) -> Result<(), NativeBiliQrError> {
+        let pixels = NativeQrPixels::from_url("synthetic-only://fixture")
+            .map_err(|_| NativeBiliQrError::Failed)?;
+        self.issue_native_bili_qr_injected(ticket, expires_at, pixels)
+    }
+
+    #[cfg(any(test, feature = "qa-native-login"))]
+    fn issue_native_bili_qr_injected(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        expires_at: Instant,
+        pixels: NativeQrPixels,
+    ) -> Result<(), NativeBiliQrError> {
         let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
-        if !state.network_disabled {
+        if !state.network_disabled || state.shutdown.is_cancelled() {
             return Err(NativeBiliQrError::Unavailable);
         }
         if !state
@@ -471,8 +489,6 @@ impl Application {
         {
             return Err(NativeBiliQrError::Stale);
         }
-        let pixels = NativeQrPixels::from_url("synthetic-only://fixture")
-            .map_err(|_| NativeBiliQrError::Failed)?;
         state.native_qr_issued(ticket.generation, pixels, expires_at);
         Ok(())
     }
@@ -496,6 +512,19 @@ impl Application {
         poll: impl AsyncFnOnce() -> Result<QrPoll, BiliError>,
         own_room: impl AsyncFnOnce(BiliSession) -> Result<u64, BiliError>,
     ) -> Result<(), NativeBiliQrError> {
+        self.poll_native_bili_qr_injected(ticket, room_timeout, true, poll, own_room)
+            .await
+    }
+
+    #[cfg(any(test, feature = "qa-native-login"))]
+    async fn poll_native_bili_qr_injected(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+        room_timeout: Duration,
+        respect_poll_cadence: bool,
+        poll: impl AsyncFnOnce() -> Result<QrPoll, BiliError>,
+        own_room: impl AsyncFnOnce(BiliSession) -> Result<u64, BiliError>,
+    ) -> Result<(), NativeBiliQrError> {
         let cancel = {
             let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
             if !state.network_disabled || state.shutdown.is_cancelled() {
@@ -505,7 +534,15 @@ impl Application {
             let Some(slot) = state.matching_native(ticket) else {
                 return Err(NativeBiliQrError::Stale);
             };
-            if slot.status.expires_at().is_none() || !state.qr_poll_ready("bilibili") {
+            if slot.status.expires_at().is_none() || state.qr_busy {
+                return Ok(());
+            }
+            if !respect_poll_cadence {
+                // Only the private offline fixture can advance per click.
+                // Never relax the provider or normal unit-test cadence.
+                state.qr_last_poll = None;
+            }
+            if !state.qr_poll_ready("bilibili") {
                 return Ok(());
             }
             state.qr_cancel.clone()

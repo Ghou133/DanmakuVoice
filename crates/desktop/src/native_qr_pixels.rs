@@ -39,6 +39,17 @@ pub struct NativeQrPixels {
 }
 
 impl NativeQrPixels {
+    /// Blank render-only placeholder for the isolated login simulator.
+    /// Does not encode a URL or a QR symbol and must never be scannable.
+    #[cfg(feature = "qa-native-login")]
+    pub(crate) fn synthetic_placeholder() -> Self {
+        const SIDE: usize = 29;
+        Self {
+            side: SIDE,
+            pixels: Zeroizing::new(vec![u8::MAX; SIDE * SIDE]),
+        }
+    }
+
     /// Render the already-provided scan payload verbatim. This function
     /// neither fetches nor navigates a URL, and has no provider knowledge.
     pub(crate) fn from_url(url: &str) -> Result<Self, NativeQrPixelError> {
@@ -160,6 +171,14 @@ mod tests {
             NativeQrPixels::from_url(&over_bytes).unwrap_err(),
             NativeQrPixelError::PayloadTooLong
         );
+    }
+
+    #[cfg(feature = "qa-native-login")]
+    #[test]
+    fn synthetic_placeholder_is_exactly_blank_without_a_scan_pattern() {
+        let raster = NativeQrPixels::synthetic_placeholder();
+        assert_eq!(raster.side(), 29);
+        assert_eq!(raster.as_gray8(), &[255; 29 * 29]);
     }
 
     #[test]

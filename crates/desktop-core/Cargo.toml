@@ -12,6 +12,9 @@ publish = false
 # tauri-build's generated link inputs nor any WebView feature belongs here.
 path = "../desktop/src/lib.rs"
 
+[features]
+qa-native-login = []
+
 [dependencies]
 danmakuvoice-engine = { path = "../engine" }
 qrcode = { version = "=0.14.1", default-features = false }

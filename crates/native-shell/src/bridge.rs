@@ -115,20 +115,48 @@ pub struct Bridge {
     pub preset_reply: Option<Result<(), String>>,
 }
 #[derive(Clone, Default)]
-pub struct Cleanup(Arc<Mutex<Option<std::thread::JoinHandle<()>>>>);
+pub struct Cleanup(
+    Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    Arc<Mutex<Option<&'static str>>>,
+);
 impl Cleanup {
+    #[cfg(feature = "qa-fixtures")]
+    pub(crate) fn register(&self, worker: std::thread::JoinHandle<()>) -> Result<(), String> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err("two isolated preview workers cannot share cleanup ownership".into());
+        }
+        *slot = Some(worker);
+        Ok(())
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    pub(crate) fn report_failure(&self, sanitized: &'static str) {
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(sanitized);
+    }
+
+    fn result(&self) -> Result<(), String> {
+        match *self.1.lock().unwrap_or_else(|e| e.into_inner()) {
+            None => Ok(()),
+            Some(message) => Err(message.to_owned()),
+        }
+    }
+
     pub fn finish(&self, budget: std::time::Duration) -> Result<(), String> {
         let start = std::time::Instant::now();
         loop {
             let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
             match slot.as_ref() {
-                None => return Ok(()),
+                None => return self.result(),
                 Some(h) if h.is_finished() => {
-                    return slot
-                        .take()
+                    slot.take()
                         .unwrap()
                         .join()
-                        .map_err(|_| "offline worker panicked".into());
+                        .map_err(|_| "offline worker panicked".to_owned())?;
+                    return self.result();
                 }
                 _ => {}
             }
@@ -142,6 +170,23 @@ impl Cleanup {
         }
     }
 }
+#[cfg(all(test, feature = "qa-fixtures"))]
+#[test]
+fn registered_worker_can_report_path_free_cleanup_failure() {
+    let cleanup = Cleanup::default();
+    let worker_status = cleanup.clone();
+    let worker = std::thread::spawn(move || {
+        worker_status.report_failure("isolated fixture cleanup failed");
+    });
+    cleanup.register(worker).unwrap();
+    assert_eq!(
+        cleanup
+            .finish(std::time::Duration::from_secs(2))
+            .unwrap_err(),
+        "isolated fixture cleanup failed"
+    );
+}
+
 impl Bridge {
     pub fn open(ctx: eframe::egui::Context, cleanup: Cleanup, demo_voice: bool) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]

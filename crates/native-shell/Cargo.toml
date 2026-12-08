@@ -21,4 +21,4 @@ windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
 
 [features]
-qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures"]
+qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures", "danmakuvoice/qa-native-login"]

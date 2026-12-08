@@ -70,6 +70,8 @@ try {
     if ($QaFixtures) {
         $stamp['qaCoreFlowRun'] = 'DanmakuVoice-native-preview.exe --qa-core-flow'
         $stamp['qaCoreFlowBoundary'] = 'Synthetic account and messages; no real service or speaker output.'
+        $stamp['qaControllerLoginRun'] = 'DanmakuVoice-native-preview.exe --qa-controller-login'
+        $stamp['qaControllerLoginBoundary'] = 'Internal simulated login with a fresh profile; no QR, real account, or live-room connection.'
     }
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp
