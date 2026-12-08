@@ -8,6 +8,8 @@ mod broadcast_sessions;
 mod chat_send;
 #[path = "moderation.rs"]
 mod moderation;
+#[path = "preview_presets.rs"]
+pub mod preview_presets;
 use crate::embedded_ffmpeg;
 use crate::local_service::{self, Endpoint, Health, Kind, LocalServices};
 use crate::overlay::{AssetLoader, OverlayHub, OverlayServer};
@@ -56,6 +58,20 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+fn validate_preset_fields(preset: &VoicePreset) -> Result<(), String> {
+    if preset.name.trim().is_empty() || preset.voice_id.trim().is_empty() {
+        return Err("请填写预设名称与音色".into());
+    }
+    if !preset.speed.is_finite()
+        || !(0.5..=2.0).contains(&preset.speed)
+        || !preset.volume.is_finite()
+        || !(0.0..=2.0).contains(&preset.volume)
+    {
+        return Err("语速须在 0.5–2，音量须在 0–2 之间".into());
+    }
+    Ok(())
+}
 
 const ANONYMOUS_DISABLED: &str = "匿名模式已关闭，请先扫码登录 B 站账号";
 
@@ -1561,16 +1577,7 @@ impl Application {
                 if preset.id.trim().is_empty() {
                     preset.id = Uuid::new_v4().to_string();
                 }
-                if preset.name.trim().is_empty() || preset.voice_id.trim().is_empty() {
-                    return Err("请填写预设名称与音色".into());
-                }
-                if !preset.speed.is_finite()
-                    || !(0.5..=2.0).contains(&preset.speed)
-                    || !preset.volume.is_finite()
-                    || !(0.0..=2.0).contains(&preset.volume)
-                {
-                    return Err("语速须在 0.5–2，音量须在 0–2 之间".into());
-                }
+                validate_preset_fields(&preset)?;
                 if preset.provider == Provider::Doubao {
                     preset.voice_id =
                         dobao::normalize_voice_id(&preset.voice_id).map_err(display)?;

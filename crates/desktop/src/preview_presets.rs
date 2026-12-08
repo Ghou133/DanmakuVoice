@@ -1,0 +1,192 @@
+//! Fixed synthetic preset for exercising the actual SQLite editor offline.
+//! No endpoint, provider, profile path or automation is accepted from the UI.
+use super::{
+    ConnectionSettings, Provider, ServiceConnection, Value, VoicePreset, display,
+    validate_preset_fields,
+};
+use crate::OfflinePreview;
+
+pub const DEMO_PRESET_ID: &str = "native-preview-demo-preset";
+const DEMO_CONNECTION_ID: &str = "native-preview-demo-connection";
+const DEMO_VOICE_ID: &str = "offline-test-voice";
+
+#[derive(Clone, Debug)]
+pub struct PresetEdit {
+    pub revision: u64,
+    pub name: String,
+    pub speed: f32,
+    pub volume: f32,
+}
+
+fn is_demo(preset: &VoicePreset) -> bool {
+    preset.id == DEMO_PRESET_ID
+        && preset.connection_id == DEMO_CONNECTION_ID
+        && preset.provider == Provider::GptSovits
+        && preset.voice_id == DEMO_VOICE_ID
+        && preset.sovits.is_none()
+}
+
+impl OfflinePreview {
+    /// Seed a temporary QA profile, never the old desktop profile. The
+    /// deliberately unreachable endpoint is neither dialed nor set as default.
+    pub async fn ensure_demo_preset(&self) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            let presets = state.store.presets().map_err(display)?;
+            if !presets.iter().any(is_demo) {
+                if presets.iter().any(|preset| preset.id == DEMO_PRESET_ID)
+                    || state
+                        .store
+                        .connections()
+                        .map_err(display)?
+                        .iter()
+                        .any(|connection| connection.id == DEMO_CONNECTION_ID)
+                {
+                    return Err("离线测试预设与既有配置冲突".into());
+                }
+                let connection = ServiceConnection {
+                    id: DEMO_CONNECTION_ID.into(),
+                    name: "Offline QA".into(),
+                    settings: ConnectionSettings::GptSovits {
+                        endpoint: "http://127.0.0.1:0".into(),
+                        timeout_secs: 5,
+                    },
+                    has_credential: false,
+                };
+                let preset = VoicePreset {
+                    id: DEMO_PRESET_ID.into(),
+                    name: "离线测试音色".into(),
+                    connection_id: DEMO_CONNECTION_ID.into(),
+                    provider: Provider::GptSovits,
+                    voice_id: DEMO_VOICE_ID.into(),
+                    speed: 1.0,
+                    volume: 1.0,
+                    sovits: None,
+                };
+                state
+                    .store
+                    .with_savepoint(|store| {
+                        store.save_connection(&connection)?;
+                        store.save_preset(&preset)
+                    })
+                    .map_err(display)?;
+                state.config_snapshot = None;
+            }
+        }
+        self.app.snapshot()
+    }
+
+    /// Apply only the editable attributes. A stale revision never writes, even
+    /// if another operation invalidated the snapshot but has not rebuilt it yet.
+    pub async fn edit_demo_preset(&self, edit: PresetEdit) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
+                return Err("预设配置已更新，请核对当前内容后重试".into());
+            }
+            let mut preset = state
+                .store
+                .presets()
+                .map_err(display)?
+                .into_iter()
+                .find(is_demo)
+                .ok_or("未找到离线测试预设")?;
+            preset.name = edit.name.trim().to_owned();
+            preset.speed = edit.speed;
+            preset.volume = edit.volume;
+            validate_preset_fields(&preset)?;
+            state.store.save_preset(&preset).map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use danmakuvoice_engine::storage::DataStore;
+
+    fn edit(snapshot: &Value, name: &str, speed: f32, volume: f32) -> PresetEdit {
+        PresetEdit {
+            revision: snapshot["config_revision"].as_u64().unwrap(),
+            name: name.into(),
+            speed,
+            volume,
+        }
+    }
+
+    #[tokio::test]
+    async fn seed_and_edit_persist_without_provider_or_default_mutation() {
+        let preview = OfflinePreview::open().unwrap();
+        let untouched = OfflinePreview::open().unwrap();
+        let initial = preview.snapshot_since(None).unwrap();
+        assert_eq!(initial["presets"].as_array().unwrap().len(), 0);
+        assert!(
+            preview
+                .edit_demo_preset(edit(&initial, "missing", 1.0, 1.0))
+                .await
+                .is_err()
+        );
+        let seeded = preview.ensure_demo_preset().await.unwrap();
+        assert_eq!(
+            preview.ensure_demo_preset().await.unwrap()["config_revision"],
+            seeded["config_revision"]
+        );
+        assert_eq!(seeded["rules"], initial["rules"]);
+        assert_eq!(seeded["connections"][0]["has_credential"], false);
+        for bad in [
+            edit(&seeded, " ", 1.0, 1.0),
+            edit(&seeded, "速度", 2.5, 1.0),
+            edit(&seeded, "音量", 1.0, f32::NAN),
+        ] {
+            assert!(preview.edit_demo_preset(bad).await.is_err());
+        }
+        let saved = preview
+            .edit_demo_preset(edit(&seeded, "  新声音  ", 1.5, 0.25))
+            .await
+            .unwrap();
+        assert_ne!(saved["config_revision"], seeded["config_revision"]);
+        assert_eq!(saved["rules"], initial["rules"]);
+        assert_eq!(saved["connections"], seeded["connections"]);
+        assert_eq!(saved["presets"][0]["name"], "新声音");
+        assert!(
+            preview
+                .edit_demo_preset(edit(&seeded, "stale", 0.5, 2.0))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            untouched.snapshot_since(None).unwrap()["presets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let reopened = DataStore::open(_profile.path()).unwrap();
+        let presets = reopened.presets().unwrap();
+        assert_eq!(presets.len(), 1);
+        assert!(is_demo(&presets[0]));
+        assert_eq!(
+            (&*presets[0].name, presets[0].speed, presets[0].volume),
+            ("新声音", 1.5, 0.25)
+        );
+        assert!(reopened.load_rules().unwrap().default_preset_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn two_edits_for_one_revision_have_a_single_winner() {
+        let preview = OfflinePreview::open().unwrap();
+        let seeded = preview.ensure_demo_preset().await.unwrap();
+        let (one, two) = tokio::join!(
+            preview.edit_demo_preset(edit(&seeded, "one", 1.0, 1.0)),
+            preview.edit_demo_preset(edit(&seeded, "two", 1.0, 1.0)),
+        );
+        assert_ne!(one.is_ok(), two.is_ok());
+    }
+}
