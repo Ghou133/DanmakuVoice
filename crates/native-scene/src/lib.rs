@@ -1,6 +1,7 @@
 //! An event-loop independent, deterministic lake scene. No network, files, UI polling,
 //! or primary/business state. All geometry is in logical pixels, including the titlebar.
 mod glass;
+mod motion;
 pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
 pub use history::{HistoryEntry, history_entry, history_list_rect};
@@ -213,8 +214,8 @@ pub fn paint(painter: &Painter, full_window: Rect, scene: Scene) -> Layout {
 }
 fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
     let mut m = Mesh::default();
-    m.vertices.reserve(5500);
-    m.indices.reserve(18000);
+    m.vertices.reserve(if s.deep { 512 } else { 8192 });
+    m.indices.reserve(if s.deep { 768 } else { 30_000 });
     let w = r.width();
     let sx = w / 1040.;
     let sy = r.height() / 740.;
@@ -256,21 +257,7 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
                 ],
             );
         }
-        let f = phase(t, 17.);
-        if f > 0.86 && f < 0.95 {
-            let u = (f - 0.86) / 0.09;
-            let head = p(180., 70.) + vec2(340. * u, 98. * u);
-            let tail = head - vec2(125., 36.);
-            let a = ((f - 0.86) / 0.02).min((0.95 - f) / 0.07).min(1.) * 0.9;
-            strip(
-                &mut m,
-                tail,
-                head,
-                head + vec2(0., 1.5),
-                tail + vec2(0., 1.5),
-                [CLEAR, rgb(0xffffff, a), rgb(0xffffff, a), CLEAR],
-            );
-        }
+        motion::shooting_star(&mut m, p(180., 70.), t);
     }
     if !deep && !night {
         for (x, y, ww, hh, dt, a) in [
@@ -444,40 +431,20 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
         return m;
     }
     let wrapped = if night && s.wrapped { 0.6 } else { 1. };
-    // Highlight stripes: cap the number of visible bands even on invalid/synthetic extents.
-    let reflection = p(790., 478.);
-    let height = 262. * sy;
-    let width = 68. * sx;
-    let slide = 18. * phase(t, 3.);
-    let mut dy = (slide % 9.) - 9.;
-    while dy < height && (dy / 9.) < 256. {
-        let y0 = dy.max(0.);
-        let y1 = (dy + 2.).min(height);
-        if y1 > y0 {
-            let v = (dy / height).clamp(0., 1.);
-            let radius = width * (1. - v * v).sqrt();
-            let a = wrapped * (1. - v) * if night { 0.55 } else { 0.75 };
-            let c = rgb(path, a);
-            let top = reflection + vec2(0., y0);
-            let bot = reflection + vec2(0., y1);
-            let off = vec2(radius, 0.);
-            strip(&mut m, top - off, top, bot, bot - off, [CLEAR, c, c, CLEAR]);
-            strip(&mut m, top, top + off, bot + off, bot, [c, CLEAR, CLEAR, c]);
-        }
-        dy += 9.;
-    }
-    for (x, y, d) in [(470., 560., 0.), (860., 560., 4.), (560., 690., 6.5)] {
-        let k = phase(t + d, 9.) / 0.7;
-        if k < 1. {
-            let e = 1. - (1. - k).powi(2);
-            let radius = 0.4 + 3.6 * e;
-            let c = rgb(path, 0.7 * (1. - e) * if night { 0.55 } else { 0.75 });
-            radial(
-                &mut m,
-                p(x, y),
-                vec2(31., 7.) * radius,
-                &[(0.87, CLEAR), (0.92, c), (1., c)],
-            );
+    let path_alpha = if night { 0.55 } else { 0.75 };
+    motion::reflection_shimmer(
+        &mut m,
+        p(790., 478.),
+        vec2(68. * sx, 262. * sy),
+        t,
+        path,
+        wrapped * path_alpha,
+    );
+    // In the original reduced-motion stylesheet animations are absent, not
+    // paused at phase zero: .lake-ripple retains its base opacity of zero.
+    if !s.reduced_motion {
+        for (x, y, delay) in [(470., 560., 0.), (860., 560., 4.), (560., 690., 6.5)] {
+            motion::ripple(&mut m, p(x, y), t, delay, path, path_alpha);
         }
     }
     let bars_y = p(0., 446.).y + 30.;
@@ -703,6 +670,36 @@ mod tests {
             )
         );
     }
+    #[test]
+    fn reduced_motion_hides_ripples_but_ordinary_frozen_frame_keeps_them() {
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.));
+        let l = Layout::new(r, false);
+        // First ring is visible at the normal origin; no other decorative
+        // mesh puts a nontransparent vertex in this isolated patch of water.
+        let first_ripple = Rect::from_min_max(pos2(450., 550.), pos2(490., 572.));
+        let has_lit_vertex = |s| {
+            build(r, l, s)
+                .vertices
+                .iter()
+                .any(|v| v.color.a() > 0 && first_ripple.contains(v.pos))
+        };
+        for night in [false, true] {
+            let idle = Scene {
+                night,
+                elapsed_secs: 0.,
+                ..Default::default()
+            };
+            assert!(has_lit_vertex(idle));
+            for elapsed_secs in [0., 1.8, 14.96] {
+                assert!(!has_lit_vertex(Scene {
+                    reduced_motion: true,
+                    elapsed_secs,
+                    ..idle
+                }));
+            }
+        }
+    }
+
     #[test]
     fn wave_period_and_css_envelope() {
         assert_eq!(waves().len(), 148);

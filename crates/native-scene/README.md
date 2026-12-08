@@ -33,3 +33,27 @@ capture 目标必须是新文件。reference 初始 1040×740 和最小 780×580
 真实旧 app.js + 离线虚构消息和队列：9 个字、55% 进度，对照 DOM 上下各 5 个已读、4 个未读，原文 x=94/y=329.47dp，两行，倒影 y=476dp。第一次夹具未模拟 Tauri 平铺字体 URL，旧 target/native-qa/visual/actual-app/ 不作为字体验收依据。修复 HTTP 映射后明确断言原版 DanmakuVoice Serif SC 的 700 字重加载成功，同时记录所有已加载字体；有效的原图、差图和分区数据见 target/native-qa/visual/actual-app-font-correct/。
 
 v2 整窗 MAE 4.657/255，v3 4.036/255。v3 在真机解决同句错误单行、湖底标题盖住历史行的问题，但主刊头、署名、操作栏和底部状态尚未完整复刻。仅选名为 Bold 的原生字体仍不足以复现字重：上游三个 WOFF2 数据相同，Web 使用 wght 轴。修正后 layout_caption 显式提供 700 的变量轴，有专门测试；不能用低平均像素误差代替逐项验收。单帧不证明连续动画、焦点恢复或读音和真实音频同步。部分样式（SVG 湍流/高斯模糊、云与鸟、光晕轨迹、玻璃滤波）是原生近似，而非浏览器 CSS 的二进制等价实现。
+
+## 动画相位对照（N74）
+
+水上光带保留原 3s / 18dp 位移及两块背景在 262dp 高度的接缝，用有界网格近似 1dp 模糊和椭圆遮罩，同一批次绘制，不读回 GPU。默认 262dp 高度的光带网格最多 1,841 顶点，采样上限 512 行；相较之前增加顶点，未测得 GPU 性能收益。3 个涟漪按 9s 周期、原负延时及 CSS ease-out 生长，按实际 1dp 边框绘制。流星只在 17s 周期的 86%–95% 可见，按原位置绕中心旋转，补齐之前反向错置的轨迹。动态场景仍由宿主负责调度；静止与减少动态效果的模式仍冻结时间，不添加唤醒或定时器。后者还按原 CSS 保持涟漪完全透明；这与普通动效的 0ms 帧不同。
+
+先前的 Windows Edge 158 (DPI 200%) 隔离 CSS timeline 记录：14.960s 流星不透明度 .9、左上角约 (257.87,73.89)dp；15.640s 不透明度 .385714、左上角约 (408.98,117.45)dp；1.8s 第一涟漪原缩放 1.93471、不透明度 .401583。测试锁定这些量与光带接缝。实现的模糊为近似值，正常动画不应以此前 0s 的旧静态 PNG 作为动态测试结果。
+
+实际 OpenGL 逐帧截图须等待桌面窗口可使用时再做。硬件、毫秒相位、窗口 1040×740dp 与采样 DPI 均须一致。QA (非发行版本) 支持下列复跑路径；不要重用已冻结的截图：
+
+```powershell
+$env:NODE_PATH = (npm root -g)
+$dest = 'target/native-qa/visual/n74-motion'
+node crates/native-scene/qa/motion-reference.cjs "$dest/legacy" 2
+# 旧候选可用本地 `40bd9f5`（确定性 QA 时钟已接好、早于 N74 渲染修改）。发行版没有此开关。
+# 前后两个带确定性时钟的 qa-fixtures 可执行文件分别输出到 before/after。
+New-Item -ItemType Directory -Force "$dest/before", "$dest/after" | Out-Null
+$phases = 0,1800,14960,15640
+foreach ($t in $phases) {
+    & $candidate --night --scene-only --scene-time-ms $t --capture "$dest/after/native-night-$t.png"
+}
+python crates/native-scene/qa/compare-motion.py "$dest/legacy" "$dest/before" "$dest/after" "$dest/diffs"
+```
+
+对照脚本不对图像重采样，按固定原始坐标分别报告流星经过区、水面光带与两组涟漪的 MAE，并输出左旧版、中旧候选、右新候选的局部原始像素对照。当前 Rust 测试不启动窗口；这一轮尚未获得新候选逐帧的真机 GPU 对照，不能声称动态图像或整套 UI 验收通过。普通无事件前台停帧降低闲置绘制；旧版的湖景装饰仍连续播放。日常动效连续性的产品取舍和前台空闲 GPU 实测是两项独立验收，固定相位 QA 都不能代替。
