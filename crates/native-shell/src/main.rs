@@ -8,6 +8,10 @@ mod chrome;
 mod fixture;
 mod fonts;
 mod history;
+#[cfg(feature = "qa-fixtures")]
+mod live_fixture;
+#[cfg(feature = "qa-fixtures")]
+mod live_fixture_scene;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
@@ -35,6 +39,7 @@ struct Options {
     settings: bool,
     tray: bool,
     fixture: bool,
+    synthetic_feed: bool,
     seconds: Option<u64>,
     scene_only: bool,
     scene_time_ms: Option<u64>,
@@ -61,6 +66,7 @@ impl Options {
                 Some("--scene-time-ms")=>res.scene_time_ms=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|*v<=60_000).ok_or("scene phase must be 0..60000 ms")?),
                 Some("--tray")=>res.tray=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture")=>res.fixture=true,
+                #[cfg(feature="qa-fixtures")] Some("--synthetic-feed")=>res.synthetic_feed=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -72,6 +78,19 @@ impl Options {
                 Some("--capture") => res.capture=Some(args.next().ok_or("--capture requires a new .png path")?.into()),
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
+        }
+        if res.synthetic_feed
+            && (res.engine
+                || res.fixture
+                || res.tray
+                || res.smoke
+                || res.capture.is_some()
+                || res.scene_only
+                || res.settings
+                || res.overlay_preview_fixture
+                || res.voice_editor_fixture)
+        {
+            return Err("--synthetic-feed is an independent QA scene (no engine, settings, capture, smoke, tray or other fixture)".into());
         }
         if res.scene_only && res.capture.is_none() {
             return Err("--scene-only requires --capture".into());
@@ -164,6 +183,8 @@ struct App {
     drawer: bool,
     draft: String,
     bridge: Option<bridge::Bridge>,
+    #[cfg(feature = "qa-fixtures")]
+    synthetic_feed: Option<live_fixture::LiveFixture>,
     controller_status: String,
     capture_requested: bool,
     capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
@@ -310,6 +331,13 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         #[cfg(feature = "qa-fixtures")]
+        if let Some(mut fixture) = self.synthetic_feed.take()
+            && let Err(error) = fixture.try_close(Duration::from_millis(250))
+        {
+            eprintln!("{error}");
+        }
+
+        #[cfg(feature = "qa-fixtures")]
         if let Some(mut preview) = self.overlay.take() {
             // This hook is not part of the render loop. Never wait on the
             // background process indefinitely.
@@ -323,6 +351,15 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(feature = "qa-fixtures")]
+        let synthetic_page = self
+            .synthetic_feed
+            .as_ref()
+            .and_then(|fixture| fixture.page());
+        #[cfg(feature = "qa-fixtures")]
+        let synthetic_projection = synthetic_page
+            .as_deref()
+            .map(live_fixture_scene::Projection::from_page);
         if let Some(b) = self.bridge.as_mut() {
             if let Some(v) = b.receive() {
                 if let Some(name) = v.voices.current_name() {
@@ -380,11 +417,12 @@ impl eframe::App for App {
             self.start.elapsed().as_secs_f64()
         };
         let scene = Scene {
-            speech_off: self
-                .bridge
-                .as_ref()
-                .and_then(|b| b.view.as_ref())
-                .is_some_and(|v| !v.speech),
+            speech_off: self.options.synthetic_feed
+                || self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .is_some_and(|v| !v.speech),
             speaking: self.options.fixture,
             night: !self.options.day,
             deep: self.options.deep,
@@ -504,7 +542,30 @@ impl eframe::App for App {
                 p.text(
                     rect(50., 141., 1., 1.).min,
                     Align2::LEFT_TOP,
-                    if self.options.fixture {
+                    if self.options.synthetic_feed {
+                        #[cfg(feature = "qa-fixtures")]
+                        let label =
+                            match self.synthetic_feed.as_ref().map(|fixture| fixture.status()) {
+                                Some(live_fixture::Status::Ready) => tr(
+                                    "QA · 引擎合成弹幕 · 无音频",
+                                    "QA · Synthetic engine feed · No audio",
+                                ),
+                                Some(live_fixture::Status::Failed(reason)) => {
+                                    let _ = reason; // Never expose worker diagnostic strings in the scene.
+                                    tr(
+                                        "QA · 合成数据加载失败",
+                                        "QA · Could not load synthetic data",
+                                    )
+                                }
+                                Some(live_fixture::Status::Closed) => {
+                                    tr("QA · 合成数据已关闭", "QA · Synthetic feed closed")
+                                }
+                                _ => tr("QA · 正在加载合成数据", "QA · Loading synthetic data"),
+                            };
+                        #[cfg(not(feature = "qa-fixtures"))]
+                        let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
+                        label
+                    } else if self.options.fixture {
                         tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
                     } else {
                         tr("NATIVE PREVIEW  ·  离线预览", "NATIVE PREVIEW  ·  Offline")
@@ -552,7 +613,21 @@ impl eframe::App for App {
                     );
                     p.layout_job(job)
                 };
-                danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                #[cfg(not(feature = "qa-fixtures"))]
+                let painted = false;
+                #[cfg(feature = "qa-fixtures")]
+                let mut painted = false;
+                #[cfg(feature = "qa-fixtures")]
+                if let Some(caption) = synthetic_projection
+                    .as_ref()
+                    .and_then(|projected| projected.caption)
+                {
+                    live_fixture_scene::paint_caption(&p, &l, scene, r.width(), caption);
+                    painted = true;
+                }
+                if !painted {
+                    danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                }
                 p.text(
                     rect(52., 686., 1., 1.).min,
                     Align2::LEFT_BOTTOM,
@@ -563,7 +638,9 @@ impl eframe::App for App {
                             .and_then(|b| b.view.as_ref())
                             .map_or(0, |v| v.history.total());
                         #[cfg(feature = "qa-fixtures")]
-                        let n = if self.options.fixture {
+                        let n = if let Some(projected) = &synthetic_projection {
+                            projected.total
+                        } else if self.options.fixture {
                             fixture::count()
                         } else {
                             n
@@ -584,6 +661,8 @@ impl eframe::App for App {
                 #[cfg(feature = "qa-fixtures")]
                 if self.options.fixture {
                     fixture::history(ui, r, scene.night);
+                } else if let Some(projected) = &synthetic_projection {
+                    live_fixture_scene::paint_history(ui, r, scene.night, projected);
                 }
                 if let Some(b) = &mut self.bridge
                     && let Some(v) = &b.view
@@ -599,7 +678,7 @@ impl eframe::App for App {
                     {
                         b.submit_history(req);
                     }
-                } else if !self.options.fixture {
+                } else if !self.options.fixture && !self.options.synthetic_feed {
                     p.text(
                         rect(80., 280., 1., 1.).min,
                         Align2::LEFT_TOP,
@@ -899,7 +978,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "DanmakuVoice · 原生离线预览",
         native,
         Box::new(move |cc| {
-            fonts::install(&cc.egui_ctx, options.fixture)?;
+            fonts::install(&cc.egui_ctx, options.fixture || options.synthetic_feed)?;
             #[cfg(windows)]
             let tray =
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
@@ -914,6 +993,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     options.voice_editor_fixture,
                 )
             });
+            #[cfg(feature = "qa-fixtures")]
+            let synthetic_feed = if options.synthetic_feed {
+                let wake = cc.egui_ctx.clone();
+                Some(live_fixture::LiveFixture::open(move || {
+                    wake.request_repaint()
+                })?)
+            } else {
+                None
+            };
             let controller_status = if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
@@ -951,6 +1039,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 drawer,
                 draft: String::new(),
                 bridge,
+                #[cfg(feature = "qa-fixtures")]
+                synthetic_feed,
                 controller_status,
                 capture_requested: false,
                 capture_result,
@@ -1021,6 +1111,10 @@ mod fixture_arguments {
         assert!(!normal.overlay_preview_fixture);
         assert!(parse(&["--overlay-preview-fixture"]).is_err());
         assert!(normal.scene_time_ms.is_none());
+        assert!(!normal.synthetic_feed);
+        #[cfg(not(feature = "qa-fixtures"))]
+        assert!(parse(&["--synthetic-feed"]).is_err());
+
         assert!(parse(&["--voice-editor-fixture"]).is_err());
         assert!(parse(&["--scene-time-ms", "12"]).is_err());
         #[cfg(feature = "qa-fixtures")]
@@ -1057,6 +1151,22 @@ mod fixture_arguments {
                 ])
                 .is_err()
             );
+            assert!(
+                parse(&["--synthetic-feed", "--deep"])
+                    .unwrap()
+                    .synthetic_feed
+            );
+            for other in [
+                "--offline-engine",
+                "--fixture",
+                "--smoke",
+                "--tray",
+                "--settings",
+                "--scene-only",
+            ] {
+                assert!(parse(&["--synthetic-feed", other]).is_err());
+            }
+            assert!(parse(&["--synthetic-feed", "--capture", "unused.png"]).is_err());
             let mut sample = vec![
                 "--scene-only",
                 "--capture",

@@ -11,6 +11,7 @@ description = "Isolated native desktop candidate (no account or production data 
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 danmaku-native-scene = { path = "../native-scene" }
 danmakuvoice = { package = "danmakuvoice-desktop-core", path = "../desktop-core" }
+danmakuvoice-engine = { path = "../engine", optional = true }
 png = "0.18"
 tokio = { version = "1.53.1", features = ["rt"] }
 serde_json.workspace = true
@@ -20,4 +21,4 @@ windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
 
 [features]
-qa-fixtures = []
+qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures"]
