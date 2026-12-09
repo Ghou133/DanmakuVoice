@@ -2750,7 +2750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "未连接业务引擎（仅画面）"
             }
             .into();
-            let mut motion = motion::Preference::attach(cc)?;
+            let mut motion = motion::Preference::attach(cc);
             let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {
                 #[cfg(feature = "native-receive-trial")]

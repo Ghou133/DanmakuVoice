@@ -30,12 +30,16 @@ impl Preference {
         self.simulate || self.system
     }
 
-    pub fn attach(_cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+    pub fn attach(_cc: &eframe::CreationContext<'_>) -> Self {
         let pref = Self::default();
         #[cfg(windows)]
-        watch(_cc, pref.dirty.clone())?;
+        if let Err(error) = watch(_cc, pref.dirty.clone()) {
+            // Startup and reactivation still sample the preference if Windows
+            // cannot deliver change notifications for this particular window.
+            eprintln!("Windows animation preference notifications unavailable: {error}");
+        }
         pref.dirty.store(true, Ordering::Relaxed);
-        Ok(pref)
+        pref
     }
 }
 
