@@ -184,8 +184,8 @@ pub async fn play_tts(
             initial_pcm.extend(parser.feed(&packet)?);
         }
     }
-    // Native PCM only handles exact rates with identity or verified mono ->
-    // stereo mixing. Every other layout, rate or tempo stays in FFmpeg. Keep the
+    // Native PCM only handles exact rates and verified mono/stereo layouts.
+    // Every other layout, rate or tempo stays in FFmpeg. Keep the
     // bundled-component integrity contract; this route simply does not spawn it.
     let pcm_format = match encoding {
         AudioEncoding::Wav => wav_parser.as_ref().and_then(WavPcmParser::format),
@@ -200,7 +200,8 @@ pub async fn play_tts(
     };
     if playback.speed == 1.0
         && let Some(format) = pcm_format
-        && matches!((format.channels, output.channels), (1, 1) | (1, 2) | (2, 2))
+        && matches!(format.channels, 1 | 2)
+        && matches!(output.channels, 1 | 2)
         && format.sample_rate != 0
         && format.sample_rate == output.sample_rate
     {
@@ -328,6 +329,7 @@ async fn play_matching_pcm16(
     } = input;
     let frame_bytes = usize::from(channels) * 2;
     let stereo_from_mono = channels == 1 && output.channels == 2;
+    let mono_from_stereo = channels == 2 && output.channels == 1;
     let mut samples = Vec::new();
     loop {
         let complete = pcm.len() / frame_bytes * frame_bytes;
@@ -345,6 +347,17 @@ async fn play_matching_pcm16(
                     let gain = (v * std::f32::consts::FRAC_1_SQRT_2 * playback.voice_volume)
                         .clamp(-1.0, 1.0);
                     [gain, gain]
+                }));
+            } else if mono_from_stereo {
+                // swresample mixes float channels independently at -3 dB, *not*
+                // (L + R) / 2. Preserve the two f32 roundings, then apply voice
+                // gain and clamp once (loud in-phase channels can exceed 1).
+                samples.extend(pcm[..complete].as_chunks::<4>().0.iter().map(|frame| {
+                    let left = f32::from(i16::from_le_bytes([frame[0], frame[1]])) / 32768.0;
+                    let right = f32::from(i16::from_le_bytes([frame[2], frame[3]])) / 32768.0;
+                    let mix = left * std::f32::consts::FRAC_1_SQRT_2
+                        + right * std::f32::consts::FRAC_1_SQRT_2;
+                    (mix * playback.voice_volume).clamp(-1.0, 1.0)
                 }));
             } else {
                 samples.extend(floats.map(|v| (v * playback.voice_volume).clamp(-1.0, 1.0)));
@@ -779,7 +792,8 @@ mod tests {
         };
         for (encoding, output_rate, output_channels, speed) in [
             (pcm(24_000, 1), 48_000, 2, 1.0),
-            (pcm(44_100, 2), 44_100, 1, 1.0),
+            (pcm(44_100, 6), 44_100, 1, 1.0),
+            (pcm(44_100, 2), 44_100, 1, 1.25),
             (pcm(44_100, 1), 44_100, 6, 1.0),
             (pcm(44_100, 1), 44_100, 2, 1.25),
             (AudioEncoding::AacAdts, 44_100, 2, 1.0),
@@ -990,6 +1004,148 @@ mod tests {
                 actual.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
                 expected
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn stereo_to_mono_stream_queues_its_first_frame_before_eof() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cancel = CancellationToken::new();
+        let writer = test_writer(24_000, 1, 16);
+        writer.activate(8);
+        let marker = AtomicBool::new(false);
+        let (release, wait_for_first) = oneshot::channel();
+        let stream = spawn_stream(
+            AudioEncoding::PcmS16Le {
+                sample_rate: 24_000,
+                channels: 2,
+            },
+            &cancel,
+            |sender, token| async move {
+                // One stereo frame split between transport packets. The
+                // source withholds EOF until the sink captures the frame.
+                send_bytes(&sender, &token, &[0, 64, 0]).await;
+                send_bytes(&sender, &token, &[64]).await;
+                let _ = wait_for_first.await;
+                Ok(())
+            },
+        );
+        let play = play_tts(
+            file.path(),
+            stream,
+            &writer,
+            8,
+            TtsPlayback {
+                speed: 1.0,
+                voice_volume: 1.0,
+                speech_progress: &marker,
+            },
+            &cancel,
+        );
+        let capture = async {
+            while writer.queued_samples() != 1 {
+                tokio::task::yield_now().await;
+            }
+            assert!(marker.load(std::sync::atomic::Ordering::Acquire));
+            assert_eq!(
+                writer.take_test_samples(),
+                [std::f32::consts::FRAC_1_SQRT_2]
+            );
+            release.send(()).unwrap();
+        };
+        timeout(Duration::from_secs(3), async {
+            let (outcome, ()) = tokio::join!(play, capture);
+            outcome.unwrap();
+        })
+        .await
+        .expect("stereo to mono must not wait for EOF before its first frame");
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "requires compatible local FFmpeg; set DANMAKUVOICE_TEST_FFMPEG"
+    )]
+    async fn native_stereo_to_mono_matches_ffmpeg_after_gain_for_wav_and_raw_pcm() {
+        let exe = std::env::var_os("DANMAKUVOICE_TEST_FFMPEG")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/embedded/ffmpeg.exe")
+            });
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("fixture.s16");
+        // Cover every input code in each channel, at different pairings; include
+        // opposite polarity and full-scale pairs whose mix exceeds unity.
+        let mut raw = Vec::new();
+        for n in 0..=u16::MAX {
+            raw.extend(n.to_le_bytes());
+            raw.extend(n.wrapping_mul(19173).wrapping_add(713).to_le_bytes());
+        }
+        for (l, r) in [
+            (i16::MIN, i16::MIN),
+            (i16::MAX, i16::MAX),
+            (i16::MAX, i16::MIN),
+        ] {
+            raw.extend(l.to_le_bytes());
+            raw.extend(r.to_le_bytes());
+        }
+        std::fs::write(&input, &raw).unwrap();
+        let mut reference = base_command(&exe).unwrap();
+        reference
+            .args(["-f", "s16le", "-ar", "24000", "-ac", "2", "-i"])
+            .arg(&input);
+        output_args(&mut reference, &test_writer(24_000, 1, 16), 1.0).unwrap();
+        let decoded = reference.output().await.unwrap();
+        assert!(decoded.status.success());
+        assert_eq!(decoded.stdout.len(), raw.len());
+        let expected: Vec<_> = decoded
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert!(expected.iter().any(|s| *s > 1.0));
+        let mut wav = streaming_wav()[..44].to_vec();
+        wav[22..24].copy_from_slice(&2u16.to_le_bytes());
+        wav[28..32].copy_from_slice(&96_000u32.to_le_bytes());
+        wav[32..34].copy_from_slice(&4u16.to_le_bytes());
+        wav[40..44].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&raw);
+        for (encoding, source) in [
+            (
+                AudioEncoding::PcmS16Le {
+                    sample_rate: 24_000,
+                    channels: 2,
+                },
+                &raw,
+            ),
+            (AudioEncoding::Wav, &wav),
+        ] {
+            for gain in [0.25, 1.0, 1.75] {
+                // Pass an existing non-executable, ensuring this path does
+                // not depend on spawning a decoder. Split interleaved frames.
+                let (result, actual, marked) = collect_synthetic_speech(
+                    &input,
+                    encoding,
+                    source.chunks(1537).map(<[u8]>::to_vec).collect(),
+                    24_000,
+                    1,
+                    gain,
+                )
+                .await;
+                result.unwrap();
+                assert!(marked);
+                assert_eq!(actual.len(), expected.len());
+                for (index, (&sample, &reference)) in actual.iter().zip(&expected).enumerate() {
+                    let want = (reference * gain).clamp(-1.0, 1.0);
+                    assert_eq!(
+                        sample.to_bits(),
+                        want.to_bits(),
+                        "frame {index}, gain {gain}"
+                    );
+                }
+            }
         }
     }
 
