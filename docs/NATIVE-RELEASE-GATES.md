@@ -3,6 +3,10 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 原生移除声音内部构建 7062585
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/preset-remove-1796821239791`。普通 x64 GUI 位于 `preview/DanmakuVoice-native-preview.exe`，SHA-256 为 `82f10130ebb3e4dc23e5039b9fd36397503b2c80c1a70abf579ef3ee8f6edbaf`。源码包 `DanmakuVoice-native-7062585-source.zip` 的 SHA-256 为 `feb49e24966e35ef32abab85e3d31f8e3100f4681b99fb70787c81ebdd998d79`，核对了 389 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。空 Cargo 缓存离线重建 EXE 的 SHA-256 为 `2d7c8c47cd861cb7e6d02e7671fd1463d3eea4932326457debcccf2cbd4a7dee`。普通版 PE、导入表和依赖图通过；两份 EXE 均核对嵌入资产，分别在独立 TEMP 运行 `--offline-engine --smoke`，读取修订 1、退出 0、零残留。许可扫描 248 包，15 项材料待补。
+
 ## 已保存模型参考录音内部构建 6d496bf
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/sovits-reference-1796820993035`。普通 x64 GUI 位于 `preview/DanmakuVoice-native-preview.exe`，SHA-256 为 `838122b9091cb588dc0303ea7cb16b05853da0588c4ef2ab01c60bf9728076d8`。源码包 `DanmakuVoice-native-6d496bf-source.zip` 的 SHA-256 为 `52b1cfdd035de797eb50b9654a311f2eb4428459ed467ec95486ddfdd887bdec`，核对了 389 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。空 Cargo 缓存离线重建 EXE 的 SHA-256 为 `0fa4fed4b033fdfa59f378439ede40e790c0c213ba6917030e7b0868ec2586f5`。普通版 PE、导入表和依赖图通过；两份 EXE 均核对嵌入资产，分别在独立 TEMP 运行 `--offline-engine --smoke`，读取修订 1、退出 0、零残留。许可扫描 248 包，15 项材料待补。
