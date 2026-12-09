@@ -13,7 +13,7 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const ROTATED_FILES: usize = 4;
 const MAX_READ_TAIL_BYTES: u64 = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticCode {
     AppStarted,
@@ -43,8 +43,15 @@ pub enum DiagnosticCode {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct DiagnosticRecord {
     pub at_unix_ms: u128,
+    #[serde(deserialize_with = "read_known_code")]
     pub code: String,
     pub number: Option<u64>,
+}
+
+fn read_known_code<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let code = String::deserialize(input)?;
+    DiagnosticCode::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(&code))?;
+    Ok(code)
 }
 
 #[derive(Serialize)]

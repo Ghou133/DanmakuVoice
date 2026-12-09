@@ -5913,6 +5913,20 @@ async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
 #[test]
 fn isolated_diagnostics_report_projects_only_status_codes() {
     let preview = crate::OfflinePreview::open().unwrap();
+    let dir = preview.app.data_dir().unwrap();
+    let mut log = diagnostics::DiagnosticLog::open(&dir).unwrap();
+    log.record(diagnostics::DiagnosticCode::PlaybackFailed, Some(7))
+        .unwrap();
+    drop(log);
+    use std::io::Write as _;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("logs/current.jsonl"))
+            .unwrap(),
+        r#"{{"at_unix_ms":1,"code":"private-secret-marker","number":null}}"#
+    )
+    .unwrap();
     {
         let mut state = preview.app.lock().unwrap();
         state.status =
@@ -5924,6 +5938,7 @@ fn isolated_diagnostics_report_projects_only_status_codes() {
     let report = preview.diagnostics_report().unwrap();
     assert!(report.contains("Network Disabled: true"));
     assert!(report.contains("Active Error Codes: [DV-TQ08]"));
+    assert!(report.contains("playback_failed  (7)"));
     assert!(!report.contains("private-"));
     assert!(!report.contains("cookie="));
     assert_eq!(preview.snapshot_since(None).unwrap(), before);
