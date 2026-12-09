@@ -3,6 +3,7 @@ use eframe::egui;
 
 #[derive(Default)]
 pub struct Form {
+    pub confirm_back: bool,
     pub preview: Option<(String, String)>,
     pub revision: u64,
     pub(crate) key: String,
@@ -12,6 +13,15 @@ pub struct Form {
 }
 
 impl Form {
+    pub fn back(&mut self) -> bool {
+        if self.confirm_back
+            || (self.key.is_empty() && self.model.is_empty() && self.name.is_empty())
+        {
+            return true;
+        }
+        self.confirm_back = true;
+        false
+    }
     pub fn settle(&mut self, revision: u64, title: Option<String>) {
         self.revision = revision;
         if let Some(title) = title {

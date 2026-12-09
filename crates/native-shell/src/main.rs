@@ -1562,6 +1562,10 @@ impl eframe::App for App {
                         b.pending || b.lake_cancel.is_some(),
                     );
                     let preview = form.preview.take();
+                    if form.confirm_back && child.button(tr("继续编辑", "Keep editing")).clicked()
+                    {
+                        form.confirm_back = false;
+                    }
                     if let Some(cancel) = &b.lake_cancel {
                         if child.button(tr("取消试听", "Cancel preview")).clicked() {
                             cancel.cancel();
@@ -1577,11 +1581,17 @@ impl eframe::App for App {
                     if child
                         .add_enabled(
                             !b.pending,
-                            egui::Button::new(tr("返回声音列表", "Back to voices")),
+                            egui::Button::new(if form.confirm_back {
+                                tr("放弃草稿并返回", "Discard draft and return")
+                            } else {
+                                tr("返回声音列表", "Back to voices")
+                            }),
                         )
                         .clicked()
                     {
-                        b.fish = None;
+                        if form.back() {
+                            b.fish = None;
+                        }
                     } else if let Some(request) = action {
                         b.fish_request(rev, request);
                     } else if let Some((connection, model)) = preview {
