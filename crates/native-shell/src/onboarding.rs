@@ -120,6 +120,10 @@ impl OnboardingView {
         !self.done && !self.dismissed
     }
 
+    pub fn account_uid(&self) -> Option<u64> {
+        self.uid
+    }
+
     fn target(&self) -> Option<(u64, u64)> {
         self.uid
             .filter(|uid| Some(*uid) == self.owner)

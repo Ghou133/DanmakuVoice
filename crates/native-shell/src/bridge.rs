@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+mod account_settings;
+
 #[derive(Clone, Debug)]
 pub struct View {
     pub about: crate::about::AboutInfo,
@@ -94,6 +96,7 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    Logout(danmakuvoice::NativeLogout),
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
@@ -172,6 +175,11 @@ struct RoomSubscription {
 }
 
 enum Reply {
+    LoggedOut {
+        retired: Option<danmakuvoice::NativeRoomSession>,
+        signed_out: bool,
+        view: Result<Box<View>, String>,
+    },
     RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     ObsControl(crate::obs_settings::Receipt),
@@ -203,6 +211,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    pub(super) logout_review: Option<danmakuvoice::NativeLogout>,
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
     pub(crate) room_cancel: Option<CancellationToken>,
     room_frames: Option<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>>,
@@ -635,6 +644,27 @@ impl Bridge {
                                 .and_then(View::read),
                         ));
                     }
+                    Command::Logout(reviewed) => {
+                        let result = runtime.block_on(controller.logout_account(reviewed));
+                        // Stopping the receiver can succeed before a SQLite write fails.
+                        let retired = reviewed.session.filter(|s| {
+                            controller
+                                .current_account_session()
+                                .is_ok_and(|current| current != Some(*s))
+                        });
+                        if retired.is_some()
+                            && let Some(task) = room_task.take()
+                        {
+                            task.abort();
+                        }
+                        send(Reply::LoggedOut {
+                            retired,
+                            signed_out: result.is_ok(),
+                            view: result
+                                .and_then(|_| controller.snapshot_since(None))
+                                .and_then(View::read),
+                        });
+                    }
                     Command::Refresh => send(Reply::View(
                         controller.snapshot_since(None).and_then(View::read),
                     )),
@@ -655,6 +685,7 @@ impl Bridge {
             login,
             room_cancel: None,
             room_frames: None,
+            logout_review: None,
             audience: None,
             room: None,
             entered: false,
@@ -735,6 +766,7 @@ impl Bridge {
         let failed = matches!(
             &reply,
             Reply::View(Err(_))
+                | Reply::LoggedOut { view: Err(_), .. }
                 | Reply::SavedModel(Err(_))
                 | Reply::Restored(Err(_))
                 | Reply::AddedDots(Err(_))
@@ -840,6 +872,28 @@ impl Bridge {
                     self.audience = None;
                 }
                 result
+            }
+            Reply::LoggedOut {
+                signed_out,
+                retired,
+                view,
+            } => {
+                if retired.is_some() && self.room.as_ref().map(|r| r.session) == retired {
+                    self.room = None;
+                    self.room_frames = None;
+                    self.audience = None;
+                }
+                if signed_out {
+                    if let Some(login) = &self.login {
+                        login.dismiss();
+                    }
+                    if view.is_err() {
+                        self.view = None;
+                        self.account_changed
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+                view
             }
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
@@ -1161,7 +1215,7 @@ impl Bridge {
         self.queue_change(Command::Setting(a));
     }
     fn queue_change(&mut self, a: Command) {
-        if self.pending || self.view.is_none() {
+        if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
             return;
         }
         if self.tx.as_ref().is_some_and(|tx| tx.try_send(a).is_ok()) {

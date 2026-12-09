@@ -679,6 +679,147 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn saved_account_logout_honors_review_and_rolls_back_failed_storage() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let ticket = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        let snapshot = profile.snapshot_since(None).unwrap();
+        let target = crate::NativeLogout {
+            uid: FAKE_UID,
+            revision: snapshot["config_revision"].as_u64().unwrap(),
+            session: None,
+        };
+        for wrong in [
+            crate::NativeLogout {
+                uid: FAKE_UID + 1,
+                ..target
+            },
+            crate::NativeLogout {
+                revision: 0,
+                ..target
+            },
+        ] {
+            assert!(profile.logout_account(wrong).await.is_err());
+            assert!(profile.account_qr().status(&ticket).is_some());
+        }
+        let db = profile
+            .app
+            .lock()
+            .unwrap()
+            .store
+            .data_dir()
+            .join("danmakuvoice.sqlite3");
+        let sql = rusqlite::Connection::open(db).unwrap();
+        sql.execute_batch("CREATE TRIGGER reject_logout BEFORE INSERT ON settings WHEN NEW.key='desktop' BEGIN SELECT RAISE(ABORT,'injected logout failure'); END;").unwrap();
+        assert!(
+            profile
+                .logout_account(target)
+                .await
+                .unwrap_err()
+                .contains("injected logout failure")
+        );
+        {
+            let state = profile.app.lock().unwrap();
+            assert_eq!(
+                state.store.load_bili_session().unwrap().unwrap().user_id(),
+                FAKE_UID
+            );
+            assert_eq!(state.bili_user_id, Some(FAKE_UID));
+        }
+        sql.execute_batch("DROP TRIGGER reject_logout").unwrap();
+        drop(sql);
+        profile.logout_account(target).await.unwrap();
+        assert!(profile.account_qr().status(&ticket).is_none());
+        drop(profile);
+        let reopened = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        assert!(reopened.snapshot_since(None).unwrap()["account"]["user_id"].is_null());
+        assert!(
+            reopened
+                .app
+                .lock()
+                .unwrap()
+                .store
+                .load_bili_session()
+                .unwrap()
+                .is_none()
+        );
+        assert!(reopened.logout_account(target).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn logout_of_running_room_closes_intake_and_retires_chat_history() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let ticket = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        let revision = || {
+            profile.snapshot_since(None).unwrap()["config_revision"]
+                .as_u64()
+                .unwrap()
+        };
+        let entry = crate::NativeRoomEntry {
+            uid: FAKE_UID,
+            room: FAKE_ROOM,
+            revision: revision(),
+            speech: false,
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut current = profile
+            .enter_account_room_with(
+                entry,
+                &tokio_util::sync::CancellationToken::new(),
+                |live, room, _| async move {
+                    tx.send(live.start_offline(room).await.unwrap()).unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        let feed = rx.await.unwrap();
+        let old = crate::NativeLogout {
+            uid: FAKE_UID,
+            revision: revision(),
+            session: None,
+        };
+        assert!(profile.logout_account(old).await.is_err());
+        let message = crate::LiveEvent::danmaku(FAKE_ROOM, None, "合成观众", "旧会话");
+        feed.send(message.clone()).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = current.frame();
+                if frame.latest.as_ref() == Some(&message) {
+                    break frame;
+                }
+                assert!(current.changed().await);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            profile.current_account_session().unwrap(),
+            Some(frame.session)
+        );
+        profile
+            .logout_account(crate::NativeLogout {
+                session: Some(frame.session),
+                ..old
+            })
+            .await
+            .unwrap();
+        assert!(feed.is_closed());
+        assert!(profile.current_account_session().unwrap().is_none());
+        assert!(
+            profile
+                .history_page(&frame.history.session_id, None, 10, None)
+                .is_err()
+        );
+        let snapshot = profile.snapshot_since(None).unwrap();
+        assert!(snapshot["live"]["events"].as_array().unwrap().is_empty());
+        assert!(snapshot["account"]["user_id"].is_null());
+    }
+
+    #[tokio::test]
     async fn saved_room_keeps_the_speaking_card_until_its_verified_pcm_finishes() {
         verify_speaking_card(true).await;
     }
