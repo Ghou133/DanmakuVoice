@@ -16,6 +16,7 @@ $packages = @(
     'danmakuvoice-engine'
     'danmakuvoice-desktop-core'
     'danmakuvoice'
+    'danmakuvoice-doubao-auth-window'
     'danmakuvoice-native-interaction'
     'danmaku-native-scene'
     'danmakuvoice-native'
