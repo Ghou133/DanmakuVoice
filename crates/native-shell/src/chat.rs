@@ -17,6 +17,7 @@ pub struct ChatView {
 
 #[derive(Debug, Deserialize)]
 struct Pack {
+    icon: Option<String>,
     source: String,
     pkg_type: Option<u64>,
     name: String,
@@ -66,6 +67,7 @@ impl SelectedPack {
 
 #[derive(Debug, Deserialize)]
 struct Sticker {
+    url: Option<String>,
     emoticon_unique: String,
     emoji: String,
     allowed: bool,
@@ -89,6 +91,7 @@ impl ChatView {
 
 #[derive(Default)]
 pub struct Composer {
+    assets: crate::emote_assets::Assets,
     scope: Option<NativeChatScope>,
     draft: String,
     composing: bool,
@@ -105,6 +108,26 @@ pub struct Composer {
 }
 
 impl Composer {
+    fn catalog_button<'a>(
+        &mut self,
+        ui: &Ui,
+        url: Option<&str>,
+        label: &'a str,
+        size: f32,
+    ) -> Button<'a> {
+        let visible = ui.is_rect_visible(egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::Vec2::splat(size),
+        ));
+        match url
+            .filter(|_| visible)
+            .and_then(|url| self.assets.catalog_texture(ui.ctx(), url))
+        {
+            Some(id) => Button::new((egui::Image::new((id, egui::Vec2::splat(size))), label)),
+            None => Button::new(label),
+        }
+    }
+
     fn observe(&mut self, scope: NativeChatScope) {
         if self.scope != Some(scope) {
             *self = Self {
@@ -307,13 +330,64 @@ impl Composer {
                         ui.label(tr("暂无可发送的表情包", "No emoticons available"));
                     }
                     ui.horizontal_wrapped(|ui| {
+                        let mut tabs = Vec::new();
                         for (index, pack) in view.emoticons.iter().enumerate() {
-                            if ui
-                                .selectable_label(self.pack == index, &pack.name)
-                                .clicked()
-                            {
+                            let cover = pack.icon.as_deref().or_else(|| {
+                                pack.emoticons.iter().find_map(|item| item.url.as_deref())
+                            });
+                            let tab = ui.add(
+                                self.catalog_button(ui, cover, &pack.name, 24.)
+                                    .selected(self.pack == index),
+                            );
+                            if tab.clicked() {
                                 self.pack = index;
                                 self.selected_pack = Some(SelectedPack::from_pack(pack));
+                                tab.request_focus();
+                            }
+                            tabs.push(tab);
+                        }
+                        if let Some(index) = tabs.iter().position(|tab| tab.has_focus()) {
+                            let tab = &tabs[index];
+                            ui.memory_mut(|memory| {
+                                memory.set_focus_lock_filter(
+                                    tab.id,
+                                    egui::EventFilter {
+                                        horizontal_arrows: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            });
+                            ui.painter().rect_stroke(
+                                tab.rect,
+                                3.,
+                                ui.visuals().selection.stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                            if !ime
+                                && let Some(next) = ui.input_mut(|input| {
+                                    let count = tabs.len();
+                                    [
+                                        (Key::ArrowLeft, (index + count - 1) % count),
+                                        (Key::ArrowRight, (index + 1) % count),
+                                        (Key::Home, 0),
+                                        (Key::End, count - 1),
+                                    ]
+                                    .into_iter()
+                                    .find_map(|(key, next)| {
+                                        input
+                                            .consume_key(egui::Modifiers::NONE, key)
+                                            .then_some(next)
+                                    })
+                                })
+                            {
+                                ui.memory_mut(|memory| {
+                                    memory.move_focus(egui::FocusDirection::None)
+                                });
+                                tabs[next].request_focus();
+                                tabs[next].scroll_to_me(None);
+                                self.pack = next;
+                                self.selected_pack =
+                                    Some(SelectedPack::from_pack(&view.emoticons[next]));
                             }
                         }
                     });
@@ -321,26 +395,44 @@ impl Composer {
                         if self.selected_pack.is_none() {
                             self.selected_pack = Some(SelectedPack::from_pack(pack));
                         }
-                        ui.horizontal_wrapped(|ui| {
-                            for item in &pack.emoticons {
-                                let button = ui.add_enabled(
-                                    available
-                                        && !ime
-                                        && item.allowed
-                                        && !item.emoticon_unique.is_empty(),
-                                    Button::new(&item.emoji),
-                                );
-                                if button.clicked() {
-                                    self.sending = true;
-                                    action = Some(NativeChatAction::SendEmoticon(
-                                        item.emoticon_unique.clone(),
-                                    ));
+                        egui::Grid::new("chat-stickers")
+                            .num_columns(3)
+                            .show(ui, |ui| {
+                                for (index, item) in pack.emoticons.iter().enumerate() {
+                                    let caption = if item.allowed {
+                                        item.emoji.clone()
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            item.emoji,
+                                            item.description
+                                                .as_deref()
+                                                .unwrap_or(tr("受限", "Locked"))
+                                        )
+                                    };
+                                    let tile =
+                                        self.catalog_button(ui, item.url.as_deref(), &caption, 32.);
+                                    let button = ui.add_enabled(
+                                        available
+                                            && !ime
+                                            && item.allowed
+                                            && !item.emoticon_unique.is_empty(),
+                                        tile,
+                                    );
+                                    if button.clicked() {
+                                        self.sending = true;
+                                        action = Some(NativeChatAction::SendEmoticon(
+                                            item.emoticon_unique.clone(),
+                                        ));
+                                    }
+                                    if let Some(reason) = &item.description {
+                                        button.on_disabled_hover_text(reason);
+                                    }
+                                    if index % 3 == 2 {
+                                        ui.end_row();
+                                    }
                                 }
-                                if let Some(reason) = &item.description {
-                                    button.on_disabled_hover_text(reason);
-                                }
-                            }
-                        });
+                            });
                     }
                 });
             self.picker = open && !matches!(action, Some(NativeChatAction::SendEmoticon(_)));
@@ -363,6 +455,163 @@ mod tests {
     fn pack(source: &str, tokens: &[&str]) -> Pack {
         serde_json::from_value(json!({"source":source, "name":"同名包", "pkg_type":1,
             "emoticons":tokens.iter().map(|key|json!({"emoji":key,"emoticon_unique":key,"allowed":true})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    #[test]
+    fn catalog_click_keys_failed_images_and_room_transition() {
+        let ctx = egui::Context::default();
+        let room = |room| {
+            ChatView::read(json!({
+            "scope":{"uid":42,"selected_room":room,"account_epoch":0,"chat_epoch":0},
+            "account_id":42,"room_id":room,"message_limit":20,"warnings":[],
+            "emoticons":(["First","Last"].map(|name| json!({"source":"live","name":name,
+                "icon":"https://i0.hdslb.com/bfs/test/image.webp",
+                "emoticons":[{"emoji":"Broken image","emoticon_unique":format!("{room}-{name}"),"allowed":true,"url":"https://i0.hdslb.com/bfs/test/bad.webp"},
+                {"emoji":"Restricted","emoticon_unique":"no","allowed":false,"description":"members only","url":"https://i0.hdslb.com/bfs/test/image.webp"}]})))
+        })).unwrap().unwrap()
+        };
+        let mut view = room(123);
+        let mut editor = Composer::default();
+        editor.observe(view.scope);
+        editor.picker = true;
+        editor.assets.catalog_fixture = Some(|url| {
+            Some(if url.path().ends_with("/image.webp") {
+                include_bytes!("../tests/fixtures/received-emote.webp").to_vec()
+            } else {
+                vec![0]
+            })
+        });
+        let frame = |editor: &mut Composer, view: &ChatView, events| {
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(next) = editor.show(ui, view, true, true) {
+                        action = Some(next);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            let labels = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.pos + text.galley.size() * 0.5,
+                    )),
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            let images = ctx.tessellate(out.shapes, out.pixels_per_point).iter().filter(|item| matches!(&item.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())).count();
+            (labels, images, action)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if frame(&mut editor, &view, vec![]).1 > 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let click = |editor: &mut Composer, view: &ChatView, label: &str| {
+            let pos = frame(editor, view, vec![]).0[label];
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(editor, view, vec![Event::PointerMoved(pos), pointer(true)]);
+            frame(editor, view, vec![pointer(false)]).2
+        };
+        assert!(click(&mut editor, &view, "First").is_none());
+        for (key, expected) in [
+            (Key::ArrowLeft, 1),
+            (Key::ArrowRight, 0),
+            (Key::End, 1),
+            (Key::Home, 0),
+        ] {
+            frame(
+                &mut editor,
+                &view,
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+            );
+            assert_eq!(editor.pack, expected, "{key:?}");
+        }
+        assert!(click(&mut editor, &view, "Restricted · members only").is_none());
+        assert!(
+            matches!(click(&mut editor,&view,"Broken image"),Some(NativeChatAction::SendEmoticon(token)) if token=="123-First")
+        );
+        editor.picker = true;
+        view = room(456);
+        assert!(frame(&mut editor, &view, vec![]).2.is_none());
+        assert!(!editor.picker && !editor.sending && editor.assets.catalog_fixture.is_none());
+        editor.picker = true;
+        frame(&mut editor, &view, vec![]);
+        let Some(NativeChatAction::SendEmoticon(token)) = click(&mut editor, &view, "Broken image")
+        else {
+            panic!("no sticker action after room change")
+        };
+        assert_eq!(token, "456-First");
+        #[cfg(all(windows, feature = "qa-fixtures"))]
+        verify_catalog_send(&token);
+    }
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    fn verify_catalog_send(token: &str) {
+        use danmakuvoice_engine::{bilibili::BiliSession, chat_send::ChatSendClient};
+        let server = crate::test_platform::Platform::open(|path, body| match path {
+            "/x/web-interface/nav" => json!({"code":0,"data":{"isLogin":true,"mid":42,"wbi_img":{
+                "img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                "sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}),
+            "/room/v2/Room/room_id_by_uid" => json!({"code":0,"data":{"room_id":456}}),
+            "/room/v1/Room/get_info" => {
+                json!({"code":0,"data":{"room_id":456,"uid":42,"live_status":0}})
+            }
+            "/xlive/web-room/v1/index/getInfoByUser" => {
+                json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":20}}}})
+            }
+            "/xlive/web-ucenter/v2/emoticon/GetEmoticons" => {
+                json!({"code":0,"data":{"data":[{"pkg_name":"First","pkg_type":1,"emoticons":[{"emoji":"Broken image","emoticon_unique":"456-First","perm":1}]}]}})
+            }
+            "/msg/send" => {
+                for (key, value) in [("roomid", "456"), ("msg", "456-First"), ("dm_type", "1")] {
+                    assert!(body.contains(&format!("name=\"{key}\"\r\n\r\n{value}\r\n")));
+                }
+                json!({"code":0})
+            }
+            _ => panic!("unexpected endpoint {path}"),
+        });
+        let session = BiliSession::from_secret_payload(
+            br#"{"user_id":42,"sessdata":"fixture-only","bili_jct":"mock-csrf"}"#,
+        )
+        .unwrap();
+        let client = ChatSendClient::loopback_fixture(server.port).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime
+                .block_on(client.send_emoticon(&session, token))
+                .unwrap(),
+            456
+        );
+        assert_eq!(server.finish(), vec!["/msg/send"]);
     }
 
     #[test]

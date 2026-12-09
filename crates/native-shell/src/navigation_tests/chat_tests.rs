@@ -146,7 +146,7 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
     scene_frame(&mut app, &ctx, vec![Event::Text("草稿".into())]);
     click_settings_control(&mut app, &ctx, "表情包");
     settle(&mut app, &ctx);
-    click_settings_control(&mut app, &ctx, "受限表情");
+    click_settings_control(&mut app, &ctx, "受限表情 · 受限");
     assert!(!app.bridge.as_ref().unwrap().pending);
     click_settings_control(&mut app, &ctx, "合成表情");
     settle(&mut app, &ctx);
