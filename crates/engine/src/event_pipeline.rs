@@ -1,11 +1,14 @@
 //! Bounded event de-duplication and gift grouping before rule evaluation.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::model::{EventKind, GiftMergeSettings, LiveEvent};
 
 const MAX_RECENT_IDS: usize = 4096;
+const MAX_EVENT_ID_BYTES: usize = 128;
+const EVENT_ID_PREFIX_BYTES: usize = size_of::<u64>() + 1;
 const RECENT_ID_LIFETIME: Duration = Duration::from_secs(120);
 const MAX_GIFT_GROUPS: usize = 256;
 const ENTRY_COOLDOWN: Duration = Duration::from_secs(30);
@@ -26,8 +29,8 @@ impl PendingGift {
 /// stop; no pending gift can reappear after a later explicit restart.
 pub struct EventPipeline {
     merge: GiftMergeSettings,
-    seen_ids: HashSet<String>,
-    recent_ids: VecDeque<(Instant, String)>,
+    seen_ids: HashSet<Arc<[u8]>>,
+    recent_ids: VecDeque<(Instant, Arc<[u8]>)>,
     seen_entries: HashSet<(u64, u64)>,
     recent_entries: VecDeque<(Instant, (u64, u64))>,
     gifts: Vec<PendingGift>,
@@ -193,21 +196,30 @@ impl EventPipeline {
         let Some(id) = event
             .platform_event_id
             .as_deref()
-            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .filter(|id| !id.is_empty() && id.len() <= MAX_EVENT_ID_BYTES)
         else {
             return false;
         };
-        let kind = match event.kind {
-            EventKind::Danmaku => "danmaku",
-            EventKind::Gift => "gift",
-            EventKind::SuperChat => "sc",
-            EventKind::Guard => "guard",
-            EventKind::Entry => "entry",
+        // Internal, fixed-width (room, kind) prefix followed by the exact ID
+        // bytes. Replays look up a borrowed stack key; newly accepted IDs
+        // share one allocation between the membership set and expiry queue.
+        let mut key = [0; EVENT_ID_PREFIX_BYTES + MAX_EVENT_ID_BYTES];
+        key[..size_of::<u64>()].copy_from_slice(&event.room_id.to_le_bytes());
+        key[size_of::<u64>()] = match event.kind {
+            EventKind::Danmaku => 0,
+            EventKind::Gift => 1,
+            EventKind::SuperChat => 2,
+            EventKind::Guard => 3,
+            EventKind::Entry => 4,
         };
-        let key = format!("{}:{kind}:{id}", event.room_id);
-        if !self.seen_ids.insert(key.clone()) {
+        let len = EVENT_ID_PREFIX_BYTES + id.len();
+        key[EVENT_ID_PREFIX_BYTES..len].copy_from_slice(id.as_bytes());
+        let key = &key[..len];
+        if self.seen_ids.contains(key) {
             return true;
         }
+        let key = Arc::<[u8]>::from(key);
+        self.seen_ids.insert(Arc::clone(&key));
         self.recent_ids.push_back((now, key));
         while self.recent_ids.len() > MAX_RECENT_IDS {
             if let Some((_, old)) = self.recent_ids.pop_front() {
@@ -257,6 +269,71 @@ mod tests {
             1
         );
         assert!(pipeline.recent_ids.len() <= MAX_RECENT_IDS);
+    }
+
+    #[test]
+    fn id_dedupe_keeps_room_kind_exact_id_and_byte_limits() {
+        use EventKind::*;
+        let now = Instant::now();
+        let mut pipeline = EventPipeline::new(GiftMergeSettings::default()).unwrap();
+        // Include separator/NUL characters, exact byte limits with Unicode,
+        // and the extreme room IDs. Entry without a UID uses only ID dedupe.
+        let ids = [
+            "id:\0:gift".to_string(),
+            "é".repeat(64),
+            "é".repeat(65),
+            String::new(),
+        ];
+        let mut expected = HashSet::new();
+        for _ in 0..3 {
+            for room in [0, 7, 255, 256, u64::MAX] {
+                for (kind, scope) in [
+                    (Danmaku, "danmaku"),
+                    (Gift, "gift"),
+                    (SuperChat, "sc"),
+                    (Guard, "guard"),
+                    (Entry, "entry"),
+                ] {
+                    for id in &ids {
+                        let mut event = LiveEvent::danmaku(room, None, "Viewer", "fixture");
+                        event.kind = kind;
+                        event.platform_event_id = Some(id.clone());
+                        let legacy_replay = (1..=128).contains(&id.len())
+                            && !expected.insert(format!("{room}:{scope}:{id}"));
+                        assert_eq!(pipeline.remember_event_id(&event, now), legacy_replay);
+                    }
+                }
+            }
+        }
+        assert_eq!(pipeline.recent_ids.len(), expected.len());
+        assert_eq!(pipeline.seen_ids.len(), expected.len());
+    }
+
+    #[test]
+    fn id_dedupe_capacity_and_deadline_do_not_slide_on_replay() {
+        let now = Instant::now();
+        let mut pipeline = EventPipeline::new(GiftMergeSettings::default()).unwrap();
+        let event = |id: usize| gift(7, "Viewer", 1, 1.0, &format!("id-{id}"));
+        let later = now + Duration::from_secs(1);
+        assert!(!pipeline.remember_event_id(&event(0), now));
+        for i in 1..MAX_RECENT_IDS {
+            assert!(!pipeline.remember_event_id(&event(i), later));
+        }
+        assert!(pipeline.remember_event_id(&event(0), later));
+        assert!(!pipeline.remember_event_id(&event(MAX_RECENT_IDS), later));
+        assert!(pipeline.remember_event_id(&event(1), later));
+        assert!(!pipeline.remember_event_id(&event(0), later));
+        assert_eq!(pipeline.seen_ids.len(), MAX_RECENT_IDS);
+        assert_eq!(pipeline.recent_ids.len(), MAX_RECENT_IDS);
+        // ID 2 remains among the oldest entries. Accept it at the exact
+        // deadline, without extending its lifetime on the preceding replay.
+        let deadline = later + RECENT_ID_LIFETIME;
+        assert!(pipeline.remember_event_id(&event(2), deadline - Duration::from_millis(1)));
+        assert!(!pipeline.remember_event_id(&event(2), deadline));
+        assert_eq!(pipeline.seen_ids.len(), 1);
+        assert_eq!(pipeline.recent_ids.len(), 1);
+        pipeline.clear();
+        assert!(!pipeline.remember_event_id(&event(2), deadline));
     }
 
     fn entry(uid: Option<u64>, name: &str) -> LiveEvent {
