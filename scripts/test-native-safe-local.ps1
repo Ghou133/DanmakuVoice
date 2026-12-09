@@ -51,6 +51,7 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'app::preview_models::tests::saved_model_reference_repairs_legacy_rows_without_a_scanner_or_name_change'
     'app::preview_models::tests::model_voice_uses_exact_pair_and_commits_reference_and_default_together'
     'app::preview_presets::tests::local_directory_is_revision_checked_and_survives_reopen'
     'app::preview_presets::tests::dots_reference_replacement_is_scoped_and_survives_reopen'

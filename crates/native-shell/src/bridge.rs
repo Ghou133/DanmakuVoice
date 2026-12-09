@@ -91,6 +91,7 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    LoadModelReference(u64, String),
     SelectModel(u64, String, ModelPair),
     SaveModel(Box<ModelVoice>),
     Audition(AssetAudition, CancellationToken),
@@ -121,6 +122,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
     SavedModel(Result<Box<View>, String>),
     Audition(Result<(), String>),
@@ -162,6 +164,7 @@ pub struct Bridge {
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
+    pub model_reference: Option<(String, u64, Result<ModelVoice, String>)>,
     pub selected_model: Option<(String, u64, Result<ModelSelection, String>)>,
     pub saved_model: Option<Result<(), String>>,
     pub models: Option<(u64, Result<danmakuvoice::preview_models::ModelScan, String>)>,
@@ -387,6 +390,10 @@ impl Bridge {
                         };
                         send(Reply::DotsReference { id, result, view });
                     }
+                    Command::LoadModelReference(revision, id) => {
+                        let result = controller.saved_model_reference(revision, &id);
+                        send(Reply::ModelReference(id, revision, result))
+                    }
                     Command::SelectModel(revision, id, pair) => {
                         let result = controller.select_model(revision, &id, pair);
                         send(Reply::SelectedModel(id, revision, result))
@@ -460,6 +467,7 @@ impl Bridge {
             diagnostics: None,
             restore_reply: None,
             preset_reply: None,
+            model_reference: None,
             selected_model: None,
             saved_model: None,
             models: None,
@@ -505,6 +513,10 @@ impl Bridge {
             Reply::DotsReference { id, result, view } => {
                 self.reference_reply = Some((id, result));
                 Ok(view?)
+            }
+            Reply::ModelReference(id, revision, result) => {
+                self.model_reference = Some((id, revision, result));
+                return None;
             }
             Reply::SelectedModel(id, revision, result) => {
                 self.selected_model = Some((id, revision, result));
@@ -707,6 +719,9 @@ impl Bridge {
         }
         self.queue_change(Command::AddDots(edit));
         self.pending
+    }
+    pub fn load_model_reference(&mut self, revision: u64, id: String) {
+        self.queue_change(Command::LoadModelReference(revision, id));
     }
     pub fn select_model(&mut self, revision: u64, id: &str, pair: ModelPair) {
         self.queue_change(Command::SelectModel(revision, id.into(), pair));
@@ -1257,6 +1272,43 @@ mod tests {
             bridge.view.as_ref().unwrap().voices.current_name(),
             Some(expected.as_str())
         );
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let Some(crate::voices::VoiceAction::ModelReference(preset_id)) =
+            click(&ctx, "Reference audio", |ui| {
+                view.voices.ui(ui, true, true, false, revision)
+            })
+        else {
+            panic!("missing saved reference button")
+        };
+        bridge.load_model_reference(revision, preset_id.clone());
+        await_reply(&mut bridge);
+        let (owner, ticket, source) = bridge.model_reference.take().unwrap();
+        assert_eq!((owner, ticket), (preset_id.clone(), revision));
+        let mut saved = sovits_form::Form::new(source.unwrap());
+        let replace = |form: &mut sovits_form::Form, path: Option<PathBuf>| {
+            click(&ctx, "Choose reference audio", |ui| {
+                form.show(ui, revision, true, true, || Ok(path.clone()))
+            })
+        };
+        assert!(replace(&mut saved, None).is_none());
+        let next = temp.path().join("第二段.wav");
+        let Some(sovits_form::Action::Save(change)) = replace(&mut saved, Some(next.clone()))
+        else {
+            panic!("replace recording")
+        };
+        bridge.save_model(*change.clone());
+        await_reply(&mut bridge);
+        assert!(bridge.saved_model.take().unwrap().is_err());
+        std::fs::write(&next, b"second").unwrap();
+        bridge.save_model(*change);
+        await_reply(&mut bridge);
+        assert_eq!(bridge.saved_model.take(), Some(Ok(())));
+        bridge.load_model_reference(bridge.view.as_ref().unwrap().revision, preset_id);
+        await_reply(&mut bridge);
+        let current = bridge.model_reference.take().unwrap().2.unwrap();
+        assert_eq!(current.audio, next);
+        assert_eq!(current.text, "晚安");
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

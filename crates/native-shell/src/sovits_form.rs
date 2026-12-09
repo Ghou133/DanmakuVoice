@@ -18,6 +18,9 @@ impl Form {
             error: None,
         }
     }
+    pub fn saved_id(&self) -> Option<&str> {
+        self.edit.saved_id()
+    }
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -28,8 +31,16 @@ impl Form {
     ) -> Option<Action> {
         let tr = |zh, en| if english { en } else { zh };
         let mut ready = false;
+        let mut save_on_change = false;
         if ui
-            .add_enabled(enabled, egui::Button::new(tr("返回模型", "Back to models")))
+            .add_enabled(
+                enabled,
+                egui::Button::new(if self.edit.saved_id().is_some() {
+                    tr("返回声音列表", "Back to voices")
+                } else {
+                    tr("返回模型", "Back to models")
+                }),
+            )
             .clicked()
         {
             return Some(Action::Back);
@@ -43,14 +54,18 @@ impl Form {
             .show(ui, |ui| {
                 let current = self.edit.revision() == revision;
                 ui.add_enabled_ui(current && enabled, |ui| {
-                    if ui
-                        .button(tr("选择参考录音", "Choose reference audio"))
-                        .clicked()
-                    {
+                    let picker = ui.button(tr("选择参考录音", "Choose reference audio"));
+                    if picker.clicked() {
                         match choose() {
                             Ok(Some(path)) => {
                                 if self.edit.text.trim().is_empty() {
                                     self.edit.text = crate::dots_form::suggested_text(&path);
+                                }
+                                if self.edit.saved_id().is_some() {
+                                    save_on_change = true;
+                                    if !self.edit.text.trim().is_empty() {
+                                        self.edit.text_free = false;
+                                    }
                                 }
                                 self.edit.audio = path;
                                 self.error = None;
@@ -64,7 +79,8 @@ impl Form {
                             .on_hover_text(self.edit.audio.display().to_string());
                     }
                     ui.label(tr("名字", "Name"));
-                    let name = ui.add(
+                    let name = ui.add_enabled(
+                        self.edit.saved_id().is_none(),
                         egui::TextEdit::singleline(&mut self.edit.name)
                             .id(egui::Id::new("model-voice-name"))
                             .char_limit(100),
@@ -110,13 +126,21 @@ impl Form {
                     }
                     let name_ime = crate::rule_toggles::ime_state(ui, &name, &mut self.composing);
                     let text_ime = crate::rule_toggles::ime_state(ui, &text, &mut self.composing);
-                    ready = current
+                    if self.edit.saved_id().is_some()
+                        && text.lost_focus()
+                        && !picker.hovered()
+                        && self.error.is_none()
+                    {
+                        save_on_change = true;
+                    }
+                    ready = (self.edit.saved_id().is_none() || self.edit.has_reference_changes())
+                        && current
                         && enabled
                         && !self.composing
                         && !name_ime
                         && !text_ime
                         && ui.input(|i| i.focused)
-                        && !self.edit.name.trim().is_empty()
+                        && (self.edit.saved_id().is_some() || !self.edit.name.trim().is_empty())
                         && !self.edit.audio.as_os_str().is_empty()
                         && (self.edit.text_free || !self.edit.text.trim().is_empty());
                 });
@@ -129,8 +153,16 @@ impl Form {
                     ui.label(error);
                 }
             });
-        ui.add_enabled(ready, egui::Button::new(tr("添加音色", "Add voice")))
-            .clicked()
-            .then(|| Action::Save(Box::new(self.edit.clone())))
+        let clicked = ui
+            .add_enabled(
+                ready,
+                egui::Button::new(if self.edit.saved_id().is_some() {
+                    tr("保存参考录音", "Save reference")
+                } else {
+                    tr("添加音色", "Add voice")
+                }),
+            )
+            .clicked();
+        (ready && (clicked || save_on_change)).then(|| Action::Save(Box::new(self.edit.clone())))
     }
 }

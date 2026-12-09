@@ -291,6 +291,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
     editing_preset: Option<String>,
+    awaiting_reference: Option<String>,
     model_form: Option<sovits_form::Form>,
     model_connection: Option<String>,
     dots_form: Option<dots_form::Form>,
@@ -771,6 +772,16 @@ impl eframe::App for App {
             {
                 editor.settle(result);
             }
+            if let Some((id, revision, result)) = b.model_reference.take()
+                && self.awaiting_reference.take().as_ref() == Some(&id)
+                && self.voice_open
+                && b.view.as_ref().is_some_and(|v| v.revision == revision)
+            {
+                match result {
+                    Ok(edit) => self.model_form = Some(sovits_form::Form::new(edit)),
+                    Err(err) => b.error = Some(err),
+                }
+            }
             if let Some((id, revision, result)) = b.selected_model.take()
                 && self.voice_open
                 && self.model_connection.as_ref() == Some(&id)
@@ -792,6 +803,12 @@ impl eframe::App for App {
                 && let Some(form) = self.model_form.as_mut()
             {
                 match result {
+                    Ok(()) if form.saved_id().is_some() => {
+                        if let (Some(id), Some(view)) = (form.saved_id(), b.view.as_ref()) {
+                            self.awaiting_reference = Some(id.into());
+                            b.load_model_reference(view.revision, id.into());
+                        }
+                    }
                     Ok(()) => {
                         self.model_form = None;
                         self.model_connection = None;
@@ -1297,6 +1314,7 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                self.awaiting_reference = None;
                 self.model_form = None;
                 self.model_connection = None;
                 self.reference = None;
@@ -1402,6 +1420,10 @@ impl eframe::App for App {
                         }
                         Some(voices::VoiceAction::AddConnection(revision, kind)) => {
                             b.add_local_connection(revision, kind)
+                        }
+                        Some(voices::VoiceAction::ModelReference(id)) => {
+                            self.awaiting_reference = Some(id.clone());
+                            b.load_model_reference(v.revision, id);
                         }
                         Some(voices::VoiceAction::Reference(id)) => {
                             if b.load_dots_reference(v.revision, id.clone()) {
@@ -2178,6 +2200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glass: Default::default(),
                 voice_open: false,
                 editing_preset: None,
+                awaiting_reference: None,
                 model_form: None,
                 model_connection: None,
                 dots_form: None,
@@ -2255,6 +2278,7 @@ mod navigation_tests {
             glass: Default::default(),
             voice_open: false,
             editing_preset: None,
+            awaiting_reference: None,
             model_form: None,
             model_connection: None,
             dots_form: None,

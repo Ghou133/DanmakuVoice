@@ -65,6 +65,7 @@ struct Row {
     service: Service,
     status: Status,
     selected: bool,
+    model_reference: bool,
     fields: Option<crate::voice_edit::Fields>,
 }
 
@@ -81,6 +82,7 @@ pub enum VoiceAction {
     NewDots(String),
     ScanModels(String),
     Reference(String),
+    ModelReference(String),
     Speech(bool),
     ChooseDirectory(u64, LocalServiceKind),
     ClearDirectory(u64, LocalServiceKind),
@@ -183,6 +185,14 @@ impl VoicePanel {
                 service,
                 status,
                 selected: selected == Some(id),
+                model_reference: service == Service::Sovits
+                    && ["gpt_weights_path", "sovits_weights_path"]
+                        .iter()
+                        .all(|key| {
+                            preset["sovits"][key]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty())
+                        }),
             });
         }
         let local_connections = ["dots", "gpt_sovits"].map(|provider| {
@@ -429,7 +439,7 @@ impl VoicePanel {
                             {
                                 action = Some(VoiceAction::Edit(row.id.clone()));
                             }
-                            if row.service == Service::Dots
+                            if (row.service == Service::Dots || row.model_reference)
                                 && ui
                                     .push_id(("dots-reference", &row.id), |ui| {
                                         ui.add_enabled(
@@ -444,7 +454,11 @@ impl VoicePanel {
                                     .inner
                                     .clicked()
                             {
-                                action = Some(VoiceAction::Reference(row.id.clone()));
+                                action = Some(if row.model_reference {
+                                    VoiceAction::ModelReference(row.id.clone())
+                                } else {
+                                    VoiceAction::Reference(row.id.clone())
+                                });
                             }
                             if row.selected {
                                 ui.strong(if english { "Default" } else { "默认" });
