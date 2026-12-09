@@ -155,6 +155,11 @@ impl HistoryHead {
                 .color(ink),
         );
         let label = count_label(self.total, english, true);
+        let secondary = if ink.intensity() < secondary.intensity() {
+            egui::Color32::from_rgb(38, 30, 52)
+        } else {
+            secondary
+        };
         pane.label(egui::RichText::new(label).size(15.).color(secondary));
         pane.add_space(6.);
         if let Some(start) = self.platform_since_ms.or(self.since_ms)
@@ -647,6 +652,12 @@ impl HistoryPane {
         } else {
             // Fixed-height compact summaries; hover shows full text, click opens the viewer.
             let row_height = COMPACT_ROW_HEIGHT;
+            ui.spacing_mut().item_spacing.y = 6.;
+            let rows_height = self.anchor as f32 * (row_height + 6.) - 6.;
+            let leading = (ui.available_height() - 122. - rows_height).max(0.);
+            if leading > 0. {
+                ui.add_space(leading);
+            }
             egui::ScrollArea::vertical()
                 .id_salt(("lake-history", &self.session, self.anchor))
                 .show_rows(
@@ -1775,10 +1786,7 @@ mod tests {
         assert_eq!(sequences[0].galley.job.text, "#100003");
         assert_eq!(sequences[1].galley.job.text, "#100002");
         let stride = sequences[1].pos.y - sequences[0].pos.y;
-        assert_eq!(
-            stride,
-            COMPACT_ROW_HEIGHT + ctx.global_style().spacing.item_spacing.y
-        );
+        assert_eq!(stride, COMPACT_ROW_HEIGHT + 6.);
         // Click the body (not the old name-only label) and verify one session-scoped UID request.
         let pos = body.pos + egui::vec2(6., 7.);
         frame(vec![egui::Event::PointerMoved(pos)]);
