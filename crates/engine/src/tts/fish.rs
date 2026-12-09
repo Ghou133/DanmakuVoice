@@ -461,10 +461,14 @@ pub async fn verify_api_key(
 }
 
 #[cfg(feature = "qa-fixtures")]
-pub async fn verify_fixture(key: &str, port: u16) -> Result<(), TtsError> {
+pub async fn verify_fixture(
+    key: &str,
+    port: u16,
+    cancel: &CancellationToken,
+) -> Result<(), TtsError> {
     verify_api_key_at(
         key,
-        &CancellationToken::new(),
+        cancel,
         Url::parse(&format!("http://127.0.0.1:{port}/wallet/self/api-credit")).unwrap(),
     )
     .await
@@ -603,7 +607,10 @@ fn authorization_header(key: &str) -> Result<HeaderValue, TtsError> {
     let mut value = Zeroizing::new(String::with_capacity(7 + key.len()));
     value.push_str("Bearer ");
     value.push_str(key);
-    HeaderValue::from_str(&value).map_err(|_| configuration("API Key 格式无效"))
+    let mut header =
+        HeaderValue::from_str(&value).map_err(|_| configuration("API Key 格式无效"))?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 fn configuration(reason: &'static str) -> TtsError {

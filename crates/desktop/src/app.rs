@@ -4322,8 +4322,9 @@ impl Application {
     }
 
     async fn connect_fish(&self, payload: &mut Value) -> Result<Value, String> {
+        let cancel = self.shutdown_token()?;
         self.connect_fish_with_verify(payload, |secret| async move {
-            fish::verify_api_key(&secret, &CancellationToken::new())
+            fish::verify_api_key(&secret, &cancel)
                 .await
                 .map_err(display)
         })
@@ -4460,7 +4461,7 @@ impl Application {
             client
         };
         let name = client
-            .voice_name(&CancellationToken::new())
+            .voice_name(&self.shutdown_token()?)
             .await
             .map_err(display)?;
         Ok(json!({"voice_id":voice_id,"name":name}))

@@ -421,7 +421,14 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
-        let fish = ui.add_enabled(enabled, egui::Button::new("Fish Audio · API Key"));
+        let fish = ui.add_enabled(
+            enabled,
+            egui::Button::new(if english {
+                "Fish Audio · API Key"
+            } else {
+                "Fish Audio · API 密钥"
+            }),
+        );
         witness("fish", &fish);
         if fish.clicked() {
             action = Some(VoiceAction::Fish);
