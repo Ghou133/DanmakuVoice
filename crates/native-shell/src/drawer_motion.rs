@@ -24,7 +24,7 @@ fn progress(now: f64, start: f64, duration: f64) -> f32 {
 }
 
 // CSS cubic-bezier specifies time on the x axis.
-fn ease(x: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(super) fn ease(x: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     if x == 0. || x == 1. {
         return x;
     }

@@ -1,59 +1,102 @@
 //! Full-window setup uses the ordinary scene, chrome and account controller.
 use crate::{App, Nav, chrome, drawer, onboarding, settings};
-use danmaku_native_scene::{Layout, Panel, Scene, paint, panel_rect};
+use danmaku_native_scene::{Panel, panel_rect};
 use eframe::egui::{self, Rect, Ui, UiBuilder, pos2, vec2};
 use std::time::Instant;
 
-/// Keep the lake horizon fixed while moving the orb into the exposed sky. Draw
-/// adjacent portions of the shared landscape with the same scale and phase.
-pub(super) fn paint_lake(ui: &mut Ui, window: Rect, scene: Scene, welcome: bool) -> Layout {
-    let scene = Scene {
-        deep: false,
-        ..scene
-    };
-    if welcome {
-        return paint(ui.painter(), window, scene);
-    }
-    let sy = window.height() / 740.;
-    let diameter = (120. * sy).clamp(92., 120.);
-    let scale = diameter / 140.;
-    let horizon = window.top() + 476. * sy;
-    let orb_top = window.top() + 96. * sy;
-    let height = (horizon - orb_top) * 740. / (476. - 136.);
-    let panel = panel_rect(window, Panel::Settings);
-    let center = (window.left() + panel.left() - 12.) * 0.5;
-    // Keep the tile join behind the card, including at minimum window width.
-    let width = (panel.left() + 64. - center + diameter * 0.5) * 1040. / 320.;
-    let size = vec2(width.max(window.width()), height) / scale;
-    let tile = Rect::from_min_size(egui::Pos2::ZERO, size);
-    let mut layout = Layout::new(tile, false);
-    let origin = pos2(center, orb_top) - layout.orb.center_top().to_vec2() * scale;
-    let transform = egui::emath::TSTransform::new(origin.to_vec2(), scale);
-    let clip = transform.inverse() * window;
-    ui.with_visual_transform(transform, |ui| {
-        let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), clip);
-        paint(&painter, tile, scene);
-        if clip.right() > tile.right() {
-            paint(&painter, tile.translate(vec2(tile.width(), 0.)), scene);
+#[derive(Default, Clone, Copy)]
+pub(super) struct SetupPose {
+    pub scene: f32,
+    sheet: f32,
+    body: f32,
+}
+
+#[derive(Default)]
+pub(super) struct SetupMotion {
+    last: Option<(onboarding::Step, egui::Vec2)>,
+    scene_from: f32,
+    scene_at: f64,
+    sheet_at: Option<f64>,
+    body_at: Option<f64>,
+}
+
+fn progress(now: f64, at: Option<f64>, duration: f64) -> f32 {
+    at.map_or(1., |at| {
+        crate::drawer_motion::ease(
+            ((now - at) / duration).clamp(0., 1.) as f32,
+            (0.2, 0.8),
+            (0.2, 1.),
+        )
+    })
+}
+
+impl SetupMotion {
+    // Reversing a CSS transition shortens its duration to the distance
+    // remaining between the interrupted position and the new endpoint.
+    fn scene_position(&self, now: f64, target: f32) -> f32 {
+        let distance = (target - self.scene_from).abs();
+        if distance == 0. {
+            return target;
         }
-    });
-    layout.orb = transform * layout.orb;
-    layout.horizon_y = horizon;
-    layout
+        let amount = progress(now, Some(self.scene_at), 0.7 * f64::from(distance));
+        egui::lerp(self.scene_from..=target, amount)
+    }
+
+    pub fn frame(
+        &mut self,
+        step: onboarding::Step,
+        size: egui::Vec2,
+        now: f64,
+        reduced: bool,
+    ) -> SetupPose {
+        let drawer = |step| {
+            if step == onboarding::Step::Welcome {
+                0.
+            } else {
+                1.
+            }
+        };
+        let target = drawer(step);
+        if reduced || self.last.is_none_or(|(_, old_size)| old_size != size) {
+            self.scene_from = target;
+            self.sheet_at = None;
+            self.body_at = None;
+        } else if let Some((old, _)) = self.last
+            && old != step
+        {
+            let previous = drawer(old);
+            if previous != target {
+                self.scene_from = self.scene_position(now, previous);
+                self.scene_at = now;
+                self.sheet_at = (target == 1.).then_some(now);
+                self.body_at = None;
+            } else {
+                self.sheet_at = None;
+                self.body_at = Some(now);
+            }
+        }
+        self.last = Some((step, size));
+        SetupPose {
+            scene: self.scene_position(now, target),
+            sheet: progress(now, self.sheet_at, 0.7),
+            body: progress(now, self.body_at, 0.34),
+        }
+    }
 }
 
 impl App {
     pub(super) fn show_onboarding(
         &mut self,
         ui: &mut Ui,
-        window: Rect,
         orb: Rect,
+        pose: SetupPose,
         night: bool,
         english: bool,
         now: Instant,
     ) {
+        let window = ui.max_rect();
         let mut settings_open = false;
-        chrome::show(ui, window, night, english, &mut settings_open);
+        chrome::controls(ui, window, night, english, &mut settings_open);
         if settings_open {
             self.leave.request(Nav::Back, now);
         }
@@ -86,6 +129,12 @@ impl App {
         let step = guide.step();
         let welcome = step == onboarding::Step::Welcome;
         let panel = panel_rect(window, Panel::Settings);
+        if pose.sheet < 1.
+            || pose.body < 1.
+            || (pose.scene - if welcome { 0. } else { 1. }).abs() > 0.00001
+        {
+            ui.ctx().request_repaint();
+        }
         let compact = !welcome && window.width() <= 800.;
         let left = window.left() + window.width() * if compact { 0.05 } else { 0.0885 };
         let right = if welcome {
@@ -99,12 +148,12 @@ impl App {
         drawer::style(&mut brand_ui, night);
 
         let Some(b) = &mut self.bridge else {
-            onboarding::welcome(&mut brand_ui, english);
+            onboarding::brand(&mut brand_ui, english, compact);
             brand_ui.label(&self.controller_status);
             return;
         };
         let Some(v) = &b.view else {
-            onboarding::welcome(&mut brand_ui, english);
+            onboarding::brand(&mut brand_ui, english, compact);
             if let Some(error) = &b.error {
                 brand_ui.label(error);
             } else {
@@ -128,16 +177,53 @@ impl App {
         let entry = if welcome {
             show_step(&mut brand_ui)
         } else {
-            onboarding::welcome(&mut brand_ui, english);
-            self.glass.paint_sheet(ui.painter(), panel, night);
-            let inner = panel.shrink(25.);
+            onboarding::brand(&mut brand_ui, english, compact);
+            let panel = panel.translate(vec2(24. * (1. - pose.sheet), 0.));
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(pose.sheet);
+            self.glass.paint_sheet(&painter, panel, night);
+            let inner = panel.shrink2(if window.height() <= 720. {
+                vec2(23., 17.)
+            } else {
+                vec2(25., 25.)
+            });
             let mut card = ui.new_child(UiBuilder::new().id_salt("setup-card").max_rect(inner));
-            card.set_clip_rect(inner);
+            card.set_clip_rect(inner.intersect(window));
+            card.multiply_opacity(pose.sheet);
             drawer::style(&mut card, night);
             egui::ScrollArea::vertical()
                 .id_salt(step)
                 .auto_shrink([false, false])
-                .show(&mut card, show_step)
+                .show(&mut card, |ui| {
+                    onboarding::step_rail(ui, step, english);
+                    let mut body = ui.available_rect_before_wrap();
+                    body.set_width(inner.width().min(body.width()));
+                    let body = body.translate(vec2(18. * (1. - pose.body), 0.));
+                    let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body));
+                    body_ui.multiply_opacity(pose.body);
+                    let entry = show_step(&mut body_ui);
+                    ui.advance_cursor_after_rect(body_ui.min_rect());
+                    if matches!(step, onboarding::Step::Voice | onboarding::Step::Summary) {
+                        let note = if english {
+                            "Logins and keys stay on this computer and are excluded from backups."
+                        } else {
+                            "登录和密钥只存在这台电脑上，不会跟着备份导出。"
+                        };
+                        let note = ui.painter().layout(
+                            note.to_owned(),
+                            egui::FontId::proportional(11.),
+                            ui.visuals().weak_text_color(),
+                            inner.width(),
+                        );
+                        ui.add_space(
+                            (inner.bottom() - note.size().y - 22. - ui.cursor().top()).max(16.),
+                        );
+                        ui.separator();
+                        ui.add_space(10.);
+                        ui.label(note);
+                    }
+                    entry
+                })
                 .inner
         };
         if let Some(entry) = entry {
@@ -203,6 +289,31 @@ mod tests {
     use danmakuvoice_engine::audio::AudioWriter;
     use std::time::Duration;
 
+    #[test]
+    fn setup_motion_tracks_the_css_samples_and_resets_on_resize_or_reduction() {
+        use onboarding::Step::*;
+        let mut motion = SetupMotion::default();
+        let size = vec2(1040., 740.);
+        assert_eq!(motion.frame(Welcome, size, 0., false).scene, 0.);
+        assert_eq!(motion.frame(Room, size, 1., false).sheet, 0.);
+        let mid = motion.frame(Room, size, 1.35, false);
+        assert!((24. * (1. - mid.sheet) - 1.294).abs() < 0.001);
+        assert_eq!(mid.scene, mid.sheet);
+        let reverse = motion.frame(Welcome, size, 1.35, false);
+        assert_eq!(reverse.scene, mid.scene);
+        assert_eq!(motion.frame(Welcome, size, 2.014, false).scene, 0.);
+        assert_eq!(
+            motion.frame(Welcome, vec2(780., 580.), 2.02, false).scene,
+            0.
+        );
+        assert_eq!(motion.frame(Voice, size, 2.05, false).scene, 1.);
+        assert_eq!(motion.frame(Summary, size, 2.1, false).body, 0.);
+        let mid = motion.frame(Summary, size, 2.27, false);
+        assert!((18. * (1. - mid.body) - 0.971).abs() < 0.001);
+        assert_eq!(mid.sheet, 1.);
+        assert_eq!(motion.frame(Voice, size, 2.28, true).body, 1.);
+        assert_eq!(motion.frame(Welcome, size, 2.29, true).scene, 0.);
+    }
     #[test]
     fn ordinary_setup_changes_language_goes_back_and_saves_landing() {
         let parent = tempfile::tempdir().unwrap();

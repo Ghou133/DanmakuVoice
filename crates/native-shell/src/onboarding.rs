@@ -77,6 +77,7 @@ enum QrEvent {
 #[derive(Clone, Debug, Default)]
 pub struct OnboardingView {
     uid: Option<u64>,
+    account_name: Option<String>,
     room: Option<u64>,
     owner: Option<u64>,
     default_voice: Option<(String, String)>,
@@ -93,6 +94,10 @@ impl OnboardingView {
             return Err("引导预览需要离线环境".into());
         }
         Ok(Self {
+            account_name: s["account"]["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
             owner: s["setup"]["uid"]
@@ -175,6 +180,7 @@ struct Attempt {
 
 #[derive(Default)]
 pub struct Guide {
+    pub(super) motion: crate::onboarding_presenter::SetupMotion,
     account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
     changing_account: bool,
     awaiting_lake: bool,
@@ -209,16 +215,12 @@ fn guide_text(ui: &egui::Ui, text: &str, face: &'static str, size: f32) -> egui:
     text
 }
 
-pub(super) fn welcome(ui: &mut egui::Ui, english: bool) {
+pub(super) fn brand(ui: &mut egui::Ui, english: bool, compact: bool) {
     let t = |zh, en| if english { en } else { zh };
     ui.label(guide_text(ui, "welcome", crate::fonts::ITALIC, 22.).weak());
     ui.add_space(6.);
     let size = (ui.ctx().content_rect().width() * 0.044).clamp(28., 46.);
-    let size = if ui.available_width() < 320. {
-        28.
-    } else {
-        size
-    };
+    let size = if compact { 28. } else { size };
     ui.heading(
         guide_text(
             ui,
@@ -235,10 +237,10 @@ pub(super) fn welcome(ui: &mut egui::Ui, english: bool) {
             "把直播间的弹幕，用你喜欢的声音读出来。",
             "Give your live chat a voice you love.",
         ))
-        .size(15.)
+        .size(if compact { 12. } else { 15. })
         .weak(),
     );
-    ui.add_space(30.);
+    ui.add_space(34.);
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
@@ -281,7 +283,7 @@ fn card_gap(ui: &mut egui::Ui, points: f32) {
     ui.add_space(points * scale);
 }
 
-fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
+pub(super) fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
     let current = match step {
         Step::Room => 0,
         Step::Voice | Step::Doubao => 1,
@@ -289,42 +291,66 @@ fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
         Step::Welcome => return,
     };
     let labels = if english {
-        ["Room", "Speech", "Finish"]
+        ["Connect to a live room", "Text to speech", "Done"]
     } else {
         ["连接直播间", "语音播报", "完成"]
     };
-    ui.columns(3, |cols| {
+    let compact = ui.ctx().content_rect().height() <= 720.;
+    let top = ui.cursor().top();
+    let font = egui::FontId::proportional(11.);
+    let widths = labels.map(|label| {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color())
+            .size()
+            .x
+            + 18.
+    });
+    let gap = ((ui.available_width() - widths.iter().sum::<f32>()) / 2.).max(0.);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
         for (i, label) in labels.iter().enumerate() {
-            cols[i].horizontal(|ui| {
-                if i < current {
-                    // The bundled UI fonts do not all contain the checkmark glyph.
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(11., 14.), egui::Sense::hover());
-                    let mid = rect.center();
-                    let stroke = egui::Stroke::new(1.5, ui.visuals().text_color());
-                    ui.painter().line_segment(
-                        [mid + egui::vec2(-4., 0.), mid + egui::vec2(-1., 3.)],
-                        stroke,
-                    );
-                    ui.painter().line_segment(
-                        [mid + egui::vec2(-1., 3.), mid + egui::vec2(4., -4.)],
-                        stroke,
-                    );
-                    ui.label(egui::RichText::new(*label).size(11.).weak());
-                } else {
-                    let text = egui::RichText::new(format!("{}  {label}", i + 1)).size(11.);
-                    ui.label(if i == current {
-                        text.strong()
+            if i > 0 {
+                ui.add_space(gap);
+            }
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18., 20.), egui::Sense::hover());
+            let mid = rect.left_center() + egui::vec2(5., 0.);
+            if i < current {
+                let stroke = egui::Stroke::new(
+                    1.4,
+                    if ui.visuals().dark_mode {
+                        egui::Color32::from_rgb(143, 217, 182)
                     } else {
-                        text.weak()
-                    });
-                }
+                        egui::Color32::from_rgb(39, 107, 80)
+                    },
+                );
+                ui.painter().line_segment(
+                    [mid + egui::vec2(-4., 0.), mid + egui::vec2(-1., 3.)],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [mid + egui::vec2(-1., 3.), mid + egui::vec2(4., -4.)],
+                    stroke,
+                );
+            } else {
+                ui.painter().text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    egui::FontId::proportional(14.),
+                    ui.visuals().text_color(),
+                );
+            }
+            let text = egui::RichText::new(*label).size(11.);
+            ui.label(if i == current {
+                text.strong()
+            } else {
+                text.weak()
             });
         }
     });
-    card_gap(ui, 14.);
+    ui.add_space((top + if compact { 31. } else { 37. } - ui.cursor().top()).max(0.));
     ui.separator();
-    card_gap(ui, 18.);
+    ui.add_space((top + if compact { 47. } else { 65. } - ui.cursor().top()).max(0.));
 }
 
 // Reserve the same scan area as an issued challenge, without painting synthetic
@@ -334,10 +360,10 @@ fn empty_scan(ui: &mut egui::Ui, english: bool) {
     if height < 420. {
         return;
     }
-    let compact = height <= 620.;
-    ui.add_space(if compact { 4. } else { 54. });
+    let compact = height <= 720.;
+    ui.add_space(if compact { 0. } else { 48. });
     ui.vertical_centered(|ui| {
-        let side = ui.available_width().min(if compact { 144. } else { 184. });
+        let side = ui.available_width().min(if compact { 160. } else { 184. });
         let (rect, response) =
             ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
         let label = if english {
@@ -360,12 +386,26 @@ fn empty_scan(ui: &mut egui::Ui, english: bool) {
 }
 
 fn card_heading(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
-    ui.add_space(8.);
-    ui.label(guide_text(ui, eyebrow, crate::fonts::ITALIC, 18.).weak());
+    let compact = ui.ctx().content_rect().height() <= 720.;
+    ui.add_space(if compact { 0. } else { 8. });
+    ui.label(
+        guide_text(
+            ui,
+            eyebrow,
+            crate::fonts::ITALIC,
+            if compact { 16. } else { 18. },
+        )
+        .weak(),
+    );
     ui.heading(
-        guide_text(ui, title, crate::fonts::BOLD, 26.)
-            .variation("wght", 700.)
-            .extra_letter_spacing(2.),
+        guide_text(
+            ui,
+            title,
+            crate::fonts::BOLD,
+            if compact { 24. } else { 26. },
+        )
+        .variation("wght", 700.)
+        .extra_letter_spacing(2.),
     );
     ui.add_space(6.);
 }
@@ -596,22 +636,29 @@ impl Guide {
         use crate::native_login_trial_view::{LoginTrialAction, NativeLoginTrialView};
         self.guard_room(v);
         let t = |zh, en| if english { en } else { zh };
-        step_rail(ui, self.step, english);
         if self.step == Step::Room {
-            if !self.changing_account && ui.button(t("返回", "Back")).clicked() {
+            if !self.changing_account
+                && ui
+                    .add(egui::Button::new(t("返回", "Back")).frame(false))
+                    .clicked()
+            {
                 login.dismiss();
                 self.account_view = None;
                 self.page(Step::Welcome);
                 return None;
             }
-            card_heading(ui, "sign in", t("连接直播间", "Connect a room"));
+            card_heading(ui, "sign in", t("连接直播间", "Connect to a live room"));
             let snapshot = login.snapshot();
             if v.target().is_none() || self.changing_account {
                 ui.label(t(
                     "用哔哩哔哩 App 扫码，自动找到你的直播间。",
-                    "Scan with the Bilibili app to find your live room.",
+                    "Scan with the Bilibili app to find your room automatically.",
                 ));
-                ui.add_space(12.);
+                ui.add_space(if ui.ctx().content_rect().height() <= 720. {
+                    6.
+                } else {
+                    12.
+                });
             }
             if let Some(target) = v.target()
                 && (matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
@@ -646,14 +693,18 @@ impl Guide {
                 None => {}
             }
         } else if self.step == Step::Summary {
-            if ui.button(t("返回", "Back")).clicked() {
+            if ui
+                .add(egui::Button::new(t("返回", "Back")).frame(false))
+                .clicked()
+            {
                 self.page(Step::Voice);
                 return None;
             }
             self.summary(ui, v, english);
             if let Some((uid, room)) = self.room
                 && v.target() == self.room
-                && primary_button(ui, t("进入直播间", "Enter room"), ui.available_width()).clicked()
+                && primary_button(ui, t("进入直播间", "Enter the room"), ui.available_width())
+                    .clicked()
             {
                 return Some(danmakuvoice::NativeRoomEntry {
                     uid,
@@ -664,15 +715,18 @@ impl Guide {
             }
             ui.weak(t(
                 "OBS 可以稍后在设置里连接。",
-                "You can connect OBS later in settings.",
+                "You can connect OBS later in Settings.",
             ));
         } else if self.step == Step::Welcome {
-            welcome(ui, english);
+            brand(ui, english, false);
             if start_button(ui, english).clicked() {
                 self.page(Step::Room);
             }
         } else {
-            if ui.button(t("返回", "Back")).clicked() {
+            if ui
+                .add(egui::Button::new(t("返回", "Back")).frame(false))
+                .clicked()
+            {
                 self.page(Step::Room);
                 return None;
             }
@@ -707,7 +761,7 @@ impl Guide {
                 .add(
                     egui::Button::new(guide_text(
                         ui,
-                        t("暂时只看弹幕", "Just show messages"),
+                        t("暂时只看弹幕", "View messages for now"),
                         crate::fonts::BOLD,
                         19.,
                     ))
@@ -729,48 +783,65 @@ impl Guide {
 
     fn summary(&self, ui: &mut egui::Ui, v: &OnboardingView, english: bool) {
         let t = |zh, en| if english { en } else { zh };
-        card_heading(ui, "ready", t("准备好了", "Ready"));
+        card_heading(ui, "ready", t("准备好了", "You're ready"));
         ui.weak(t(
             "接下来，就让弹幕落在湖面上。",
             "Let your chat settle onto the lake.",
         ));
         card_gap(
             ui,
-            if ui.ctx().content_rect().height() <= 620. {
+            if ui.ctx().content_rect().height() <= 720. {
                 24.
             } else {
                 74.
             },
         );
-        ui.columns(2, |columns| {
-            if let Some((_, room)) = self.room {
-                let ui = &mut columns[0];
-                ui.weak(t("连接", "Connection"));
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width();
+            let room_width = (width * 0.34).max(80.).min(width);
+            ui.allocate_ui_with_layout(
+                egui::vec2(room_width, 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    if let Some((_, room)) = self.room {
+                        ui.weak(t("直播间", "Live room"));
+                        card_gap(ui, 8.);
+                        let name = v
+                            .account_name
+                            .as_deref()
+                            .unwrap_or(t("我的直播间", "My live room"));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(guide_text(ui, name, crate::fonts::DISPLAY, 20.));
+                            ui.label(
+                                guide_text(ui, &room.to_string(), crate::fonts::ITALIC, 17.).weak(),
+                            );
+                        });
+                    }
+                },
+            );
+            ui.vertical(|ui| {
+                let voice = if self.speech {
+                    v.default_voice
+                        .as_ref()
+                        .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str())
+                } else {
+                    t("暂时只看弹幕", "View messages for now")
+                };
+                ui.weak(t("声音", "Voices"));
                 card_gap(ui, 8.);
-                ui.label(guide_text(
-                    ui,
-                    &format!("{}: {room}", t("直播间", "Room")),
-                    crate::fonts::DISPLAY,
-                    20.,
-                ));
-            }
-            let voice = if self.speech {
-                let name = v
-                    .default_voice
-                    .as_ref()
-                    .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
-                format!("{}{name}", t("声音：", "Voice: "))
-            } else {
-                t("暂时只看弹幕", "Just show messages").to_owned()
-            };
-            let ui = &mut columns[1];
-            ui.weak(t("播报", "Speech"));
-            card_gap(ui, 8.);
-            ui.label(guide_text(ui, &voice, crate::fonts::DISPLAY, 20.));
+                ui.label(guide_text(ui, voice, crate::fonts::DISPLAY, 20.));
+            });
         });
         card_gap(ui, 12.);
         ui.separator();
-        card_gap(ui, 51.);
+        card_gap(
+            ui,
+            if ui.ctx().content_rect().height() <= 720. {
+                8.
+            } else {
+                39.
+            },
+        );
     }
 
     /// The normal native entry point never dispatches a login request. Tests
@@ -803,7 +874,6 @@ impl Guide {
             widget(id, &r);
             r.clicked()
         };
-        step_rail(ui, self.step, english);
         if self.step != Step::Welcome && hit("back", ui, t("返回", "Back"), true) {
             self.page(match self.step {
                 Step::Room => Step::Welcome,
@@ -814,7 +884,7 @@ impl Guide {
         }
         match self.step {
             Step::Welcome => {
-                welcome(ui, english);
+                brand(ui, english, false);
                 if v.done {
                     ui.weak(t(
                         "这个配置已完成过引导。",
@@ -831,7 +901,7 @@ impl Guide {
                 }
             }
             Step::Room => {
-                card_heading(ui, "sign in", t("连接直播间", "Connect a room"));
+                card_heading(ui, "sign in", t("连接直播间", "Connect to a live room"));
                 if let Some(target) = v.target().filter(|_| self.pending.is_none()) {
                     ui.label(format!("{}: {}", t("直播间", "Room"), target.1));
                     if hit("continue", ui, t("继续", "Continue"), true) {
@@ -875,7 +945,12 @@ impl Guide {
                         return Some(self.begin(Provider::Doubao, v, now));
                     }
                 }
-                if hit("silent", ui, t("暂时只看弹幕", "Just show messages"), true) {
+                if hit(
+                    "silent",
+                    ui,
+                    t("暂时只看弹幕", "View messages for now"),
+                    true,
+                ) {
                     self.speech = false;
                     self.page(Step::Summary);
                 }
@@ -885,14 +960,19 @@ impl Guide {
                 if self.qr_controls(ui, english, &mut hit) {
                     return Some(self.begin(Provider::Doubao, v, now));
                 }
-                if hit("silent", ui, t("暂时只看弹幕", "Just show messages"), true) {
+                if hit(
+                    "silent",
+                    ui,
+                    t("暂时只看弹幕", "View messages for now"),
+                    true,
+                ) {
                     self.speech = false;
                     self.page(Step::Summary);
                 }
             }
             Step::Summary => {
                 self.summary(ui, v, english);
-                ui.add_enabled(false, egui::Button::new(t("进入直播间", "Enter room")));
+                ui.add_enabled(false, egui::Button::new(t("进入直播间", "Enter the room")));
             }
         }
         ui.weak(t(

@@ -1111,15 +1111,18 @@ impl eframe::App for App {
         self.last_day = Some(self.options.day);
         let setup = self
             .guide
-            .as_ref()
-            .filter(|_| self.drawer && !self.options.scene_only);
-        let l = if let Some(guide) = setup {
-            onboarding_presenter::paint_lake(
-                ui,
-                r,
-                scene,
-                guide.step() == onboarding::Step::Welcome,
-            )
+            .as_mut()
+            .filter(|_| self.drawer && !self.options.scene_only)
+            .map(|guide| {
+                guide.motion.frame(
+                    guide.step(),
+                    r.size(),
+                    ctx.input(|i| i.time),
+                    self.reduced || !active,
+                )
+            });
+        let l = if let Some(pose) = setup {
+            danmaku_native_scene::paint_setup(ui.painter(), r, scene, pose.scene)
         } else if let Some((at, origin)) = self.transition
             && active
             && !self.reduced
@@ -1140,8 +1143,8 @@ impl eframe::App for App {
             self.transition = None;
             paint(ui.painter(), r, scene)
         };
-        if setup.is_some() {
-            self.show_onboarding(ui, r, l.orb, scene.night, english, now);
+        if let Some(pose) = setup {
+            self.show_onboarding(ui, l.orb, pose, scene.night, english, now);
             if self.leave.dest == Some(Nav::CloseDrawer) {
                 self.navigate(&ctx);
             }
@@ -3041,6 +3044,9 @@ mod navigation_tests {
     mod ordinary_lake;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
+    mod onboarding_flow;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
     mod ordinary_locale;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
@@ -3290,8 +3296,8 @@ mod navigation_tests {
                 let has = |needle: &str| labels.iter().any(|label| label == needle);
                 if app.first_snapshot && has(heading) && has("进入湖面，下次直接打开") {
                     if heading == "准备好了" {
-                        assert!(has("声音：离线测试音色"));
-                        assert!(has("直播间: 77"));
+                        assert!(has("离线测试音色"));
+                        assert!(has("77"));
                     }
                     if replay {
                         assert!(has("开始"));

@@ -216,6 +216,33 @@ pub fn paint(painter: &Painter, full_window: Rect, scene: Scene) -> Layout {
     }
     layout
 }
+/// First-run layout moves only the orb and its reflection. The horizon,
+/// mountains, clouds and ripples stay in window coordinates during setup.
+pub fn paint_setup(painter: &Painter, window: Rect, scene: Scene, drawer: f32) -> Layout {
+    let mut layout = Layout::new(window, false);
+    let sy = window.height() / 740.;
+    let size = (120. * sy).clamp(92., 120.);
+    let center = window.left() + (window.width() - 404.) * 0.5;
+    let target = Rect::from_min_size(
+        pos2(center - size * 0.5, window.top() + 96. * sy),
+        Vec2::splat(size),
+    );
+    layout.orb = Rect::from_min_max(
+        layout.orb.min.lerp(target.min, drawer),
+        layout.orb.max.lerp(target.max, drawer),
+    );
+    let scene = Scene {
+        deep: false,
+        ..scene
+    };
+    if window.is_finite() && window.is_positive() {
+        let mut mesh = scenery_with_reflection(window, layout, scene, layout.orb.center().x);
+        append_orb(&mut mesh, layout, scene);
+        painter.with_clip_rect(window).add(Shape::mesh(mesh));
+    }
+    layout
+}
+
 fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
     let mut mesh = build_scenery(r, l, s);
     if !s.deep {
@@ -225,6 +252,10 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
 }
 
 fn build_scenery(r: Rect, l: Layout, s: Scene) -> Mesh {
+    scenery_with_reflection(r, l, s, r.left() + 790. * r.width() / 1040.)
+}
+
+fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> Mesh {
     let mut m = Mesh::default();
     m.vertices.reserve(if s.deep { 512 } else { 8192 });
     m.indices.reserve(if s.deep { 768 } else { 30_000 });
@@ -461,7 +492,7 @@ fn build_scenery(r: Rect, l: Layout, s: Scene) -> Mesh {
     let path_alpha = if night { 0.55 } else { 0.75 };
     motion::reflection_shimmer(
         &mut m,
-        p(790., 478.),
+        pos2(reflection_x, p(0., 478.).y),
         vec2(68. * sx, 262. * sy),
         t,
         path,

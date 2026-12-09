@@ -35,13 +35,6 @@ fn resize_at(r: Rect, p: Pos2) -> Option<D> {
     })
 }
 pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool) {
-    let ctx = ui.ctx().clone();
-    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let ink = if night {
-        Color32::from_rgb(191, 184, 208)
-    } else {
-        Color32::from_rgb(75, 63, 86)
-    };
     let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 40.));
     let p = ui.painter().clone();
     p.rect_filled(
@@ -53,6 +46,20 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
             Color32::from_rgb(237, 229, 236)
         },
     );
+    controls(ui, r, night, en, drawer)
+}
+
+/// On the setup page the lake sky continues behind the window controls.
+pub fn controls(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool) {
+    let ctx = ui.ctx().clone();
+    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let ink = if night {
+        Color32::from_rgb(191, 184, 208)
+    } else {
+        Color32::from_rgb(75, 63, 86)
+    };
+    let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 40.));
+    let p = ui.painter().clone();
     let text = if en {
         "DanmakuVoice"
     } else {
