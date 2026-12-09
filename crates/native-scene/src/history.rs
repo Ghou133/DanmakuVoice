@@ -81,7 +81,7 @@ pub fn history_entry(
     night: bool,
     display_font: FontFamily,
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, false, None, &[])
+    paint_entry(ui, row, index, night, display_font, None)
 }
 
 const BODY_LEFT: f32 = 42.;
@@ -102,7 +102,19 @@ pub fn compact_history_entry(
     price: Option<(&str, FontFamily)>,
     runs: &[(&str, Option<TextureId>)],
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, true, price, runs)
+    paint_entry(
+        ui,
+        row,
+        index,
+        night,
+        display_font,
+        Some(CompactRow { price, runs }),
+    )
+}
+
+struct CompactRow<'a> {
+    price: Option<(&'a str, FontFamily)>,
+    runs: &'a [(&'a str, Option<TextureId>)],
 }
 
 fn paint_entry(
@@ -111,10 +123,13 @@ fn paint_entry(
     index: usize,
     night: bool,
     display_font: FontFamily,
-    compact: bool,
-    price: Option<(&str, FontFamily)>,
-    runs: &[(&str, Option<TextureId>)],
+    details: Option<CompactRow<'_>>,
 ) -> Response {
+    let compact = details.is_some();
+    let CompactRow { price, runs } = details.unwrap_or(CompactRow {
+        price: None,
+        runs: &[],
+    });
     let width = ui.available_width().max(1.);
     let body_width = (width - BODY_LEFT - 12.).max(1.);
     const PRICE_GAP: f32 = 8.;

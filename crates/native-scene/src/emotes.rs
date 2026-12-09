@@ -50,7 +50,7 @@ impl Inline {
         self.paint_runs(p, origin, galley, None);
     }
     pub fn paint_lake(&self, p: &egui::Painter, layout: &crate::Layout, galley: &egui::Galley) {
-        if let Some(last) = galley.rows.iter().take(3).last() {
+        if let Some(last) = galley.rows.iter().take(3).next_back() {
             let origin = egui::pos2(
                 layout.caption_left,
                 layout.horizon_y - 16. - last.rect().bottom(),
