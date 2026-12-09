@@ -3,6 +3,46 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## Windows x64 内部试用包 0.3.8 · 78301ba
+
+源码提交为 `78301bacf3aa7247743390bef016981b7ef9e7e3`。产物及本节所引日志均在 `E:/AITTS/DanmakuVoice-next-evidence/resume-20261210-022916/x64-78301ba`。解压 Windows ZIP 后运行 `启动弹幕语音.cmd` 可进入普通主窗，运行 `使用独立配置.cmd` 可离线试用。交付物为本地、未签名的便携包。后续进度及验收文档提交与该源码提交分开记录。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| DanmakuVoice-native-78301ba-win-x64.zip | `eebb5d32ff50bf7960e27cf782c68e5b16d748ccb78c0b7df7ea86e874314c11` |
+| DanmakuVoice-78301ba-source.zip | `ab50595cd2d33959493c5fa0e8f88c3266ade726635c760c6efd2bd29c29e9e7` |
+| preview/DanmakuVoice-native-preview.exe | `0335b6dcdf4257e5d8d857de0ec30a5f919f6e6e994310ad9fb8dcb8fe675a72` |
+| preview/danmakuvoice_doubao_auth_window.dll | `a5357d4471293951fd4999049dc31f74baefdcc62b1b449d41ba8f67d1bcd5b6` |
+| rebuilt-preview/DanmakuVoice-native-preview.exe | `af7ba168030df33b668a00ce651493035b66ad44b8f4e69567eeb6da195cea11` |
+| rebuilt-preview/danmakuvoice_doubao_auth_window.dll | `c1cba29d5f2e43682a5d41f246a498605992f5161262d64e8219c4cd477bb624` |
+
+源码 ZIP 已逐项核对 440 个 Git 文件、680 个锁定 crate 归档、3 份 FFmpeg 源码材料及 17 份固定许可补件。Windows 包解压出的全部六个文件与原试用目录相符。完整摘要见 `SHA256SUMS.txt`、`zip-contents.json` 和 `package/source.log`。
+
+在配置了 Windows MSVC 和相应 Rust 工具链的机器上，解压源码 ZIP，进入解出的项目根目录，在 PowerShell 7 运行下列命令，输出目录应当尚未创建。本次使用空 Cargo 缓存和独立构建目录完成了离线重建。两套 EXE 和 DLL 的字节哈希不同，均通过 x64 PE、嵌入素材及 DLL 导出检查。
+
+```powershell
+.\scripts\build-from-source.ps1 -NativePreview -OutputDirectory .\preview
+```
+
+| 在该提交实际运行的范围 | 通过 | 失败 | 忽略 |
+| --- | ---: | ---: | ---: |
+| 17 组安全隔离回归，含普通原生窗口混合套件 | 524 | 0 | 5 |
+| Cargo 工作区统一功能配置 | 991 | 0 | 14 |
+| 七个 Cargo 包各自的功能配置 | 982 | 0 | 14 |
+| Release TTS、实际 FFmpeg 解码和内存音频 | 30 | 0 | 0 |
+| 桌面 JavaScript 回归 | 208 | 0 | 0 |
+| 八个 Python 交付检查模块，各自独立进程 | 63 | 0 | 0 |
+
+各行覆盖范围有重叠。原生混合套件的 274 项通过、2 项忽略已计入第一行。格式检查、工作区及原生混合配置的严格 Clippy 均通过。以前报 Win32 1314 的四项路径测试在本次完整工作区日志中均为 `ok`，此前的失败日志仍保留。可从 `verification.json`、`regression/safe/result.json`、`regression/workspace.log`、`regression/per-package/manifest.json` 核对用例和配置。
+
+另一次把八个 Python 模块放在单进程执行时，后序临时 Git 仓库缺少 `GIT_CONFIG_VALUE_0`，63 项中有 19 项设置错误。原日志在 `static/contracts-final.log`；表中独立进程的八份完整日志在 `static/contracts-isolated/`。更早的一次模拟开播台检查在设置代理前中止，未使用真实凭据，该次无网络流量记录可供核验。
+
+原包、重建包各用两个空档案，从取消引导、首次进入、重开到再次打开引导，共 16 次隔离启动，逐次检查窗口、进程退出和 SQLite。普通湖面两次采样分别加载 85、84 个模块，均未看到 WebView2、豆包授权 DLL 或直接子进程。豆包官方网页登录保留按需加载的授权组件。启动和采样记录见 `launch/isolated.log` 与 `load-audit/ordinary/`。
+
+OBS 浏览器源的生产 HTML 和五份字体与旧版相同。1920×1080 透明帧的八个采样点中，本次与旧版七对逐像素相同，普通动态落地帧相差 163 个像素。本版重复采样五对完全相同，其余三对各差 2 个像素。详见 `capture-QWB7Bt/pixels.json`。OBS CEF 中的画质、整机内存和 GPU 占用需使用实际 OBS 配置与显卡测量。事件去重的同机合成 Release 对照另见[性能记录](NATIVE-PERFORMANCE.md)。
+
+主窗 Windows 普通依赖图的 223 项通过检查。发行材料门槛仍有缺口：主窗 254 项材料中 15 项需补相应版本的许可原文，授权 DLL 的 191 项材料中还有微软 WebView2 Loader SDK 分发依据待核。两项审计均如实记录为 `blocked`，见 `static/main-materials.json` 与 `static/auth-materials.json`。真实账号、直播、TTS、声卡、系统输入法候选窗、跨屏 DPI、读屏和安装身份需另行验收。分工与前置条件见[开发队列](NATIVE-REFACTOR.md)。
+
 ## 空配置 Windows x64 内部试用包 4ecd56c
 
 源码提交为 `4ecd56cfab8566a7670d0ed617cd1202ddfdca63`。以下文件均位于 `E:/AITTS/DanmakuVoice-next-evidence/roll-20261210-010922/trial-x64`。解压 Windows 包后运行 `启动弹幕语音.cmd`。普通主窗使用 Rust/GPU，豆包网页登录由用户主动打开时才加载独立组件。
