@@ -31,6 +31,11 @@ fn depth_down_requires_session_messages() {
     let mut app = scene_harness(false);
     scene_frame(&mut app, &ctx, vec![press(egui::Key::PageDown)]);
     assert!(!app.options.deep);
+    let mut release = press(egui::Key::PageDown);
+    if let egui::Event::Key { pressed, .. } = &mut release {
+        *pressed = false;
+    }
+    scene_frame(&mut app, &ctx, vec![release]);
     let cleanup = bridge::Cleanup::default();
     app.bridge = Some(bridge::Bridge::open_with_output(
         ctx.clone(),
@@ -62,4 +67,34 @@ fn depth_down_requires_session_messages() {
     drop(app);
     cleanup.finish(Duration::from_secs(3)).unwrap();
     assert!(labels.iter().any(|label| label == "湖底"));
+}
+
+#[test]
+fn depth_keys_yield_to_ime_drawer_and_button_focus() {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let mut app = scene_harness(true);
+    scene_frame(
+        &mut app,
+        &ctx,
+        vec![
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "湖".into(),
+                active_range_chars: None,
+            }),
+            press(egui::Key::PageUp),
+        ],
+    );
+    assert!(app.options.deep);
+    app.drawer = true;
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::Escape)]);
+    assert!(app.options.deep);
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let mut app = scene_harness(true);
+    scene_frame(&mut app, &ctx, vec![]);
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::Tab)]);
+    assert!(ctx.memory(|memory| memory.focused().is_some()));
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::Escape)]);
+    assert!(app.options.deep);
 }
