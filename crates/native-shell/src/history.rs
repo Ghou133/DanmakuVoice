@@ -231,6 +231,9 @@ impl HistoryPane {
                 if let Some(n) = page.viewer_messages {
                     ui.weak(format!("{}: {n}", tr("本场句数", "Session messages")));
                 }
+                if page.items.is_empty() {
+                    ui.weak(tr("今晚还没说过话", "No messages tonight yet"));
+                }
                 for item in &page.items {
                     let clock = observed_clock(ui, item);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -244,9 +247,13 @@ impl HistoryPane {
                         );
                     });
                 }
-            } else {
-                let key = card.key.clone();
+            } else if self.error.is_none() {
+                ui.weak(tr(
+                    "正在读取这位观众的弹幕…",
+                    "Reading this viewer’s messages…",
+                ));
                 if ready {
+                    let key = card.key.clone();
                     return self.fetch(Key::Viewer(key));
                 }
             }
@@ -606,6 +613,164 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(labels.contains(&"Gift: Synthetic A ×3"));
         assert!(labels.contains(&"Membership: Synthetic B"));
+    }
+
+    fn viewer_frame(
+        ctx: &egui::Context,
+        pane: &mut HistoryPane,
+        head: &HistoryHead,
+        size: [f32; 2],
+        english: bool,
+        ready: bool,
+    ) -> (Vec<String>, Option<HistoryRead>) {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let mut request = None;
+        let mut frame = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                let mut list = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("archive-test")
+                        .max_rect(danmaku_native_scene::history_list_rect(rect)),
+                );
+                request = pane.show(&mut list, head, english, false, ready);
+            },
+        );
+        frame.textures_delta.clear();
+        let labels = frame
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.visual_bounding_rect().intersects(s.clip_rect) => {
+                    Some(t.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        (labels, request)
+    }
+
+    #[test]
+    fn viewer_distinguishes_waiting_a_confirmed_empty_result_and_a_read_failure() {
+        let preview = OfflinePreview::open().unwrap();
+        let h = HistoryHead::read(&preview.snapshot_since(None).unwrap()).unwrap();
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        pane.select_viewer("uid:2".into(), 1);
+        let ctx = egui::Context::default();
+        let size = [780., 580.];
+
+        let (waiting, request) = viewer_frame(&ctx, &mut pane, &h, size, true, false);
+        assert!(request.is_none(), "another bridge request owns the slot");
+        assert!(
+            waiting
+                .iter()
+                .any(|s| s == "Reading this viewer’s messages…")
+        );
+        assert!(!waiting.iter().any(|s| s == "No messages tonight yet"));
+
+        let (_, request) = viewer_frame(&ctx, &mut pane, &h, size, true, true);
+        let request = request.expect("viewer page requested when transport is ready");
+        let (loading, duplicate) = viewer_frame(&ctx, &mut pane, &h, size, true, true);
+        assert!(duplicate.is_none());
+        assert!(
+            loading
+                .iter()
+                .any(|s| s == "Reading this viewer’s messages…")
+        );
+
+        let reply = request.execute(&preview);
+        let page = reply.result.as_ref().unwrap();
+        assert!(page.items.is_empty());
+        assert_eq!(page.viewer_messages, Some(0));
+        pane.accept(reply);
+        let (empty, request) = viewer_frame(&ctx, &mut pane, &h, size, true, true);
+        assert!(request.is_none());
+        assert!(empty.iter().any(|s| s == "No messages tonight yet"));
+        assert!(empty.iter().any(|s| s == "Session messages: 0"));
+        assert!(!empty.iter().any(|s| s == "Reading this viewer’s messages…"));
+
+        pane.select_viewer("uid:2".into(), 1);
+        let mut read = viewer_frame(&ctx, &mut pane, &h, size, true, true)
+            .1
+            .unwrap();
+        // The isolated controller rejects a mismatched room/session.
+        read.session.push_str("-stale");
+        let mut reply = read.execute(&preview);
+        assert!(reply.result.is_err());
+        reply.request.session = h.session.clone();
+        pane.accept(reply);
+        let (failure, no_retry_loop) = viewer_frame(&ctx, &mut pane, &h, size, true, true);
+        assert!(no_retry_loop.is_none());
+        assert!(failure.iter().any(|s| s == "Retry"));
+        assert!(
+            !failure
+                .iter()
+                .any(|s| s == "No messages tonight yet" || s == "Reading this viewer’s messages…")
+        );
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[tokio::test]
+    async fn gift_only_viewer_has_no_recent_speech_but_paid_chat_still_does() {
+        use danmakuvoice_engine::live::synthetic::{SyntheticFeed, SyntheticKind, SyntheticViewer};
+        let mut feed = SyntheticFeed::start().unwrap();
+        let mut updates = feed.subscribe();
+        let _ = feed
+            .submit(SyntheticViewer::A, SyntheticKind::Gift)
+            .await
+            .unwrap();
+        let last = feed
+            .submit(SyntheticViewer::B, SyntheticKind::Highlight)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while updates.borrow_and_update().received < last {
+                updates.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        let h = head(&feed.history_stats().session_id, last);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        let ctx = egui::Context::default();
+        for (viewer, uid, sequence, count) in
+            [(SyntheticViewer::A, 1, 1, 0), (SyntheticViewer::B, 2, 2, 1)]
+        {
+            let key = format!("uid:{uid}");
+            pane.select_viewer(key.clone(), sequence);
+            let req = pane.fetch(Key::Viewer(key)).unwrap();
+            let page = feed
+                .history_page(&h.session, None, 3, Some(viewer))
+                .unwrap();
+            assert_eq!(page.viewer_messages, Some(count));
+            assert_eq!(page.items.len(), count as usize);
+            pane.accept(HistoryReply {
+                request: req,
+                result: Ok(page),
+            });
+            for (size, english) in [([780., 580.], true), ([1040., 740.], false)] {
+                let (labels, request) = viewer_frame(&ctx, &mut pane, &h, size, english, true);
+                assert!(request.is_none());
+                assert_eq!(
+                    labels.iter().any(
+                        |s| ["No messages tonight yet", "今晚还没说过话"].contains(&s.as_str())
+                    ),
+                    count == 0
+                );
+                assert!(
+                    !labels.iter().any(|s| s.contains('¥')),
+                    "the legacy viewer drawer shows speech only, not the archive price suffix"
+                );
+                assert_eq!(labels.iter().any(|s| s == "合成样例 2"), count == 1);
+            }
+        }
+        feed.stop().await.unwrap();
     }
 
     #[test]
