@@ -30,7 +30,7 @@ mod receive_trial;
 #[cfg(feature = "native-receive-trial")]
 pub use receive_trial::{
     NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
-    NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch,
+    NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
 
 #[derive(Clone)]

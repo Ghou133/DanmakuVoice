@@ -187,12 +187,27 @@ fn history_rows(view: Option<&NativeReceiveView>) -> Option<&[NativeReceiveRow]>
 /// Even an unexpected page on a non-displayable phase cannot render.
 pub(crate) fn show_history(ui: &mut egui::Ui, view: Option<&NativeReceiveView>, english: bool) {
     let rows = history_rows(view);
-    if rows.is_none_or(<[_]>::is_empty) {
-        // ScrollArea hashes its salt to an IdSalt before combining it with the
-        // parent. A raw string here names a different widget; removing the
-        // actual state clears both the old position and kinetic scrolling.
-        let id = ui.make_persistent_id(egui::IdSalt::new(HISTORY_SCROLL));
-        ui.data_mut(|d| d.remove::<egui::scroll_area::State>(id));
+    let id = ui.make_persistent_id(egui::IdSalt::new(HISTORY_SCROLL));
+    let focus = id.with("keyboard");
+    let anchor_id = id.with("page");
+    let anchor = view.and_then(|v| v.page.as_ref()).and_then(|p| {
+        p.latest_while_paging
+            .as_ref()
+            .and_then(|_| p.rows.first().map(|row| row.sequence))
+    });
+    let empty = rows.is_none_or(<[_]>::is_empty);
+    ui.data_mut(|data| {
+        if empty || data.get_temp::<Option<u64>>(anchor_id) != Some(anchor) {
+            data.remove::<egui::scroll_area::State>(id);
+        }
+        if empty {
+            data.remove::<Option<u64>>(anchor_id);
+        } else {
+            data.insert_temp(anchor_id, anchor);
+        }
+    });
+    if empty {
+        ui.memory_mut(|memory| memory.surrender_focus(focus));
     }
     let Some(rows) = rows else {
         return;
@@ -204,11 +219,21 @@ pub(crate) fn show_history(ui: &mut egui::Ui, view: Option<&NativeReceiveView>, 
         return;
     }
 
-    egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
+        .animated(false)
         .id_salt(HISTORY_SCROLL)
         .max_height(256.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .auto_shrink([false, true]);
+
+    crate::history::keyboard_scroll_area(
+        ui,
+        scroll,
+        focus,
+        t((
+            "本次接收记录。可用 Page Up、Page Down、Home 或 End 键滚动。",
+            "Receive history. Scroll with Page Up, Page Down, Home or End.",
+        )),
+        |ui| {
             for row in rows {
                 ui.push_id(row.sequence, |ui| {
                     let kind = match row.kind {
@@ -233,7 +258,8 @@ pub(crate) fn show_history(ui: &mut egui::Ui, view: Option<&NativeReceiveView>, 
                     ui.separator();
                 });
             }
-        });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -344,6 +370,7 @@ mod tests {
         NativeReceiveView {
             phase,
             page: Some(danmakuvoice::NativeReceivePage {
+                latest_while_paging: None,
                 messages: rows.len() as u64,
                 rows,
             }),
@@ -467,6 +494,68 @@ mod tests {
         let empty = history_frame(&ctx, Some(&live_but_empty), true);
         assert!(empty.find(HISTORY_EMPTY.1).is_some());
         assert!(empty.find(prior_name).is_none());
+    }
+
+    #[test]
+    fn keyboard_pages_only_the_focused_receive_list_and_revocation_clears_focus() {
+        let ctx = egui::Context::default();
+        let messages = page(
+            NativeReceivePhase::Connected,
+            (1..=64)
+                .rev()
+                .map(|n| item(n, EventKind::Danmaku, "Test", &format!("line {n}")))
+                .collect(),
+        );
+        let press = |key, pressed| {
+            render_frame(
+                &ctx,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                |ui| {
+                    show_history(ui, Some(&messages), true);
+                    None
+                },
+            );
+        };
+        let first_y = history_frame(&ctx, Some(&messages), true)
+            .find("line 64")
+            .unwrap()
+            .y;
+        press(egui::Key::End, true);
+        press(egui::Key::End, false);
+        assert_eq!(
+            history_frame(&ctx, Some(&messages), true)
+                .find("line 64")
+                .unwrap()
+                .y,
+            first_y
+        );
+        press(egui::Key::Tab, true);
+        press(egui::Key::Tab, false);
+        assert!(ctx.memory(|m| m.focused().is_some()));
+        press(egui::Key::End, true);
+        press(egui::Key::End, false);
+        assert!(
+            history_frame(&ctx, Some(&messages), true)
+                .find("line 64")
+                .is_none_or(|p| p.y < first_y - 32.)
+        );
+        press(egui::Key::Home, true);
+        press(egui::Key::Home, false);
+        assert_eq!(
+            history_frame(&ctx, Some(&messages), true)
+                .find("line 64")
+                .unwrap()
+                .y,
+            first_y
+        );
+        history_frame(&ctx, None, true);
+        assert!(ctx.memory(|m| m.focused().is_none()));
     }
 
     #[test]

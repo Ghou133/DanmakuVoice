@@ -44,6 +44,8 @@ impl NativeReceiveWatch {
 pub struct NativeReceivePage {
     pub messages: u64,
     pub rows: Vec<NativeReceiveRow>,
+    /// The current lake surface row when the history pane is reading an older page.
+    pub latest_while_paging: Option<NativeReceiveRow>,
 }
 
 pub struct NativeReceiveRow {
@@ -78,6 +80,7 @@ pub struct NativeReceiveTrial<'a> {
     ticket: NativeBiliQrAttempt,
     transport: Option<LiveController>,
     archive: LiveHistory,
+    sealed: Option<NativeSealedHistory>,
     phase: NativeReceivePhase,
 }
 
@@ -98,6 +101,7 @@ impl NativeLoginTrial {
             ticket: ticket.clone(),
             transport: None,
             archive: LiveHistory::default(),
+            sealed: None,
             phase: NativeReceivePhase::Ready,
         })
     }
@@ -154,6 +158,12 @@ impl NativeReceiveTrial<'_> {
     /// Bounded page of this scope only. Closing/revoking masks it before
     /// any async cleanup, and a subsequent consent receives a new archive.
     pub fn view(&self) -> NativeReceiveView {
+        self.view_before(None)
+    }
+
+    /// Read an older page from this authorization's own archive. Sequence
+    /// numbers are exclusive and do not move when newer messages arrive.
+    pub fn view_before(&self, before: Option<u64>) -> NativeReceiveView {
         let phase = match (self.phase, self.transport.as_ref()) {
             (NativeReceivePhase::Connecting, Some(transport)) => {
                 let updates = transport.subscribe();
@@ -165,13 +175,7 @@ impl NativeReceiveTrial<'_> {
         let page = match phase {
             NativeReceivePhase::Connected
             | NativeReceivePhase::Reconnecting
-            | NativeReceivePhase::LimitReached => {
-                let id = self.archive.stats().session_id;
-                self.archive
-                    .page(&id, None, PAGE_LIMIT, None)
-                    .ok()
-                    .map(project_page)
-            }
+            | NativeReceivePhase::LimitReached => read_page(&self.archive, before),
             _ => None,
         };
         NativeReceiveView { phase, page }
@@ -188,6 +192,10 @@ impl NativeReceiveTrial<'_> {
     /// Immediately retire display, then retain the handle until joined.
     /// A canceled stop waiter may call stop again to finish this work.
     pub async fn stop(&mut self) -> Result<(), NativeReceiveError> {
+        let at_limit = self.transport.as_ref().is_some_and(|transport| {
+            transport_phase(&transport.subscribe().borrow(), &self.archive)
+                == NativeReceivePhase::LimitReached
+        });
         self.phase = NativeReceivePhase::Stopped;
         if let Some(transport) = self.transport.as_ref() {
             transport
@@ -196,9 +204,37 @@ impl NativeReceiveTrial<'_> {
                 .map_err(|_| NativeReceiveError::Transport)?;
             self.transport.take();
         }
-        self.archive = LiveHistory::default();
+        let archive = std::mem::take(&mut self.archive);
+        self.sealed = at_limit.then_some(NativeSealedHistory(archive));
         Ok(())
     }
+}
+
+/// A joined transport cannot append to this archive. Only bounded sanitized
+/// pages are exposed; no transport, session IDs or user IDs leave the facade.
+pub struct NativeSealedHistory(LiveHistory);
+
+impl NativeSealedHistory {
+    pub fn page(&self, before: Option<u64>) -> Option<NativeReceivePage> {
+        read_page(&self.0, before)
+    }
+}
+
+impl NativeReceiveTrial<'_> {
+    pub fn take_sealed_history(&mut self) -> Option<NativeSealedHistory> {
+        self.sealed.take()
+    }
+}
+
+fn read_page(archive: &LiveHistory, before: Option<u64>) -> Option<NativeReceivePage> {
+    let id = archive.stats().session_id;
+    let mut page = project_page(archive.page(&id, before, PAGE_LIMIT, None).ok()?);
+    if before.is_some() {
+        let mut head = project_page(archive.page(&id, None, 1, None).ok()?);
+        page.messages = head.messages;
+        page.latest_while_paging = head.rows.pop();
+    }
+    Some(page)
 }
 
 fn transport_phase(current: &LiveSnapshot, archive: &LiveHistory) -> NativeReceivePhase {
@@ -251,6 +287,7 @@ fn project_page(page: HistoryPage) -> NativeReceivePage {
         })
         .collect();
     NativeReceivePage {
+        latest_while_paging: None,
         messages: page.stats.messages,
         rows,
     }

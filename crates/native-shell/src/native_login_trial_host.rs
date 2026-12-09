@@ -53,6 +53,12 @@ impl ReceiveId {
 enum Command {
     BeginLogin(AttemptId),
     #[cfg(feature = "native-receive-trial")]
+    PageTerminal {
+        owner: AttemptId,
+        shown: Arc<NativeReceiveView>,
+        before: Option<u64>,
+    },
+    #[cfg(feature = "native-receive-trial")]
     BeginReceive {
         owner: AttemptId,
         epoch: ReceiveId,
@@ -87,6 +93,8 @@ struct ReceiveState {
     enabled: bool,
     snapshot: ReceiveSnapshot,
     epoch: Option<ReceiveId>,
+    before: Option<u64>,
+    published_before: Option<u64>,
 }
 
 #[cfg(feature = "native-receive-trial")]
@@ -99,6 +107,8 @@ impl ReceiveState {
                 phase: ReceivePhase::Unavailable,
             },
             epoch: None,
+            before: None,
+            published_before: None,
         }
     }
 
@@ -269,11 +279,13 @@ impl Shared {
         &self,
         owner: &AttemptId,
         epoch: &ReceiveId,
+        before: Option<u64>,
         view: Arc<NativeReceiveView>,
         wake: &impl Fn(),
     ) {
         let mut visible = self.lock();
         if visible.owner.as_ref() != Some(owner)
+            || visible.receive.before != before
             || !visible.receive.matches(owner, epoch)
             || !matches!(
                 visible.receive.snapshot.phase,
@@ -283,6 +295,42 @@ impl Shared {
             return;
         }
         visible.receive.snapshot.phase = ReceivePhase::Active(view);
+        visible.receive.published_before = before;
+        drop(visible);
+        wake();
+    }
+
+    fn read_terminal_page(
+        &self,
+        owner: &AttemptId,
+        shown: &Arc<NativeReceiveView>,
+        before: Option<u64>,
+        read: impl FnOnce() -> Option<danmakuvoice::NativeReceivePage>,
+        wake: &impl Fn(),
+    ) {
+        let owns = |visible: &Visible| {
+            visible.owner.as_ref() == Some(owner)
+                && visible.receive.snapshot.owner.as_ref() == Some(owner)
+                && visible.receive.before == before
+                && matches!(&visible.receive.snapshot.phase, ReceivePhase::Terminal(view) if Arc::ptr_eq(view, shown))
+        };
+        if !owns(&self.lock()) {
+            return;
+        }
+        let page = read();
+        let mut visible = self.lock();
+        if !owns(&visible) {
+            return;
+        }
+        if let Some(page) = page {
+            visible.receive.snapshot.phase = ReceivePhase::Terminal(Arc::new(NativeReceiveView {
+                phase: NativeReceivePhase::LimitReached,
+                page: Some(page),
+            }));
+            visible.receive.published_before = before;
+        } else {
+            visible.receive.before = visible.receive.published_before;
+        }
         drop(visible);
         wake();
     }
@@ -325,6 +373,8 @@ impl Shared {
         } else {
             outcome
         };
+        visible.receive.before = None;
+        visible.receive.published_before = None;
         visible.receive.epoch = None;
         visible.receive.snapshot.phase = outcome;
         drop(visible);
@@ -417,10 +467,14 @@ impl NativeLoginTrialHost {
             return false;
         }
         let owner = AttemptId::new();
-        if tx.try_send(Command::BeginLogin(owner.clone())).is_err() {
-            visible.owner = None;
-            visible.phase = Phase::Unavailable;
-            return false;
+        match tx.try_send(Command::BeginLogin(owner.clone())) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => return false,
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                visible.owner = None;
+                visible.phase = Phase::Unavailable;
+                return false;
+            }
         }
         visible.owner = Some(owner);
         visible.phase = Phase::Opening;
@@ -476,7 +530,68 @@ impl NativeLoginTrialHost {
             return false;
         }
         visible.receive.epoch = Some(epoch);
+        visible.receive.before = None;
+        visible.receive.published_before = None;
         visible.receive.snapshot.phase = ReceivePhase::Starting;
+        true
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn page_receive(
+        &self,
+        owner: &AttemptId,
+        displayed: &NativeReceiveView,
+        older: bool,
+    ) -> bool {
+        let mut visible = self.shared.lock();
+        if visible.owner.as_ref() != Some(owner)
+            || visible.receive.snapshot.owner.as_ref() != Some(owner)
+            || visible.receive.before != visible.receive.published_before
+        {
+            return false;
+        }
+        let (current, terminal) = match &visible.receive.snapshot.phase {
+            ReceivePhase::Active(view) => (view, false),
+            ReceivePhase::Terminal(view) if view.phase == NativeReceivePhase::LimitReached => {
+                (view, true)
+            }
+            _ => return false,
+        };
+        if !std::ptr::eq(current.as_ref(), displayed) {
+            return false;
+        }
+        let Some(page) = &current.page else {
+            return false;
+        };
+        let before = if older {
+            let Some(last) = page.rows.last().filter(|row| row.sequence > 1) else {
+                return false;
+            };
+            Some(last.sequence)
+        } else {
+            None
+        };
+        if before == visible.receive.before {
+            return false;
+        }
+        if terminal
+            && self.tx.as_ref().is_none_or(|tx| {
+                tx.try_send(Command::PageTerminal {
+                    owner: owner.clone(),
+                    shown: current.clone(),
+                    before,
+                })
+                .is_err()
+            })
+        {
+            return false;
+        }
+        visible.receive.before = before;
+        drop(visible);
+        if terminal {
+            return true;
+        }
+        self.shared.interrupt.notify_one();
         true
     }
 
@@ -545,10 +660,19 @@ async fn run(
     let mut trial: Option<NativeLoginTrial> = None;
     #[cfg(feature = "native-receive-trial")]
     let mut verified: Option<(AttemptId, NativeBiliQrAttempt)> = None;
+    #[cfg(feature = "native-receive-trial")]
+    let mut sealed: Option<(AttemptId, danmakuvoice::NativeSealedHistory)> = None;
     let run_result: Result<(), &'static str> = async {
         while let Some(command) = rx.recv().await {
             let owner = match command {
                 Command::BeginLogin(owner) => owner,
+                #[cfg(feature = "native-receive-trial")]
+                Command::PageTerminal {owner, shown, before} => {
+                    if let Some((authorized, archive)) = &sealed && authorized == &owner {
+                        shared.read_terminal_page(&owner, &shown, before, || archive.page(before), wake);
+                    }
+                    continue;
+                }
                 #[cfg(feature = "native-receive-trial")]
                 Command::BeginReceive { owner, epoch } => {
                     if !shared.owns_receive(&owner, &epoch) {
@@ -562,6 +686,9 @@ async fn run(
                         match trial.authorize_receive(ticket) {
                             Ok(mut work) => {
                                 drive_receive_with(&mut work, &owner, &epoch, shared, wake).await?;
+                                if matches!(shared.lock().receive.snapshot.phase, ReceivePhase::Terminal(ref view) if view.phase == NativeReceivePhase::LimitReached) {
+                                    sealed = work.take_sealed_history().map(|archive| (owner.clone(), archive));
+                                }
                             }
                             Err(_) => {
                                 shared.finish_receive(&owner, &epoch, ReceivePhase::Failed, wake)
@@ -575,6 +702,7 @@ async fn run(
             };
             #[cfg(feature = "native-receive-trial")]
             {
+                sealed = None;
                 verified = None;
             }
             if !shared.owns(&owner) {
@@ -642,7 +770,7 @@ trait ReceiveWork {
     type Updates: ReceiveUpdates;
     async fn start(&mut self) -> Result<(), NativeReceiveError>;
     fn watch(&self) -> Option<Self::Updates>;
-    fn view(&self) -> NativeReceiveView;
+    fn view_before(&self, before: Option<u64>) -> NativeReceiveView;
     async fn stop(&mut self) -> Result<(), NativeReceiveError>;
 }
 
@@ -658,8 +786,8 @@ impl ReceiveWork for NativeReceiveTrial<'_> {
         NativeReceiveTrial::watch(self)
     }
 
-    fn view(&self) -> NativeReceiveView {
-        NativeReceiveTrial::view(self)
+    fn view_before(&self, before: Option<u64>) -> NativeReceiveView {
+        NativeReceiveTrial::view_before(self, before)
     }
 
     async fn stop(&mut self) -> Result<(), NativeReceiveError> {
@@ -705,14 +833,23 @@ async fn drive_receive_with(
             // between these operations is either read now or seen on wake.
             let mut watch = work.watch();
             loop {
-                let view = Arc::new(work.view());
+                let before = shared.lock().receive.before;
+                let view = Arc::new(work.view_before(before));
                 if receive_is_terminal(view.phase) {
-                    break ReceivePhase::Terminal(view);
+                    // The terminal receipt retains the most recent bounded page,
+                    // independent of the live history cursor the user last read.
+                    let final_view =
+                        if before.is_some() && view.phase == NativeReceivePhase::LimitReached {
+                            Arc::new(work.view_before(None))
+                        } else {
+                            view
+                        };
+                    break ReceivePhase::Terminal(final_view);
                 }
                 if !shared.owns_receive(owner, epoch) {
                     break ReceivePhase::Stopped;
                 }
-                shared.publish_receive(owner, epoch, view, wake);
+                shared.publish_receive(owner, epoch, before, view, wake);
                 if let Some(updates) = watch.as_mut() {
                     let changed = tokio::select! {
                         biased;
@@ -720,7 +857,7 @@ async fn drive_receive_with(
                         changed = updates.changed() => changed,
                     };
                     if !changed {
-                        let final_view = Arc::new(work.view());
+                        let final_view = Arc::new(work.view_before(None));
                         break if receive_is_terminal(final_view.phase) {
                             ReceivePhase::Terminal(final_view)
                         } else {
@@ -981,7 +1118,9 @@ mod tests {
         match rx.try_recv().unwrap() {
             Command::BeginLogin(owner) => owner,
             #[cfg(feature = "native-receive-trial")]
-            Command::BeginReceive { .. } => panic!("expected a login command"),
+            Command::BeginReceive { .. } | Command::PageTerminal { .. } => {
+                panic!("expected a login command")
+            }
         }
     }
 

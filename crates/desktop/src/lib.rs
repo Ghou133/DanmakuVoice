@@ -24,7 +24,7 @@ pub use app::native_bili_qr::{NativeLoginFixture, NativeLoginStage};
 #[cfg(feature = "native-receive-trial")]
 pub use app::native_bili_qr::{
     NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
-    NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch,
+    NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
 pub use app::preview_obs;
 pub use app::preview_presets;

@@ -98,6 +98,7 @@ fn fake_late_page() -> Arc<NativeReceiveView> {
     Arc::new(NativeReceiveView {
         phase: NativeReceivePhase::Connected,
         page: Some(NativeReceivePage {
+            latest_while_paging: None,
             messages: 1,
             rows: vec![NativeReceiveRow {
                 sequence: 1,
@@ -107,6 +108,232 @@ fn fake_late_page() -> Arc<NativeReceiveView> {
             }],
         }),
     })
+}
+
+#[test]
+fn history_navigation_rejects_old_pages_and_masks_a_late_reply_after_stop() {
+    let (host, mut rx, owner) = verified_host();
+    let epoch = explicit_begin(&host, &mut rx, &owner);
+    let page = |first: u64| {
+        Arc::new(NativeReceiveView {
+            phase: NativeReceivePhase::Reconnecting,
+            page: Some(NativeReceivePage {
+                latest_while_paging: None,
+                messages: 130,
+                rows: (1..=first)
+                    .rev()
+                    .take(64)
+                    .map(|sequence| NativeReceiveRow {
+                        sequence,
+                        kind: EventKind::Danmaku,
+                        user_name: String::new(),
+                        text: format!("row {sequence}"),
+                    })
+                    .collect(),
+            }),
+        })
+    };
+    let latest = page(130);
+    host.shared
+        .publish_receive(&owner, &epoch, None, latest.clone(), &|| {});
+    assert!(!host.page_receive(&AttemptId::new(), &latest, true));
+    assert!(host.page_receive(&owner, &latest, true));
+    assert_eq!(host.shared.lock().receive.before, Some(67));
+    assert!(!host.page_receive(&owner, &latest, true));
+    let late = page(130);
+    host.shared
+        .publish_receive(&owner, &epoch, None, late.clone(), &|| {
+            panic!("stale page was published")
+        });
+    let middle = page(66);
+    host.shared
+        .publish_receive(&owner, &epoch, Some(67), middle.clone(), &|| {});
+    assert!(!host.page_receive(&owner, &latest, false));
+    assert!(host.page_receive(&owner, &middle, true));
+    assert_eq!(host.shared.lock().receive.before, Some(3));
+    let last = page(2);
+    host.shared
+        .publish_receive(&owner, &epoch, Some(3), last.clone(), &|| {});
+    assert!(!host.page_receive(&owner, &last, true));
+    assert!(host.page_receive(&owner, &last, false));
+    assert!(host.stop_receive(&owner));
+    host.shared
+        .publish_receive(&owner, &epoch, None, late, &|| {
+            panic!("stopped page was published")
+        });
+    assert!(!host.page_receive(&owner, &last, false));
+    assert!(matches!(
+        host.receive_snapshot().unwrap().phase,
+        ReceivePhase::Stopping
+    ));
+}
+
+#[test]
+fn lake_receive_history_clicks_page_the_current_room_and_stop_hides_the_previous_page() {
+    use eframe::egui;
+    let (host, mut rx, owner) = verified_host();
+    let epoch = explicit_begin(&host, &mut rx, &owner);
+    let shared = host.shared.clone();
+    let publish = |before: Option<u64>| {
+        let first = before.unwrap_or(131) - 1;
+        let page = NativeReceivePage {
+            latest_while_paging: before.map(|_| NativeReceiveRow {
+                sequence: 131,
+                kind: EventKind::Danmaku,
+                user_name: "fixture".into(),
+                text: "new surface arrival".into(),
+            }),
+            messages: 130,
+            rows: (1..=first)
+                .rev()
+                .take(64)
+                .map(|sequence| NativeReceiveRow {
+                    sequence,
+                    kind: EventKind::Danmaku,
+                    user_name: "fixture".into(),
+                    text: format!("visible line {sequence}"),
+                })
+                .collect(),
+        };
+        shared.publish_receive(
+            &owner,
+            &epoch,
+            before,
+            Arc::new(NativeReceiveView {
+                phase: NativeReceivePhase::Connected,
+                page: Some(page),
+            }),
+            &|| {},
+        );
+    };
+    publish(None);
+    let mut app = crate::navigation_tests::scene_harness(false);
+    app.receive_trial = Some(crate::TrialWindow {
+        host,
+        view: Default::default(),
+    });
+    let context = egui::Context::default();
+    crate::fonts::install(&context, true).unwrap();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut render = |events| {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040., 740.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut app, ui, &mut frame),
+        );
+        let mut labels = Vec::new();
+        fn collect(shape: &egui::Shape, labels: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, labels)),
+                egui::Shape::Text(t) => {
+                    labels.push((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                }
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut labels);
+        }
+        output.textures_delta.clear();
+        labels
+    };
+    let mut click = |label: &str| {
+        let labels = render(vec![]);
+        let pos = labels
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1;
+        for pressed in [true, false] {
+            render(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        render(vec![])
+    };
+    let history = click("查看湖底历史");
+    assert!(history.iter().any(|(t, _)| t == "visible line 130"));
+    click("更早弹幕");
+    assert_eq!(shared.lock().receive.before, Some(67));
+    publish(Some(67));
+    let surface = click("返回湖面");
+    assert!(surface.iter().any(|(t, _)| t == "new surface arrival"));
+    click("查看湖底历史");
+    click("返回最新");
+    assert_eq!(shared.lock().receive.before, None);
+    publish(None);
+    let stopped = click("停止接收弹幕");
+    assert!(!stopped.iter().any(|(t, _)| t.starts_with("visible line")));
+    assert!(matches!(
+        shared.lock().receive.snapshot.phase,
+        ReceivePhase::Stopping
+    ));
+}
+
+#[test]
+fn sealed_history_read_revalidates_its_owner_after_shaping_a_page() {
+    let (host, mut rx, owner) = verified_host();
+    let epoch = explicit_begin(&host, &mut rx, &owner);
+    let view = Arc::new(NativeReceiveView {
+        phase: NativeReceivePhase::LimitReached,
+        page: Some(NativeReceivePage {
+            messages: 4096,
+            latest_while_paging: None,
+            rows: vec![NativeReceiveRow {
+                sequence: 4096,
+                kind: EventKind::Danmaku,
+                user_name: String::new(),
+                text: "sealed".into(),
+            }],
+        }),
+    });
+    host.shared
+        .finish_receive(&owner, &epoch, ReceivePhase::Terminal(view.clone()), &|| {});
+    assert!(host.page_receive(&owner, &view, true));
+    // A page request in the bounded mailbox must not invalidate the login.
+    assert!(!host.begin());
+    assert!(host.shared.owns(&owner));
+    let Command::PageTerminal {
+        owner,
+        shown,
+        before,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected archive read")
+    };
+    assert_eq!(before, Some(4096));
+    host.shared.read_terminal_page(
+        &owner,
+        &shown,
+        before,
+        || {
+            assert!(host.begin());
+            Some(NativeReceivePage {
+                messages: 4096,
+                latest_while_paging: None,
+                rows: vec![],
+            })
+        },
+        &|| panic!("retired terminal page reached the lake"),
+    );
+    assert!(!host.shared.owns(&owner));
+    assert!(!host.page_receive(&owner, &view, true));
+    assert!(matches!(
+        host.receive_snapshot().unwrap().phase,
+        ReceivePhase::Unavailable
+    ));
 }
 
 struct QuietUpdates;
@@ -140,7 +367,7 @@ impl ReceiveWork for HeldWork {
         Some(QuietUpdates)
     }
 
-    fn view(&self) -> NativeReceiveView {
+    fn view_before(&self, _before: Option<u64>) -> NativeReceiveView {
         NativeReceiveView {
             phase: NativeReceivePhase::Connecting,
             page: None,
@@ -223,7 +450,7 @@ fn stop_and_close_preempt_held_start_but_keep_the_profile_until_checked_stop() {
 
                     // Simulate the exact retired worker delivering a late
                     // connected snapshot, not just an arbitrary old ID.
-                    shared.publish_receive(&owner, &epoch, fake_late_page(), &|| {});
+                    shared.publish_receive(&owner, &epoch, Option::None, fake_late_page(), &|| {});
                     assert!(host.receive_snapshot().is_none_or(|current| {
                         !matches!(current.phase, ReceivePhase::Active(_))
                     }));
@@ -262,7 +489,7 @@ fn stop_and_close_preempt_held_start_but_keep_the_profile_until_checked_stop() {
                     assert!(host.can_begin_login());
                     let fresh = explicit_begin(&host, &mut rx, &owner);
                     assert!(!fresh.same(&epoch));
-                    shared.publish_receive(&owner, &epoch, fake_late_page(), &|| {});
+                    shared.publish_receive(&owner, &epoch, Option::None, fake_late_page(), &|| {});
                     assert!(matches!(
                         host.receive_snapshot().unwrap().phase,
                         ReceivePhase::Starting
@@ -298,13 +525,14 @@ impl ReceiveWork for SettlingWork {
         Some(CoalescedUpdates(self.phase.clone()))
     }
 
-    fn view(&self) -> NativeReceiveView {
+    fn view_before(&self, _before: Option<u64>) -> NativeReceiveView {
         let phase = *self.phase.borrow();
         NativeReceiveView {
             phase,
             page: match phase {
                 NativeReceivePhase::Connected | NativeReceivePhase::Reconnecting => {
                     Some(NativeReceivePage {
+                        latest_while_paging: None,
                         messages: 1,
                         rows: vec![NativeReceiveRow {
                             sequence: 1,
@@ -315,6 +543,7 @@ impl ReceiveWork for SettlingWork {
                     })
                 }
                 NativeReceivePhase::LimitReached => Some(NativeReceivePage {
+                    latest_while_paging: None,
                     messages: 4096,
                     rows: vec![NativeReceiveRow {
                         sequence: 4096,
@@ -396,7 +625,7 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                     assert!(!shared.owns_receive(&owner, &epoch));
                     assert!(!host.can_begin_login());
                     assert!(!host.begin() && !host.begin_receive(&owner));
-                    shared.publish_receive(&owner, &epoch, fake_late_page(), &|| {});
+                    shared.publish_receive(&owner, &epoch, Option::None, fake_late_page(), &|| {});
                     assert!(matches!(
                         host.receive_snapshot().unwrap().phase,
                         ReceivePhase::Settling

@@ -269,6 +269,8 @@ impl LeaveQueue {
     }
 }
 struct App {
+    #[cfg(feature = "native-receive-trial")]
+    receive_trial: Option<TrialWindow>,
     leave: LeaveQueue,
     exit_authorized: bool,
     options: Options,
@@ -652,7 +654,11 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "native-receive-trial")]
+        if let Some(trial) = &mut self.receive_trial {
+            trial.logic(ctx, _frame);
+        }
         #[cfg(feature = "qa-fixtures")]
         if let Some(qa) = &mut self.controller_login {
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -702,6 +708,10 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        #[cfg(feature = "native-receive-trial")]
+        if let Some(trial) = &mut self.receive_trial {
+            trial.on_exit(gl);
+        }
         #[cfg(feature = "qa-fixtures")]
         if let Some(mut fixture) = self.synthetic_feed.take()
             && let Err(error) = fixture.try_close(Duration::from_millis(250))
@@ -844,8 +854,13 @@ impl eframe::App for App {
         } else {
             self.start.elapsed().as_secs_f64()
         };
+        #[cfg(feature = "native-receive-trial")]
+        let receive_only = self.receive_trial.is_some();
+        #[cfg(not(feature = "native-receive-trial"))]
+        let receive_only = false;
         let scene = Scene {
-            speech_off: self.options.synthetic_feed
+            speech_off: receive_only
+                || self.options.synthetic_feed
                 || self.options.controller_qa()
                 || self
                     .bridge
@@ -931,6 +946,49 @@ impl eframe::App for App {
                 }
                 self.anim_until = Some(now + Duration::from_millis(800));
                 ctx.request_repaint();
+            }
+            #[cfg(feature = "native-receive-trial")]
+            if let Some(trial) = &mut self.receive_trial {
+                if ctx.input(|input| {
+                    input.viewport().close_requested()
+                        || input.viewport().minimized.unwrap_or(false)
+                }) {
+                    return;
+                }
+                let area = if scene.deep {
+                    danmaku_native_scene::history_list_rect(r)
+                } else {
+                    rect(50., 90., 580., 610.)
+                };
+                let mut panel = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("receive-lake-controls")
+                        .max_rect(area),
+                );
+                egui::Frame::window(panel.style()).show(&mut panel, |ui| {
+                    if ui
+                        .button(if scene.deep {
+                            "返回湖面"
+                        } else {
+                            "查看湖底历史"
+                        })
+                        .clicked()
+                    {
+                        self.options.deep = !scene.deep;
+                        ctx.request_repaint();
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("receive-lake-panel")
+                        .max_height(ui.available_height())
+                        .show(ui, |ui| {
+                            let snapshot = trial.host.snapshot();
+                            trial.draw_receive(ui, &snapshot, scene.deep);
+                        });
+                });
+                if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
+                    ctx.request_repaint_after(delay);
+                }
+                return;
             }
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if active
@@ -1516,19 +1574,9 @@ impl eframe::App for App {
 }
 
 #[cfg(feature = "native-login-trial")]
-#[derive(Clone, Copy)]
-enum NativeTrialKind {
-    Login,
-    #[cfg(feature = "native-receive-trial")]
-    Receive,
-}
-
-#[cfg(feature = "native-login-trial")]
 struct TrialWindow {
     host: native_login_trial_host::NativeLoginTrialHost,
     view: native_login_trial_view::NativeLoginTrialView,
-    #[cfg(feature = "native-receive-trial")]
-    receive_mode: bool,
 }
 
 #[cfg(feature = "native-login-trial")]
@@ -1547,7 +1595,12 @@ impl TrialWindow {
     }
 
     #[cfg(feature = "native-receive-trial")]
-    fn draw_receive(&mut self, ui: &mut egui::Ui, login: &native_login_trial_host::Snapshot) {
+    fn draw_receive(
+        &mut self,
+        ui: &mut egui::Ui,
+        login: &native_login_trial_host::Snapshot,
+        deep: bool,
+    ) {
         use danmakuvoice::NativeBiliQrStatus;
         use native_login_trial_host::Phase as LoginPhase;
         use native_receive_trial_view::{Action, Phase, show, show_history};
@@ -1617,6 +1670,45 @@ impl TrialWindow {
                 egui::Label::new(format!("本次已归档 {} 条弹幕。", page.messages))
                     .selectable(false),
             );
+        }
+        if !deep {
+            if let Some(row) = displayed
+                .and_then(|view| view.page.as_ref())
+                .and_then(|page| {
+                    page.latest_while_paging.as_ref().or_else(|| {
+                        page.rows
+                            .first()
+                            .filter(|row| row.sequence == page.messages)
+                    })
+                })
+            {
+                ui.add(egui::Label::new(&row.user_name).selectable(false).wrap());
+                ui.add(egui::Label::new(&row.text).selectable(false).wrap());
+            }
+            return;
+        }
+        if let Some(view) = displayed
+            && let Some(page) = &view.page
+            && matches!(
+                phase,
+                Phase::Connected | Phase::Reconnecting | Phase::LimitReached
+            )
+        {
+            ui.horizontal(|ui| {
+                if page.rows.last().is_some_and(|row| row.sequence > 1)
+                    && ui.button("更早弹幕").clicked()
+                {
+                    self.host.page_receive(owner, view, true);
+                }
+                if page
+                    .rows
+                    .first()
+                    .is_some_and(|row| row.sequence < page.messages)
+                    && ui.button("返回最新").clicked()
+                {
+                    self.host.page_receive(owner, view, false);
+                }
+            });
         }
         show_history(ui, displayed, false);
     }
@@ -1700,11 +1792,6 @@ impl eframe::App for TrialWindow {
             return;
         }
         let snapshot = self.host.snapshot();
-        #[cfg(feature = "native-receive-trial")]
-        if self.receive_mode {
-            self.draw_receive(ui, &snapshot);
-            return;
-        }
         self.draw_login(ui, &snapshot);
     }
 
@@ -1715,12 +1802,8 @@ impl eframe::App for TrialWindow {
 }
 
 #[cfg(feature = "native-login-trial")]
-fn run_native_trial(kind: NativeTrialKind) -> Result<(), Box<dyn std::error::Error>> {
-    let (title, inner, minimum) = match kind {
-        NativeTrialKind::Login => ("DanmakuVoice · 独立登录试用", [620., 640.], [420., 500.]),
-        #[cfg(feature = "native-receive-trial")]
-        NativeTrialKind::Receive => ("DanmakuVoice · 独立接收试用", [720., 740.], [520., 560.]),
-    };
+fn run_native_login_trial() -> Result<(), Box<dyn std::error::Error>> {
+    let (title, inner, minimum) = ("DanmakuVoice · 独立登录试用", [620., 640.], [420., 500.]);
     let cleanup = bridge::Cleanup::default();
     let actor_cleanup = cleanup.clone();
     let app_result = eframe::run_native(
@@ -1736,23 +1819,10 @@ fn run_native_trial(kind: NativeTrialKind) -> Result<(), Box<dyn std::error::Err
             fonts::install(&cc.egui_ctx, true)?;
             let ctx = cc.egui_ctx.clone();
             let wake = move || ctx.request_repaint();
-            let host = match kind {
-                NativeTrialKind::Login => {
-                    native_login_trial_host::NativeLoginTrialHost::open(wake, actor_cleanup)?
-                }
-                #[cfg(feature = "native-receive-trial")]
-                NativeTrialKind::Receive => {
-                    native_login_trial_host::NativeLoginTrialHost::open_receive(
-                        wake,
-                        actor_cleanup,
-                    )?
-                }
-            };
+            let host = native_login_trial_host::NativeLoginTrialHost::open(wake, actor_cleanup)?;
             Ok(Box::new(TrialWindow {
                 host,
                 view: Default::default(),
-                #[cfg(feature = "native-receive-trial")]
-                receive_mode: matches!(kind, NativeTrialKind::Receive),
             }))
         }),
     );
@@ -1765,13 +1835,9 @@ fn run_native_trial(kind: NativeTrialKind) -> Result<(), Box<dyn std::error::Err
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let options = Options::parse()?;
-    #[cfg(feature = "native-receive-trial")]
-    if options.native_receive_trial {
-        return run_native_trial(NativeTrialKind::Receive);
-    }
     #[cfg(feature = "native-login-trial")]
     if options.native_login_trial {
-        return run_native_trial(NativeTrialKind::Login);
+        return run_native_login_trial();
     }
     let capture = options.capture.is_some();
     let verify_engine = options.smoke && options.engine;
@@ -1813,19 +1879,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    #[cfg(feature = "native-receive-trial")]
+    let receive_mode = options.native_receive_trial;
+    #[cfg(not(feature = "native-receive-trial"))]
+    let receive_mode = false;
+    let title = if receive_mode {
+        "DanmakuVoice · 接收试用"
+    } else {
+        "DanmakuVoice · 原生离线预览"
+    };
     let app_result = eframe::run_native(
-        "DanmakuVoice · 原生离线预览",
+        title,
         native,
         Box::new(move |cc| {
             fonts::install(
                 &cc.egui_ctx,
-                options.fixture || options.synthetic_feed || options.controller_qa(),
+                receive_mode
+                    || options.fixture
+                    || options.synthetic_feed
+                    || options.controller_qa(),
             )?;
             #[cfg(windows)]
             let tray =
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
                     .then(|| tray::Tray::start(cc.egui_ctx.clone(), false))
                     .transpose()?;
+            #[cfg(feature = "native-receive-trial")]
+            let receive_trial = if options.native_receive_trial {
+                let wake = cc.egui_ctx.clone();
+                Some(TrialWindow {
+                    host: native_login_trial_host::NativeLoginTrialHost::open_receive(
+                        move || wake.request_repaint(),
+                        thread_cleanup.clone(),
+                    )?,
+                    view: Default::default(),
+                })
+            } else {
+                None
+            };
             let drawer =
                 options.settings || options.voice_editor_fixture || options.overlay_preview_fixture;
             let bridge = options.engine.then(|| {
@@ -1885,6 +1976,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             .into();
             Ok(Box::new(App {
+                #[cfg(feature = "native-receive-trial")]
+                receive_trial,
                 leave: Default::default(),
                 exit_authorized: false,
                 options,
@@ -1950,8 +2043,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod navigation_tests {
     use super::*;
 
-    fn scene_harness(deep: bool) -> App {
+    pub(super) fn scene_harness(deep: bool) -> App {
         App {
+            #[cfg(feature = "native-receive-trial")]
+            receive_trial: None,
             leave: LeaveQueue::default(),
             exit_authorized: false,
             options: Options {
@@ -2316,6 +2411,7 @@ mod fixture_arguments {
             Arc::new(NativeReceiveView {
                 phase,
                 page: Some(NativeReceivePage {
+                    latest_while_paging: None,
                     messages: 4,
                     rows: vec![],
                 }),

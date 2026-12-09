@@ -397,12 +397,20 @@ fn show_viewer_speech(
         // another viewer starts at the newest message; refreshes keep position.
         egui::scroll_area::State::default().store(ui.ctx(), id);
     }
-    let has_focus = ui.memory(|m| m.has_focus(focus));
-    let output = egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
         .id_salt(SCROLL)
         .min_scrolled_height(1.)
-        .animated(false)
-        .show_viewport(ui, |ui, viewport| {
+        .animated(false);
+    keyboard_scroll_area(
+        ui,
+        scroll,
+        focus,
+        if english {
+            "Viewer messages. Scroll with Page Up, Page Down, Home or End."
+        } else {
+            "观众弹幕。可用 Page Up、Page Down、Home 或 End 键滚动。"
+        },
+        |ui| {
             for item in items {
                 let clock = observed_clock(ui, item);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -416,45 +424,49 @@ fn show_viewer_speech(
                     );
                 });
             }
-            let height = ui.min_size().y;
-            if has_focus && height > viewport.height() {
-                let page = (viewport.height() - 24.).max(24.);
-                let delta = ui.input_mut(|i| {
-                    let mut key = |key| i.consume_key(egui::Modifiers::NONE, key);
-                    if key(egui::Key::Home) {
-                        viewport.top()
-                    } else if key(egui::Key::End) {
-                        -height
-                    } else if key(egui::Key::PageUp) {
-                        page
-                    } else if key(egui::Key::PageDown) {
-                        -page
-                    } else {
-                        0.
-                    }
-                });
-                if delta != 0. {
-                    ui.scroll_with_delta(egui::vec2(0., delta));
+        },
+    );
+}
+
+pub(crate) fn keyboard_scroll_area(
+    ui: &mut egui::Ui,
+    scroll: egui::ScrollArea,
+    focus: egui::Id,
+    label: &str,
+    draw_rows: impl FnOnce(&mut egui::Ui),
+) {
+    let has_focus = ui.memory(|m| m.has_focus(focus));
+    let output = scroll.show_viewport(ui, |ui, viewport| {
+        draw_rows(ui);
+        let height = ui.min_size().y;
+        if has_focus && height > viewport.height() {
+            let page = (viewport.height() - 24.).max(24.);
+            let delta = ui.input_mut(|i| {
+                let mut key = |key| i.consume_key(egui::Modifiers::NONE, key);
+                if key(egui::Key::Home) {
+                    viewport.top()
+                } else if key(egui::Key::End) {
+                    -height
+                } else if key(egui::Key::PageUp) {
+                    page
+                } else if key(egui::Key::PageDown) {
+                    -page
+                } else {
+                    0.
                 }
+            });
+            if delta != 0. {
+                ui.scroll_with_delta(egui::vec2(0., delta));
             }
-        });
+        }
+    });
     if output.content_size.y > output.inner_rect.height() {
         let response = ui.interact(
             output.inner_rect.intersect(ui.clip_rect()),
             focus,
             egui::Sense::focusable_noninteractive(),
         );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Panel,
-                true,
-                if english {
-                    "Viewer messages. Scroll with Page Up, Page Down, Home or End."
-                } else {
-                    "观众弹幕。可用 Page Up、Page Down、Home 或 End 键滚动。"
-                },
-            )
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Panel, true, label));
         if response.has_focus() {
             let ink = ui.visuals().selection.stroke.color;
             ui.painter().rect_stroke(

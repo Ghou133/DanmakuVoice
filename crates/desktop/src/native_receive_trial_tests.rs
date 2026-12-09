@@ -239,7 +239,7 @@ fn receive_page_projects_only_bounded_plain_text_counts_and_order() {
     let mut stats = LiveHistory::default().stats();
     stats.messages = 200;
     stats.session_id = "session-not-for-ui".into();
-    let NativeReceivePage { messages, rows } = project_page(HistoryPage {
+    let NativeReceivePage { messages, rows, .. } = project_page(HistoryPage {
         stats,
         items: vec![
             HistoryItem {
