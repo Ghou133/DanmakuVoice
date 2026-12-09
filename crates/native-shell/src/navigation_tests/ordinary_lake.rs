@@ -12,7 +12,7 @@ use danmakuvoice_engine::{
 };
 use std::sync::Arc;
 
-struct HeldPcm(AudioWriter);
+pub(super) struct HeldPcm(pub(super) AudioWriter);
 
 #[async_trait::async_trait]
 impl JobExecutor for HeldPcm {

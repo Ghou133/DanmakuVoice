@@ -233,6 +233,7 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
+    settings_requested: bool,
     voice_action: Option<bool>,
     moderation: crate::viewer_moderation::Controls,
     mention: Option<danmakuvoice::NativeChatScope>,
@@ -372,6 +373,7 @@ impl HistoryPane {
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
+            settings_requested: false,
             voice_action: None,
             moderation: Default::default(),
             mention: None,
@@ -515,6 +517,35 @@ impl HistoryPane {
             return Some(name);
         }
         None
+    }
+
+    pub(super) fn settings_transition(
+        &mut self,
+        view: &crate::bridge::View,
+        aliases: &mut crate::viewer_alias::Editor,
+        clicked: bool,
+    ) -> bool {
+        let Some(card) = self.viewer.as_mut() else {
+            return clicked;
+        };
+        if self.session != view.history.session() {
+            return clicked;
+        }
+        if clicked {
+            card.settings_requested = !card.settings_requested;
+            card.mention = None;
+            card.voice_action = None;
+        }
+        if !card.settings_requested {
+            return false;
+        }
+        if let Some((_, name)) = &card.identity
+            && !aliases.prepare_settings(name, view.revision, clicked)
+        {
+            return false;
+        }
+        self.close_viewer();
+        true
     }
 
     fn close_viewer(&mut self) {

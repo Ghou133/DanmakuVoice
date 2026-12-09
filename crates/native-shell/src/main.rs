@@ -1678,7 +1678,16 @@ impl eframe::App for App {
             }
             if self.drawer && !want_drawer {
                 self.leave.request(Nav::CloseDrawer, now);
-            } else if want_drawer {
+            } else if !self.drawer
+                && self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .map_or(want_drawer, |view| {
+                        self.history
+                            .settings_transition(view, &mut self.aliases, want_drawer)
+                    })
+            {
                 self.drawer = true;
                 self.voice_open = false;
             }
@@ -2033,6 +2042,12 @@ impl eframe::App for App {
                     .resizable(false)
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
+                        if self.aliases.has_drafts() {
+                            ui.label(tr(
+                                "观众读法尚未保存，请回到观众卡核对。",
+                                "Viewer pronunciation not saved. Review the viewer card.",
+                            ));
+                        }
                         if let Some(b) = &mut self.bridge {
                             if b.clear_review.is_some() {
                                 b.profile_clear_control(ui, english);
@@ -3131,6 +3146,9 @@ mod navigation_tests {
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
     mod ordinary_lake;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    mod ordinary_locale;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
     #[test]

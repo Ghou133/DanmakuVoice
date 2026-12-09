@@ -144,6 +144,25 @@ impl Editor {
         }
     }
 
+    pub fn prepare_settings(&mut self, name: &str, revision: u64, retry: bool) -> bool {
+        if self
+            .preedit
+            .as_ref()
+            .is_some_and(|(current, _)| current == name)
+        {
+            return false;
+        }
+        if retry
+            && let Some(draft) = self
+                .drafts
+                .iter_mut()
+                .find(|d| d.name == name && d.revision == revision)
+        {
+            draft.error = None;
+        }
+        self.action_ready(name, revision) != Ok(false)
+    }
+
     pub fn flush(&mut self, ctx: &egui::Context, view: &View) -> Option<ViewerAliasEdit> {
         // Bypass only the debounce. Keep the session, revision and IME checks.
         self.expedite();
