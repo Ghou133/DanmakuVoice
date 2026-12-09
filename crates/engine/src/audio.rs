@@ -261,6 +261,9 @@ impl AudioWriter {
         }
     }
 
+    /// Stop all playback on this stream without draining the queue under the
+    /// caller's control lock. A later activation clears the fixed-size ring;
+    /// shutdown or device replacement simply drops its scalar frames.
     pub fn cancel_active(&self) {
         let _control = self
             .shared
@@ -269,12 +272,11 @@ impl AudioWriter {
             .unwrap_or_else(|error| error.into_inner());
         self.shared.active_job.store(0, Ordering::Release);
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
-        self.shared.samples.clear();
     }
 
     /// Invalidate only this job. Do not render its late frames. Leave the
-    /// backlog for the next non-realtime activation or
-    /// cancel_active to clear, instead of draining it on the callback thread.
+    /// backlog for the next non-realtime activation (or stream drop), instead
+    /// of draining it on the callback or Stop paths.
     /// A late guard drop for a different job cannot stop the replacement.
     pub fn deactivate_if(&self, job_id: u64) {
         let _control = self
@@ -923,6 +925,45 @@ mod tests {
                 "device queue outlived its only owner"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn global_stop_revokes_full_ring_without_popping_frames_under_control_lock() {
+        const FRAMES: usize = 96_000;
+        let writer = test_writer(48_000, 2, FRAMES * 2);
+        let token = CancellationToken::new();
+        writer.activate_for(14, &token).unwrap();
+        writer
+            .push_interleaved(14, &vec![0.625; FRAMES * 2], &token)
+            .await
+            .unwrap();
+        assert_eq!(writer.shared.samples.len(), FRAMES);
+        let pending = writer.push_interleaved(14, &[-0.5, 0.5], &token);
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+
+        // The public global Stop, not the scheduler's per-job deactivate.
+        writer.cancel_active();
+        assert_eq!(
+            writer.shared.samples.len(),
+            FRAMES,
+            "Stop must perform zero ring pops"
+        );
+        assert_eq!(writer.render_test_frames(4), [0.0; 4]);
+        assert_eq!(writer.shared.samples.len(), FRAMES);
+        assert_eq!(writer.queued_samples(), 0);
+        assert_eq!(writer.progress(), OutputProgress::default());
+        assert!(matches!(pending.await, Err(AudioError::Cancelled)));
+        writer.cancel_active();
+        assert_eq!(writer.shared.samples.len(), FRAMES);
+
+        writer.activate_for(14, &token).unwrap(); // New scheduler may reuse the public ID.
+        assert_eq!(writer.shared.samples.len(), 0);
+        writer
+            .push_interleaved(14, &[-0.75, 0.75], &token)
+            .await
+            .unwrap();
+        assert_eq!(writer.render_test_frames(4), [-0.75, 0.75, 0.0, 0.0]);
     }
 
     #[tokio::test]
