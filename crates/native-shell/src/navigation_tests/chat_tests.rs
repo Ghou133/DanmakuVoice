@@ -16,11 +16,12 @@ fn settle(app: &mut App, ctx: &egui::Context) -> Vec<String> {
 }
 
 fn click_composer_button(app: &mut App, ctx: &egui::Context, id: &str) {
+    click_control(app, ctx, egui::Id::new(id), true);
+}
+fn click_control(app: &mut App, ctx: &egui::Context, id: egui::Id, enabled: bool) {
     scene_frame(app, ctx, vec![]);
-    let response = ctx
-        .read_response(egui::Id::new(id))
-        .expect("ordinary composer button");
-    assert!(response.enabled());
+    let response = ctx.read_response(id).expect("ordinary composer button");
+    assert_eq!(response.enabled(), enabled);
     let pos = response.interact_rect.center();
     for pressed in [true, false] {
         scene_frame(
@@ -97,7 +98,11 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
         "/xlive/web-ucenter/v2/emoticon/GetEmoticons" => json!({"code":0,"data":{"data":[{
         "pkg_name":"平台表情","pkg_type":1,"pkg_perm":2,"emoticons":[
             {"emoticon_unique":"allowed","emoji":"合成表情","perm":1},
-            {"emoticon_unique":"locked","emoji":"受限表情","perm":0}
+            {"emoticon_unique":"locked","emoji":"受限表情","perm":0},
+            {"emoticon_unique":"third","emoji":"三","perm":1},
+            {"emoticon_unique":"fourth","emoji":"四","perm":1},
+            {"emoticon_unique":"fifth","emoji":"五","perm":1},
+            {"emoticon_unique":"sixth","emoji":"六","perm":1}
         ]}]}}),
         "/x/emote/user/panel/web" => json!({"code":0,"data":{"packages":[]}}),
         "/msg/send" => {
@@ -130,7 +135,9 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
         ctx.clone(),
         cleanup.clone(),
         false,
-        danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+        danmakuvoice::preview_sounds::AuditionOutput::Memory(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(48_000, 480),
+        ),
         true,
         move || {
             let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;
@@ -170,9 +177,20 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
     scene_frame(&mut app, &ctx, vec![Event::Text("草稿".into())]);
     click_composer_button(&mut app, &ctx, chat::EMOTICONS_ID);
     settle(&mut app, &ctx);
-    click_settings_control(&mut app, &ctx, "受限表情 · 受限");
+    let first = ctx
+        .read_response(chat::picker::item_id("allowed"))
+        .unwrap()
+        .rect;
+    let sixth = ctx
+        .read_response(chat::picker::item_id("sixth"))
+        .unwrap()
+        .rect;
+    assert_eq!(first.left_top(), egui::pos2(599., 501.));
+    assert_eq!(sixth.left_top(), first.left_top() + vec2(0., 62.));
+    assert_eq!(first.height(), 58.);
+    click_control(&mut app, &ctx, chat::picker::item_id("locked"), false);
     assert!(!app.bridge.as_ref().unwrap().pending);
-    click_settings_control(&mut app, &ctx, "合成表情");
+    click_control(&mut app, &ctx, chat::picker::item_id("allowed"), true);
     settle(&mut app, &ctx);
     let bridge = app.bridge.as_ref().unwrap();
     assert_eq!(bridge.chat.draft(), "草稿");
@@ -199,7 +217,9 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
         ctx.clone(),
         cleanup.clone(),
         false,
-        danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+        danmakuvoice::preview_sounds::AuditionOutput::Memory(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(48_000, 480),
+        ),
         true,
         move || {
             let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;

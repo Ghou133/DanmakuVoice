@@ -1758,7 +1758,8 @@ impl eframe::App for App {
                         .id_salt("account-chat")
                         .max_rect(composer_bounds),
                 );
-                b.show_chat(&mut composer, english);
+                b.chat.glass = self.glass.clone();
+                b.show_chat(&mut composer, english, scene.night, active && !self.reduced);
                 self.fallback.ensure(&ctx, b.chat.draft());
             }
             if !self.options.qa_controller_receive {

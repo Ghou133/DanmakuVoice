@@ -1493,11 +1493,20 @@ impl Bridge {
         }
         open
     }
-    pub fn show_chat(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
+    pub fn show_chat(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        english: bool,
+        night: bool,
+        motion: bool,
+    ) {
         let Some(view) = self.view.as_ref().and_then(|v| v.chat.as_ref()) else {
             return;
         };
-        if let Some(action) = self.chat.show(ui, view, english, !self.pending) {
+        if let Some(action) = self
+            .chat
+            .show(ui, view, english, !self.pending, night, motion)
+        {
             let scope = view.scope;
             self.queue_change(Command::Chat(scope, action));
             if !self.pending {
