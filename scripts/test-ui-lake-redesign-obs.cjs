@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const uiRoot = path.resolve(__dirname, '../crates/desktop/ui');
-const output = path.resolve(__dirname, '../dist/lake-redesign-obs-tests');
+const output = process.env.DV_OBS_TEST_OUTPUT || path.resolve(__dirname, '../dist/lake-redesign-obs-tests');
 const calls = [];
 const errors = [];
 const state = {
@@ -143,6 +143,31 @@ let saveFailure = false;
     await page.locator('[data-ovp-edit="tagline"]').fill('a word across the water.');
     await page.locator('[data-ovp-edit="tagline"]').press('Enter');
     await until(() => state.overlay.settings.tagline === 'a word across the water.');
+    if (process.env.DV_TEST_CANVAS_EVENTS === '1') {
+      assert.equal(state.overlay.settings.scale, Math.round(state.overlay.settings.scale * 100) / 100);
+      const title = page.locator('[data-ovp-edit="title"]');
+      await title.dblclick();
+      await title.fill('cancel this');
+      await title.press('Escape');
+      assert.equal(await title.innerText(), '夜里的声音');
+      await title.dblclick();
+      await title.fill('  blur fixture  ');
+      await title.evaluate(node => node.blur());
+      await until(() => state.overlay.settings.title === 'blur fixture');
+      const before = await block.boundingBox(), stage = await page.locator('.ovp-stage').boundingBox();
+      await page.mouse.move(before.x + 8, before.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(stage.x - 50, stage.y - 50);
+      const after = await block.boundingBox();
+      const ratio = stage.width / 1920, scale = state.overlay.settings.scale;
+      const snapped = margin => Math.abs(18 - margin) <= 12 ? margin : 18;
+      assert.ok(Math.abs(after.x - stage.x - snapped(72 * scale * ratio)) < 1);
+      assert.ok(Math.abs(after.y - stage.y - snapped(48 * scale * ratio)) < 1);
+      await page.mouse.up();
+      assert.deepEqual(errors, []);
+      console.log('PASS offline legacy canvas events');
+      return;
+    }
     await page.screenshot({ path: path.join(output, 'obs-preview-dark.png') });
 
     await page.locator('[data-action="lake.obs.advanced"]').click();

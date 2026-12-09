@@ -49,7 +49,29 @@ impl OverlayView {
 #[derive(Default)]
 pub struct OverlayPane {
     draft: Option<(u64, OverlaySettings)>,
+    baseline: Option<OverlaySettings>,
+    canvas_edit: CanvasEdit,
     pub error: Option<String>,
+}
+
+#[derive(Default)]
+struct CanvasEdit {
+    gesture: Option<Gesture>,
+    text: Option<(bool, String)>,
+    composing: bool,
+    placement_due: Option<f64>,
+    save_title: bool,
+    save_subtitle: bool,
+}
+
+struct Gesture {
+    origin: egui::Pos2,
+    last: egui::Pos2,
+    block: egui::Rect,
+    scale: f32,
+    right: bool,
+    resizing: bool,
+    moved: bool,
 }
 
 impl OverlayPane {
@@ -67,16 +89,55 @@ impl OverlayPane {
         let Some((rev, draft)) = &mut self.draft else {
             if ui.button(tr("网页叠加层", "Web overlay")).clicked() {
                 self.draft = Some((view.revision, saved.settings.clone()));
+                self.baseline = Some(saved.settings.clone());
+                self.canvas_edit = CanvasEdit::default();
             }
             return (self.draft.is_some(), None);
         };
-        if ui.button(tr("返回设置", "Back to settings")).clicked() {
+        if ui
+            .add_enabled(
+                enabled
+                    && self.canvas_edit.placement_due.is_none()
+                    && !self.canvas_edit.save_title
+                    && !self.canvas_edit.save_subtitle,
+                egui::Button::new(tr("返回设置", "Back to settings")),
+            )
+            .clicked()
+            && self.canvas_edit.text.is_none()
+        {
             self.draft = None;
             return (true, None);
         }
         if *rev != view.revision {
             *rev = view.revision;
-            *draft = saved.settings.clone();
+            if let Some(base) = self.baseline.replace(saved.settings.clone()) {
+                macro_rules! refresh {
+                    ($($field:ident),+) => { $(if draft.$field == base.$field {
+                        draft.$field = saved.settings.$field.clone();
+                    })+ };
+                }
+                refresh!(
+                    enabled,
+                    title,
+                    tagline,
+                    corner,
+                    offset_x,
+                    offset_y,
+                    scale,
+                    vignette,
+                    history_opacity,
+                    show_danmaku,
+                    show_gift,
+                    show_super_chat,
+                    show_guard,
+                    merge_duplicates,
+                    names,
+                    style,
+                    port,
+                    token,
+                    linger_seconds
+                );
+            }
         }
         let mut action = None;
         egui::ScrollArea::vertical()
@@ -85,10 +146,12 @@ impl OverlayPane {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.checkbox(&mut draft.enabled, tr("启用网页叠加层", "Enable web overlay"));
                     ui.label(tr("主标题", "Title"));
-                    let heading = ui.text_edit_singleline(&mut draft.title);
+                    ui.text_edit_singleline(&mut draft.title);
                     ui.label(tr("副标题", "Subtitle"));
-                    let subheading = ui.text_edit_singleline(&mut draft.tagline);
-                    placement_editor(ui, draft, saved.canvas, heading.id, subheading.id);
+                    ui.text_edit_singleline(&mut draft.tagline);
+                });
+                placement_editor(ui, draft, saved.canvas, &mut self.canvas_edit);
+                ui.add_enabled_ui(enabled, |ui| {
                     ui.label(tr("拖动标题调整位置，拖动右下角缩放，双击标题或副标题编辑", "Drag the title to move it, drag the lower-right corner to resize, or double-click the title or subtitle to edit."));
                     ui.horizontal_wrapped(|ui| {
                         for (corner, name) in [
@@ -191,6 +254,32 @@ impl OverlayPane {
                     }
                 })
             });
+        let edit = &mut self.canvas_edit;
+        let placement = edit
+            .placement_due
+            .is_some_and(|due| ui.input(|i| i.time >= due));
+        if enabled && action.is_none() && (placement || edit.save_title || edit.save_subtitle) {
+            let mut next = saved.settings.clone();
+            if placement {
+                edit.placement_due = None;
+                next.corner = draft.corner;
+                next.offset_x = draft.offset_x;
+                next.offset_y = draft.offset_y;
+                next.scale = draft.scale;
+            }
+            if std::mem::take(&mut edit.save_title) {
+                next.title.clone_from(&draft.title);
+            }
+            if std::mem::take(&mut edit.save_subtitle) {
+                next.tagline.clone_from(&draft.tagline);
+            }
+            if next != saved.settings {
+                action = Some(OverlayAction::Save(next));
+            }
+        }
+        if let Some(OverlayAction::Save(next)) = &action {
+            self.baseline = Some(next.clone());
+        }
         (true, action)
     }
 }
@@ -200,8 +289,7 @@ fn placement_editor(
     ui: &mut egui::Ui,
     draft: &mut OverlaySettings,
     canvas: [f32; 2],
-    heading: egui::Id,
-    subheading: egui::Id,
+    edit: &mut CanvasEdit,
 ) {
     let canvas = egui::vec2(canvas[0].max(1.), canvas[1].max(1.));
     let ratio = (ui.available_width() / canvas.x).min(170. / canvas.y);
@@ -270,17 +358,33 @@ fn placement_editor(
             egui::Color32::from_white_alpha((opacity * 255.).round() as u8),
         );
     }
-    for (at, text) in [
-        (block.min, &draft.title),
-        (block.left_center(), &draft.tagline),
+    let mut begin = None;
+    for (title, at, text) in [
+        (true, block.min, &draft.title),
+        (false, block.left_center(), &draft.tagline),
     ] {
-        painter.with_clip_rect(block.intersect(stage)).text(
+        if edit
+            .text
+            .as_ref()
+            .is_some_and(|(active, _)| *active == title)
+        {
+            continue;
+        }
+        let text_rect = painter.with_clip_rect(block.intersect(stage)).text(
             at,
             egui::Align2::LEFT_TOP,
             text,
             egui::FontId::proportional((68. * design * draft.scale).clamp(6., 24.)),
             egui::Color32::WHITE,
         );
+        let target = ui.interact(
+            text_rect.intersect(stage),
+            response.id.with(title),
+            egui::Sense::focusable_noninteractive(),
+        );
+        if target.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            begin = Some(title);
+        }
     }
     painter.line_segment(
         [handle.right_top(), handle.left_bottom()],
@@ -289,23 +393,130 @@ fn placement_editor(
     if response.double_clicked()
         && let Some(point) = response.interact_pointer_pos()
     {
-        ui.memory_mut(|m| {
-            m.request_focus(if point.y < block.center().y {
-                heading
-            } else {
-                subheading
-            })
-        });
+        begin = Some(point.y < block.center().y);
     }
-    if !resize.dragged() && !response.dragged() {
+    if let Some(title) = begin {
+        edit.text = Some((
+            title,
+            if title {
+                draft.title.clone()
+            } else {
+                draft.tagline.clone()
+            },
+        ));
+        edit.composing = false;
+    }
+    if let Some((title, value)) = &mut edit.text {
+        let ime = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)))
+        });
+        ui.input(|input| {
+            for event in &input.events {
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                        edit.composing = !text.is_empty()
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => edit.composing = false,
+                    _ => {}
+                }
+            }
+        });
+        let mut rect = block.intersect(stage);
+        if *title {
+            rect.max.y = block.center().y;
+        } else {
+            rect.min.y = block.center().y;
+        }
+        let field = ui.put(
+            rect,
+            egui::TextEdit::singleline(value)
+                .return_key(None)
+                .id(ui.id().with("canvas-text")),
+        );
+        if begin.is_some() {
+            field.request_focus();
+            return;
+        }
+        if field.lost_focus()
+            || (field.has_focus()
+                && !ime
+                && !edit.composing
+                && ui.input(|input| {
+                    input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Escape)
+                }))
+        {
+            if ime || edit.composing {
+                field.request_focus();
+            } else {
+                let value = value.trim();
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    && !value.chars().any(char::is_control)
+                    && value.chars().count() <= if *title { 24 } else { 64 }
+                    && (!*title || !value.is_empty())
+                {
+                    if *title {
+                        draft.title = value.into();
+                        edit.save_title = true;
+                    } else {
+                        draft.tagline = value.into();
+                        edit.save_subtitle = true;
+                    }
+                }
+                field.surrender_focus();
+                edit.text = None;
+            }
+        }
         return;
     }
-    let mut pos = block.min;
-    if resize.dragged() {
-        let factor = 1. + resize.drag_delta().dot(size) / size.length_sq();
-        draft.scale = (draft.scale * factor).clamp(0.5, 2.);
+    if !ui.input(|i| i.pointer.primary_down()) {
+        if edit.gesture.take().is_some_and(|g| g.moved) {
+            edit.placement_due = Some(0.);
+        }
+        return;
+    }
+    let Some(point) = ui.input(|i| i.pointer.interact_pos()) else {
+        return;
+    };
+    if ui.input(|i| i.pointer.primary_pressed())
+        && (response.is_pointer_button_down_on() || resize.is_pointer_button_down_on())
+    {
+        edit.gesture = Some(Gesture {
+            origin: point,
+            last: point,
+            block,
+            scale: draft.scale,
+            right: at_right,
+            resizing: handle.contains(point),
+            moved: false,
+        });
+    }
+    let Some(gesture) = &mut edit.gesture else {
+        return;
+    };
+    let delta = point - gesture.origin;
+    if gesture.last == point {
+        return;
+    }
+    gesture.last = point;
+    if !gesture.moved && delta.length() < 3. {
+        return;
+    }
+    gesture.moved = true;
+    at_right = gesture.right;
+    let mut pos = gesture.block.min;
+    let start_size = gesture.block.size();
+    edit.placement_due
+        .get_or_insert_with(|| ui.input(|i| i.time) + 0.12);
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(120));
+    if gesture.resizing {
+        let factor = 1. + delta.dot(start_size) / start_size.length_sq();
+        draft.scale = ((gesture.scale * factor * 100.).round() / 100.).clamp(0.5, 2.);
     } else {
-        pos += response.drag_delta();
+        pos += delta;
     }
     let margin = egui::vec2(72., 48.) * design * draft.scale;
     let size = egui::vec2(540., 188.) * design * draft.scale;
@@ -313,11 +524,13 @@ fn placement_editor(
     let right = stage.right_bottom() - size - margin;
     pos.x = pos
         .x
-        .clamp(stage.left(), (stage.right() - size.x).max(stage.left()));
+        .min(stage.right() - size.x - 18.)
+        .max(stage.left() + 18.);
     pos.y = pos
         .y
-        .clamp(stage.top(), (stage.bottom() - size.y).max(stage.top()));
-    if !resize.dragged() {
+        .min(stage.bottom() - size.y - 18.)
+        .max(stage.top() + 18.);
+    if !gesture.resizing {
         if (pos.x - left.x).abs() <= 12. {
             pos.x = left.x;
             at_right = false;
@@ -338,11 +551,11 @@ fn placement_editor(
         (false, true) => OverlayCorner::BottomLeft,
         (true, true) => OverlayCorner::BottomRight,
     };
-    draft.offset_x = ((pos.x - if at_right { right.x } else { left.x }) / ratio)
-        .round()
+    draft.offset_x = (((pos.x - if at_right { right.x } else { left.x }) / ratio) + 0.5)
+        .floor()
         .clamp(-8192., 8192.) as i32;
-    draft.offset_y = ((pos.y - if at_bottom { right.y } else { left.y }) / ratio)
-        .round()
+    draft.offset_y = (((pos.y - if at_bottom { right.y } else { left.y }) / ratio) + 0.5)
+        .floor()
         .clamp(-8192., 8192.) as i32;
 }
 
@@ -358,13 +571,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = context.run_ui(Default::default(), |ui| {
-            placement_editor(
-                ui,
-                &mut draft,
-                [1920., 1080.],
-                "title".into(),
-                "subtitle".into(),
-            );
+            placement_editor(ui, &mut draft, [1920., 1080.], &mut CanvasEdit::default());
         });
         output.textures_delta.clear();
         format!("{:?}", output.shapes)
