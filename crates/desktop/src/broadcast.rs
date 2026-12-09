@@ -6,6 +6,7 @@
 //! OBS through obs-websocket and the stream starts; on end the OBS stream stops
 //! before the room closes. The WebSocket password is DPAPI-protected in the
 //! store; the stream key only travels in memory to the loopback connection.
+use super::preview_obs::{ObsAction, ObsObservation, ObsPassword};
 use super::{Application, confirmed, display, qr_url_png};
 use danmakuvoice_engine::{
     bilibili::{BiliError, BiliSession},
@@ -131,7 +132,52 @@ impl Drop for ObsRecoveryGuard {
     }
 }
 
+enum ManualObsOperation {
+    Probe(ObsRequest),
+    Read,
+    Write {
+        bitrate: u32,
+        _guard: BroadcastGuard,
+        account_cancel: CancellationToken,
+    },
+}
+
+impl ManualObsOperation {
+    async fn run(
+        &self,
+        app: &Application,
+        settings: &ObsSettings,
+        password: Option<&str>,
+    ) -> Result<ObsObservation, String> {
+        match self {
+            Self::Probe(ticket) => {
+                let found = tokio::time::timeout(OBS_OVERLAY_LIMIT, obs::probe(settings, password))
+                    .await
+                    .unwrap_or(Err(ObsError::Timeout));
+                app.record_probe_for(ticket, found.as_ref())?;
+                found.map(ObsObservation::Connection).map_err(display)
+            }
+            Self::Read => obs::bitrate(settings, password)
+                .await
+                .map(ObsObservation::Bitrate)
+                .map_err(display),
+            Self::Write {
+                bitrate,
+                account_cancel,
+                ..
+            } => {
+                tokio::select! {
+                    biased;
+                    _ = account_cancel.cancelled() => Err("账号或设置已变更，OBS 码率请求已取消；请重新读取 [DV-OB11]".into()),
+                    result = obs::set_bitrate(settings, password, *bitrate) => result.map(ObsObservation::Bitrate).map_err(display),
+                }
+            }
+        }
+    }
+}
+
 struct ObsRequest {
+    native_revision: Option<u64>,
     epoch: u64,
     number: u64,
     cancel: CancellationToken,
@@ -563,15 +609,20 @@ impl Application {
         } else {
             None
         };
-        state.obs_activity.probe_request = state.obs_activity.probe_request.wrapping_add(1);
         Ok((
-            ObsRequest {
-                epoch: state.obs_activity.epoch,
-                number: state.obs_activity.probe_request,
-                cancel: state.obs_activity.cancel.clone(),
-            },
+            Self::next_obs_probe(state),
             (state.obs_settings.clone(), password),
         ))
+    }
+
+    fn next_obs_probe(state: &mut super::Controller) -> ObsRequest {
+        state.obs_activity.probe_request = state.obs_activity.probe_request.wrapping_add(1);
+        ObsRequest {
+            native_revision: None,
+            epoch: state.obs_activity.epoch,
+            number: state.obs_activity.probe_request,
+            cancel: state.obs_activity.cancel.clone(),
+        }
     }
 
     fn record_probe_for(
@@ -580,10 +631,19 @@ impl Application {
         result: Result<&obs::ObsProbe, &ObsError>,
     ) -> Result<(), String> {
         let mut state = self.lock()?;
+        if request
+            .native_revision
+            .is_some_and(|rev| state.config_snapshot.is_none() || state.config_revision != rev)
+        {
+            return Err(OBS_ACTIVITY_CANCELLED.into());
+        }
         if state.obs_activity.epoch != request.epoch
             || state.obs_activity.probe_request != request.number
             || request.cancel.is_cancelled()
         {
+            if request.native_revision.is_some() {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
             return Ok(());
         }
         let overlay_sync = state.obs_status.get("overlay_sync").cloned();
@@ -899,66 +959,99 @@ impl Application {
     /// Read versions and streaming status. Unlike test/launch, this never
     /// schedules source repair; the caller can separately request safe sync.
     pub(super) async fn refresh_obs_status(&self) -> Result<Value, String> {
-        self.require_network()?;
-        let (request, (settings, password)) = self.begin_obs_probe()?;
-        let result = tokio::select! {
-            biased;
-            _ = request.cancel.cancelled() => return Err(OBS_ACTIVITY_CANCELLED.into()),
-            result = tokio::time::timeout(OBS_OVERLAY_LIMIT,
-                obs::probe(&settings, password.as_deref().map(|p| p.as_str()))) => result.unwrap_or(Err(ObsError::Timeout)),
-        };
-        self.record_probe_for(&request, result.as_ref())?;
-        result
-            .map(|found| json!(found))
-            .map_err(|error| error.to_string())
+        self.obs_control(ObsAction::Probe, None)
+            .await
+            .map(ObsObservation::into_json)
     }
 
-    /// Read the current OBS profile's streaming bitrate for the details panel.
-    /// It is returned to this caller only, never saved into app configuration.
     pub(super) async fn get_obs_bitrate(&self) -> Result<Value, String> {
-        self.require_network()?;
-        let cancel = self.lock()?.obs_activity.cancel.clone();
-        let (settings, password) = self.obs_connection()?;
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(OBS_ACTIVITY_CANCELLED.into()),
-            result = obs::bitrate(&settings, password.as_deref().map(|p| p.as_str())) => result.map(|found| json!(found)).map_err(display),
-        }
+        self.obs_control(ObsAction::ReadBitrate, None)
+            .await
+            .map(ObsObservation::into_json)
     }
 
-    /// An explicit save persists the video target for the next OBS stream.
-    /// Running outputs are allowed and their encoder is left untouched. Serialize
-    /// with go-live so our own stream start cannot race this profile edit.
     pub(super) async fn set_obs_bitrate(&self, payload: &Value) -> Result<Value, String> {
         self.require_network()?;
         let bitrate = payload["bitrate_kbps"]
             .as_u64()
             .and_then(|value| u32::try_from(value).ok())
             .ok_or("OBS 码率设置：视频码率须为 100–100000 Kbps 的整数 [DV-OB11]")?;
-        obs::validate_bitrate(bitrate).map_err(display)?;
-        let (epoch, cancel, obs_cancel) = {
+        self.obs_control(ObsAction::SaveBitrate(bitrate), None)
+            .await
+            .map(ObsObservation::into_json)
+    }
+
+    pub(super) async fn obs_control(
+        &self,
+        action: ObsAction,
+        native: Option<(u64, Option<ObsPassword>)>,
+    ) -> Result<ObsObservation, String> {
+        if native.is_none() {
+            self.require_network()?;
+        }
+        let revision = native.as_ref().map(|(revision, _)| *revision);
+        let (settings, password, cancel, operation) = {
             let mut state = self.lock()?;
-            if state.broadcast.busy {
-                return Err("开播管理正在处理请求，请稍候 [DV-B10]".into());
+            if let Some(revision) = revision {
+                if !state.saved_account_qr
+                    || !state.isolated_preview
+                    || !state.network_disabled
+                    || state.shutdown.is_cancelled()
+                {
+                    return Err("离线预览不会连接 OBS，请从原生账号配置窗口打开 OBS 设置".into());
+                }
+                if state.config_snapshot.is_none() || state.config_revision != revision {
+                    return Err(OBS_ACTIVITY_CANCELLED.into());
+                }
             }
-            state.broadcast.busy = true;
-            (
-                state.broadcast.epoch,
-                state.broadcast.cancel.clone(),
-                state.obs_activity.cancel.clone(),
-            )
+            if let ObsAction::SaveBitrate(bitrate) = action {
+                obs::validate_bitrate(bitrate).map_err(display)?;
+                if state.broadcast.busy {
+                    return Err("开播管理正在处理请求，请稍候 [DV-B10]".into());
+                }
+            }
+            let password = match native.and_then(|(_, input)| input) {
+                Some(input) => Some(input),
+                None if state.obs_has_password => {
+                    state.store.load_obs_password().map_err(display)?
+                }
+                None => None,
+            };
+            let cancel = state.obs_activity.cancel.clone();
+            let operation = match action {
+                ObsAction::Probe => {
+                    let mut ticket = Self::next_obs_probe(&mut state);
+                    ticket.native_revision = revision;
+                    ManualObsOperation::Probe(ticket)
+                }
+                ObsAction::ReadBitrate => ManualObsOperation::Read,
+                ObsAction::SaveBitrate(bitrate) => {
+                    state.broadcast.busy = true;
+                    ManualObsOperation::Write {
+                        bitrate,
+                        _guard: BroadcastGuard(self.clone(), state.broadcast.epoch),
+                        account_cancel: state.broadcast.cancel.clone(),
+                    }
+                }
+            };
+            (state.obs_settings.clone(), password, cancel, operation)
         };
-        let _guard = BroadcastGuard(self.clone(), epoch);
-        let (settings, password) = self.obs_connection()?;
+        let password = password.as_deref().map(|p| p.as_str());
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err("账号或设置已变更，OBS 码率请求已取消；请重新读取 [DV-OB11]".into()),
-            _ = obs_cancel.cancelled() => return Err(OBS_ACTIVITY_CANCELLED.into()),
-            result = obs::set_bitrate(&settings, password.as_deref().map(|p| p.as_str()), bitrate) => result,
+            _ = cancel.cancelled() => return Err(OBS_ACTIVITY_CANCELLED.into()),
+            result = operation.run(self, &settings, password) => result,
         };
+        if let Some(revision) = revision {
+            let state = self.lock()?;
+            if state.config_snapshot.is_none()
+                || state.config_revision != revision
+                || cancel.is_cancelled()
+            {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
+        }
         result
-            .map(|found| json!(found))
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -2183,6 +2276,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_obs_control_discards_late_receipt_after_local_settings_save() {
+        use crate::{
+            OfflinePreview,
+            preview_obs::{ObsControl, ObsSettingsEdit},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let controller =
+            Arc::new(OfflinePreview::open_account_profile(Some(directory.path())).unwrap());
+        let fixture = obs_fixture(None, true).await;
+        let settings = ObsSettings {
+            port: fixture.port,
+            ..Default::default()
+        };
+        let revision = |snapshot: Value| snapshot["config_revision"].as_u64().unwrap();
+        let original = revision(controller.snapshot_since(None).unwrap());
+        let rev = revision(
+            controller
+                .edit_obs_settings(ObsSettingsEdit {
+                    revision: original,
+                    settings: settings.clone(),
+                })
+                .await
+                .unwrap(),
+        );
+        let request = || ObsControl {
+            revision: rev,
+            action: ObsAction::Probe,
+            password: None,
+        };
+        let pending = tokio::spawn({
+            let controller = controller.clone();
+            let request = request();
+            async move { controller.run_obs_control(request).await }
+        });
+        tokio::time::timeout(Duration::from_secs(3), fixture.first_version.notified())
+            .await
+            .unwrap();
+        // Keep the endpoint unchanged so the original server can actually reply.
+        controller
+            .edit_obs_settings(ObsSettingsEdit {
+                revision: rev,
+                settings: ObsSettings {
+                    auto_launch: false,
+                    ..settings
+                },
+            })
+            .await
+            .unwrap();
+        fixture.release_version.notify_one();
+        assert!(pending.await.unwrap().unwrap_err().contains("DV-OB14"));
+        assert_eq!(
+            controller.snapshot_since(None).unwrap()["obs"]["status"]["state"],
+            "idle"
+        );
+        let count = fixture.requests.lock().unwrap().len();
+        assert!(
+            controller
+                .run_obs_control(request())
+                .await
+                .unwrap_err()
+                .contains("DV-OB14")
+        );
+        assert_eq!(fixture.requests.lock().unwrap().len(), count);
+    }
+
+    #[tokio::test]
     async fn settings_change_cancels_pending_network_probe_without_retry() {
         let (_directory, app) = isolated(false);
         let fixture = obs_fixture(None, true).await;
@@ -2245,14 +2404,17 @@ mod tests {
 
     #[tokio::test]
     async fn obs_bitrate_commands_reject_offline_invalid_and_busy_requests() {
-        let (_directory, offline) = isolated(true);
+        let directory = tempfile::tempdir().unwrap();
+        let offline = Application::new_isolated_preview(directory.path().to_owned()).unwrap();
         for result in [
             offline.get_obs_bitrate().await,
             offline.set_obs_bitrate(&json!({"bitrate_kbps":6000})).await,
         ] {
             assert!(result.unwrap_err().contains("离线测试窗口"));
         }
-        let (_directory, app) = isolated(false);
+        let online_directory = tempfile::tempdir().unwrap();
+        let app = Application::open_profile(online_directory.path().to_owned(), false, true, false)
+            .unwrap();
         for value in [
             Value::Null,
             json!("6000"),

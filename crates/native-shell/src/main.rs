@@ -1716,7 +1716,7 @@ impl eframe::App for App {
                         ui.separator();
                         ui.label(&self.controller_status);
                         if let Some(b) = &mut self.bridge
-                            && let Some(v) = &b.view
+                            && b.view.is_some()
                         {
                             if !self.rule_toggles_open
                                 && !self.backup_open
@@ -1724,20 +1724,12 @@ impl eframe::App for App {
                                 && self.readings.is_none()
                             {
                                 let was_open = self.obs_pane.is_open();
-                                if let Some(edit) = self.obs_pane.show(
-                                    ui,
-                                    &v.obs_settings,
-                                    v.revision,
-                                    english,
-                                    !b.pending,
-                                ) {
-                                    b.save_obs(edit);
-                                    return;
-                                }
+                                b.show_obs(&mut self.obs_pane, ui, english);
                                 if was_open || self.obs_pane.is_open() {
                                     return;
                                 }
                             }
+                            let Some(v) = &b.view else { return };
                             if !self.rule_toggles_open
                                 && !self.backup_open
                                 && self.readings.is_none()

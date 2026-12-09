@@ -2,7 +2,42 @@
 pub use super::broadcast::normalize_obs_settings;
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::obs::ObsSettings;
+pub use danmakuvoice_engine::obs::{
+    OBS_MAX_BITRATE_KBPS, OBS_MIN_BITRATE_KBPS, ObsBitrate, ObsProbe,
+};
 use serde_json::Value;
+
+pub type ObsPassword = zeroize::Zeroizing<String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObsAction {
+    Probe,
+    ReadBitrate,
+    SaveBitrate(u32),
+}
+
+#[derive(Debug)]
+pub enum ObsObservation {
+    Connection(ObsProbe),
+    Bitrate(ObsBitrate),
+}
+
+impl ObsObservation {
+    pub(super) fn into_json(self) -> Value {
+        match self {
+            Self::Connection(found) => serde_json::json!(found),
+            Self::Bitrate(found) => serde_json::json!(found),
+        }
+    }
+}
+
+/// A manual request scoped to the settings displayed by the native window.
+/// Password input lives only for the current panel, never in a snapshot.
+pub struct ObsControl {
+    pub action: ObsAction,
+    pub revision: u64,
+    pub password: Option<ObsPassword>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ObsSettingsEdit {
@@ -11,6 +46,12 @@ pub struct ObsSettingsEdit {
 }
 
 impl OfflinePreview {
+    pub async fn run_obs_control(&self, request: ObsControl) -> Result<ObsObservation, String> {
+        self.app
+            .obs_control(request.action, Some((request.revision, request.password)))
+            .await
+    }
+
     /// Save settings through the existing controller and storage validation.
     /// Installation detection and OBS transport are separate operations.
     pub async fn edit_obs_settings(&self, edit: ObsSettingsEdit) -> Result<Value, String> {
@@ -42,6 +83,17 @@ mod tests {
     async fn isolated_obs_settings_match_legacy_validation_and_survive_sqlite_reopen() {
         let preview = OfflinePreview::open().unwrap();
         let before = preview.snapshot_since(None).unwrap();
+        assert!(
+            preview
+                .run_obs_control(ObsControl {
+                    revision: before["config_revision"].as_u64().unwrap(),
+                    action: ObsAction::Probe,
+                    password: None,
+                })
+                .await
+                .unwrap_err()
+                .contains("离线预览")
+        );
         let original = ObsSettings::default();
         let rev = |v: &Value| v["config_revision"].as_u64().unwrap();
         assert_eq!(before["obs"]["settings"], serde_json::json!(original));

@@ -1,4 +1,7 @@
-use danmakuvoice::preview_obs::{ObsSettings, ObsSettingsEdit};
+use danmakuvoice::preview_obs::{
+    OBS_MAX_BITRATE_KBPS, OBS_MIN_BITRATE_KBPS, ObsAction, ObsControl, ObsObservation, ObsPassword,
+    ObsSettings, ObsSettingsEdit,
+};
 use eframe::egui;
 
 #[derive(Default)]
@@ -10,6 +13,11 @@ struct Draft {
     revision: u64,
     original: ObsSettings,
     values: ObsSettings,
+    password: ObsPassword,
+    bitrate: Option<u32>,
+    target: String,
+    pending: Option<ObsAction>,
+    feedback: String,
 }
 
 impl Draft {
@@ -18,6 +26,11 @@ impl Draft {
             revision,
             original: settings.clone(),
             values: settings.clone(),
+            password: ObsPassword::default(),
+            bitrate: None,
+            target: String::new(),
+            pending: None,
+            feedback: String::new(),
         }
     }
 
@@ -26,9 +39,118 @@ impl Draft {
     }
 }
 
+pub enum PaneAction {
+    Save(ObsSettingsEdit),
+    Control(ObsControl),
+}
+
+pub struct Receipt {
+    pub revision: u64,
+    pub result: Result<ObsObservation, String>,
+}
+
+impl Draft {
+    fn accept(&mut self, receipt: Receipt, english: bool) {
+        if receipt.revision != self.revision {
+            return;
+        }
+        let Some(action) = self.pending.take() else {
+            return;
+        };
+        self.feedback = match receipt.result {
+            Ok(ObsObservation::Connection(probe)) => {
+                let state = match (probe.streaming, english) {
+                    (true, true) => "Streaming",
+                    (false, true) => "Stream idle",
+                    (true, false) => "推流中",
+                    (false, false) => "未推流",
+                };
+                format!(
+                    "OBS {} · WebSocket {} · {state}",
+                    probe.obs_version, probe.websocket_version
+                )
+            }
+            Ok(ObsObservation::Bitrate(found)) => {
+                self.bitrate = found.bitrate_kbps.filter(|_| found.editable);
+                self.target = self
+                    .bitrate
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                if let Some(value) = self.bitrate {
+                    let label = match (action, english) {
+                        (ObsAction::SaveBitrate(_), true) => "Saved and verified",
+                        (ObsAction::SaveBitrate(_), false) => "已保存并回读",
+                        (_, true) => "Configured bitrate",
+                        (_, false) => "配置码率",
+                    };
+                    let timing = match (found.outputs_active, english) {
+                        (true, true) => "Output active. Changes apply to the next stream.",
+                        (true, false) => "当前输出正在运行，更改在下次开播时生效。",
+                        (false, true) => "Applies to the next stream.",
+                        (false, false) => "下次开播生效。",
+                    };
+                    format!("Simple · {label} {value} Kbps · {timing}")
+                } else if english {
+                    "Advanced mode. Set the bitrate in OBS Settings → Output → Streaming.".into()
+                } else {
+                    "高级输出模式，请在 OBS 的「设置 → 输出 → 推流」中配置码率。".into()
+                }
+            }
+            Err(error) => {
+                self.bitrate = None;
+                self.target.clear();
+                let hint = match (action, english) {
+                    (ObsAction::SaveBitrate(_), true) => {
+                        "Read the current bitrate before trying another change."
+                    }
+                    (ObsAction::SaveBitrate(_), false) => "请先重新读取当前码率，再决定是否修改。",
+                    (_, true) => "Check the WebSocket settings and password, then try again.",
+                    (_, false) => "请核对 WebSocket 设置和密码后重试。",
+                };
+                format!("{error} · {hint}")
+            }
+        };
+    }
+}
+
 impl ObsPane {
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
+    }
+
+    pub fn panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &crate::bridge::View,
+        english: bool,
+        enabled: bool,
+        can_connect: bool,
+        receipt: Option<Receipt>,
+    ) -> Option<PaneAction> {
+        if let Some(receipt) = receipt
+            && let Some(draft) = &mut self.draft
+            && draft.matching(&view.obs_settings, view.revision)
+        {
+            draft.accept(receipt, english);
+        }
+        let open = self.is_open();
+        let mut render = |ui: &mut egui::Ui| {
+            if let Some(edit) = self.show(ui, &view.obs_settings, view.revision, english, enabled) {
+                return Some(PaneAction::Save(edit));
+            }
+            let draft = self.draft.as_mut()?;
+            let clean =
+                draft.values == draft.original && draft.matching(&view.obs_settings, view.revision);
+            draft.controls(ui, english, enabled, can_connect, clean)
+        };
+        if open {
+            egui::ScrollArea::vertical()
+                .id_salt("obs-settings")
+                .show(ui, render)
+                .inner
+        } else {
+            render(ui)
+        }
     }
 
     pub fn show(
@@ -115,13 +237,116 @@ impl ObsPane {
     }
 }
 
+impl Draft {
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        can_connect: bool,
+        clean: bool,
+    ) -> Option<PaneAction> {
+        let tr = |en, zh| if english { en } else { zh };
+        ui.separator();
+        if !can_connect {
+            ui.label(tr(
+                "Open OBS settings in the native account window to connect.",
+                "请在原生账号配置窗口打开 OBS 设置以连接。",
+            ));
+            return None;
+        }
+        if !clean {
+            // A previous endpoint's password and observations must not follow an edit.
+            self.password = ObsPassword::default();
+            self.bitrate = None;
+            self.target.clear();
+            self.feedback.clear();
+            ui.label(tr(
+                "Save or discard your settings before connecting.",
+                "请先保存或放弃设置更改，再连接 OBS。",
+            ));
+        }
+        let action = ui
+            .add_enabled_ui(enabled && clean, |ui| {
+                ui.label(tr(
+                    "WebSocket password (this panel only)",
+                    "WebSocket 密码（仅本次面板使用）",
+                ));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut *self.password)
+                            .password(true)
+                            .char_limit(256),
+                    )
+                    .changed()
+                {
+                    self.bitrate = None;
+                    self.target.clear();
+                    self.feedback.clear();
+                }
+                let mut action = None;
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Test connection", "测试连接")).clicked() {
+                        action = Some(ObsAction::Probe);
+                    }
+                    if ui.button(tr("Read bitrate", "读取码率")).clicked() {
+                        action = Some(ObsAction::ReadBitrate);
+                    }
+                });
+                if let Some(current) = self.bitrate {
+                    ui.label(tr("Next stream bitrate (Kbps)", "下次开播码率（Kbps）"));
+                    ui.text_edit_singleline(&mut self.target);
+                    let value = self
+                        .target
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (OBS_MIN_BITRATE_KBPS..=OBS_MAX_BITRATE_KBPS).contains(n));
+                    if value.is_none() {
+                        ui.label(tr(
+                            "Enter an integer from 100 to 100000.",
+                            "请输入 100 到 100000 之间的整数。",
+                        ));
+                    }
+                    if let Some(value) = value
+                        && ui
+                            .add_enabled(
+                                value != current,
+                                egui::Button::new(tr("Save bitrate and verify", "保存码率并回读")),
+                            )
+                            .clicked()
+                    {
+                        action = Some(ObsAction::SaveBitrate(value));
+                    }
+                }
+                action
+            })
+            .inner;
+        if let Some(action) = action {
+            self.pending = Some(action);
+            self.feedback.clear();
+            return Some(PaneAction::Control(ObsControl {
+                action,
+                revision: self.revision,
+                password: (!self.password.is_empty()).then(|| self.password.clone()),
+            }));
+        }
+        if self.pending.is_some() && !enabled {
+            ui.label(tr("Waiting for OBS…", "正在等待 OBS 响应…"));
+        } else if !self.feedback.is_empty() {
+            ui.label(&self.feedback);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
 
     // Use the actual painted label for each click, including disabled Save.
-    fn position(shape: &Shape, label: &str) -> Option<egui::Pos2> {
+    pub(super) fn position(shape: &Shape, label: &str) -> Option<egui::Pos2> {
         match shape {
             Shape::Text(text) if text.galley.text() == label => {
                 Some(text.pos + text.galley.size() * 0.5)
@@ -214,3 +439,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod transport_tests;
