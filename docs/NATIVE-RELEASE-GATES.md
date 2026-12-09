@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 观众绑定内部试用 10b7473
+
+产物与报告在 `E:/AITTS/DanmakuVoice-next-evidence/viewer-binding-1796818414207`。普通 x64 GUI（`preview/`）SHA-256 为 `1ce74ad2f7d9bada51282914eb6f3ca3ee4de20eb2d41aa1e3fbd6291476410f`。同提交 QA 版（`voice-qa/`）为 `3015a201bf526e793c36d7172d24459a4edd849dc702a8906157f3bb7cf4118d`。用后者加 `--offline-engine --voice-editor-fixture`，关闭设置，下潜至本场历史，点击合成消息即可试用。两个产物的 PE、普通依赖图与嵌入素材检查通过。各自的许可扫描均报告 248 包中有 15 项材料缺口。
+
+源码 ZIP SHA-256 为 `11c9c0900a251c320c31ead732f8e1250c5b22bfcc75da76d3115479b9131eb8`，核对 384 个 Git 文件、677 个锁定归档及 3 份 FFmpeg 材料。普通配置从空 Cargo 缓存离线重建成功，重建 EXE SHA-256 为 `2a1437fb6cc4c3c2d307b4305680e788f6c42244eb91c0b082cdef3ca00edb27`。普通交付件、重建件和带合成档案的 QA 件隔离启动均读到修订 1，退出 0 且 TEMP 零残留。本次 ZIP 重建覆盖普通配置。
+
 ## 普通预览 ae053aa
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/dots-voice-1796817812676`。从该干净提交构建的 x64 GUI EXE SHA-256 为 `41c89ec8437d47fba3213924152905653c1f5da4ad8c76bc846e731a4fbe91c6`，嵌入素材、普通依赖图与 PE 导入检查通过。许可扫描仍有 15 项材料缺口（248 包）。

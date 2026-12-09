@@ -14,7 +14,7 @@
 | C04 | 湖面/倒影、主题、后台恢复 | syncLakeReadingProgress/updateLakePeek/revealTheme | app.rs; playback.rs; scheduler.rs | — | 两主题、长中英文、表情、静音、逐字进度/悬停三条；失焦和最小化停界面不停后台；恢复不重播已展示动画。连续帧另验。 | 待验 |
 | C05 | 下潜、游标与本场历史 | loadLakeHistory/renderLakeTranscript | app.rs; live_history.rs | `live.history` | 多于100条并有新事件时游标不重不漏、维持滚动锚点；UID与同名区别；换号/房间/场次轮转，晚到表情刷新不重排。 | 64 条分页、旧页时接收新消息、键盘与停收隔离已用注入历史验证，完整场次体验待验 |
 | C06 | 观众列表/搜索与脱敏 | openAudience/maybeLoadMoreAudience | app.rs; audience.rs | `live.audience.refresh`、`live.audience.more` | 离线/未播/不可确定数量分别显示；只按 UID 排除自己、匿名用户不猜身份；分页错误不吞已有列表。 | 待验 |
-| C07 | 观众卡片与专属声音 | renderViewerDrawer/flushViewerAlias/saveViewerVoice | app.rs; rules.rs; storage.rs | `bindings.save`、`bindings.delete` | 从任意消息进入；最近三句及计数取完整历史；UID优先、同名可选、跟随默认不留旧绑定；@ 预填不拆 Unicode。 | 待验 |
+| C07 | 观众卡片与专属声音 | renderViewerDrawer/flushViewerAlias/saveViewerVoice | app.rs; rules.rs; storage.rs | `bindings.save`、`bindings.delete` | 从任意消息进入；最近三句及计数取完整历史；UID优先、同名可选、跟随默认不留旧绑定；@ 预填不拆 Unicode。 | `10b7473` 湖底观众卡离屏点选专属声音与跟随默认，核对完整 UID、同名隔离、按名字绑定、过期及切房拒写、SQLite 重开与规则路由。读音别名、@ 预填及真实接收入口待验。 |
 | C08 | 本房管理权限与撤销 | refreshViewerModeration/moderateViewer/undoLakeMute | moderation.rs (desktop+engine) | `bili.moderation.refresh`、`bili.moderation.mute`、`bili.moderation.unmute`、`bili.moderation.blacklist`、`bili.moderation.unblacklist`、`bili.moderation.appoint`、`bili.moderation.dismiss` | 假权限矩阵含房主/房管/高管/未知；仅自选接收房间；10分钟禁用；拉黑二次点选；拒绝自身和过期账号，失败不重试。 | 待验 |
 | C09 | 发文字、表情包与输入法 | sendChatMessage/chatResponseGuard/renderChatEmoticons | chat_send.rs (desktop+engine); received_emotes.rs | `bili.chat.send`、`bili.chat.emoticons.refresh`、`bili.chat.emoticon.send` | 自有房间而非观看房间；中文组词回车不发送、UTF-16 长度、拒绝过期回应；表情独立发送不动草稿，失败保留，无伪造回显。 | 待验 |
 | C10 | 声音面板、静音与试听 | renderVoicePanel/adjustLakeVolume/updateVolumeControls | app.rs; scheduler.rs; playback.rs | `audition`、`preferences.save`、`audio.test` | 试听共享 FIFO 而不改默认；滚轮/音量水线/静音徽章；零音量有可见提示，无预设可播纯测试音；切换失败保留原声。 | 待验 |
@@ -53,7 +53,7 @@
 
 - C04/C10/C19：原生控件从安全快照读取、以受限命令写入独立临时配置；切换晨雾/夜幕、中文/English、播报开关、静音、主音量。无头 egui 测试用实际布局和指针事件操作五类控件，也验证等待时不发新意图；不是 Windows 视觉/IME 全流程结果。
 - C10/C11–15：原生声音面板读取完整快照的真实预设、默认 ID 和连接状态；未配置、授权失效、暂停、服务端点变更与本地就绪分别显示。空目录不造声音；不执行在线试听、启动本地服务或切换预设，仍不能算服务迁移完成。
-- C05/C07：原生湖底按需要在同一离线控制器读取强类型页；按序号定位、四页上限（每页 64）、收到新消息保持锚点；点用户名显示三句及总数。自动化覆盖首末页、元数据刷新、迟到回复、同一名字不同 UID、独立临时控制器真空档案；真实直播、表情图形/长句排版、观众编辑绑定未验。
+- C05/C07：原生湖底按需要在同一离线控制器读取强类型页；按序号定位、四页上限（每页 64）、收到新消息保持锚点；点用户名显示三句及总数。自动化覆盖首末页、元数据刷新、迟到回复、同一名字不同 UID、独立临时控制器真空档案；观众声音绑定的后续验证见 C07；真实直播及表情图形/长句排版待验。
 - C09/C23：无网络输入 reducer 已验证 UTF-16、输入法消费键、过期回执、标题/分区、字数和控制字符、语音表情 token 限制与草稿保护；未把该 reducer 的测试等同于主窗实际交互。
 - C01/C02/C11：离线原生向导展示欢迎、房间、语音选择、豆包扫码状态及摘要；无账号/房间时不放行。按钮测试使用合成回执验过期、取消和旧代次，实际空档案不显示伪造二维码，不写完成标志，不开始接收。未执行真实 B站或豆包授权。
 - C16 的三组读法已接入独立临时配置：搜索、增加、行内编辑、删除；通过原有 rules.save 执行合法性验证，陈旧修订或旧值不吻合拒绝保存，失败保留草稿。已验证重名替换与原 JS 同顺序、超长规则拒绝后原数据不变、输入法提交/回车/Esc。未覆盖观众声音绑定编辑及真实用户数据迁移。
