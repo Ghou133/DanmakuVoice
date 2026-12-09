@@ -14,7 +14,8 @@ danmaku-native-scene = { path = "../native-scene" }
 danmakuvoice = { package = "danmakuvoice-desktop-core", path = "../desktop-core" }
 danmakuvoice-engine = { path = "../engine", optional = true }
 png = "0.18"
-image = { version = "0.25", default-features = false, features = ["png"] }
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "webp"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 tokio = { version = "1.53.1", features = ["rt"] }
 serde_json.workspace = true

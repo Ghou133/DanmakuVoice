@@ -966,6 +966,8 @@ impl eframe::App for App {
             .filter(|room| {
                 room.running && self.options.account_profile && !self.options.controller_qa()
             });
+        self.history.assets.motion_allowed =
+            !self.reduced && ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
         self.history.assets.scope(
             asset_room.map(|r| r.session),
             asset_room.map_or("", |r| r.history.session_id.as_str()),
