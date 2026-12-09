@@ -144,7 +144,7 @@ fn paint_entry(
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
     }
-    let inline=crate::emotes::Inline::new(row.body,runs);
+    let inline = crate::emotes::Inline::new(row.body, runs);
     job.append(
         &inline.text,
         0.,
@@ -235,7 +235,7 @@ fn paint_entry(
         opacity,
     );
     let body_y = r.top() + BODY_TOP;
-    inline.paint(&p,pos2(x,body_y),&galley);
+    inline.paint(&p, pos2(x, body_y), &galley);
     if let Some(price) = price_galley {
         let price_x = (x + galley.size().x + PRICE_GAP)
             .min(right - price.size().x)

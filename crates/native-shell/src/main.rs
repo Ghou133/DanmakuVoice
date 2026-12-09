@@ -959,6 +959,17 @@ impl eframe::App for App {
             self.navigate(&ctx);
         }
         let ready = self.bridge.as_ref().is_none_or(|b| !b.pending);
+        let asset_room = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.room.as_ref())
+            .filter(|room| {
+                room.running && self.options.account_profile && !self.options.controller_qa()
+            });
+        self.history.assets.scope(
+            asset_room.map(|r| r.session),
+            asset_room.map_or("", |r| r.history.session_id.as_str()),
+        );
         let english = self
             .bridge
             .as_ref()
@@ -1318,8 +1329,6 @@ impl eframe::App for App {
                     muted,
                 );
             }
-            self.history.assets.scope(self.bridge.as_ref().and_then(|b| b.room.as_ref())
-                .filter(|room| room.running && self.options.account_profile && !self.options.controller_qa()).map(|room| room.session));
             if !scene.deep {
                 let featured = self
                     .bridge
@@ -1345,12 +1354,16 @@ impl eframe::App for App {
                 } else {
                     (spoken, progress)
                 };
-                let inline = featured.filter(|_| !self.options.fixture).map(|event|
-                    danmaku_native_scene::emotes::Inline::new(spoken,&self.history.assets.runs(ui.ctx(),event)));
+                let inline = featured.filter(|_| !self.options.fixture).map(|event| {
+                    danmaku_native_scene::emotes::Inline::new(
+                        spoken,
+                        &self.history.assets.runs(ui.ctx(), event),
+                    )
+                });
                 let galley = if self.options.fixture || incoming.is_some() {
                     danmaku_native_scene::layout_caption(
                         &p,
-                        inline.as_ref().map_or(spoken,|runs|runs.text.as_str()),
+                        inline.as_ref().map_or(spoken, |runs| runs.text.as_str()),
                         r.width(),
                         l.caption_width,
                         FontFamily::Name(fonts::BOLD.into()),
@@ -1384,7 +1397,9 @@ impl eframe::App for App {
                 }
                 if !painted {
                     danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
-                    if let Some(inline)=inline { inline.paint_lake(&p,&l,&galley); }
+                    if let Some(inline) = inline {
+                        inline.paint_lake(&p, &l, &galley);
+                    }
                 }
                 p.text(
                     rect(52., 686., 1., 1.).min,

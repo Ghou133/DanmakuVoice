@@ -444,7 +444,11 @@ impl HistoryPane {
                                 .and_then(|(_, p)| p.items.get(index % PAGE));
                             if let Some(item) = item {
                                 let body = event_text(item, english);
-                                let runs = self.assets.runs(ui.ctx(), &item.event);
+                                let runs = if self.assets.archive == self.session {
+                                    self.assets.runs(ui.ctx(), &item.event)
+                                } else {
+                                    Vec::new()
+                                };
                                 let clock = observed_clock(ui, item);
                                 // This amount is the normalized event total, not the per-unit price.
                                 let price = archive_price(item.event.price_yuan);
@@ -844,6 +848,65 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(labels.contains(&"Gift: Synthetic A ×3"));
         assert!(labels.contains(&"Membership: Synthetic B"));
+    }
+
+    #[test]
+    fn received_emote_same_sequence_repaints_after_metadata_without_crossing_archive() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let mut pane = HistoryPane::default();
+        let mut head = head("synthetic archive", 1);
+        pane.observe(&head);
+        pane.assets.scope(None, head.session());
+        let url = "https://i1.hdslb.com/bfs/emote/sample.png";
+        let texture = ctx.load_texture(
+            "memory",
+            egui::ColorImage::filled([2, 2], egui::Color32::GREEN),
+            Default::default(),
+        );
+        let id = texture.id();
+        pane.assets.inject(url, texture);
+        let mut entry = item(1, 2);
+        entry.event.message = "A[x]B".into();
+        let paint = |pane: &mut HistoryPane, head: &HistoryHead| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                pane.show(ui, head, true, false, true);
+            });
+            output.textures_delta.clear();
+            let image = output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Mesh(m) if m.texture_id==id));
+            let literal = output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text=="A[x]B"));
+            (image, literal)
+        };
+        let req = pane.fetch(Key::Feed(1)).unwrap();
+        pane.accept(response(req, vec![entry.clone()], 1, None));
+        assert_eq!(paint(&mut pane, &head), (false, true));
+        head.revision += 1;
+        pane.observe(&head);
+        entry.event.emotes =
+            serde_json::from_value(serde_json::json!([{"text":"[x]","url":url}])).unwrap();
+        let req = pane.fetch(Key::Feed(1)).unwrap();
+        let mut updated = response(req, vec![entry.clone()], 1, None);
+        updated.result.as_mut().unwrap().stats.metadata_revision = head.revision;
+        pane.accept(updated);
+        assert_eq!(paint(&mut pane, &head), (true, false));
+        assert_eq!(pane.anchor, 1);
+        head.session = "replacement archive".into();
+        head.revision = 0;
+        pane.observe(&head);
+        let req = pane.fetch(Key::Feed(1)).unwrap();
+        pane.accept(response(req, vec![entry], 1, None));
+        assert_eq!(paint(&mut pane, &head), (false, true));
     }
 
     fn viewer_frame(
