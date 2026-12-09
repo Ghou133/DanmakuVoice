@@ -993,6 +993,63 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn resampled_wav_fallback_preserves_prefetched_pcm_and_excludes_riff_metadata() {
+        let Some(ffmpeg) = std::env::var_os("DANMAKUVOICE_TEST_FFMPEG") else {
+            return;
+        };
+        let decoder = std::path::PathBuf::from(ffmpeg);
+        let pcm: Vec<u8> = (0..2_048u16)
+            .flat_map(|i| i.wrapping_mul(7129).to_le_bytes())
+            .collect();
+
+        let mut wav = streaming_wav()[..44].to_vec();
+        wav[40..44].copy_from_slice(&(pcm.len() as u32).to_le_bytes());
+        // A padded metadata chunk before the format and another after data.
+        wav.splice(12..12, b"JUNK\x03\0\0\0odd\0".iter().copied());
+        let audio_offset = wav.len();
+        wav.extend_from_slice(&pcm);
+        wav.extend_from_slice(b"JUNK\x03\0\0\0end\0");
+        let riff_size = (wav.len() - 8) as u32;
+        wav[4..8].copy_from_slice(&riff_size.to_le_bytes());
+
+        // The packet that completes the header also consumes whole frames and
+        // retains one trailing byte; later packets split that frame and others.
+        let split = audio_offset + 9;
+        let wav_chunks = [
+            vec![wav[..13].to_vec(), wav[13..split].to_vec()],
+            wav[split..].chunks(19).map(<[u8]>::to_vec).collect(),
+        ]
+        .concat();
+        let rate = 48_000;
+        let (result, actual, marked) =
+            collect_synthetic_speech(&decoder, AudioEncoding::Wav, wav_chunks, rate, 2, 1.0).await;
+        result.unwrap();
+        assert!(marked);
+
+        // Raw PCM with the identical source layout exercises the very same
+        // resampler, gain, sink and callback path but never the RIFF parser.
+        let (result, expected, marked) = collect_synthetic_speech(
+            &decoder,
+            AudioEncoding::PcmS16Le {
+                sample_rate: 24_000,
+                channels: 1,
+            },
+            vec![pcm],
+            rate,
+            2,
+            1.0,
+        )
+        .await;
+        result.unwrap();
+        assert!(marked);
+        assert_eq!(expected.len(), 2_048 * 2 * 2);
+        assert_eq!(actual.len(), expected.len(), "resampled PCM length differs");
+        for (i, (a, e)) in actual.into_iter().zip(expected).enumerate() {
+            assert_eq!(a.to_bits(), e.to_bits(), "resampled PCM sample {i}");
+        }
+    }
+
     fn streaming_wav() -> Vec<u8> {
         let frames = 24_000usize;
         let mut wav = Vec::with_capacity(44 + frames * 2);
