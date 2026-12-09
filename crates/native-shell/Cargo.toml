@@ -36,6 +36,7 @@ native-login-trial = ["danmakuvoice/native-login-trial"]
 native-receive-trial = ["native-login-trial", "danmakuvoice/native-receive-trial"]
 
 [dev-dependencies]
+rusqlite = "0.40.2"
 async-trait = "0.1"
 tempfile = "3"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
