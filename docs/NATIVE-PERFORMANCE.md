@@ -96,6 +96,8 @@ python -B scripts/native-perf/compare_tree_memory.py app.json obs.json --phase m
 
 结果分开给出两个树的私有提交、私有驻留与工作集；只有双方样本都完整才纳入各指标中位数。时间窗口比较的是采样行的统一观测时间，不是每个计数器的实际测量时间。无法匹配、PID 重叠、指标缺测不能填零；两个进程树的差值也不是 OBS 弹幕源的净成本。脚本仅用合成数据验证，尚无真实 OBS 联测结果。
 
+长时间采集可给 `sample-native-performance.ps1` 加 `-JsonLines`，并在读取时为对应输入加 `--app-format jsonl` 或 `--obs-format jsonl`。采集器每次只新增一条完整观测，N 条样本只序列化 N 次，而原 JSON 默认模式累计序列化 N(N+1)/2 条。默认输出不变；JSONL 尾行未完成时分析器会拒绝。两版 PowerShell 的合成夹具通过，10,800 条合成数据的结果一致；未测活跃直播的 CPU 改善。
+
 ## 后续独立验收：WASAPI 隔离渲染端点（未运行）
 
 本机只读系统版本元数据为 Windows **26300.9974**，高于 [Microsoft Learn：Application loopback audio capture 官方示例](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) 的最低构建号 **20348**。这只核对系统版本门槛；本轮未枚举、探测、打开或切换任何音频端点，未采集音频、未运行示例或重跑内存夹具，也未更改 Windows 音频设置。

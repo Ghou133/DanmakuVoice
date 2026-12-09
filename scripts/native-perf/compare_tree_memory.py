@@ -6,6 +6,9 @@ is the private-working-set query's observation timestamp, not the provider's
 exact measurement time. Maximum skew applies only to these collector observations,
 not to individual working-set/commit reads earlier in each tree scan.
 Example: python compare_tree_memory.py app.json obs.json --phase minimized --same-host
+For an input sampled with -JsonLines, set --app-format jsonl or --obs-format jsonl.
+JSONL allows line-by-line decode but requires complete LF-terminated observations.
+Pairing retains the selected phase in memory; it does not claim constant space.
 Output separates the two trees. Not a causal measurement of overlay cost: use
 matched isolated scenes with/without a source for that. Working set sums can
 double-count shared pages; private bytes are commit, not resident RAM. Medians
@@ -13,8 +16,10 @@ are conditional on complete disjoint pairs for that metric, not weighted by
 elapsed time. Missing/overlapping rows are excluded. No GPU/CPU inference.
 """
 import argparse
+from collections.abc import Iterator
 from bisect import bisect_left
 from datetime import date, datetime, timezone
+import io
 import json
 from pathlib import Path
 import re
@@ -39,11 +44,29 @@ def uint(value):
     return type(value) is int and value >= 0
 
 
+def json_lines(stream):
+    for number, line in enumerate(stream, 1):
+        if not line.endswith("\n"):
+            raise ValueError(f"unterminated JSONL observation on line {number}")
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"invalid JSONL observation on line {number}") from exc
+        if not isinstance(row, dict):
+            raise ValueError(f"JSONL observation on line {number} is not an object")
+        yield row
+
+
+def read_json_lines(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        yield from json_lines(stream)
+
+
 def series(rows, phase):
     # PowerShell ConvertTo-Json may serialize a single piped row as an object.
     if isinstance(rows, dict):
         rows = [rows]
-    if not isinstance(rows, list):
+    if not isinstance(rows, (list, Iterator)):
         raise ValueError("expected collector rows")
     chosen, root = [], None
     for row in rows:
@@ -185,10 +208,24 @@ def self_test():
         raise AssertionError("ambiguous/malformed fixture accepted")
 
 
+    rendered = json.dumps({**row(0, a), "gpuError": "a\n\u6e56"})
+    line_input = io.StringIO(rendered + "\n")
+    mixed = compare(json_lines(line_input), row(25, o), "live", 30)
+    check(mixed, compare(row(0, a), row(25, o), "live", 30))
+    for corrupt in (rendered, rendered + "\n\n", rendered + "\n[]\n", rendered + "\n{\n"):
+        try:
+            compare(json_lines(io.StringIO(corrupt)), row(25, o), "live", 30)
+        except ValueError:
+            continue
+        raise AssertionError("incomplete/malformed JSONL accepted")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("app", type=Path, nargs="?")
     p.add_argument("obs", type=Path, nargs="?")
+    p.add_argument("--app-format", choices=("json", "jsonl"), default="json")
+    p.add_argument("--obs-format", choices=("json", "jsonl"), default="json")
     p.add_argument("--phase")
     p.add_argument("--max-skew-ms", type=int, default=250)
     p.add_argument("--same-host", action="store_true", help="confirm inputs came from one host and shared phase file")
@@ -201,8 +238,17 @@ def main():
     if not (args.app and args.obs and args.phase and args.same_host):
         p.error("provide two collector JSON files, --phase, and --same-host")
     try:
-        rows = [json.loads(f.read_text(encoding="utf-8-sig")) for f in (args.app, args.obs)]
-        report = compare(*rows, args.phase, args.max_skew_ms)
+        rows = [
+            read_json_lines(path) if fmt == "jsonl" else json.loads(path.read_text(encoding="utf-8-sig"))
+            for path, fmt in ((args.app, args.app_format), (args.obs, args.obs_format))
+        ]
+        # A validation error can abort before a generator exhausts its file.
+        try:
+            report = compare(*rows, args.phase, args.max_skew_ms)
+        finally:
+            for row_iter in rows:
+                if isinstance(row_iter, Iterator):
+                    row_iter.close()
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         p.exit(2, f"invalid or unavailable collector evidence: {exc}\n")
     print(json.dumps(report, indent=2, allow_nan=False))
