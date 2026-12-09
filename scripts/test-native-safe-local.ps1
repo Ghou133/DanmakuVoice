@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +25,7 @@ $matrix = @{
     'engine-transport' = @('-p', 'danmakuvoice-engine', '--lib', 'bilibili::tests::stalled_room_', '--', '--test-threads=1')
     'engine-audio' = @('-p', 'danmakuvoice-engine', '--lib', 'audio::')
     'engine-ffmpeg' = @('-p', 'danmakuvoice-engine', '--lib', 'ffmpeg::')
+    'engine-audience' = @('-p', 'danmakuvoice-engine', '--lib', 'audience::tests::')
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
     # Desktop controller epoch checks use temporary isolated profiles only.
     'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')

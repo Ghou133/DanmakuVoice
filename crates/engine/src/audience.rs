@@ -320,15 +320,27 @@ async fn run_audience_with<F, Fut>(
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(Duration::from_secs(2)) => {},
         }
-        (page, idle_refresh) = tokio::select! {
-            _ = cancel.cancelled() => break,
-            request = requests.recv() => {
-                let Some(mut more) = request else { break; };
-                while let Ok(next) = requests.try_recv() { more &= next; }
-                let state = updates.borrow();
-                (if more && state.has_more { state.page + 1 } else { 1 }, false)
-            },
-            _ = tokio::time::sleep(Duration::from_secs(28)) => (1, true),
+        let refresh_at = tokio::time::Instant::now() + Duration::from_secs(28);
+        (page, idle_refresh) = loop {
+            let request = tokio::select! {
+                _ = cancel.cancelled() => return,
+                request = requests.recv() => request,
+                _ = tokio::time::sleep_until(refresh_at) => break (1, true),
+            };
+            let Some(mut more) = request else {
+                return;
+            };
+            while let Ok(next) = requests.try_recv() {
+                more &= next;
+            }
+            if !more {
+                break (1, false);
+            }
+            let state = updates.borrow();
+            if state.has_more {
+                break (state.page + 1, false);
+            }
+            // Ignore a delayed scroll request after the last page.
         };
     }
 }
@@ -489,6 +501,71 @@ mod tests {
         requests.send(false).await.unwrap();
         let reset = applied(4).await;
         assert_eq!((reset.page, reset.users.len()), (1, 50));
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_more_on_final_page_keeps_rows_and_original_refresh_deadline() {
+        use tokio::time::{Instant, advance};
+        let (updates, mut state) = watch::channel(AudienceSnapshot::default());
+        let (requests, receiver) = mpsc::channel(4);
+        let (fetch, mut fetched) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut calls = 0;
+        let task = tokio::spawn(run_audience_with(
+            move |page| {
+                calls += 1;
+                fetch.send((page, Instant::now())).unwrap();
+                let size = if page == 1 { PAGE_SIZE } else { 1 };
+                let items: Vec<_> = (0..size)
+                    .map(|index| json!({"uid":(page-1)*PAGE_SIZE+index+1,"name":"Viewer"}))
+                    .collect();
+                let rank = json!({"code":0,"data":{"onlineNum":calls,"OnlineRankItem":items}});
+                async move {
+                    Ok(AudiencePage {
+                        live_status: 1,
+                        rank: Some(rank),
+                    })
+                }
+            },
+            updates,
+            receiver,
+            cancel.clone(),
+        ));
+        assert_eq!(fetched.recv().await.unwrap().0, 1);
+        state.wait_for(|s| !s.loading && s.has_more).await.unwrap();
+        requests.send(true).await.unwrap();
+        let (page, completed) = fetched.recv().await.unwrap();
+        assert_eq!(page, 2);
+        let rows = state
+            .wait_for(|s| s.page == 2 && !s.loading && !s.has_more)
+            .await
+            .unwrap()
+            .users
+            .clone();
+        assert_eq!(rows.len(), PAGE_SIZE + 1);
+        requests.send(true).await.unwrap();
+        advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            fetched.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        advance(Duration::from_secs(12)).await;
+        requests.send(true).await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(state.borrow().users, rows);
+        let (page, refreshed) = fetched.recv().await.unwrap();
+        assert_eq!(page, 1);
+        assert_eq!(refreshed.duration_since(completed), Duration::from_secs(30));
+        let refreshed = state
+            .wait_for(|s| !s.loading && s.rank_count == Some(3))
+            .await
+            .unwrap();
+        assert_eq!(refreshed.page, 2);
+        assert_eq!(refreshed.users, rows);
+        drop(refreshed);
         cancel.cancel();
         task.await.unwrap();
     }
