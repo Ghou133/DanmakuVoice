@@ -32,6 +32,15 @@ function Get-CleanRevision {
     $id
 }
 $commit = Get-CleanRevision
+$ffmpeg = $null
+$ffmpegHash = $null
+if ($Suite -contains 'engine-ffmpeg') {
+    $ffmpeg = Join-Path $root 'crates/desktop/embedded/ffmpeg.exe'
+    $ffmpegHash = (Get-FileHash -LiteralPath $ffmpeg -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ffmpegHash -cne '8fb7ecc11f4f7a441ae7075a81c984289250b166e78def51900bbeb1a96ef4d') {
+        throw 'The bundled FFmpeg fixture does not match the pinned Windows decoder.'
+    }
+}
 $rust = rustc --version
 if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain could not be verified.' }
 # Require an evidence folder outside the source tree unless it is inside its ignored target directory.
@@ -42,7 +51,7 @@ if (-not [IO.Path]::IsPathRooted($relative) -and $relative -notmatch '^\.\.(\\|$
 New-Item -ItemType Directory -Path $outputPath | Out-Null
 $reportPath = Join-Path $outputPath 'result.json'
 $report = [ordered]@{
-    source = $commit; rust = $rust; scope = 'offline synthetic Windows tests, not full workspace or real hardware'
+    source = $commit; rust = $rust; ffmpegSha256 = $ffmpegHash; scope = 'offline synthetic Windows tests, not full workspace or real hardware'
     startedUtc = [DateTime]::UtcNow.ToString('o'); completedUtc = $null
     sourceUnchanged = $false; verdict = 'incomplete'; suites = @()
 }
@@ -51,12 +60,15 @@ function Write-Report {
 }
 Write-Report
 $oldEnv = @{}
-foreach ($key in 'TEMP', 'TMP', 'CARGO_NET_OFFLINE') {
+foreach ($key in 'TEMP', 'TMP', 'CARGO_NET_OFFLINE', 'DANMAKUVOICE_TEST_FFMPEG',
+        'DANMAKUVOICE_DECODER_EXIT_PROBE', 'DANMAKUVOICE_CONSOLE_PROBE_CHILD') {
     $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 Push-Location -LiteralPath $root
 try {
     $env:CARGO_NET_OFFLINE = 'true'
+    [Environment]::SetEnvironmentVariable('DANMAKUVOICE_TEST_FFMPEG', $ffmpeg, 'Process')
+    Remove-Item -Path Env:DANMAKUVOICE_DECODER_EXIT_PROBE, Env:DANMAKUVOICE_CONSOLE_PROBE_CHILD -ErrorAction SilentlyContinue
     foreach ($name in ($Suite | Select-Object -Unique)) {
         $scratch = Join-Path $outputPath "temp-$name"
         New-Item -ItemType Directory -Path $scratch | Out-Null
