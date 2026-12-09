@@ -110,6 +110,7 @@ impl Window {
         let profile = tempfile::tempdir().unwrap();
         let cleanup = Cleanup::default();
         let context = Context::default();
+        crate::overlay_settings::install_preview_test_fonts(&context);
         #[cfg(feature = "qa-fixtures")]
         let bridge = {
             let parent = profile.path().to_owned();
@@ -845,9 +846,7 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Mesh(mesh) if mesh.vertices.len() == 21 * 13 + 36 => {
-                Some(mesh.calc_bounds())
-            }
+            egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
             _ => None,
         })
         .unwrap();
@@ -862,8 +861,12 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
             18.
         }
     };
-    assert!((clipped.left() - stage.left() - snapped(72. * expected.scale * ratio)).abs() < ratio);
-    assert!((clipped.top() - stage.top() - snapped(48. * expected.scale * ratio)).abs() < ratio);
+    assert!(
+        (clipped.left() + 8. - stage.left() - snapped(72. * expected.scale * ratio)).abs() < ratio
+    );
+    assert!(
+        (clipped.top() + 8. - stage.top() - snapped(48. * expected.scale * ratio)).abs() < ratio
+    );
     expected = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
     let Window {
         bridge,
@@ -948,6 +951,31 @@ fn retry_after_sqlite_failure_only_writes_the_failed_placement() {
     assert!(w.bridge.overlay_pane.error.is_none());
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     drop(db);
+    w.finish();
+}
+
+#[test]
+fn wide_readability_slider_saves_after_release_and_reopens() {
+    let mut w = Window::open(1);
+    w.overlay = true;
+    w.click("网页叠加层");
+    let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    let row = w.locate("暗角深浅").expect("wide readability label");
+    let position = egui::pos2(230., row.y);
+    w.pointer(position, true);
+    assert!(!w.bridge.pending);
+    w.pointer(position, false);
+    assert!(w.bridge.pending);
+    w.wait();
+    let saved = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    assert_ne!(saved.vignette, initial.vignette);
+    assert_eq!(saved.history_opacity, initial.history_opacity);
+    w.click("‹");
+    w.click("网页叠加层");
+    assert!(
+        w.locate(&format!("{:.0}%", saved.vignette * 100.))
+            .is_some()
+    );
     w.finish();
 }
 
