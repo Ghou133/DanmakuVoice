@@ -8,6 +8,7 @@ pub struct Preference {
     dirty: Arc<AtomicBool>,
     active: bool,
     system: bool,
+    widget_durations: Option<[f32; 2]>,
     pub simulate: bool,
 }
 
@@ -28,6 +29,19 @@ impl Preference {
         }
         self.active = active;
         self.simulate || self.system
+    }
+
+    pub fn apply_to_widgets(&mut self, ctx: &eframe::egui::Context, reduced: bool) {
+        use eframe::egui::Theme;
+        let themes = [Theme::Light, Theme::Dark];
+        if reduced && self.widget_durations.is_none() {
+            self.widget_durations = Some(themes.map(|theme| ctx.style_of(theme).animation_time));
+            ctx.all_styles_mut(|style| style.animation_time = 0.);
+        } else if !reduced && let Some(durations) = self.widget_durations.take() {
+            for (theme, duration) in themes.into_iter().zip(durations) {
+                ctx.style_mut_of(theme, |style| style.animation_time = duration);
+            }
+        }
     }
 
     pub fn attach(_cc: &eframe::CreationContext<'_>) -> Self {
@@ -110,6 +124,22 @@ fn watch(cc: &eframe::CreationContext<'_>, dirty: Arc<AtomicBool>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn widget_motion_restores_each_themes_original_duration() {
+        use eframe::egui::{Context, Theme};
+        let ctx = Context::default();
+        let mut pref = Preference::default();
+        ctx.style_mut_of(Theme::Light, |s| s.animation_time = 0.2);
+        ctx.style_mut_of(Theme::Dark, |s| s.animation_time = 0.4);
+        pref.apply_to_widgets(&ctx, true);
+        pref.apply_to_widgets(&ctx, true);
+        assert_eq!(ctx.style_of(Theme::Light).animation_time, 0.);
+        assert_eq!(ctx.style_of(Theme::Dark).animation_time, 0.);
+        pref.apply_to_widgets(&ctx, false);
+        assert_eq!(ctx.style_of(Theme::Light).animation_time, 0.2);
+        assert_eq!(ctx.style_of(Theme::Dark).animation_time, 0.4);
+    }
+
     #[test]
     fn startup_reactivate_notify_and_simulate() {
         let mut pref = Preference::default();

@@ -828,6 +828,7 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.motion.apply_to_widgets(&ctx, self.reduced);
         if self.exit_authorized {
             return;
         }

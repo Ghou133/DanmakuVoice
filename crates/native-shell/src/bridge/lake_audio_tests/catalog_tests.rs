@@ -47,7 +47,6 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
     let close = panel.right_top() + vec2(-39., 41.);
     lake.button("管理声音", false);
     assert_eq!(lake.app.drawer_page, crate::drawer::Page::Voices);
-    lake.frame(vec![]); // The modal Area measures its contents on first entry.
     assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "编辑"));
     lake.click(back);
     assert!(lake.app.drawer && !lake.app.voice_open);
