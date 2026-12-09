@@ -623,6 +623,18 @@ fn editor(
 }
 
 #[cfg(test)]
+fn dictionary_test_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.families.insert(
+        egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+        fonts.families[&egui::FontFamily::Proportional].clone(),
+    );
+    ctx.set_fonts(fonts);
+    ctx
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Context, Event, ImeEvent, Key, Modifiers, RawInput};
@@ -921,7 +933,7 @@ mod tests {
 
     #[test]
     fn discard_widget_cannot_remove_a_draft_while_write_controls_are_disabled() {
-        let ctx = Context::default();
+        let ctx = dictionary_test_context();
         let view = ReadingsView::default();
         let mut draft = new_draft();
         draft.composing = true;

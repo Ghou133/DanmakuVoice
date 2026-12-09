@@ -52,7 +52,7 @@ fn click(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut Ui)) {
 fn saved_profile_exit_waits_for_sqlite_retry_discard_and_late_receipts() {
     for scenario in ["retry", "discard", "late", "normal"] {
         let parent = tempfile::tempdir().unwrap();
-        let ctx = egui::Context::default();
+        let ctx = dictionary_test_context();
         let cleanup = Cleanup::default();
         let mut b = Bridge::open_saved(ctx.clone(), cleanup.clone(), Some(parent.path().into()));
         wait(|| b.receive().is_some());
