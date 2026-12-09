@@ -2667,6 +2667,82 @@ async fn stop_all_stays_closed_after_an_inflight_starter_reopens_queue() {
 }
 
 #[tokio::test]
+async fn finishing_setup_updates_only_the_current_running_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Application::open_profile(dir.path().into(), false, true, false).unwrap();
+    save_test_voice_on_owned_port(&app).await;
+    install_profile_session(&app);
+    app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
+        .await
+        .unwrap();
+    let live = Arc::new(LiveController::new_receive_only(dir.path()).unwrap());
+    let events = live.start_offline(123).await.unwrap();
+    let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));
+    {
+        let mut state = app.lock().unwrap();
+        state.live = Some(live.clone());
+        state.live_receive_only = true;
+        state.prefs.tts_enabled = false;
+        state.save_preferences().unwrap();
+        state.scheduler = Some(scheduler);
+    }
+    let mut updates = live.subscribe();
+    for (index, enabled) in [true, false].into_iter().enumerate() {
+        let view = app
+            .dispatch("onboarding.finish", json!({"tts_enabled":enabled}))
+            .await
+            .unwrap();
+        assert_eq!(view["onboarding_done"], true);
+        let line = format!("合成消息{index}");
+        events
+            .send(LiveEvent::danmaku(123, None, "合成", &line))
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            updates.wait_for(|s| s.recent_results.len() > index),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let latest = live.snapshot().recent_results.pop().unwrap();
+        use danmakuvoice_engine::live::LiveEventOutcome;
+        if enabled {
+            assert!(
+                matches!(latest.outcome, LiveEventOutcome::Enqueued { .. }),
+                "{latest:?}"
+            );
+        } else {
+            assert_eq!(latest.outcome, LiveEventOutcome::DisplayOnly);
+        }
+        let state = app.lock().unwrap();
+        assert!(Arc::ptr_eq(state.live.as_ref().unwrap(), &live));
+        assert!(state.audio.is_none());
+    }
+    // A user stop wins even when setup already captured this running worker.
+    app.lock()
+        .unwrap()
+        .update_onboarding_preferences(|p| p.onboarding_done = false)
+        .unwrap();
+    let gate = app.lock().unwrap().activity_gate.clone();
+    let held = gate.lock().await;
+    let finish = app.dispatch("onboarding.finish", json!({"tts_enabled":true}));
+    tokio::pin!(finish);
+    tokio::select! { biased; _ = &mut finish => panic!("finish bypassed the gate"), _ = std::future::ready(()) => {} }
+    let stop = app.dispatch("live.disconnect", Value::Null);
+    tokio::pin!(stop);
+    tokio::select! { biased; _ = &mut stop => panic!("stop bypassed the gate"), _ = std::future::ready(()) => {} }
+    drop(held);
+    let (result, stopped) = tokio::join!(finish, stop);
+    assert!(result.unwrap_err().contains("已取消"));
+    stopped.unwrap();
+    let view = app.snapshot().unwrap();
+    assert_eq!(view["onboarding_done"], false);
+    assert_eq!(view["preferences"]["tts_enabled"], false);
+    app.stop(true).await.unwrap();
+}
+
+#[tokio::test]
 async fn switching_from_just_chat_to_speech_reuses_the_exact_running_controller() {
     let (dir, app) = isolated(true);
     save_test_voice(&app).await;

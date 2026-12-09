@@ -1341,36 +1341,7 @@ impl Application {
             "onboarding.finish" => {
                 let enabled = bool_field(&payload, "tts_enabled", true);
                 let connect = bool_field(&payload, "connect", true);
-                {
-                    let mut state = self.lock()?;
-                    if state
-                        .store
-                        .load_live_settings()
-                        .map_err(display)?
-                        .room_id
-                        .is_none()
-                    {
-                        return Err("请先扫码登录并设置直播间".into());
-                    }
-                    if enabled {
-                        state.validate_default_voice()?;
-                    }
-                    state.update_onboarding_preferences(|prefs| prefs.tts_enabled = enabled)?;
-                    state.cancel_qr();
-                }
-                if connect {
-                    self.connect(None).await?;
-                }
-                let mut state = self.lock()?;
-                if connect
-                    && !state
-                        .live
-                        .as_ref()
-                        .is_some_and(|live| live.snapshot().running)
-                {
-                    return Err("直播间连接已取消，请重新点击开始接收".into());
-                }
-                state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;
+                self.finish_onboarding(enabled, connect).await?;
             }
             "onboarding.reset" => {
                 let _transition = self.begin_reconfiguration()?;
@@ -3655,6 +3626,114 @@ impl Application {
         result
     }
 
+    async fn finish_onboarding(&self, enabled: bool, connect: bool) -> Result<(), String> {
+        let running = {
+            let mut state = self.lock()?;
+            let room = state
+                .store
+                .load_live_settings()
+                .map_err(display)?
+                .room_id
+                .ok_or("请先扫码登录并设置直播间")?;
+            if enabled {
+                state.validate_default_voice()?;
+            }
+            let live = state
+                .live
+                .clone()
+                .filter(|l| connect && l.snapshot().running);
+            let running = if let Some(live) = live {
+                if live.snapshot().room_id != Some(room) {
+                    return Err("当前接收的直播间已变化，请重新打开引导".into());
+                }
+                Some((
+                    live,
+                    state.live_generation,
+                    state.explicit_stop_epoch,
+                    state.bili_profile_epoch,
+                ))
+            } else {
+                state.update_onboarding_preferences(|prefs| prefs.tts_enabled = enabled)?;
+                None
+            };
+            state.cancel_qr();
+            running
+        };
+        if let Some((live, generation, stop_epoch, account_epoch)) = running {
+            self.require_network()?;
+            let _transition = self.begin_reconfiguration()?;
+            let gate = self.lock()?.activity_gate.clone();
+            let _activity = gate.lock().await;
+            let current = |state: &Controller| -> Result<(), String> {
+                if state.stopping
+                    || state.shutdown.is_cancelled()
+                    || state.live_generation != generation
+                    || state.explicit_stop_epoch != stop_epoch
+                    || state.bili_profile_epoch != account_epoch
+                    || !state
+                        .live
+                        .as_ref()
+                        .is_some_and(|l| Arc::ptr_eq(l, &live) && l.snapshot().running)
+                {
+                    return Err("直播间连接已取消，请重新点击开始接收".into());
+                }
+                Ok(())
+            };
+            {
+                let state = self.lock()?;
+                current(&state)?;
+                if state.store.load_bili_session().map_err(display)?.is_none() {
+                    return Err("请先扫码登录 B 站账号".into());
+                }
+            }
+            self.prepare_session_speech(&live, enabled).await?;
+            {
+                let mut state = self.lock()?;
+                current(&state)?;
+                state.update_onboarding_preferences(|prefs| prefs.tts_enabled = enabled)?;
+            }
+            live.set_tts_enabled(enabled).await.map_err(display)?;
+            let mut state = self.lock()?;
+            current(&state)?;
+            state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;
+            return Ok(());
+        }
+        if connect {
+            self.connect(None).await?;
+        }
+        let mut state = self.lock()?;
+        if connect
+            && !state
+                .live
+                .as_ref()
+                .is_some_and(|live| live.snapshot().running)
+        {
+            return Err("直播间连接已取消，请重新点击开始接收".into());
+        }
+        state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;
+        Ok(())
+    }
+
+    // Called under the activity gate, which holds the current transport in place.
+    async fn prepare_session_speech(
+        &self,
+        live: &LiveController,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let scheduler = {
+            let mut state = self.lock()?;
+            if !enabled || !state.live_receive_only {
+                return Ok(());
+            }
+            state.ensure_audio()?
+        };
+        live.attach_session_playback(scheduler)
+            .await
+            .map_err(display)?;
+        self.lock()?.live_receive_only = false;
+        Ok(())
+    }
+
     async fn preferences(&self, payload: &Value) -> Result<(), String> {
         if payload["preferences"]
             .get("authenticated")
@@ -3706,32 +3785,21 @@ impl Application {
             // Never grant playback to a successor room or restart a stopped queue.
             let gate = self.lock()?.activity_gate.clone();
             let activity = gate.lock_owned().await;
-            let (live, scheduler) = {
-                let mut state = self.lock()?;
+            let live = {
+                let state = self.lock()?;
                 if state.explicit_stop_epoch != stop_epoch
                     || state.stopping
                     || state.shutdown.is_cancelled()
                 {
                     return Err("直播间连接已取消".into());
                 }
-                let live = state
+                state
                     .live
                     .clone()
                     .filter(|l| l.snapshot().running)
-                    .ok_or("直播间已停止接收")?;
-                let scheduler = if prefs.tts_enabled && state.live_receive_only {
-                    Some(state.ensure_audio()?)
-                } else {
-                    None
-                };
-                (live, scheduler)
+                    .ok_or("直播间已停止接收")?
             };
-            if let Some(scheduler) = scheduler {
-                live.attach_session_playback(scheduler)
-                    .await
-                    .map_err(display)?;
-                self.lock()?.live_receive_only = false;
-            }
+            self.prepare_session_speech(&live, enabled).await?;
             Some((activity, live))
         } else {
             None
