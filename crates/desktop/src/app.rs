@@ -4134,6 +4134,10 @@ impl Application {
         let kind = Kind::parse(required_str(payload, "provider")?)?;
         let endpoint = self
             .local_service_endpoint(kind, payload.get("connection_id").and_then(Value::as_str))?;
+        self.launch_local_service(kind, endpoint)
+    }
+
+    fn launch_local_service(&self, kind: Kind, endpoint: String) -> Result<(), String> {
         let generation = {
             let mut state = self.lock()?;
             let slot = state.local_services.get_mut(kind);
@@ -4151,6 +4155,10 @@ impl Application {
 
     async fn stop_local_service(&self, payload: &Value) -> Result<(), String> {
         let kind = Kind::parse(required_str(payload, "provider")?)?;
+        self.stop_service_at(kind, None).await
+    }
+
+    async fn stop_service_at(&self, kind: Kind, endpoint: Option<&str>) -> Result<(), String> {
         let retired = {
             let mut state = self.lock()?;
             if state.scheduler.as_ref().is_some_and(|scheduler| {
@@ -4161,6 +4169,9 @@ impl Application {
                 return Err("请先等待播报队列结束或停止全部播报".into());
             }
             let slot = state.local_services.get_mut(kind);
+            if endpoint.is_some_and(|expected| slot.endpoint.as_deref() != Some(expected)) {
+                return Err("服务地址已变化，请重新检查".into());
+            }
             if !slot.view().owned {
                 return Err("此服务不是本应用启动，无法在本应用关闭".into());
             }
@@ -4175,6 +4186,20 @@ impl Application {
         let kind = Kind::parse(required_str(payload, "provider")?)?;
         let endpoint = self
             .local_service_endpoint(kind, payload.get("connection_id").and_then(Value::as_str))?;
+        self.check_local_endpoint(
+            kind,
+            payload.get("connection_id").and_then(Value::as_str),
+            endpoint,
+        )
+        .await
+    }
+
+    async fn check_local_endpoint(
+        &self,
+        kind: Kind,
+        connection: Option<&str>,
+        endpoint: String,
+    ) -> Result<(), String> {
         let parsed_endpoint = Endpoint::parse(kind, &endpoint)?;
         let (generation, observation) = {
             let mut state = self.lock()?;
@@ -4188,11 +4213,7 @@ impl Application {
             let mut state = self.lock()?;
             // The saved address, lifecycle, and newest observation must all still
             // match. A late probe must never resurrect a stopped/reconfigured service.
-            if state.local_service_endpoint(
-                kind,
-                payload.get("connection_id").and_then(Value::as_str),
-            )? != endpoint
-            {
+            if state.local_service_endpoint(kind, connection)? != endpoint {
                 return Ok(());
             }
             let slot = state.local_services.get_mut(kind);
@@ -4362,7 +4383,9 @@ impl Application {
         let requested_endpoint = endpoint;
         let (endpoint, generation, retired, already_starting) = {
             let Ok(mut state) = self.lock() else { return };
-            if state.shutdown.is_cancelled() || state.network_disabled {
+            let explicit_native_start =
+                state.saved_account_qr && !preferred_only && requested_generation.is_some();
+            if state.shutdown.is_cancelled() || (state.network_disabled && !explicit_native_start) {
                 return;
             }
             if preferred_only

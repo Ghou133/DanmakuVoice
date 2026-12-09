@@ -127,6 +127,12 @@ enum Command {
     ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
+    Service(
+        u64,
+        danmakuvoice::preview_presets::LocalServiceKind,
+        String,
+        danmakuvoice::preview_presets::LocalServiceAction,
+    ),
     LocalDirectory(
         u64,
         danmakuvoice::preview_presets::LocalServiceKind,
@@ -223,6 +229,7 @@ pub struct Bridge {
     tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    service_poll: std::time::Instant,
     pub pending: bool,
     pub(crate) doubao_scan: crate::doubao_scan::Scan,
     pub audition_cancel: Option<CancellationToken>,
@@ -582,6 +589,11 @@ impl Bridge {
                             .block_on(controller.add_dots_voice(edit))
                             .and_then(View::read),
                     )),
+                    Command::Service(rev, kind, id, action) => send(Reply::View(
+                        runtime
+                            .block_on(controller.control_local_service(rev, kind, &id, action))
+                            .and_then(View::read),
+                    )),
                     Command::LocalDirectory(revision, kind, path) => send(Reply::View(
                         runtime
                             .block_on(controller.save_local_directory(revision, kind, path))
@@ -684,6 +696,7 @@ impl Bridge {
                 task.abort();
                 let _ = runtime.block_on(controller.stop_account_room());
             }
+            runtime.block_on(controller.close_native_services());
             if let Some(task) = login_task {
                 runtime.block_on(task).expect("saved account worker failed");
             }
@@ -700,6 +713,7 @@ impl Bridge {
             account_changed,
             result,
             stop,
+            service_poll: std::time::Instant::now(),
             pending: true,
             doubao_scan: Default::default(),
             audition_cancel: None,
@@ -738,6 +752,30 @@ impl Bridge {
     pub(crate) fn stop_room(&mut self) {
         if let Some(room) = &self.room {
             self.queue_change(Command::StopRoom(room.session));
+        }
+    }
+    pub fn control_local_service(
+        &mut self,
+        revision: u64,
+        kind: danmakuvoice::preview_presets::LocalServiceKind,
+        id: String,
+        action: danmakuvoice::preview_presets::LocalServiceAction,
+    ) {
+        self.queue_change(Command::Service(revision, kind, id, action));
+    }
+    pub fn refresh_services(&mut self, ctx: &eframe::egui::Context) {
+        if !self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.voices.service_starting())
+        {
+            return;
+        }
+        let interval = std::time::Duration::from_millis(500);
+        ctx.request_repaint_after(interval);
+        if !self.pending && self.service_poll.elapsed() >= interval {
+            self.service_poll = std::time::Instant::now();
+            self.queue_change(Command::Refresh);
         }
     }
     pub(crate) fn refresh_room(&mut self) {

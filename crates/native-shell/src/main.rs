@@ -805,6 +805,9 @@ impl eframe::App for App {
             b.poll_doubao(&ctx);
             b.poll_lake_audition();
             b.refresh_account();
+            if self.voice_open {
+                b.refresh_services(&ctx);
+            }
             let was_pending = b.pending;
             if let Some(v) = b.receive() {
                 if self
@@ -1600,6 +1603,9 @@ impl eframe::App for App {
                         }
                         Some(voices::VoiceAction::Speech(value)) => {
                             b.submit(danmakuvoice::PreviewAction::Speech(value))
+                        }
+                        Some(voices::VoiceAction::Service(rev, kind, id, action)) => {
+                            b.control_local_service(rev, kind, id, action)
                         }
                         Some(voices::VoiceAction::ChooseDirectory(revision, kind)) => b
                             .choose_local_directory(revision, kind, || {
