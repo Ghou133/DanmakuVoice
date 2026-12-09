@@ -3,6 +3,10 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 同房间切换朗读内部构建 5fe35f2
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/speech-preference-1796823041837`。普通 Windows x64 内部件 `preview/DanmakuVoice-native-preview.exe` SHA-256 为 `03c0a23319d9467fa5eafdb9dab11743e8d3289090a534185f5ea31a2f0c7a10`，对应源码包 `DanmakuVoice-native-5fe35f2-source.zip` 为 `df9ca81103b6d7ad12f68ad51b4ecbdfd5be26d688ffa1054b09c9b74b66aec0`，空 Cargo 缓存离线重建 EXE 为 `08fc8883e63c8bef648ef2d259f9821da4785cde42702f544136f6cc1ab1eeed`。普通件通过 PE、导入和依赖图检查。两个 EXE 均核对嵌入素材，无参数启动读到隔离引擎，退出码 0；另跑空配置 smoke，修订 1、TEMP 零残留。源码核对 389 个 Git 文件、677 个锁定归档、3 份 FFmpeg 材料。许可清单 248 包，15 项材料待补。
+
 ## 词典音色选择与接收边界内部构建 9dbcbc5
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/dictionary-integration-1796822930951`。普通 Windows x64 内部件 `preview/DanmakuVoice-native-preview.exe` SHA-256 为 `ff238b080c54ba720ec871a73f8f2d19b2260488ab8b46392eac90ba59893bef`，对应源码包 `DanmakuVoice-native-9dbcbc5-source.zip` 为 `33363208bc4f61811f0b6947c8b33879dd127388797f71d87c890aee6c052eb6`，空 Cargo 缓存离线重建 EXE 为 `eac99fd4dd0f3f64f5f503e09318382e50199890d1f6bd7f3cb6278a1bc551b5`。普通件通过 PE、导入和依赖图检查。两个 EXE 均核对嵌入素材，无参数启动读到隔离引擎，退出码 0；另跑空配置 smoke，修订 1、TEMP 零残留。源码核对 389 个 Git 文件、677 个锁定归档、3 份 FFmpeg 材料。许可清单 248 包，15 项材料待补。
