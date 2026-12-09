@@ -45,9 +45,17 @@ pub enum AuditionOutput {
     SelectedDevice,
     #[cfg(feature = "qa-audio-output")]
     Memory(danmakuvoice_engine::audio::AudioWriter),
+    #[cfg(feature = "qa-audio-output")]
+    CatalogFixture(
+        danmakuvoice_engine::audio::AudioWriter,
+        fn(
+            &danmakuvoice_engine::rules::RulePreview,
+        ) -> Result<std::sync::Arc<PreparedPlayback>, String>,
+    ),
 }
 
 pub enum LakeAudition {
+    Catalog { connection: String, voice: String },
     FishDraft { connection: String, model: String },
     Tone,
     Preset(String),
@@ -270,6 +278,65 @@ impl OfflinePreview {
                 let (preview, plan) = match target {
                     Target::Asset(id) => state.prepare_asset_audition(&id)?,
                     Target::Lake(LakeAudition::Tone) => PreparedPlayback::output_test(),
+                    Target::Lake(LakeAudition::Catalog { connection, voice }) => {
+                        if !state.saved_account_qr
+                            || super::dobao::DoubaoClient::login_rejected()
+                            || !state
+                                .store
+                                .connections()
+                                .map_err(display)?
+                                .iter()
+                                .any(|entry| {
+                                    entry.id == connection
+                                        && entry.settings.provider() == Provider::Doubao
+                                        && entry.has_credential
+                                })
+                            || !super::dobao::voice_catalog()
+                                .iter()
+                                .any(|entry| entry.id == voice)
+                        {
+                            return Err("目录声音不可用，请刷新或重新登录".into());
+                        }
+                        let text = "你好，欢迎来到直播间。";
+                        let saved =
+                            state
+                                .store
+                                .presets()
+                                .map_err(display)?
+                                .into_iter()
+                                .find(|preset| {
+                                    preset.connection_id == connection
+                                        && preset.provider == Provider::Doubao
+                                        && super::dobao::normalize_voice_id(&preset.voice_id)
+                                            .ok()
+                                            .as_deref()
+                                            == Some(voice.as_str())
+                                });
+                        let preview = if let Some(saved) = saved {
+                            state
+                                .store
+                                .voice_audition_preview(&saved.id, text)
+                                .map_err(display)?
+                        } else {
+                            super::catalog_audition_preview(
+                                &state.store,
+                                &serde_json::json!({
+                                    "connection_id": connection, "voice_id": voice, "text": text
+                                }),
+                            )?
+                        };
+                        let plan = match output {
+                            #[cfg(feature = "qa-audio-output")]
+                            AuditionOutput::CatalogFixture(_, mock) => mock(&preview)?,
+                            _ => {
+                                let device =
+                                    state.store.load_or_create_dobao_device().map_err(display)?;
+                                PreparedPlayback::from_store(&state.store, &preview, Some(&device))
+                                    .map_err(display)?
+                            }
+                        };
+                        (preview, plan)
+                    }
                     Target::Lake(LakeAudition::FishDraft { connection, model }) => {
                         super::native_fish::check(&state, revision)?;
                         let model = super::fish::normalize_voice_id(&model).map_err(display)?;
@@ -328,7 +395,7 @@ impl OfflinePreview {
                 let scheduler = match output {
                     AuditionOutput::SelectedDevice => state.ensure_audio()?,
                     #[cfg(feature = "qa-audio-output")]
-                    AuditionOutput::Memory(writer) => {
+                    AuditionOutput::Memory(writer) | AuditionOutput::CatalogFixture(writer, _) => {
                         writer.set_master_volume(volume);
                         if state.scheduler.is_none() {
                             let path = crate::embedded_ffmpeg::ensure(self._profile.path())?;

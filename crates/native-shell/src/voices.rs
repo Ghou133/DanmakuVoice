@@ -565,6 +565,14 @@ impl VoicePanel {
                                                     continue;
                                                 }
                                                 let added = saved_voices.contains(voice);
+                                                if ui.button(format!("{} · {label}", if english { "Preview" } else { "试听" })).clicked() {
+                                                    action = Some(VoiceAction::Audition(
+                                                        danmakuvoice::preview_sounds::LakeAudition::Catalog {
+                                                            connection: id.clone(),
+                                                            voice: voice.clone(),
+                                                        },
+                                                    ));
+                                                }
                                                 let caption = if added {
                                                     format!(
                                                         "{label} · {}",
