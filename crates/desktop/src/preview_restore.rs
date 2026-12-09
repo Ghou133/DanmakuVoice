@@ -2,11 +2,7 @@
 use super::{ConfigurationExport, Controller};
 use crate::OfflinePreview;
 use serde_json::Value;
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{fs::File, io::Read, path::Path};
 
 const MAX_BACKUP_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -19,7 +15,7 @@ pub struct RestoreSummary {
 }
 
 pub struct PreparedRestore {
-    profile: PathBuf,
+    instance_id: uuid::Uuid,
     revision: u64,
     backup: ConfigurationExport,
 }
@@ -82,7 +78,7 @@ impl OfflinePreview {
             return Err("配置备份版本不受支持".into());
         }
         Ok(PreparedRestore {
-            profile: self._profile.path().to_owned(),
+            instance_id: self.instance_id,
             revision,
             backup,
         })
@@ -90,7 +86,7 @@ impl OfflinePreview {
 
     pub async fn restore_prepared(&self, prepared: PreparedRestore) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
-        if prepared.profile != self._profile.path() {
+        if prepared.instance_id != self.instance_id {
             return Err("备份确认不属于当前预览档案".into());
         }
         {

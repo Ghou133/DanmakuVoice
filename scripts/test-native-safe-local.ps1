@@ -51,6 +51,8 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'native_profile::tests::saved_native_profile_reopens_settings_and_retires_restore_confirmations'
+    'native_profile::tests::saved_native_profile_refuses_an_unowned_directory_before_opening_sqlite'
     'app::tests::switching_from_just_chat_to_speech_reuses_the_exact_running_controller'
     'app::preview_models::tests::saved_model_reference_repairs_legacy_rows_without_a_scanner_or_name_change'
     'app::preview_models::tests::model_voice_uses_exact_pair_and_commits_reference_and_default_together'

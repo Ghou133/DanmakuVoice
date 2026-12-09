@@ -67,6 +67,12 @@ const NATIVE_LOGIN_TRIAL_ISOLATION_ERROR: &str =
 const NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR: &str =
     "--native-receive-trial is a separate private room receive mode";
 
+#[derive(Clone)]
+enum ProfileHome {
+    UserLocal,
+    Directory(PathBuf),
+}
+
 #[derive(Default)]
 struct Options {
     day: bool,
@@ -74,6 +80,7 @@ struct Options {
     smoke: bool,
     settings: bool,
     setup: bool,
+    local_profile: Option<ProfileHome>,
     tray: bool,
     fixture: bool,
     synthetic_feed: bool,
@@ -130,6 +137,32 @@ impl Options {
             });
         }
 
+        if args.peek().and_then(|arg| arg.to_str()) == Some("--local-profile") {
+            args.next();
+            let home = if args
+                .peek()
+                .is_some_and(|arg| std::path::Path::new(arg).is_absolute())
+            {
+                ProfileHome::Directory(args.next().unwrap().into())
+            } else {
+                ProfileHome::UserLocal
+            };
+            let setup = match args.next() {
+                None => false,
+                Some(arg) if arg == "--setup" && args.next().is_none() => true,
+                _ => {
+                    return Err(
+                        "usage: --local-profile [absolute parent directory] [--setup]".into(),
+                    );
+                }
+            };
+            return Ok(Self {
+                engine: true,
+                local_profile: Some(home),
+                setup,
+                ..Default::default()
+            });
+        }
         let first_run = args.peek().is_none();
         let mut res = Self {
             setup: first_run,
@@ -770,6 +803,11 @@ impl eframe::App for App {
                     self.fallback.ensure(&ctx, name);
                 }
                 if !self.first_snapshot {
+                    if self.options.local_profile.is_some() && !v.onboarding.completed() {
+                        self.guide = Some(Default::default());
+                        self.drawer = true;
+                        self.options.setup = true;
+                    }
                     println!(
                         "native_engine_ready_ms={}",
                         self.start.elapsed().as_millis()
@@ -2173,11 +2211,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || options.voice_editor_fixture
                 || options.overlay_preview_fixture;
             let bridge = options.engine.then(|| {
-                bridge::Bridge::open(
-                    cc.egui_ctx.clone(),
-                    thread_cleanup.clone(),
-                    options.voice_editor_fixture,
-                )
+                if let Some(home) = options.local_profile.clone() {
+                    let parent = match home {
+                        ProfileHome::UserLocal => None,
+                        ProfileHome::Directory(p) => Some(p),
+                    };
+                    bridge::Bridge::open_saved(cc.egui_ctx.clone(), thread_cleanup.clone(), parent)
+                } else {
+                    bridge::Bridge::open(
+                        cc.egui_ctx.clone(),
+                        thread_cleanup.clone(),
+                        options.voice_editor_fixture,
+                    )
+                }
             });
             #[cfg(feature = "qa-fixtures")]
             let synthetic_feed = if options.synthetic_feed && !options.qa_core_flow {
@@ -2576,6 +2622,28 @@ mod fixture_arguments {
         ] {
             assert!(parse(&["--qa-controller-receive", flag, value]).is_err());
             assert!(parse(&[flag, value, "--qa-controller-receive"]).is_err());
+        }
+    }
+
+    #[test]
+    fn local_profile_is_an_explicit_offline_launch_with_optional_setup_replay() {
+        for args in [&["--local-profile"][..], &["--local-profile", "--setup"]] {
+            let options = parse(args).expect("saved internal profile mode");
+            assert!(options.engine);
+            assert!(
+                !options.controller_qa() && !options.synthetic_feed && !options.native_login_trial
+            );
+            assert_eq!(options.setup, args.len() == 2);
+        }
+        for flag in [
+            "--native-receive-trial",
+            "--native-login-trial",
+            "--smoke",
+            "--qa-controller-login",
+            "--offline-engine",
+        ] {
+            assert!(parse(&["--local-profile", flag]).is_err());
+            assert!(parse(&[flag, "--local-profile"]).is_err());
         }
     }
 

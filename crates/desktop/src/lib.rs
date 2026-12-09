@@ -5,6 +5,7 @@ pub mod app;
 mod app_data;
 mod embedded_ffmpeg;
 mod local_service;
+mod native_profile;
 mod native_qr_pixels;
 mod overlay;
 mod package;
@@ -51,13 +52,14 @@ pub enum PreviewAction {
 }
 
 /// Real-controller offline preview, isolated from user configuration and accounts.
-/// A fresh temporary profile is allocated internally; the caller cannot supply
+/// Profile locations are selected internally; the caller cannot supply
 /// a production directory. This deliberately does not schedule host startup jobs.
 pub struct OfflinePreview {
     app: app::Application,
     changes: tokio::sync::Mutex<()>,
     // Drop SQLite/other profile-backed controller resources before the directory.
-    _profile: tempfile::TempDir,
+    _profile: native_profile::Profile,
+    instance_id: uuid::Uuid,
 }
 
 impl OfflinePreview {
@@ -66,10 +68,29 @@ impl OfflinePreview {
             .prefix("danmakuvoice-native-preview-")
             .tempdir()
             .map_err(|_| "无法创建独立预览目录 [DV-X13]".to_string())?;
+        Self::from_profile(native_profile::Profile::Temporary(profile))
+    }
+
+    /// User-selected persistent offline mode, separate from the legacy application.
+    pub fn open_saved(parent: Option<&std::path::Path>) -> Result<Self, String> {
+        let system;
+        let parent = match parent {
+            Some(parent) if parent.is_absolute() => parent,
+            Some(_) => return Err("请选择绝对配置目录".into()),
+            None => {
+                system = app_data::local_app_data()?;
+                &system
+            }
+        };
+        Self::from_profile(native_profile::Profile::saved(parent)?)
+    }
+
+    fn from_profile(profile: native_profile::Profile) -> Result<Self, String> {
         let app = app::Application::new_isolated_preview(profile.path().to_path_buf())?;
         Ok(Self {
             app,
             _profile: profile,
+            instance_id: uuid::Uuid::new_v4(),
             changes: tokio::sync::Mutex::new(()),
         })
     }

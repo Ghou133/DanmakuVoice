@@ -68,11 +68,11 @@ fn not_reparse_point(metadata: &fs::Metadata) -> bool {
     !metadata.file_type().is_symlink()
 }
 
-fn plain_file(metadata: &fs::Metadata) -> bool {
+pub(crate) fn plain_file(metadata: &fs::Metadata) -> bool {
     metadata.is_file() && not_reparse_point(metadata)
 }
 
-fn plain_directory(metadata: &fs::Metadata) -> bool {
+pub(crate) fn plain_directory(metadata: &fs::Metadata) -> bool {
     metadata.is_dir() && not_reparse_point(metadata)
 }
 

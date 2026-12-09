@@ -101,6 +101,10 @@ impl OnboardingView {
                 }),
         })
     }
+    pub fn completed(&self) -> bool {
+        self.done
+    }
+
     fn target(&self) -> Option<(u64, u64)> {
         self.uid.zip(self.room)
     }

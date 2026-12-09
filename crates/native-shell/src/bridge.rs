@@ -258,11 +258,35 @@ impl Bridge {
         Self::open_with_output(ctx, cleanup, demo_voice, AuditionOutput::SelectedDevice)
     }
 
+    pub fn open_saved(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        parent: Option<PathBuf>,
+    ) -> Self {
+        Self::open_worker(
+            ctx,
+            cleanup,
+            false,
+            AuditionOutput::SelectedDevice,
+            move || OfflinePreview::open_saved(parent.as_deref()),
+        )
+    }
+
     pub(crate) fn open_with_output(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
         demo_voice: bool,
         output: AuditionOutput,
+    ) -> Self {
+        Self::open_worker(ctx, cleanup, demo_voice, output, OfflinePreview::open)
+    }
+
+    fn open_worker(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        demo_voice: bool,
+        output: AuditionOutput,
+        open: impl FnOnce() -> Result<OfflinePreview, String> + Send + 'static,
     ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
@@ -286,7 +310,7 @@ impl Bridge {
                     return;
                 }
             };
-            let controller = match OfflinePreview::open() {
+            let controller = match open() {
                 Ok(v) => v,
                 Err(e) => {
                     send(Reply::View(Err(e)));
