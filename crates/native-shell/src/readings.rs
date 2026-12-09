@@ -245,11 +245,36 @@ impl ReadingsPane {
         let mut selected = None;
         let mut command = None;
         let mut close = false;
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text(t("找一个名字、词或表情", "Find a name, word or emoticon"))
-                .desired_width(f32::INFINITY),
+        let search_row = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 40.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.;
+                let (icon, _) = ui.allocate_exact_size(egui::vec2(15., 15.), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.25, ui.visuals().weak_text_color());
+                let center = icon.center() - egui::vec2(1.5, 1.5);
+                ui.painter().circle_stroke(center, 4.5, stroke);
+                ui.painter().line_segment(
+                    [center + egui::vec2(3., 3.), center + egui::vec2(7., 7.)],
+                    stroke,
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text(t("找一个名字、词或表情", "Find a name, word or emoticon"))
+                        .frame(egui::Frame::NONE)
+                        .margin(0)
+                        .desired_width(ui.available_width()),
+                )
+            },
         );
+        let line = search_row.response.rect;
+        let stroke = if search_row.inner.has_focus() {
+            ui.visuals().selection.stroke
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        ui.painter()
+            .line_segment([line.left_bottom(), line.right_bottom()], stroke);
         let search = self.query.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("reading-rows")
@@ -279,6 +304,7 @@ impl ReadingsPane {
                     ui.add_space(35.);
                     ui.scope(|ui| {
                         ui.set_opacity(0.28);
+                        let column = ((ui.available_width() - 25. - 2. * 12.) / 2.).max(1.);
                         egui::Grid::new("reading-examples")
                             .min_col_width(0.)
                             .spacing([12., 18.])
@@ -288,8 +314,14 @@ impl ReadingsPane {
                                     ("yyds", t("永远的神", "The greatest")),
                                     ("☺ doge", t("狗头", "Doge")),
                                 ] {
-                                    ui.label(source);
-                                    ui.label("→");
+                                    ui.add_sized(
+                                        [column, 0.],
+                                        egui::Label::new(source).halign(egui::Align::Min),
+                                    );
+                                    ui.add_sized(
+                                        [25., 0.],
+                                        egui::Label::new("→").halign(egui::Align::Min),
+                                    );
                                     ui.label(egui::RichText::new(reading).family(serif.clone()));
                                     ui.end_row();
                                 }
@@ -470,7 +502,6 @@ impl ReadingsPane {
                         }
                         close |= x;
                     }
-                    ui.separator();
                 }
             });
         if close {
