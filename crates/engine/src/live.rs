@@ -833,13 +833,13 @@ async fn run_events_with_archive_limit(
                 }
             },
             event = events.recv() => {
-                let Some(mut event) = event else { break; };
-                // A room task can end with packets still buffered in the
+                // A room task can end with or without packets buffered in the
                 // bounded channel. They must not turn into new paid jobs.
-                if room_driven && events.is_closed() {
+                if room_driven && (event.is_none() || events.is_closed()) {
                     room_ended = true;
                     break 'session;
                 }
+                let Some(mut event) = event else { break; };
                 if event_payload_bytes(&event) > MAX_LIVE_EVENT_BYTES {
                     updates.send_modify(|snapshot| {
                         snapshot.received = snapshot.received.saturating_add(1);
@@ -931,16 +931,34 @@ async fn run_events_with_archive_limit(
         }
     }
     pipeline.clear();
+    // The transport writes its terminal watch level before dropping the last
+    // event sender. A biased select can still poll the watch early, then see
+    // closed ingress in the same poll. Recover the level on room-driven exits
+    // only, not after an explicit cancellation or a sealed archive.
+    let late_terminal = room_ended
+        .then(|| room_state.borrow().clone())
+        .filter(|state| {
+            matches!(
+                state,
+                RoomState::SessionExpired { .. } | RoomState::RoomNotFound { .. }
+            )
+        });
     if room_ended {
         let _ = stop_live_jobs(scheduler.as_ref()).await;
     }
     updates.send_modify(|state| {
         state.running = false;
-        // Keep a terminal cause that needs user action visible after the end.
-        if !matches!(
+        if !room_ended || cancel.is_cancelled() {
+            // An explicit stop or archive cap wins even over a terminal state
+            // already published by the room watch before cleanup completed.
+            state.room_state = RoomState::Stopped;
+        } else if let Some(terminal) = late_terminal {
+            state.room_state = terminal;
+        } else if !matches!(
             &state.room_state,
             RoomState::SessionExpired { .. } | RoomState::RoomNotFound { .. }
         ) {
+            // Preserve a terminal cause that the watch branch already saw.
             state.room_state = RoomState::Stopped;
         }
     });
@@ -2465,6 +2483,98 @@ mod tests {
             "房间结束不应停止试听调度器"
         );
         controller.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closed_room_ingress_keeps_the_latest_terminal_cause() {
+        #[derive(Clone, Copy, Debug)]
+        enum Exit {
+            EmptyIngress,
+            BufferedIngress,
+            ExplicitStop,
+            ArchiveCap,
+        }
+
+        for terminal in [
+            RoomState::SessionExpired { room_id: 42 },
+            RoomState::RoomNotFound { room_id: 42 },
+        ] {
+            for exit in [
+                Exit::EmptyIngress,
+                Exit::BufferedIngress,
+                Exit::ExplicitStop,
+                Exit::ArchiveCap,
+            ] {
+                // The actual room task publishes the terminal watch level
+                // before closing events. Give the end branch the same level
+                // without a pending watch wake, deterministically modeling
+                // the event poll winning after the watch poll saw Pending.
+                let (_room_tx, room_rx) = watch::channel(terminal.clone());
+                let (events_tx, events_rx) = mpsc::channel(1);
+                if matches!(exit, Exit::BufferedIngress) {
+                    events_tx
+                        .try_send(LiveEvent::danmaku(42, None, "Fixture", "late"))
+                        .unwrap();
+                }
+                drop(events_tx);
+                let cancel = CancellationToken::new();
+                if matches!(exit, Exit::ExplicitStop) {
+                    cancel.cancel();
+                }
+                let history = LiveHistory::default();
+                let at_cap = matches!(exit, Exit::ArchiveCap);
+                if at_cap {
+                    history.push(LiveEvent::danmaku(42, None, "Fixture", "already accepted"));
+                }
+                let published = match exit {
+                    Exit::EmptyIngress | Exit::BufferedIngress => {
+                        RoomState::Connected { room_id: 42 }
+                    }
+                    Exit::ExplicitStop | Exit::ArchiveCap => terminal.clone(),
+                };
+                let (updates, snapshot) = watch::channel(LiveSnapshot {
+                    running: true,
+                    room_id: Some(42),
+                    room_state: published,
+                    ..LiveSnapshot::default()
+                });
+                let (_playback_tx, playback_rx) = watch::channel(0u64);
+                timeout(
+                    Duration::from_secs(3),
+                    run_events_with_archive_limit(
+                        events_rx,
+                        room_rx,
+                        WorkerContext {
+                            history: history.clone(),
+                            scheduler: None,
+                            tts_enabled: Arc::new(Mutex::new(false)),
+                            playback_changes: playback_rx,
+                            emote_catalog: watch::channel(
+                                Arc::new(ReceivedEmoteCatalog::default()),
+                            )
+                            .1,
+                            data_dir: None,
+                            dobao_device: None,
+                            updates,
+                            cancel,
+                            room_driven: true,
+                        },
+                        at_cap.then_some(1),
+                    ),
+                )
+                .await
+                .unwrap();
+                let snapshot = snapshot.borrow();
+                let expected = match exit {
+                    Exit::EmptyIngress | Exit::BufferedIngress => terminal.clone(),
+                    Exit::ExplicitStop | Exit::ArchiveCap => RoomState::Stopped,
+                };
+                assert!(!snapshot.running);
+                assert_eq!(snapshot.room_state, expected, "{exit:?}");
+                assert_eq!((snapshot.received, snapshot.enqueued), (0, 0));
+                assert_eq!(history.stats().messages, u64::from(at_cap));
+            }
+        }
     }
 
     #[tokio::test]
