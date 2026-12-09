@@ -21,6 +21,9 @@ struct History {
     room_id: Option<u64>,
     started_at_ms: u64,
     events: Vec<LiveEvent>,
+    // Arrival order is independent of wall-clock timestamps. Track exact
+    // extrema to detect whole-archive rotations without scanning the events.
+    event_times: Option<(u64, u64)>,
     viewers: ViewerIndex,
     emote_catalog: Option<Arc<ReceivedEmoteCatalog>>,
     canonical_room_id: Option<u64>,
@@ -34,6 +37,7 @@ impl Default for History {
             room_id: None,
             started_at_ms: 0,
             events: Vec::new(),
+            event_times: None,
             viewers: ViewerIndex::default(),
             emote_catalog: None,
             canonical_room_id: None,
@@ -206,18 +210,43 @@ impl LiveHistory {
     /// Rotate on an observed new broadcast while retaining any packets already
     /// received after its real start. Audio reconnects do not call this method.
     pub fn begin_broadcast(&self, since_ms: u64) {
-        let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        history.session_id = Uuid::new_v4().to_string();
-        history.started_at_ms = history.started_at_ms.max(since_ms);
-        history
-            .events
-            .retain(|event| event.observed_at_ms >= since_ms);
-        // Rotation renumbers retained events. Do not reuse stale cursor positions.
-        let mut viewers = ViewerIndex::default();
-        for (position, event) in history.events.iter().enumerate() {
-            viewers.record(position, event);
-        }
-        history.viewers = viewers;
+        let retired = {
+            let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            history.session_id = Uuid::new_v4().to_string();
+            history.started_at_ms = history.started_at_ms.max(since_ms);
+            let Some((earliest, latest)) = history.event_times else {
+                return;
+            };
+            if earliest >= since_ms {
+                // All rows keep their sequence and viewer positions. Only
+                // their session changes, so former cursors remain invalid.
+                return;
+            }
+            if latest < since_ms {
+                history.event_times = None;
+                (
+                    Some(std::mem::take(&mut history.events)),
+                    std::mem::take(&mut history.viewers),
+                )
+            } else {
+                history
+                    .events
+                    .retain(|event| event.observed_at_ms >= since_ms);
+                // Partial rotation renumbers rows in their original receive
+                // order. Recompute the earliest stamp; the latest one survived.
+                let mut earliest = latest;
+                let mut viewers = ViewerIndex::default();
+                for (position, event) in history.events.iter().enumerate() {
+                    earliest = earliest.min(event.observed_at_ms);
+                    viewers.record(position, event);
+                }
+                history.event_times = Some((earliest, latest));
+                (None, std::mem::replace(&mut history.viewers, viewers))
+            }
+        };
+        // Disposal does not block publication or ingestion into the new
+        // archive, and never needs a worker or a deferred-drop queue.
+        drop(retired);
     }
 
     pub(crate) fn set_emote_catalog(
@@ -239,6 +268,12 @@ impl LiveHistory {
         let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let position = history.events.len();
         history.viewers.record(position, &event);
+        let ts = event.observed_at_ms;
+        history.event_times = Some(
+            history
+                .event_times
+                .map_or((ts, ts), |(first, last)| (first.min(ts), last.max(ts))),
+        );
         history.events.push(event);
     }
 
@@ -515,6 +550,95 @@ mod tests {
         ] {
             assert!(sequences(absent).is_empty(), "unexpected alias: {absent}");
         }
+    }
+
+    #[test]
+    fn broadcast_rotation_preserves_metadata_and_exact_out_of_order_extrema() {
+        let history = LiveHistory::default();
+        history.begin_room(7);
+        let catalog = Arc::new(ReceivedEmoteCatalog::from_packs(501, 700, &[]));
+        history.set_emote_catalog(Arc::clone(&catalog), Some(700));
+        let initial = history.stats();
+        assert_eq!(initial.metadata_revision, 1);
+        for (i, ts) in [u64::MAX, 0, 200, 100, 200].into_iter().enumerate() {
+            let mut e = event(i as u64);
+            e.observed_at_ms = ts;
+            if ts == u64::MAX {
+                // Non-speech activity still participates in the full archive.
+                e.kind = EventKind::Gift;
+            }
+            history.push(e);
+        }
+        let check = |since, previous: HistoryStats, stamps: &[u64], times, viewers| {
+            history.begin_broadcast(since);
+            let stats = history.stats();
+            assert_ne!(stats.session_id, previous.session_id);
+            assert!(history.page(&previous.session_id, None, 1, None).is_err());
+            assert_eq!(stats.started_at_ms, previous.started_at_ms.max(since));
+            assert_eq!(stats.room_id, Some(7));
+            assert_eq!(stats.metadata_revision, 1);
+            assert_eq!(stats.messages, stamps.len() as u64);
+            assert_eq!(stats.unique_viewers, viewers);
+            let page = history.page(&stats.session_id, None, 100, None).unwrap();
+            assert_eq!(
+                page.items
+                    .iter()
+                    .map(|i| i.event.observed_at_ms)
+                    .collect::<Vec<_>>(),
+                stamps
+            );
+            assert_eq!(
+                page.items.iter().map(|i| i.sequence).collect::<Vec<_>>(),
+                (1..=stamps.len() as u64).rev().collect::<Vec<_>>()
+            );
+            let inner = history.0.lock().unwrap();
+            assert_eq!(inner.event_times, times);
+            assert_eq!(inner.canonical_room_id, Some(700));
+            assert!(Arc::ptr_eq(inner.emote_catalog.as_ref().unwrap(), &catalog));
+            stats
+        };
+        let kept = check(
+            0,
+            initial,
+            &[200, 100, 200, 0, u64::MAX],
+            Some((0, u64::MAX)),
+            4,
+        );
+        let trimmed = check(
+            100,
+            kept,
+            &[200, 100, 200, u64::MAX],
+            Some((100, u64::MAX)),
+            3,
+        );
+        let edge = check(
+            u64::MAX,
+            trimmed,
+            &[u64::MAX],
+            Some((u64::MAX, u64::MAX)),
+            0,
+        );
+        check(u64::MAX, edge, &[u64::MAX], Some((u64::MAX, u64::MAX)), 0);
+
+        history.begin_room(8);
+        history.set_emote_catalog(catalog, Some(700));
+        history.push(event(42));
+        let prior = history.stats();
+        history.begin_broadcast(43);
+        let dropped = history.stats();
+        assert_ne!(dropped.session_id, prior.session_id);
+        assert_eq!(
+            (dropped.room_id, dropped.messages, dropped.unique_viewers),
+            (Some(8), 0, 0)
+        );
+        assert_eq!(dropped.metadata_revision, prior.metadata_revision);
+        assert_eq!(history.0.lock().unwrap().event_times, None);
+        let mut fresh = event(44);
+        fresh.room_id = 8;
+        history.push(fresh);
+        let page = history.page(&dropped.session_id, None, 100, None).unwrap();
+        assert_eq!(page.items[0].sequence, 1);
+        assert_eq!(page.items[0].event.observed_at_ms, 44);
     }
 
     #[test]
