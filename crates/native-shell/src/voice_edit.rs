@@ -257,7 +257,18 @@ impl Editor {
         let mut changed = false;
         ui.add_enabled_ui(enabled, |ui| {
             ui.label(t("名称", "Name"));
-            let name = ui.text_edit_singleline(&mut draft.working.name);
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut draft.working.name)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(ui.available_width()),
+            );
+            let stroke = if name.has_focus() {
+                ui.visuals().selection.stroke
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            };
+            ui.painter()
+                .line_segment([name.rect.left_bottom(), name.rect.right_bottom()], stroke);
             changed |= name.changed();
             widget("name", &name);
             let speed = ui.add(
@@ -285,7 +296,7 @@ impl Editor {
             ui.weak(t("配置已更新。草稿仍保留；重读已保存值会替换草稿。",
                 "The saved configuration changed. Your draft remains; reloading replaces it with saved values."));
         } else if self.saved {
-            ui.weak(t("已保存到临时配置。", "Saved to the temporary profile."));
+            ui.weak(t("已保存。", "Saved."));
         }
         let candidate = draft.command();
         // An empty name cannot be saved, but its edit must still be discardable.

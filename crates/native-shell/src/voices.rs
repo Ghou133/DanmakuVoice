@@ -197,6 +197,29 @@ pub(crate) fn audition_status(ui: &mut egui::Ui, bridge: &crate::bridge::Bridge,
         });
     }
 }
+pub(crate) fn style_form(ui: &mut egui::Ui) {
+    let ink = ui.visuals().text_color();
+    let width = ui.available_width();
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing = egui::vec2(8., 7.);
+    spacing.button_padding = egui::vec2(10., 4.);
+    spacing.interact_size.y = 26.;
+    spacing.slider_width = (width * 0.55).clamp(90., 220.);
+    ui.style_mut().text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(20., egui::FontFamily::Name(crate::fonts::BOLD.into())),
+    );
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (visual, alpha) in [
+        (&mut widgets.inactive, 0.08),
+        (&mut widgets.hovered, 0.16),
+        (&mut widgets.active, 0.23),
+    ] {
+        visual.weak_bg_fill = ink.gamma_multiply(alpha);
+        visual.corner_radius = egui::CornerRadius::same(12);
+    }
+}
+
 pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::ScrollArea::vertical()
         .id_salt("voice-sheet-body")
@@ -836,16 +859,50 @@ impl VoicePanel {
                     .unwrap_or(Service::Doubao)
             });
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 4.;
+            ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
             for service in [
                 Service::Doubao,
                 Service::Fish,
                 Service::Sovits,
                 Service::Dots,
             ] {
-                ui.selectable_value(&mut provider, service, service.label(english));
+                let tab = ui.selectable_label(provider == service, service.label(english));
+                if tab.clicked() {
+                    provider = service;
+                }
+                if provider == service {
+                    let r = tab.rect.shrink2(egui::vec2(5., 0.));
+                    ui.painter().line_segment(
+                        [r.left_bottom(), r.right_bottom()],
+                        egui::Stroke::new(1., ui.visuals().text_color()),
+                    );
+                }
             }
         });
         ui.data_mut(|data| data.insert_temp(key, provider));
+        let (zh, en) = match provider {
+            Service::Doubao if self.connections.iter().any(|c| c.catalog_available) => {
+                ("挑一个声音", "Choose a voice")
+            }
+            Service::Doubao => ("连接豆包", "Connect to Doubao"),
+            Service::Fish if self.fish_connection.is_some() => {
+                ("收藏一个 Fish 声音", "Add a Fish voice")
+            }
+            Service::Fish => ("连接 Fish Audio", "Connect to Fish Audio"),
+            Service::Dots if self.local_connections[0].is_some() => {
+                ("用一段录音做一个声音", "Create a voice from a recording")
+            }
+            Service::Dots => ("连接 dots.tts", "Connect to dots.tts"),
+            Service::Sovits if self.local_connections[1].is_some() => (
+                "选择模型和参考录音",
+                "Select a model and reference recording",
+            ),
+            Service::Sovits => ("连接 GPT-SoVITS", "Connect to GPT-SoVITS"),
+            Service::Other => unreachable!("only supported providers have tabs"),
+        };
+        ui.add_space(8.);
+        ui.heading(if english { en } else { zh });
         let mut action = self.services(ui, english, enabled, revision, Some(provider), |_, _| {});
         if provider == Service::Doubao {
             for connection in self.connections.iter().filter(|c| c.catalog_available) {
@@ -936,31 +993,40 @@ impl VoicePanel {
             }
         }
         if accepts(Service::Doubao) && self.doubao_sign_in {
-            let button = ui.add_enabled(
-                enabled,
-                egui::Button::new(if english {
-                    "Sign in to Doubao"
+            if provider.is_some() && !self.connections.iter().any(|c| c.catalog_available) {
+                ui.weak(if english {
+                    "Scan with the Doubao app or verify on the official sign-in page."
                 } else {
-                    "豆包扫码登录"
-                }),
-            );
-            witness("doubao-sign-in", &button);
-            if button.clicked() {
-                action = Some(VoiceAction::BeginDoubao(revision));
+                    "用豆包 App 扫码，或在官方网页中完成登录验证。"
+                });
             }
-            if ui
-                .add_enabled(
+            ui.horizontal_wrapped(|ui| {
+                let button = ui.add_enabled(
                     enabled,
                     egui::Button::new(if english {
-                        "Official web sign-in"
+                        "Sign in to Doubao"
                     } else {
-                        "官方网页登录"
+                        "豆包扫码登录"
                     }),
-                )
-                .clicked()
-            {
-                action = Some(VoiceAction::WebDoubao(revision));
-            }
+                );
+                witness("doubao-sign-in", &button);
+                if button.clicked() {
+                    action = Some(VoiceAction::BeginDoubao(revision));
+                }
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(if english {
+                            "Official web sign-in"
+                        } else {
+                            "官方网页登录"
+                        }),
+                    )
+                    .clicked()
+                {
+                    action = Some(VoiceAction::WebDoubao(revision));
+                }
+            });
         }
         if accepts(Service::Doubao) && self.doubao_resume {
             let resume = ui.add_enabled(
@@ -1054,29 +1120,30 @@ impl VoicePanel {
             }) {
                 continue;
             }
-            let Some(id) = connection else {
-                continue;
-            };
-            let (message, owned, starting) =
-                &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
-            ui.horizontal_wrapped(|ui| {
-                use danmakuvoice::preview_presets::LocalServiceAction::*;
-                ui.label(label);
-                for (op, zh, en, available) in [
-                    (Check, "检查", "Check", true),
-                    (Start, "启动", "Start", !owned && !starting),
-                    (Stop, "停止", "Stop", *owned),
-                ] {
-                    let button = ui.add_enabled(
-                        enabled && available,
-                        egui::Button::new(if english { en } else { zh }),
-                    );
-                    if button.clicked() {
-                        action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
+            if let Some(id) = connection {
+                let (message, owned, starting) =
+                    &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
+                ui.horizontal_wrapped(|ui| {
+                    use danmakuvoice::preview_presets::LocalServiceAction::*;
+                    ui.label(label);
+                    for (op, zh, en, available) in [
+                        (Check, "检查", "Check", true),
+                        (Start, "启动", "Start", !owned && !starting),
+                        (Stop, "停止", "Stop", *owned),
+                    ] {
+                        let button = ui.add_enabled(
+                            enabled && available,
+                            egui::Button::new(if english { en } else { zh }),
+                        );
+                        if button.clicked() {
+                            action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
+                        }
                     }
-                }
-                ui.weak(message);
-            });
+                    ui.weak(message);
+                });
+            } else if provider.is_none() {
+                continue;
+            }
             ui.horizontal_wrapped(|ui| {
                 let button = ui.add_enabled(
                     enabled,
