@@ -699,6 +699,10 @@ mod tests {
     fn compact_lake_rows_keep_archive_identity_stride_and_viewer_click() {
         const COUNT: u64 = 100_003;
         let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| {
+            s.interaction.tooltip_delay = 0.;
+            s.animation_time = 0.;
+        });
         let mut fonts = egui::FontDefinitions::default();
         // An in-memory font alias suffices for layout/hit testing; never query Windows fonts.
         fonts.families.insert(
@@ -810,6 +814,24 @@ mod tests {
         );
         // Click the body (not the old name-only label) and verify one session-scoped UID request.
         let pos = body.pos + egui::vec2(6., 7.);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![]);
+        let hover = frame(vec![]).0;
+        assert!(
+            hover.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.job.text == expected && !t.galley.elided)),
+            "hover must preserve the complete untruncated message"
+        );
+        assert_eq!(
+            hover
+                .iter()
+                .filter(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "¥1.25")
+                )
+                .count(),
+            2,
+            "the full price is in the tooltip as well as the summary"
+        );
         let mouse = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
