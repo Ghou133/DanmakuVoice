@@ -165,6 +165,7 @@ impl Options {
             return Ok(Self {
                 engine: true,
                 local_profile: Some(home),
+                tray: true,
                 account_profile,
                 setup,
                 ..Default::default()
@@ -172,6 +173,7 @@ impl Options {
         }
         let first_run = args.peek().is_none();
         let mut res = Self {
+            tray: first_run,
             setup: first_run,
             engine: first_run,
             ..Self::default()
@@ -752,14 +754,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         if let Some(t) = &self.tray {
             while let Some(a) = t.try_recv() {
-                match a {
-                    tray::TrayAction::Show => {
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    }
-                    tray::TrayAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-                }
+                a.apply(ctx);
             }
         }
         if self
@@ -2852,7 +2847,7 @@ mod fixture_arguments {
     fn local_profile_is_an_explicit_offline_launch_with_optional_setup_replay() {
         for args in [&["--local-profile"][..], &["--local-profile", "--setup"]] {
             let options = parse(args).expect("saved internal profile mode");
-            assert!(options.engine);
+            assert!(options.engine && options.tray);
             assert!(
                 !options.controller_qa() && !options.synthetic_feed && !options.native_login_trial
             );
@@ -2873,7 +2868,7 @@ mod fixture_arguments {
     #[test]
     fn account_profile_is_an_explicit_saved_entry() {
         let selected = parse(&["--account-profile", "--setup"]).unwrap();
-        assert!(selected.engine && selected.account_profile && selected.setup);
+        assert!(selected.engine && selected.account_profile && selected.setup && selected.tray);
         assert!(matches!(
             selected.local_profile,
             Some(crate::ProfileHome::UserLocal)
@@ -2895,7 +2890,7 @@ mod fixture_arguments {
             assert!(
                 !options.fixture
                     && !options.synthetic_feed
-                    && !options.tray
+                    && options.tray == args.is_empty()
                     && !options.controller_qa()
             );
             assert!(!options.native_login_trial);
