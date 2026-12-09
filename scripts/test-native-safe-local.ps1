@@ -3,12 +3,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateNotNullOrEmpty()]
     [ValidateSet('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')]
     [string[]]$Suite = @('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if (-not $Suite -or $Suite.Count -eq 0) { throw 'Choose at least one known test suite.' }
 if (-not $IsWindows) { throw 'Use Windows PowerShell 7 on the test host.' }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $outputPath = [IO.Path]::GetFullPath($OutputDirectory, (Get-Location).ProviderPath)
@@ -96,7 +98,9 @@ try {
     }
     if ((Get-CleanRevision) -ne $commit) { throw 'Source changed while tests ran.' }
     $report.sourceUnchanged = $true
-    $report.verdict = if ($report.suites | Where-Object { -not $_.passed }) { 'not-passed' } else { 'passed' }
+    $report.verdict = if ($report.suites.Count -eq 0 -or ($report.suites | Where-Object { -not $_.passed })) {
+        'not-passed'
+    } else { 'passed' }
 } finally {
     foreach ($key in $oldEnv.Keys) {
         [Environment]::SetEnvironmentVariable($key, $oldEnv[$key], 'Process')
