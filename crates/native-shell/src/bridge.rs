@@ -100,6 +100,7 @@ enum Command {
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
     ResumeDoubao(u64),
+    DoubaoQr(crate::doubao_scan::Request),
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
     LoadModelReference(u64, String),
@@ -223,6 +224,7 @@ pub struct Bridge {
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     pub pending: bool,
+    pub(crate) doubao_scan: crate::doubao_scan::Scan,
     pub audition_cancel: Option<CancellationToken>,
     lake_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     pub lake_cancel: Option<CancellationToken>,
@@ -660,6 +662,13 @@ impl Bridge {
                                 .and_then(View::read),
                         ));
                     }
+                    Command::DoubaoQr(request) => {
+                        let profile = controller.clone();
+                        let wake = ctx.clone();
+                        runtime.spawn(async move {
+                            request.run(&profile, &wake).await;
+                        });
+                    }
                     Command::ResumeDoubao(revision) => send(Reply::View(
                         runtime
                             .block_on(controller.resume_doubao(revision))
@@ -692,6 +701,7 @@ impl Bridge {
             result,
             stop,
             pending: true,
+            doubao_scan: Default::default(),
             audition_cancel: None,
             lake_reply: None,
             lake_cancel: None,
@@ -1190,6 +1200,23 @@ impl Bridge {
     ) {
         self.queue_change(Command::DictionaryVoice(edit));
     }
+    pub(crate) fn poll_doubao(&mut self, ctx: &eframe::egui::Context) {
+        if self.doubao_scan.poll(ctx) {
+            self.account_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn begin_doubao(&mut self, revision: u64) {
+        if self.pending || self.doubao_scan.active() {
+            return;
+        }
+        let request = self.doubao_scan.start(revision);
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(Command::DoubaoQr(request));
+        }
+    }
+
     pub fn resume_doubao(&mut self, revision: u64) {
         self.queue_change(Command::ResumeDoubao(revision));
     }

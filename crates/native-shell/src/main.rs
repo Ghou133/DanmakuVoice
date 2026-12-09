@@ -22,6 +22,7 @@ mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
 mod dots_form;
+mod doubao_scan;
 mod exit;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
@@ -801,6 +802,7 @@ impl eframe::App for App {
             return;
         }
         if let Some(b) = self.bridge.as_mut() {
+            b.poll_doubao(&ctx);
             b.poll_lake_audition();
             b.refresh_account();
             let was_pending = b.pending;
@@ -1455,6 +1457,9 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                if let Some(b) = &mut self.bridge {
+                    b.doubao_scan.retire();
+                }
                 if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.lake_cancel.as_ref()) {
                     cancel.cancel();
                 }
@@ -1477,7 +1482,11 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(form) = &mut self.model_form {
+                let show_scan = b.doubao_scan.active();
+                b.doubao_scan.show(&mut child, english);
+                if show_scan {
+                    // The challenge and cancel action occupy the voice sheet.
+                } else if let Some(form) = &mut self.model_form {
                     match form.show(&mut child, v.revision, english, !b.pending, || {
                         sound_file::choose_reference(frame)
                     }) {
@@ -1580,6 +1589,9 @@ impl eframe::App for App {
                         v.speech,
                         v.revision,
                     ) {
+                        Some(voices::VoiceAction::BeginDoubao(revision)) => {
+                            b.begin_doubao(revision)
+                        }
                         Some(voices::VoiceAction::ResumeDoubao(revision)) => {
                             b.resume_doubao(revision)
                         }

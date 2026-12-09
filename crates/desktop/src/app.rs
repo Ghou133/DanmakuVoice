@@ -10,6 +10,8 @@ mod chat_send;
 mod moderation;
 #[path = "native_bili_qr.rs"]
 pub mod native_bili_qr;
+#[path = "native_doubao.rs"]
+pub mod native_doubao;
 #[path = "native_room.rs"]
 pub mod native_room;
 #[path = "preview_bindings.rs"]
@@ -1133,6 +1135,7 @@ impl Application {
             "network_disabled":state.network_disabled,
             // The saved Doubao login still exists but the service rejected or paused it;
             // settings offer a new QR login or manual resume until resolved.
+            "native_doubao_sign_in": state.saved_account_qr,
             "doubao_login_expired": show_doubao_status && dobao::DoubaoClient::login_rejected(),
             "doubao_pause_reason": show_doubao_status
                 .then(dobao::DoubaoClient::process_pause_reason)
@@ -2956,30 +2959,57 @@ impl Application {
 
     async fn begin_doubao(&self, requested_id: Option<&str>) -> Result<(), String> {
         self.require_network()?;
-        let (generation, cancel) = {
-            let mut state = self.lock()?;
-            let connections = state.store.connections().map_err(display)?;
-            let id = if let Some(id) = requested_id {
-                if !connections
-                    .iter()
-                    .any(|c| c.id == id && c.settings.provider() == Provider::Doubao)
-                {
-                    return Err("豆包连接不存在".into());
-                }
-                id.to_owned()
-            } else {
-                connections
-                    .iter()
-                    .find(|c| c.settings.provider() == Provider::Doubao)
-                    .map(|c| c.id.clone())
-                    .unwrap_or_else(|| Uuid::new_v4().to_string())
-            };
-            let token = state.begin_qr("doubao");
-            state.doubao_connection = Some(id);
-            token
-        };
-        let request = QrRequest::new(self, generation);
         let auth = DoubaoQrAuth::new().map_err(display)?;
+        let (generation, cancel) = self.reserve_doubao(requested_id, None)?;
+        self.issue_doubao(&auth, generation, cancel).await
+    }
+
+    fn reserve_doubao(
+        &self,
+        requested_id: Option<&str>,
+        native_request: Option<(u64, &CancellationToken)>,
+    ) -> Result<(u64, CancellationToken), String> {
+        let mut state = self.lock()?;
+        if let Some((revision, cancel)) = native_request
+            && (cancel.is_cancelled()
+                || !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision)
+        {
+            return Err("当前档案或声音设置已变更 / Profile or settings unavailable".into());
+        }
+        let connections = state.store.connections().map_err(display)?;
+        let id = if let Some(id) = requested_id {
+            if !connections
+                .iter()
+                .any(|c| c.id == id && c.settings.provider() == Provider::Doubao)
+            {
+                return Err("豆包连接不存在".into());
+            }
+            id.to_owned()
+        } else {
+            connections
+                .iter()
+                .find(|c| c.settings.provider() == Provider::Doubao)
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string())
+        };
+        let (generation, _) = state.begin_qr("doubao");
+        if let Some((_, cancel)) = native_request {
+            state.qr_cancel = cancel.child_token();
+        }
+        state.doubao_connection = Some(id);
+        Ok((generation, state.qr_cancel.clone()))
+    }
+
+    async fn issue_doubao(
+        &self,
+        auth: &DoubaoQrAuth,
+        generation: u64,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let request = QrRequest::new(self, generation);
         let result = auth.start_qr_login(&cancel).await.map_err(display);
         let mut state = self.lock()?;
         if state.qr_generation != generation || cancel.is_cancelled() {
@@ -3004,8 +3034,24 @@ impl Application {
 
     async fn poll_doubao(&self) -> Result<(), String> {
         self.require_network()?;
+        let auth = DoubaoQrAuth::new().map_err(display)?;
+        self.poll_doubao_with(&auth, None).await
+    }
+
+    async fn poll_doubao_with(
+        &self,
+        auth: &DoubaoQrAuth,
+        expected: Option<(u64, u64)>,
+    ) -> Result<(), String> {
         let (generation, cancel, session) = {
             let mut state = self.lock()?;
+            if expected.is_some_and(|(id, rev)| {
+                id != state.qr_generation
+                    || state.config_revision != rev
+                    || state.config_snapshot.is_none()
+            }) {
+                return Err("扫码已取消 / Sign-in cancelled".into());
+            }
             if state.doubao_qr.is_none() || !state.qr_poll_ready("doubao") {
                 return Ok(());
             }
@@ -3016,7 +3062,6 @@ impl Application {
             )
         };
         let request = QrRequest::new(self, generation);
-        let auth = DoubaoQrAuth::new().map_err(display)?;
         let (result, cookie) = {
             let mut session = session.lock().await;
             let result = auth
@@ -3033,6 +3078,11 @@ impl Application {
         let mut state = self.lock()?;
         if state.qr_generation != generation || cancel.is_cancelled() {
             return Ok(());
+        }
+        if expected
+            .is_some_and(|(_, rev)| state.config_revision != rev || state.config_snapshot.is_none())
+        {
+            return Err("声音设置已更新 / Voice settings changed".into());
         }
         match result {
             Ok(QrStatus::Waiting) => {
