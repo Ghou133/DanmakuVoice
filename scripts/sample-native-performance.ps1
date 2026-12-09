@@ -1,41 +1,140 @@
-param([int]$RootProcessId, [string]$PhaseFile, [string]$Output, [int]$Seconds=180)
-$ErrorActionPreference='Stop'
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$RootProcessId,
+    [Parameter(Mandatory)][string]$PhaseFile,
+    [Parameter(Mandatory)][string]$Output,
+    [ValidateRange(1,2147483647)][int]$Seconds = 180
+)
+$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'native-process-tree.ps1')
+. (Join-Path $PSScriptRoot 'native-process-memory.ps1')
 if (Test-Path -LiteralPath $Output) { throw 'Choose a new evidence output.' }
-$rows = @()
+
+function Get-Phase {
+    if (Test-Path -LiteralPath $PhaseFile) {
+        $label = Get-Content -LiteralPath $PhaseFile -Raw
+        if ($null -ne $label) { return $label.Trim() }
+    }
+    return 'starting'
+}
+
+function Get-ProcessStartUtc([int]$ProcessId) {
+    $instance = $null
+    try {
+        $instance = Get-Process -Id $ProcessId -ErrorAction Stop
+        return $instance.StartTime.ToUniversalTime()
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $instance) { $instance.Dispose() }
+    }
+}
+
+$rootStart = Get-ProcessStartUtc $RootProcessId
+if ($null -eq $rootStart) { return }
+$rows = [Collections.Generic.List[object]]::new()
 $prior = @{}
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$priorTime = 0.0
-while ($clock.Elapsed.TotalSeconds -lt $Seconds -and (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue)) {
-    $phaseStart = if (Test-Path -LiteralPath $PhaseFile) { (Get-Content -LiteralPath $PhaseFile -Raw).Trim() } else {'starting'}
-    $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate)
-    $ids = @(Select-AuditProcessTree $all $RootProcessId | ForEach-Object { [int]$_.ProcessId })
+while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
+    $phaseStart = Get-Phase
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate)
+    $tree = @(Select-AuditProcessTree $all $RootProcessId)
     $now = $clock.Elapsed.TotalSeconds
-    $processes = @()
-    foreach ($id in $ids) {
-        $process = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if (!$process) { continue }
-        $identity = "$id`:$($process.StartTime.ToUniversalTime().Ticks)"
-        $cpu = [double]$process.CPU
-        $delta = if ($prior.ContainsKey($identity)) { [Math]::Max(0, $cpu-$prior[$identity]) } else { $null }
-        $group = if ($id -eq $RootProcessId) { 'main' } elseif ($process.ProcessName -match 'msedgewebview2') { 'webview' } elseif ($process.ProcessName -match 'python|ffmpeg') { 'tts' } else { 'other' }
-        $processes += [pscustomobject]@{pid=$id; group=$group; cpuOneCorePercent=$(if ($null -ne $delta) {$delta/($now-$priorTime)*100} else {$null}); workingSetBytes=$process.WorkingSet64; privateBytes=$process.PrivateMemorySize64; handles=$process.HandleCount}
-        $prior[$identity]=$cpu
+    $selected = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $tree) {
+        $id = [int]$entry.ProcessId
+        if ($null -eq $entry.CreationDate) { continue }
+        $process = $null
+        try {
+            $process = Get-Process -Id $id -ErrorAction Stop
+            $start = $process.StartTime.ToUniversalTime()
+            $cimStart = $entry.CreationDate.ToUniversalTime()
+            # Win32_Process truncates the native timestamp to microseconds.
+            if ([Math]::Abs($start.Ticks - $cimStart.Ticks) -gt [TimeSpan]::TicksPerMillisecond) { continue }
+            if ($id -eq $RootProcessId -and $start.Ticks -ne $rootStart.Ticks) { continue }
+            $group = if ($id -eq $RootProcessId) { 'main' } elseif ($process.ProcessName -match 'msedgewebview2') { 'webview' } elseif ($process.ProcessName -match 'python|ffmpeg') { 'tts' } else { 'other' }
+            $cpu = $process.CPU
+            $selected.Add([pscustomobject]@{
+                pid = $id
+                startUtc = $start
+                group = $group
+                cpuSeconds = $cpu
+                cpuSampleTime = $clock.Elapsed.TotalSeconds
+                workingSetBytes = $process.WorkingSet64
+                privateBytes = $process.PrivateMemorySize64
+                handles = $process.HandleCount
+            })
+        } catch {
+            # A selected process can leave the tree mid-query.
+            continue
+        } finally {
+            if ($null -ne $process) { $process.Dispose() }
+        }
     }
-    $gpu = @()
+    if ($RootProcessId -notin $selected.pid) { break }
+    $privateWorkingSets = Get-AuditPrivateWorkingSet -ProcessIds @($selected | ForEach-Object { $_.pid })
+    # Collector observation time, not the provider counter's measurement time.
+    $privateWorkingSetSampleUtc = [DateTime]::UtcNow.ToString('o')
+
+    $counterSamples = @()
     $gpuError = $null
     try {
         $sample = Get-Counter '\GPU Engine(*)\Utilization Percentage','\GPU Process Memory(*)\Dedicated Usage','\GPU Process Memory(*)\Shared Usage' -ErrorAction Stop
-        foreach ($counter in $sample.CounterSamples) {
-            if ($counter.InstanceName -match '^pid_(\d+)_' -and [int]$Matches[1] -in $ids) {
-                $gpu += [pscustomobject]@{instance=$counter.InstanceName; counter=($counter.Path -split '\\')[-1]; value=$counter.CookedValue}
-            }
+        $counterSamples = @($sample.CounterSamples)
+    } catch {
+        $gpuError = $_.Exception.Message
+    }
+
+    $processes = [Collections.Generic.List[object]]::new()
+    $stableIds = [Collections.Generic.HashSet[int]]::new()
+    $next = @{}
+    $privateObserved = 0
+    foreach ($candidate in $selected) {
+        $id = $candidate.pid
+        $current = Get-ProcessStartUtc $id
+        # Both CIM memory and PDH counters carry PIDs, not creation times.
+        # Keep only identities which survived the entire query unchanged.
+        if ($null -eq $current -or $current.Ticks -ne $candidate.startUtc.Ticks) { continue }
+        [void]$stableIds.Add($id)
+        $identity = '{0}:{1}' -f $id, $candidate.startUtc.Ticks
+        $last = $prior[$identity]
+        $cpuPercent = if ($null -ne $candidate.cpuSeconds -and $null -ne $last -and
+            $candidate.cpuSampleTime -gt $last.cpuSampleTime -and $candidate.cpuSeconds -ge $last.cpuSeconds) {
+            ($candidate.cpuSeconds - $last.cpuSeconds) / ($candidate.cpuSampleTime - $last.cpuSampleTime) * 100
+        } else { $null }
+        $privateWorkingSet = $privateWorkingSets[$id]
+        if ($null -ne $privateWorkingSet) { ++$privateObserved }
+        $processes.Add([pscustomobject]@{
+            pid = $id
+            processIdentity = $identity
+            processStartUtc = $candidate.startUtc.ToString('o')
+            group = $candidate.group
+            cpuOneCorePercent = $cpuPercent
+            workingSetBytes = $candidate.workingSetBytes
+            privateBytes = $candidate.privateBytes
+            privateWorkingSetBytes = $privateWorkingSet
+            handles = $candidate.handles
+        })
+        if ($null -ne $candidate.cpuSeconds) { $next[$identity] = $candidate }
+    }
+    if (!$stableIds.Contains($RootProcessId)) { break }
+    $gpu = @(foreach ($counter in $counterSamples) {
+        if ($counter.InstanceName -match '^pid_(\d+)_' -and $stableIds.Contains([int]$Matches[1])) {
+            [pscustomobject]@{instance=$counter.InstanceName; counter=($counter.Path -split '\\')[-1]; value=$counter.CookedValue}
         }
-    } catch { $gpuError=$_.Exception.Message }
-    $phase = if (Test-Path -LiteralPath $PhaseFile) { (Get-Content -LiteralPath $PhaseFile -Raw).Trim() } else {'starting'}
-    if ($phase -ne $phaseStart) { $phase='transition' }
-    $rows += [pscustomobject]@{seconds=$now; phase=$phase; processes=$processes; gpu=$gpu; gpuError=$gpuError}
-    $priorTime=$now
+    })
+    $phase = Get-Phase
+    if ($phase -ne $phaseStart) { $phase = 'transition' }
+    $rows.Add([pscustomobject]@{
+        seconds = $now
+        phase = $phase
+        processes = $processes
+        gpu = $gpu
+        gpuError = $gpuError
+        privateWorkingSetSampleUtc = $privateWorkingSetSampleUtc
+        privateWorkingSetCoverage = [pscustomobject]@{observedProcesses = $privateObserved; expectedProcesses = $tree.Count}
+    })
+    $prior = $next
     $rows | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Output -Encoding UTF8
     Start-Sleep -Seconds 1
 }
