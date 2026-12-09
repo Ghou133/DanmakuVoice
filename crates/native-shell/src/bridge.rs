@@ -132,8 +132,47 @@ enum Command {
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
+async fn forward_room_updates(
+    mut updates: danmakuvoice::NativeRoomUpdates,
+    tx: tokio::sync::watch::Sender<danmakuvoice::NativeRoomFrame>,
+    mut observer: Option<danmakuvoice::AudienceFeed>,
+    wake: eframe::egui::Context,
+) {
+    loop {
+        if let Some(feed) = observer.as_mut() {
+            tokio::select! {
+                change = updates.changed() => {
+                    if !change { break; }
+                }
+                change = feed.changed() => {
+                    if !change { observer = None; }
+                    wake.request_repaint();
+                    continue;
+                }
+            }
+        } else if !updates.changed().await {
+            break;
+        }
+
+        let frame = updates.frame();
+        let running = frame.running;
+        if tx.send(frame).is_err() {
+            break;
+        }
+        wake.request_repaint();
+        if !running {
+            break;
+        }
+    }
+}
+
+struct RoomSubscription {
+    frames: tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>,
+    audience: Option<danmakuvoice::AudienceFeed>,
+}
+
 enum Reply {
-    RoomStarted(Result<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>, String>),
+    RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(Result<Box<View>, String>),
     ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
@@ -169,6 +208,7 @@ pub struct Bridge {
     room_frames: Option<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>>,
     pub(crate) room: Option<danmakuvoice::NativeRoomFrame>,
     pub(crate) entered: bool,
+    pub(crate) audience: Option<danmakuvoice::AudienceFeed>,
     account_changed: Arc<std::sync::atomic::AtomicBool>,
     tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
@@ -567,20 +607,17 @@ impl Bridge {
                             .map(|mut updates| {
                                 let (tx, rx) = tokio::sync::watch::channel(updates.frame());
                                 let wake = ctx.clone();
-                                room_task = Some(runtime.spawn(async move {
-                                    while updates.changed().await {
-                                        let frame = updates.frame();
-                                        let running = frame.running;
-                                        if tx.send(frame).is_err() {
-                                            break;
-                                        }
-                                        wake.request_repaint();
-                                        if !running {
-                                            break;
-                                        }
-                                    }
-                                }));
-                                rx
+                                let audience = runtime.block_on(updates.audience_feed());
+                                room_task = Some(runtime.spawn(forward_room_updates(
+                                    updates,
+                                    tx,
+                                    audience.clone(),
+                                    wake,
+                                )));
+                                RoomSubscription {
+                                    frames: rx,
+                                    audience,
+                                }
                             });
                         send(Reply::RoomStarted(result));
                     }
@@ -617,6 +654,7 @@ impl Bridge {
             login,
             room_cancel: None,
             room_frames: None,
+            audience: None,
             room: None,
             entered: false,
             account_changed,
@@ -741,9 +779,10 @@ impl Bridge {
             Reply::RoomStarted(result) => {
                 self.room_cancel = None;
                 match result {
-                    Ok(mut rx) => {
-                        self.room = Some(rx.borrow_and_update().clone());
-                        self.room_frames = Some(rx);
+                    Ok(mut room) => {
+                        self.room = Some(room.frames.borrow_and_update().clone());
+                        self.room_frames = Some(room.frames);
+                        self.audience = room.audience;
                         self.entered = true;
                         self.error = None;
                     }
@@ -757,6 +796,7 @@ impl Bridge {
                 if result.is_ok() {
                     self.room = None;
                     self.room_frames = None;
+                    self.audience = None;
                 }
                 result
             }

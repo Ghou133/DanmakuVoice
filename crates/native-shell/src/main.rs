@@ -3,6 +3,7 @@
 //! speech or OBS.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod about;
+mod audience;
 mod backup;
 mod bridge;
 mod chrome;
@@ -341,6 +342,7 @@ struct App {
     history: history::HistoryPane,
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
+    audience: audience::Pane,
     editing_preset: Option<String>,
     awaiting_reference: Option<String>,
     model_form: Option<sovits_form::Form>,
@@ -1154,10 +1156,31 @@ impl eframe::App for App {
                 }
                 return;
             }
+            if let Some((room, feed)) = self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.room.as_ref().zip(b.audience.as_ref()))
+                && room.running
+                && !scene.deep
+                && !self.drawer
+                && !self.voice_open
+            {
+                self.audience.show_feed(
+                    ui,
+                    rect(48., 165., 166., 28.),
+                    &room.history.session_id,
+                    room.account_uid,
+                    feed,
+                    english,
+                );
+            } else {
+                self.audience.clear();
+            }
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if active
                 && !self.drawer
                 && !self.voice_open
+                && !self.audience.open()
                 && (!scene.deep
                     || !ctx
                         .pointer_hover_pos()
@@ -2440,6 +2463,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 history: Default::default(),
                 glass: Default::default(),
                 voice_open: false,
+                audience: Default::default(),
                 editing_preset: None,
                 awaiting_reference: None,
                 model_form: None,
@@ -2519,6 +2543,7 @@ mod navigation_tests {
             history: Default::default(),
             glass: Default::default(),
             voice_open: false,
+            audience: Default::default(),
             editing_preset: None,
             awaiting_reference: None,
             model_form: None,

@@ -16,6 +16,7 @@ pub struct NativeRoomEntry {
 
 #[derive(Clone, Debug)]
 pub struct NativeRoomFrame {
+    pub account_uid: u64,
     pub running: bool,
     pub status: &'static str,
     pub history: HistoryStats,
@@ -30,6 +31,7 @@ impl NativeRoomFrame {
 }
 
 pub struct NativeRoomUpdates {
+    uid: u64,
     rx: watch::Receiver<LiveSnapshot>,
     history: LiveHistory,
     source: std::sync::Weak<LiveController>,
@@ -37,6 +39,10 @@ pub struct NativeRoomUpdates {
 }
 
 impl NativeRoomUpdates {
+    pub async fn audience_feed(&self) -> Option<danmakuvoice_engine::audience::AudienceFeed> {
+        self.source.upgrade()?.audience_feed().await
+    }
+
     pub async fn changed(&mut self) -> bool {
         if let Some(queue) = self.queue.as_mut() {
             tokio::select! {
@@ -63,6 +69,7 @@ impl NativeRoomUpdates {
                 .then(|| event.clone())
         });
         NativeRoomFrame {
+            account_uid: self.uid,
             speaking,
             running: live.running,
             status: room_state(&live.room_state).0,
@@ -161,6 +168,7 @@ impl crate::OfflinePreview {
             }
             state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
             Ok(NativeRoomUpdates {
+                uid: entry.uid,
                 rx,
                 history: state.live_history.clone(),
                 source,

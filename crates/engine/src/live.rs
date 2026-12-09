@@ -329,6 +329,10 @@ impl LiveController {
         self.room.audience_snapshot()
     }
 
+    pub async fn audience_feed(&self) -> Option<crate::audience::AudienceFeed> {
+        self.room.audience_feed().await
+    }
+
     pub async fn request_audience(&self, more: bool) -> Result<(), LiveError> {
         self.room.request_audience(more).await?;
         Ok(())
