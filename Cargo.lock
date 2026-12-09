@@ -1206,6 +1206,7 @@ name = "danmakuvoice-native"
 version = "0.3.8"
 dependencies = [
  "chrono",
+ "clipboard-win",
  "danmaku-native-scene",
  "danmakuvoice-desktop-core",
  "danmakuvoice-engine",
