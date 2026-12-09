@@ -205,6 +205,12 @@ impl ReadingsPane {
                 .as_ref()
                 .is_none_or(|d| !d.composing && d.command().is_none())
     }
+    pub(super) fn focus_draft(&mut self) {
+        if let Some(draft) = &mut self.draft {
+            draft.focus = true;
+        }
+    }
+
     fn open(&mut self, group: Group, original: Option<Pair>, revision: u64) {
         let value = original.clone().unwrap_or(Pair {
             from: String::new(),
