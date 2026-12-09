@@ -235,7 +235,7 @@ fn same_gift(left: &LiveEvent, right: &LiveEvent) -> bool {
         && left.kind == EventKind::Gift
         && right.kind == EventKind::Gift
         && left.user_id == right.user_id
-        && (left.user_id.is_some() || left.user_name == right.user_name)
+        && left.user_id.is_some_and(|uid| uid > 0)
         && left.gift_name == right.gift_name
         && left.coin_type == right.coin_type
 }
@@ -252,6 +252,47 @@ mod tests {
         event.price_yuan = price;
         event.platform_event_id = Some(id.into());
         event
+    }
+
+    #[test]
+    fn masked_gift_packets_only_merge_with_confirmed_identity() {
+        let now = Instant::now();
+        let mut pipeline = EventPipeline::new(GiftMergeSettings {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for (room, uid, tid) in [
+            (42, 0, "a"),
+            (42, 0, "a"),
+            (42, 0, "b"),
+            (42, 7, "c"),
+            (42, 8, "d"),
+            (42, 7, "e"),
+            (43, 7, "c"),
+        ] {
+            let packet = serde_json::json!({"cmd":"SEND_GIFT","data":{
+                "uid":uid,"uname":"viewer","giftName":"gift","num":1,"price":1000,
+                "tid":tid,"batch_combo_id":"shared"
+            }});
+            let event = crate::bilibili::parse_live_event(room, 0, &packet).unwrap();
+            assert!(pipeline.ingest(event, now).is_empty());
+        }
+        let groups = pipeline.set_merge_settings(Default::default()).unwrap();
+        let rows: Vec<_> = groups
+            .iter()
+            .map(|event| (event.room_id, event.user_id, event.quantity))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (42, None, 1),
+                (42, None, 1),
+                (42, Some(7), 2),
+                (42, Some(8), 1),
+                (43, Some(7), 1)
+            ]
+        );
     }
 
     #[test]
