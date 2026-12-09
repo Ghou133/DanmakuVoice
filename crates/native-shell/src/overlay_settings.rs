@@ -960,10 +960,10 @@ fn ridge(start: f32, curves: &[[f32; 6]]) -> Vec<f32> {
                 + vec2(x1, y1) * (3. * u * u * t)
                 + vec2(x2, y2) * (3. * u * t * t)
                 + vec2(x3, y3) * t.powi(3);
-            for x in
-                (last.x - 0.5).ceil().max(0.) as usize..((next.x - 0.5).ceil() as usize).min(640)
-            {
-                heights[x] = egui::lerp(
+            let start = (last.x - 0.5).ceil().max(0.) as usize;
+            let end = (next.x - 0.5).ceil() as usize;
+            for (x, height) in heights.iter_mut().enumerate().take(end).skip(start) {
+                *height = egui::lerp(
                     last.y..=next.y,
                     (x as f32 + 0.5 - last.x) / (next.x - last.x),
                 );

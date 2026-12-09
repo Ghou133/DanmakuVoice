@@ -149,11 +149,8 @@ fn exercise_inline(english: bool, viewport: egui::Vec2) {
     lake.click(back);
     lake.frame(vec![]);
     lake.button(tr("直播间", "Live room"), true);
-    lake.button(
-        tr("扫码更换或重新核验账号", "Change or verify account"),
-        false,
-    );
-    assert!(lake.app.guide.is_some());
+    lake.button(tr("扫码登录", "Scan to sign in"), false);
+    assert!(lake.app.bridge.as_ref().unwrap().room_qr.is_some());
     lake.finish();
 }
 
@@ -185,7 +182,7 @@ fn provider_layout(en: bool, viewport: egui::Vec2) {
     lake.app.options.account_profile = true;
     lake.frame(vec![]);
     lake.button("Saved", false);
-    lake.button(tr("添加声音", "Add voice"), true);
+    lake.button(tr("添加声音", "Add a voice"), true);
     lake.button("Fish Audio", false);
     assert!(
         lake.frame(vec![])

@@ -1408,8 +1408,6 @@ impl VoicePanel {
                     action = Some(VoiceAction::ChooseDirectory(revision, kind));
                 }
                 if let Some(path) = directory {
-                    ui.add(egui::Label::new(egui::RichText::new(path).small()).truncate())
-                        .on_hover_text(path);
                     if ui
                         .add_enabled(
                             enabled,
@@ -1423,6 +1421,8 @@ impl VoicePanel {
                     {
                         action = Some(VoiceAction::ClearDirectory(revision, kind));
                     }
+                    ui.add(egui::Label::new(egui::RichText::new(path).small()).truncate())
+                        .on_hover_text(path);
                 }
             });
         }
