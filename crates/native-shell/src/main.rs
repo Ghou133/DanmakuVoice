@@ -33,6 +33,7 @@ mod fish_form;
 mod fixture;
 mod fonts;
 mod history;
+mod lake_header;
 mod lake_peek;
 mod lake_volume;
 #[cfg(feature = "qa-fixtures")]
@@ -344,6 +345,7 @@ impl LeaveQueue {
     }
 }
 struct App {
+    header: lake_header::Clock,
     #[cfg(feature = "native-receive-trial")]
     receive_trial: Option<TrialWindow>,
     leave: LeaveQueue,
@@ -1202,6 +1204,24 @@ impl eframe::App for App {
             if !scene.deep || self.drawer || self.voice_open {
                 self.history.clear_moderation();
             }
+            let header_area = if scene.deep {
+                Rect::NOTHING
+            } else {
+                let delay = self
+                    .header
+                    .refresh(ctx.input(|input| input.time), scene.night);
+                if active {
+                    ctx.request_repaint_after(delay);
+                }
+                let room = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .map_or(tr("直播间", "Live room"), |view| {
+                        view.console.lake_room.as_str()
+                    });
+                self.header.paint(ui.painter(), r, room, ink, muted)
+            };
             if let Some((room, feed)) = self
                 .bridge
                 .as_ref()
@@ -1213,7 +1233,10 @@ impl eframe::App for App {
             {
                 self.audience.show_feed(
                     ui,
-                    rect(48., 165., 166., 28.),
+                    Rect::from_min_size(
+                        header_area.right_center() + vec2(10. * sx, -12. * sy),
+                        vec2(100. * sx, 24. * sy),
+                    ),
                     &room.history.session_id,
                     room.account_uid,
                     feed,
@@ -1310,26 +1333,30 @@ impl eframe::App for App {
             // content must use the same scene as its already-painted lake.
             let p = ui.painter().clone();
             if !scene.deep {
+                let view = self.bridge.as_ref().and_then(|b| b.view.as_ref());
+                if !self.drawer
+                    && !self.voice_open
+                    && !self.audience.open()
+                    && self
+                        .bridge
+                        .as_ref()
+                        .is_some_and(|b| b.login.is_some() && !b.pending)
+                    && view.is_some_and(|v| {
+                        v.moderation_enabled
+                            && v.console.scope.room.is_some()
+                            && v.console.scope.room == v.console.scope.selected
+                    })
+                    && ui
+                        .interact(header_area, ui.id().with("lake-title"), Sense::click())
+                        .on_hover_text(tr("修改直播标题和分区", "Edit stream title and category"))
+                        .clicked()
+                    && let Some(b) = self.bridge.as_mut()
+                {
+                    b.console_pane.open_from_header();
+                    self.drawer = true;
+                }
                 p.text(
-                    rect(50., 59., 1., 1.).min,
-                    Align2::LEFT_TOP,
-                    if !scene.night {
-                        tr("晨雾  /  afternoon", "Mist  /  afternoon")
-                    } else {
-                        tr("夜幕  /  evening", "Night  /  evening")
-                    },
-                    serif(17.),
-                    muted,
-                );
-                p.text(
-                    rect(50., 94., 1., 1.).min,
-                    Align2::LEFT_TOP,
-                    tr("超绝可爱弹幕姬", "DanmakuVoice"),
-                    serif(27.),
-                    ink,
-                );
-                p.text(
-                    rect(50., 141., 1., 1.).min,
+                    rect(96., 177., 1., 1.).min,
                     Align2::LEFT_TOP,
                     if self.options.controller_qa() {
                         #[cfg(feature = "qa-fixtures")]
@@ -1388,7 +1415,7 @@ impl eframe::App for App {
                     } else if self.options.fixture {
                         tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
                     } else {
-                        tr("NATIVE PREVIEW  ·  离线预览", "NATIVE PREVIEW  ·  Offline")
+                        tr("未连接直播间", "No room connected")
                     },
                     body(12.),
                     muted,
@@ -2905,6 +2932,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut motion = motion::Preference::attach(cc);
             let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {
+                header: Default::default(),
                 #[cfg(feature = "native-receive-trial")]
                 receive_trial,
                 leave: Default::default(),
@@ -2987,6 +3015,7 @@ mod navigation_tests {
 
     pub(super) fn scene_harness(deep: bool) -> App {
         App {
+            header: Default::default(),
             #[cfg(feature = "native-receive-trial")]
             receive_trial: None,
             leave: LeaveQueue::default(),
@@ -3414,8 +3443,11 @@ mod navigation_tests {
         assert!(app.reduced);
         app.anim_until = Some(Instant::now() + Duration::from_secs(2));
         for (day, title) in [(false, "evening"), (true, "afternoon")] {
+            app.header.read = || "2026-12-10T03:04:00".parse().unwrap();
             app.options.day = day;
             let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert!(labels.contains(&format!("Thursday {title}")));
+            assert!(labels.contains(&"DEC 10 · 03:04".to_owned()));
             assert!(labels.iter().any(|label| label.contains(title)));
             assert!(
                 labels

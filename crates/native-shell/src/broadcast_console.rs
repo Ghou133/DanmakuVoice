@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default, Clone, Debug)]
 pub struct ConsoleView {
+    pub lake_room: String,
     pub scope: ConsoleScope,
     title: String,
     area: u64,
@@ -16,8 +17,13 @@ pub struct ConsoleView {
 impl ConsoleView {
     pub fn read(view: &Value) -> Result<Self, String> {
         let v = &view["broadcast"];
+        let lake_room =
+            crate::lake_header::room_label(view, view["preferences"]["language"] == "en");
         let Some(scope) = v.get("scope") else {
-            return Ok(Self::default());
+            return Ok(Self {
+                lake_room,
+                ..Default::default()
+            });
         };
         let mut areas = vec![];
         for parent in v["areas"].as_array().into_iter().flatten() {
@@ -31,6 +37,7 @@ impl ConsoleView {
             }
         }
         Ok(Self {
+            lake_room,
             scope: serde_json::from_value(scope.clone()).map_err(|e| e.to_string())?,
             title: v["room"]["title"].as_str().unwrap_or_default().into(),
             area: v["room"]["area_id"].as_u64().unwrap_or(0),
@@ -82,6 +89,9 @@ pub struct ConsolePane {
     revealed: Option<(ConsoleScope, StreamField, StreamField)>,
 }
 impl ConsolePane {
+    pub fn open_from_header(&mut self) {
+        self.open = true;
+    }
     pub fn is_open(&self) -> bool {
         self.open
     }
