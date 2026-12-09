@@ -1,4 +1,4 @@
-//! The native event switches and monetary thresholds reuse the ordinary rules save path. Callers
+//! Native event switches, thresholds and announcement templates reuse the rules save path. Callers
 //! can neither supply a full rule set nor select a profile or device.
 use super::OfflinePreview;
 pub use danmakuvoice_engine::rules::MAX_TEMPLATE_BYTES;
@@ -52,18 +52,45 @@ pub struct RulePanelEdit {
     pub gift_minimum: Option<f64>,
     pub super_chat_minimum: Option<f64>,
     pub danmaku_template: Option<String>,
+    pub gift_template: Option<String>,
 }
 
-/// The reset button must use the production engine's default, including punctuation.
-pub fn default_danmaku_template() -> String {
-    danmakuvoice_engine::rules::EventTemplates::default().danmaku
+/// Native-editable templates are an explicit allowlist, never a free-form JSON path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuleTemplate {
+    #[default]
+    Chat,
+    Gift,
+}
+impl RuleTemplate {
+    pub const ALL: [Self; 2] = [Self::Chat, Self::Gift];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Chat => "danmaku",
+            Self::Gift => "gift",
+        }
+    }
+
+    pub fn default_text(self) -> String {
+        let defaults = danmakuvoice_engine::rules::EventTemplates::default();
+        match self {
+            Self::Chat => defaults.danmaku,
+            Self::Gift => defaults.gift,
+        }
+    }
 }
 
-/// Validate the live template grammar without constructing a service, opening a device,
-/// or accessing the profile. The authoritative write validates the complete rule set again.
-pub fn check_danmaku_template(text: &str) -> Result<(), String> {
+/// Validate drafts with the live grammar, without opening a service or device.
+pub fn check_rule_template(text: &str) -> Result<(), String> {
     danmakuvoice_engine::rules::validate_template(text).map_err(|e| e.to_string())
 }
+
+// Compatibility entry points for clients of the original chat-only preview.
+pub fn default_danmaku_template() -> String {
+    RuleTemplate::Chat.default_text()
+}
+pub use check_rule_template as check_danmaku_template;
 
 impl OfflinePreview {
     /// Save exactly one switch, at the same configuration revision shown to the
@@ -112,16 +139,16 @@ impl OfflinePreview {
                 }
             }
         }
-        if let Some(text) = edit.danmaku_template {
-            let current = snapshot["rules"]["templates"]["danmaku"]
-                .as_str()
-                .ok_or("弹幕播报模板未就绪")?;
-            if text != current {
-                // Keep invalid, possibly provisional drafts outside the dispatch
-                // diagnostic stream as well as the database. rules.save still
-                // validates the complete accepted candidate on the write path.
-                check_danmaku_template(&text)?;
-                snapshot["rules"]["templates"]["danmaku"] = Value::String(text);
+        for (kind, text) in [
+            (RuleTemplate::Chat, edit.danmaku_template),
+            (RuleTemplate::Gift, edit.gift_template),
+        ] {
+            let Some(text) = text else { continue };
+            let target = &mut snapshot["rules"]["templates"][kind.key()];
+            if text != target.as_str().ok_or("播报模板未就绪")? {
+                // Invalid drafts must not update the database or the dispatch diagnostic stream.
+                check_rule_template(&text)?;
+                *target = Value::String(text);
                 changed = true;
             }
         }
@@ -311,11 +338,61 @@ mod tests {
             .unwrap();
         assert_eq!(silent["rules"]["templates"]["danmaku"], "");
         let restored = preview
-            .edit_event_rules(edit(revision(&silent), &default_danmaku_template()))
+            .edit_event_rules(edit(revision(&silent), &RuleTemplate::Chat.default_text()))
             .await
             .unwrap();
         assert_eq!(restored["rules"], before["rules"]);
     }
+    #[tokio::test]
+    async fn gift_template_uses_its_own_fields_and_rolls_back_invalid_combined_changes() {
+        use danmakuvoice_engine::{
+            model::{EventKind, LiveEvent},
+            rules::RuleSet,
+        };
+        let preview = OfflinePreview::open().unwrap();
+        let before = preview.snapshot_since(None).unwrap();
+        let text = "{user_name}：{gift_name}×{gift_num}，共{price}元";
+        let after = preview
+            .edit_event_rules(RulePanelEdit {
+                revision: revision(&before),
+                gift_template: Some(text.into()),
+                gift_minimum: Some(2.5),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut expected = before["rules"].clone();
+        expected["events"]["gift_threshold_yuan"] = json!(2.5);
+        expected["templates"]["gift"] = json!(text);
+        assert_eq!(persisted_rules(&preview), expected);
+        assert_eq!(after["rules"], expected);
+        let stored: RuleSet = serde_json::from_value(persisted_rules(&preview)).unwrap();
+        let mut gift = LiveEvent::danmaku(1, None, "小青", "");
+        gift.kind = EventKind::Gift;
+        gift.gift_name = "小花".into();
+        gift.quantity = 3;
+        gift.price_yuan = 2.5;
+        gift.coin_type = Some("gold".into());
+        assert_eq!(
+            stored.preview(&gift, &[], &[]).unwrap().final_text,
+            "小青：小花×3，共2.5元"
+        );
+        assert!(
+            preview
+                .edit_event_rules(RulePanelEdit {
+                    revision: revision(&after),
+                    gift_template: Some("{not_a_token}".into()),
+                    danmaku_template: Some("chat only".into()),
+                    gift_minimum: Some(40.0),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(preview.snapshot_since(None).unwrap(), after);
+        assert_eq!(persisted_rules(&preview), expected);
+    }
+
     #[tokio::test]
     async fn invalid_threshold_cannot_partially_apply_other_fields() {
         let preview = OfflinePreview::open().unwrap();

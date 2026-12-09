@@ -1,13 +1,13 @@
 //! Typed, revision-bound controls for the isolated preview only.
 mod template;
-use danmakuvoice::preview_rule_toggles::{RulePanelEdit, RuleToggle};
+use danmakuvoice::preview_rule_toggles::{RulePanelEdit, RuleTemplate, RuleToggle};
 use eframe::egui::{self, Response, Ui};
 
 #[derive(Clone, Debug, Default)]
 pub struct RuleToggles {
     flags: [bool; RuleToggle::ALL.len()],
     minimum: [f64; 2],
-    danmaku_template: String,
+    templates: [String; RuleTemplate::ALL.len()],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,9 @@ enum Widget {
     Amount(usize),
     Apply(usize),
     Reload(usize),
+    TemplateHeader,
+    Select(RuleTemplate),
+    Template(RuleTemplate, template::Control),
 }
 
 #[derive(Clone)]
@@ -64,10 +67,12 @@ impl RuleToggles {
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .ok_or("播报金额未就绪")?;
         }
-        flags.danmaku_template = snapshot["rules"]["templates"]["danmaku"]
-            .as_str()
-            .ok_or("弹幕播报模板未就绪")?
-            .to_owned();
+        for kind in RuleTemplate::ALL {
+            flags.templates[kind as usize] = snapshot["rules"]["templates"][kind.key()]
+                .as_str()
+                .ok_or("播报模板未就绪")?
+                .to_owned();
+        }
         Ok(flags)
     }
 
@@ -141,24 +146,45 @@ impl RuleToggles {
                     }
                 }
             }
-            egui::CollapsingHeader::new(tr("弹幕播报文案", "Chat announcement template"))
+            let header = egui::CollapsingHeader::new(tr("播报文案", "Announcement templates"))
                 .id_salt("chat-template")
                 .show(ui, |ui| {
-                    edit.danmaku_template = template::editor(
+                    // Only one text editor at once: the tools stay reachable on short windows.
+                    let select_id = ui.make_persistent_id("rule-template-selector");
+                    let mut kind: RuleTemplate =
+                        ui.data(|d| d.get_temp(select_id)).unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        for (choice, label) in [
+                            (RuleTemplate::Chat, tr("弹幕", "Chat")),
+                            (RuleTemplate::Gift, tr("礼物", "Gift")),
+                        ] {
+                            let response = ui.selectable_value(&mut kind, choice, label);
+                            witness(Widget::Select(choice), &response);
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(select_id, kind));
+                    let value = template::editor(
                         ui,
-                        &self.danmaku_template,
+                        kind,
+                        &self.templates[kind as usize],
                         revision,
                         english,
                         enabled,
-                        |_, _| {},
+                        |control, r| witness(Widget::Template(kind, control), r),
                     );
+                    match kind {
+                        RuleTemplate::Chat => edit.danmaku_template = value,
+                        RuleTemplate::Gift => edit.gift_template = value,
+                    }
                 });
+            witness(Widget::TemplateHeader, &header.header_response);
         });
         (enabled
             && (edit.toggle.is_some()
                 || edit.gift_minimum.is_some()
                 || edit.super_chat_minimum.is_some()
-                || edit.danmaku_template.is_some()))
+                || edit.danmaku_template.is_some()
+                || edit.gift_template.is_some()))
         .then_some(edit)
     }
 }
@@ -330,6 +356,8 @@ mod tests {
         field: Option<eframe::egui::Id>,
         apply: Option<eframe::egui::Pos2>,
         entry: Option<eframe::egui::Pos2>,
+        watch: Option<Widget>,
+        found: Option<(egui::Id, egui::Pos2, bool)>,
         reload: Option<eframe::egui::Pos2>,
     }
     impl Form {
@@ -340,6 +368,8 @@ mod tests {
                 apply: None,
                 reload: None,
                 entry: None,
+                watch: None,
+                found: None,
             }
         }
         fn frame(
@@ -358,6 +388,9 @@ mod tests {
                 },
                 |ui| {
                     let edit = model.draw(ui, rev, true, enabled, |w, r| match w {
+                        w if self.watch == Some(w) => {
+                            self.found = Some((r.id, r.interact_rect.center(), r.enabled()))
+                        }
                         Widget::Toggle(RuleToggle::Entry) => self.entry = Some(r.rect.center()),
                         Widget::Apply(0) => self.apply = Some(r.rect.center()),
                         Widget::Amount(0) => {
@@ -375,6 +408,39 @@ mod tests {
             );
             frame.textures_delta.clear();
             result
+        }
+        fn find(
+            &mut self,
+            model: &RuleToggles,
+            rev: u64,
+            w: Widget,
+        ) -> (egui::Id, egui::Pos2, bool) {
+            self.watch = Some(w);
+            self.found = None;
+            assert!(self.frame(model, rev, true, vec![]).is_none());
+            self.found.expect("requested rule widget must be visible")
+        }
+        fn click_widget(&mut self, model: &RuleToggles, rev: u64, w: Widget) -> Vec<RulePanelEdit> {
+            let pos = self.find(model, rev, w).1;
+            [true, false]
+                .into_iter()
+                .filter_map(|pressed| {
+                    self.frame(
+                        model,
+                        rev,
+                        true,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    )
+                })
+                .collect()
         }
         fn type_amount(&mut self, model: &RuleToggles, rev: u64, text: &str) {
             assert!(self.frame(model, rev, true, vec![]).is_none());
@@ -451,6 +517,110 @@ mod tests {
             .is_none()
         );
     }
+    #[tokio::test]
+    async fn switching_templates_isolates_invalid_chat_draft_and_gift_save_and_reset() {
+        use template::Control;
+        let core = OfflinePreview::open().unwrap();
+        let before = core.snapshot_since(None).unwrap();
+        let rev = before["config_revision"].as_u64().unwrap();
+        let model = RuleToggles::read(&before).unwrap();
+        let chat = RuleTemplate::Chat;
+        let gift = RuleTemplate::Gift;
+        let mut form = Form::new();
+        form.ctx.global_style_mut(|s| s.animation_time = 0.);
+        assert!(
+            form.click_widget(&model, rev, Widget::TemplateHeader)
+                .is_empty()
+        );
+        let chat_id = form
+            .find(&model, rev, Widget::Template(chat, Control::Text))
+            .0;
+        form.ctx.memory_mut(|m| m.request_focus(chat_id));
+        assert!(
+            form.frame(
+                &model,
+                rev,
+                true,
+                vec![
+                    key(egui::Key::A, Modifiers::COMMAND),
+                    Event::Text("{unfinished".into())
+                ]
+            )
+            .is_none()
+        );
+        assert!(
+            form.click_widget(&model, rev, Widget::Select(gift))
+                .is_empty()
+        );
+        let gift_id = form
+            .find(&model, rev, Widget::Template(gift, Control::Text))
+            .0;
+        assert_ne!(chat_id, gift_id);
+        form.ctx.memory_mut(|m| m.request_focus(gift_id));
+        let text = "{user_name} × {gift_num} {gift_name}";
+        assert!(
+            form.frame(
+                &model,
+                rev,
+                true,
+                vec![
+                    key(egui::Key::A, Modifiers::COMMAND),
+                    Event::Text(text.into())
+                ]
+            )
+            .is_none()
+        );
+        let edits = form.click_widget(&model, rev, Widget::Template(gift, Control::Save));
+        assert_eq!(
+            edits,
+            [RulePanelEdit {
+                revision: rev,
+                gift_template: Some(text.into()),
+                ..Default::default()
+            }]
+        );
+        let after = core
+            .edit_event_rules(edits.into_iter().next().unwrap())
+            .await
+            .unwrap();
+        let mut expected = before["rules"].clone();
+        expected["templates"]["gift"] = text.into();
+        assert_eq!(after["rules"], expected);
+        let model = RuleToggles::read(&after).unwrap();
+        let rev = after["config_revision"].as_u64().unwrap();
+        assert!(
+            form.click_widget(&model, rev, Widget::Select(chat))
+                .is_empty()
+        );
+        assert!(
+            form.find(&model, rev, Widget::Template(chat, Control::Reload))
+                .2,
+            "invalid chat draft was lost when switching back"
+        );
+        assert!(
+            form.click_widget(&model, rev, Widget::Template(chat, Control::Save))
+                .is_empty()
+        );
+        assert!(
+            form.click_widget(&model, rev, Widget::Select(gift))
+                .is_empty()
+        );
+        let reset = form.click_widget(&model, rev, Widget::Template(gift, Control::Reset));
+        assert_eq!(
+            reset,
+            [RulePanelEdit {
+                revision: rev,
+                gift_template: Some(RuleTemplate::Gift.default_text()),
+                ..Default::default()
+            }]
+        );
+        let reset = core
+            .edit_event_rules(reset.into_iter().next().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reset["rules"], before["rules"]);
+    }
+
     #[test]
     fn pointer_blur_and_the_clicked_switch_are_not_lost_to_busy_gate() {
         let model = RuleToggles {

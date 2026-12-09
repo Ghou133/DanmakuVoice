@@ -1,6 +1,4 @@
-use danmakuvoice::preview_rule_toggles::{
-    MAX_TEMPLATE_BYTES, check_danmaku_template, default_danmaku_template,
-};
+use danmakuvoice::preview_rule_toggles::{MAX_TEMPLATE_BYTES, RuleTemplate, check_rule_template};
 use eframe::egui::{
     self, Response, Ui,
     text::{CCursor, CCursorRange},
@@ -62,6 +60,7 @@ pub(super) enum Control {
 
 pub(super) fn editor(
     ui: &mut Ui,
+    kind: RuleTemplate,
     source: &str,
     revision: u64,
     english: bool,
@@ -69,7 +68,7 @@ pub(super) fn editor(
     mut witness: impl FnMut(Control, &Response),
 ) -> Option<String> {
     let tr = |zh, en| if english { en } else { zh };
-    let id = ui.make_persistent_id("danmaku-template-draft");
+    let id = ui.make_persistent_id(("rule-template-draft", kind.key()));
     let mut draft = ui
         .data(|d| d.get_temp::<Draft>(id))
         .unwrap_or_else(|| Draft::new(source, revision));
@@ -80,7 +79,10 @@ pub(super) fn editor(
         draft = Draft::new(source, revision);
     }
     let stale = draft.revision != revision;
-    let label = ui.label(tr("弹幕播报文案", "Chat announcement text"));
+    let label = ui.label(match kind {
+        RuleTemplate::Chat => tr("弹幕播报文案", "Chat announcement text"),
+        RuleTemplate::Gift => tr("礼物播报文案", "Gift announcement text"),
+    });
     let field = egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 8.0)
@@ -105,7 +107,7 @@ pub(super) fn editor(
         draft.selection = Some(range.start.0..range.end.0);
     }
     if r.changed() && !draft.composing {
-        draft.error = check_danmaku_template(&draft.text).err();
+        draft.error = check_rule_template(&draft.text).err();
     }
     let writable = enabled && ui.input(|i| i.focused) && !stale && !draft.composing && !ime_frame;
     let mut insert = None;
@@ -138,7 +140,7 @@ pub(super) fn editor(
             .set_char_range(Some(CCursorRange::one(CCursor::new(cursor))));
         state.store(ui.ctx(), r.id);
         r.request_focus();
-        draft.error = check_danmaku_template(&draft.text).err();
+        draft.error = check_rule_template(&draft.text).err();
         commit = true;
     }
     let dirty = draft.text != draft.base;
@@ -158,7 +160,7 @@ pub(super) fn editor(
         hovering_tool |= reset.contains_pointer();
         witness(Control::Reset, &reset);
         if reset.clicked() {
-            draft.text = default_danmaku_template();
+            draft.text = kind.default_text();
             draft.error = None;
             draft.selection = None;
             commit = true;
@@ -207,6 +209,7 @@ mod tests {
     };
     struct Form {
         ctx: Context,
+        kind: RuleTemplate,
         field: Option<egui::Id>,
         target: Control,
         point: Pos2,
@@ -217,6 +220,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 ctx: Context::default(),
+                kind: RuleTemplate::Chat,
                 field: None,
                 target: Control::Save,
                 point: Pos2::ZERO,
@@ -240,7 +244,8 @@ mod tests {
                 },
                 |ui| {
                     ui.set_max_width(300.0);
-                    let edit = editor(ui, source, revision, true, enabled, |w, r| {
+                    let kind = self.kind;
+                    let edit = editor(ui, kind, source, revision, true, enabled, |w, r| {
                         if w == Control::Text {
                             self.field = Some(r.id);
                         }
@@ -250,7 +255,9 @@ mod tests {
                         }
                     });
                     self.draft = ui.data(|d| {
-                        d.get_temp::<Draft>(ui.make_persistent_id("danmaku-template-draft"))
+                        d.get_temp::<Draft>(
+                            ui.make_persistent_id(("rule-template-draft", kind.key())),
+                        )
                     });
                     if edit.is_some() {
                         assert!(answer.is_none());
@@ -353,7 +360,7 @@ mod tests {
             let edits = form.click(source, 1, true, action);
             match action {
                 Control::Save => assert_eq!(edits, [long.as_str()]),
-                Control::Reset => assert_eq!(edits, [default_danmaku_template()]),
+                Control::Reset => assert_eq!(edits, [RuleTemplate::Chat.default_text()]),
                 Control::Reload => {
                     assert!(edits.is_empty());
                     assert_eq!(form.draft.unwrap().text, source);
