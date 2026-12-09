@@ -147,3 +147,31 @@ fn once_the_reveal_contains_the_window_use_the_target_mesh_verbatim() {
         );
     }
 }
+
+#[test]
+fn named_orb_sets_and_rises_outside_the_root_reveal() {
+    let origin = pos2(790., 206.);
+    let from = Scene {
+        night: true,
+        ..Default::default()
+    };
+    let to = Scene {
+        night: false,
+        ..from
+    };
+    let orbit = |ms| transition(from, to, origin, ms).pop().unwrap();
+    // At 300ms only the setting body remains. At 800ms only the rising
+    // body remains. Its halo bounds and the disk share the same center.
+    for (ms, dy, alpha) in [(300., 9.36581, 0.55), (800., 6.63243, 0.907883)] {
+        let mesh = orbit(ms);
+        assert!((mesh.calc_bounds().center().y - origin.y - dy).abs() < 0.015);
+        let max_alpha = mesh.vertices.iter().map(|v| v.color.a()).max().unwrap();
+        assert!((max_alpha as f32 - alpha * 255.).abs() < 1.);
+    }
+    assert_eq!(transition(from, to, origin, 1220.), scene(to));
+    let reduced = Scene {
+        reduced_motion: true,
+        ..to
+    };
+    assert_eq!(transition(from, reduced, origin, 300.), scene(reduced));
+}

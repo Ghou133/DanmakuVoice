@@ -44,5 +44,6 @@ const {chromium}=require('playwright');
   assert.ok(pick.fontFaces.some(f=>f.family.replaceAll('\u0022','')==='DanmakuVoice Serif SC' && f.weight==='700'),'reference must load original bold font');assert.equal(pick.upper.text,body);assert.equal(pick.mirror.text,body);assert.equal(pick.upper.letters,9);assert.equal(pick.mirror.unread,4);assert.equal(pick.upper.unread,pick.mirror.unread);
   assert.deepEqual(errors,[]);await fs.mkdir(dest,{recursive:true});await page.screenshot({path:path.join(dest,'legacy-fixture.png')});
   await fs.writeFile(path.join(dest,'legacy-fixture.json'),JSON.stringify({type:'isolated actual legacy application',browser:browser.version(),dpr:2,progress:0.55,...pick},null,2));
+  if (process.argv.includes('--motion')) await require('./motion-storyboard.cjs')(page,dest);
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

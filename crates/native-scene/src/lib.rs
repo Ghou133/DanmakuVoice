@@ -13,6 +13,7 @@ pub use typography::{CaptionFormat, format_caption, layout_caption, matched_prog
 mod transition;
 pub use transition::paint_theme_transition;
 mod caption;
+mod caption_ripple;
 pub use caption::paint_caption;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use std::sync::OnceLock;
@@ -216,6 +217,14 @@ pub fn paint(painter: &Painter, full_window: Rect, scene: Scene) -> Layout {
     layout
 }
 fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
+    let mut mesh = build_scenery(r, l, s);
+    if !s.deep {
+        append_orb(&mut mesh, l, s);
+    }
+    mesh
+}
+
+fn build_scenery(r: Rect, l: Layout, s: Scene) -> Mesh {
     let mut m = Mesh::default();
     m.vertices.reserve(if s.deep { 512 } else { 8192 });
     m.indices.reserve(if s.deep { 768 } else { 30_000 });
@@ -284,32 +293,34 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
     }
     // With animation disabled all three CSS birds sit left of the client.
     if !deep && !night && !s.reduced_motion {
-        for (x, y, ww, hh, dt, dur) in [
-            (-30., 112., 16., 7., 0., 80.),
-            (-60., 126., 12., 5., 3., 80.),
-            (-50., 196., 11., 5., 38., 95.),
+        for (x, y, ww, hh, dt, dur, flap_delay) in [
+            (-30., 112., 16., 7., 0., 80., 0.),
+            (-60., 126., 12., 5., 3., 80., 0.3),
+            (-50., 196., 11., 5., 38., 95., 0.15),
         ] {
-            let b = p(0., y) + vec2(x + 1180. * phase(t + dt, dur), 0.);
-            let wing = hh * (1. - 0.65 * ping(phase(t + dt, 1.3)));
+            // The inline SVG's bottom sits on the 15dp line baseline.
+            let center = p(0., y) + vec2(x + 1180. * phase(t + dt, dur) + ww / 2., 15. - hh / 2.);
+            let flap = 1. - 0.65 * ping(phase(t + flap_delay, 1.3));
+            // SVG viewBox 0 0 18 8, xMidYMid meet, scaleY about the SVG center.
+            let scale = f32::min(ww / 18., hh / 8.);
+            let point = |x, y| center + vec2(x - 9., (y - 4.) * flap) * scale;
             let color = rgb(0x2a2340, 0.52);
-            for j in 0..8 {
-                let f = |i: usize| {
-                    let z = i as f32 / 8.;
-                    b + vec2(
-                        z * ww,
-                        wing * (1. - (z * 2.).fract() * (1. - (z * 2.).fract()) * 3.5),
-                    )
-                };
-                let a = f(j);
-                let b = f(j + 1);
-                strip(
-                    &mut m,
-                    a,
-                    b,
-                    b + vec2(0., 0.9),
-                    a + vec2(0., 0.9),
-                    [color; 4],
-                );
+            for start in [1., 9.] {
+                for j in 0..4 {
+                    let curve = |t: f32| {
+                        let x = start + 8. * t;
+                        let y = 6. - 10. * t * (1. - t);
+                        // Offset normal in SVG space before the anisotropic flap.
+                        let normal = vec2(10. - 20. * t, 8.).normalized() * 0.65;
+                        [
+                            point(x - normal.x, y - normal.y),
+                            point(x + normal.x, y + normal.y),
+                        ]
+                    };
+                    let [a, b] = curve(j as f32 / 4.);
+                    let [c, d] = curve((j + 1) as f32 / 4.);
+                    strip(&mut m, a, c, d, b, [color; 4]);
+                }
             }
         }
     }
@@ -490,6 +501,17 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
         band(&mut m, x - 1., x + 1., bars_y - hh, bars_y, CLEAR, color);
         band(&mut m, x - 1., x + 1., bars_y, bars_y + hh, color, CLEAR);
     }
+    m
+}
+
+fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
+    let night = s.night;
+    let wrapped = if night && s.wrapped { 0.6 } else { 1. };
+    let t = if s.reduced_motion || !s.elapsed_secs.is_finite() {
+        0.
+    } else {
+        s.elapsed_secs.max(0.)
+    };
     let c = l.orb.center();
     let radius = l.orb.width() / 2.;
     let pulse = if s.speaking && !s.speech_off {
@@ -555,7 +577,7 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
             rgb(shade, (alpha * (1. + 0.3 * pulse) * strength).min(1.)),
         );
     }
-    radial(&mut m, c, Vec2::splat(1.), &stops);
+    radial(m, c, Vec2::splat(1.), &stops);
     // CSS radial gradients use 'farthest-corner'; an off-centre radial painted
     // inside a separately clipped disk is not a centred sphere gradient.
     let gradient_center = if night {
@@ -618,7 +640,7 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
         ] {
             let v = l.orb.min + vec2(l.orb.width() * x, l.orb.height() * y);
             radial(
-                &mut m,
+                m,
                 v,
                 Vec2::splat(radius * size * 1.7),
                 &[
@@ -629,7 +651,6 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
             );
         }
     }
-    m
 }
 
 #[cfg(test)]

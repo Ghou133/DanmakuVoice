@@ -198,3 +198,46 @@ fn nine_glyph_progress_changes_the_same_cells_above_and_below_the_horizon() {
         }
     }
 }
+
+#[test]
+fn arriving_glyph_softens_only_on_the_surface_and_reduced_motion_settles_immediately() {
+    fn frame(age: f32, reduced: bool) -> [Vec<Vertex>; 2] {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.painter();
+            let g = p.layout("A".into(), FontId::proportional(48.), Color32::WHITE, 480.);
+            paint_caption(
+                p,
+                &Layout::new(ui.max_rect(), false),
+                Scene {
+                    reduced_motion: reduced,
+                    elapsed_secs: age as f64,
+                    ..Default::default()
+                },
+                &g,
+                None,
+                Some(age),
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some(t.galley.rows[0].visuals.mesh.vertices.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("two caption passes")
+    }
+    let early = frame(0.10, false);
+    let done = frame(2., false);
+    assert!(early[0].len() > 4 && early[0].len() <= 25 * 4);
+    assert_eq!(done[0].len(), 4);
+    assert_eq!(early[1].len(), done[1].len());
+    // Compare a complete cycle of the SVG frequency sweep independently
+    // of the now-finished entrance.
+    assert_eq!(frame(2., false), frame(8., false));
+    assert_ne!(done[1], frame(5., false)[1]);
+    assert_eq!(frame(0.10, true), frame(2., true));
+}
