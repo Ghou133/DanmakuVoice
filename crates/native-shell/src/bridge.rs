@@ -96,6 +96,7 @@ enum Command {
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
+    ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
     ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
@@ -115,6 +116,10 @@ enum Reply {
     RestorePrepared(Result<Box<PreparedRestore>, String>),
     Restored(Result<Box<View>, String>),
     AddedDots(Result<Box<View>, String>),
+    ViewerAlias {
+        receipt: Result<(), String>,
+        view: Result<Box<View>, String>,
+    },
     Preset {
         receipt: Result<(), String>,
         view: Option<Box<View>>,
@@ -135,6 +140,7 @@ pub struct Bridge {
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
+    pub alias_reply: Option<Result<(), String>>,
     pub dots_reply: Option<Result<(), String>>,
     pub preset_reply: Option<Result<(), String>>,
 }
@@ -321,6 +327,15 @@ impl Bridge {
                             .block_on(controller.edit_obs_settings(edit))
                             .and_then(View::read),
                     )),
+                    Command::ViewerAlias(edit) => {
+                        let result = runtime
+                            .block_on(controller.edit_viewer_alias(edit))
+                            .and_then(View::read);
+                        let receipt = result.as_ref().map(|_| ()).map_err(Clone::clone);
+                        let view = result
+                            .or_else(|_| controller.snapshot_since(None).and_then(View::read));
+                        send(Reply::ViewerAlias { receipt, view });
+                    }
                     Command::ViewerVoice(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_viewer_voice(edit))
@@ -382,6 +397,7 @@ impl Bridge {
             restore_reply: None,
             preset_reply: None,
             dots_reply: None,
+            alias_reply: None,
         }
     }
     pub fn receive(&mut self) -> Option<View> {
@@ -413,6 +429,10 @@ impl Bridge {
                     Err(err) => self.error = Some(err),
                 }
                 return None;
+            }
+            Reply::ViewerAlias { receipt, view } => {
+                self.alias_reply = Some(receipt);
+                view
             }
             Reply::AddedDots(view) => {
                 self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
@@ -564,6 +584,16 @@ impl Bridge {
         self.queue_change(Command::Obs(edit));
     }
 
+    pub fn edit_viewer_alias(
+        &mut self,
+        edit: danmakuvoice::preview_bindings::ViewerAliasEdit,
+    ) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::ViewerAlias(edit));
+        self.pending
+    }
     pub fn edit_viewer_voice(&mut self, edit: danmakuvoice::preview_bindings::ViewerVoiceEdit) {
         self.queue_change(Command::ViewerVoice(edit));
     }
@@ -722,6 +752,129 @@ mod tests {
 
     #[cfg(feature = "qa-fixtures")]
     #[test]
+    fn viewer_alias_ime_debounce_stale_retry_and_export() {
+        use crate::viewer_alias::Editor;
+        use danmakuvoice::preview_bindings::ViewerAliasEdit;
+        use egui::{Event, ImeEvent};
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
+        await_reply(&mut bridge);
+        let mut editor = Editor::default();
+        let frame =
+            |editor: &mut Editor, view: &View, time, events, open| -> Option<ViewerAliasEdit> {
+                let mut action = None;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if open {
+                            editor.show(ui, view, 2, "同名");
+                        }
+                        action = editor.due(&ctx, view, true);
+                    },
+                );
+                out.textures_delta.clear();
+                action
+            };
+        let view = bridge.view.as_ref().unwrap();
+        assert!(frame(&mut editor, view, 0., vec![], true).is_none());
+        ctx.memory_mut(|m| {
+            m.request_focus(egui::Id::new((
+                view.history.session(),
+                "viewer-alias",
+                2_u64,
+            )))
+        });
+        assert!(
+            frame(
+                &mut editor,
+                view,
+                0.1,
+                vec![Event::Ime(ImeEvent::Preedit {
+                    text: "xing".into(),
+                    active_range_chars: None
+                })],
+                true
+            )
+            .is_none()
+        );
+        assert!(frame(&mut editor, view, 1., vec![], true).is_none());
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(
+            frame(
+                &mut editor,
+                view,
+                1.1,
+                vec![Event::Ime(ImeEvent::Commit("星".into())), enter],
+                true
+            )
+            .is_none()
+        );
+        assert!(frame(&mut editor, view, 1.5, vec![], true).is_none());
+        let edit = frame(&mut editor, view, 1.8, vec![], true)
+            .expect("committed candidate should autosave after the delay");
+        assert_eq!(edit.alias, "星");
+        // A different settings action wins before the worker receives this edit.
+        bridge.submit(danmakuvoice::PreviewAction::Muted(true));
+        await_reply(&mut bridge);
+        assert!(bridge.edit_viewer_alias(edit));
+        await_reply(&mut bridge);
+        let result = bridge.alias_reply.take().unwrap();
+        assert!(result.is_err());
+        let view = bridge.view.as_ref().unwrap();
+        editor.settle(result, view.revision);
+        assert!(frame(&mut editor, view, 2.0, vec![], false).is_none());
+        assert_eq!(view.readings.viewer_alias("同名"), "");
+        let retry = click(&ctx, "重试保存", |ui| {
+            editor.show(ui, view, 2, "同名");
+            editor.due(&ctx, view, true)
+        })
+        .expect("explicit retry");
+        assert_eq!(retry.alias, "星");
+        assert!(bridge.edit_viewer_alias(retry));
+        await_reply(&mut bridge);
+        let view = bridge.view.as_ref().unwrap();
+        assert_eq!(view.readings.viewer_alias("同名"), "星");
+        editor.settle(bridge.alias_reply.take().unwrap(), view.revision);
+        // Closing the card flushes committed typing before the debounce expires.
+        ctx.memory_mut(|m| {
+            m.request_focus(egui::Id::new((
+                view.history.session(),
+                "viewer-alias",
+                2_u64,
+            )))
+        });
+        assert!(frame(&mut editor, view, 3., vec![Event::Text("辰".into())], true).is_none());
+        let on_leave = frame(&mut editor, view, 3.05, vec![], false).unwrap();
+        assert_eq!(on_leave.alias, "星辰");
+        assert!(bridge.edit_viewer_alias(on_leave));
+        await_reply(&mut bridge);
+        bridge.alias_reply.take().unwrap().unwrap();
+        assert!(bridge.submit_backup());
+        await_reply(&mut bridge);
+        let export = bridge.backup_reply.take().unwrap().unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(export.path).unwrap()).unwrap();
+        assert_eq!(
+            data["rules"]["user_words"],
+            serde_json::json!([{"from":"同名","to":"星辰"}])
+        );
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
     fn history_viewer_choices_commit_and_remove_the_clicked_viewers_binding() {
         let ctx = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
@@ -757,6 +910,10 @@ mod tests {
         bridge.submit_history(req);
         await_reply(&mut bridge);
         pane.accept(bridge.history_reply.take().unwrap());
+        assert_eq!(
+            pane.alias_target(&bridge.view.as_ref().unwrap().history),
+            Some((2, "同名"))
+        );
         for (open, choice, should_bind) in [
             ("跟随默认", "离线测试音色", true),
             ("离线测试音色", "跟随默认", false),

@@ -11,6 +11,14 @@ pub struct ViewerVoiceEdit {
     pub preset: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ViewerAliasEdit {
+    pub revision: u64,
+    pub session: String,
+    pub sequence: u64,
+    pub alias: String,
+}
+
 /// Match the legacy drawer even for disabled records (which can be re-enabled).
 pub fn viewer_record<'a>(
     records: &'a [BindingRecord],
@@ -44,20 +52,68 @@ impl OfflinePreview {
     }
 
     pub async fn edit_viewer_voice(&self, edit: ViewerVoiceEdit) -> Result<Value, String> {
+        self.edit_viewer(
+            edit.revision,
+            &edit.session,
+            edit.sequence,
+            |store, event| set_binding(store, event, edit.preset),
+        )
+        .await
+    }
+
+    pub async fn edit_viewer_alias(&self, edit: ViewerAliasEdit) -> Result<Value, String> {
+        self.edit_viewer(
+            edit.revision,
+            &edit.session,
+            edit.sequence,
+            |store, event| {
+                let name = &event.user_name;
+                if name.trim().is_empty() {
+                    return Err("这条消息没有可用的观众名".into());
+                }
+                if edit.alias.encode_utf16().count() > 40 {
+                    return Err("读音最多可填 40 个 UTF-16 单元".into());
+                }
+                let alias = edit.alias.trim();
+                store
+                    .with_savepoint(|store| {
+                        let mut rules = store.load_rules()?;
+                        rules.user_words.retain(|row| &row.from != name);
+                        if !alias.is_empty() && alias != name {
+                            rules
+                                .user_words
+                                .push(danmakuvoice_engine::rules::Replacement {
+                                    from: name.clone(),
+                                    to: alias.into(),
+                                });
+                        }
+                        store.save_rules(&rules)
+                    })
+                    .map_err(display)
+            },
+        )
+        .await
+    }
+
+    async fn edit_viewer(
+        &self,
+        revision: u64,
+        session: &str,
+        sequence: u64,
+        apply: impl FnOnce(&mut super::DataStore, &LiveEvent) -> Result<(), String>,
+    ) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         {
             let mut state = self.app.lock()?;
             if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
                 return Err("当前无法编辑观众声音".into());
             }
-            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
+            if state.config_snapshot.is_none() || state.config_revision != revision {
                 return Err("声音设置已更新，请核对后重试".into());
             }
             let archive = state.live_history.clone();
             archive
-                .with_event(&edit.session, edit.sequence, |event| {
-                    set_binding(&mut state.store, event, edit.preset)
-                })
+                .with_event(session, sequence, |event| apply(&mut state.store, event))
                 .map_err(str::to_owned)??;
             state.config_snapshot = None;
         }
@@ -106,6 +162,88 @@ mod tests {
     use super::*;
     use crate::preview_presets::DEMO_PRESET_ID;
     use danmakuvoice_engine::{live_history::LiveHistory, storage::DataStore};
+
+    #[tokio::test]
+    async fn viewer_alias_is_an_ordered_name_rule_and_rejects_stale_drafts() {
+        use danmakuvoice_engine::rules::Replacement;
+        let preview = OfflinePreview::open().unwrap();
+        let history = LiveHistory::viewer_binding_fixture();
+        {
+            let mut state = preview.app.lock().unwrap();
+            state.live_history = history.clone();
+            let mut rules = state.store.load_rules().unwrap();
+            rules.user_words = ["同名", "另一位", "同名"]
+                .map(|name| Replacement {
+                    from: name.into(),
+                    to: "旧读音".into(),
+                })
+                .to_vec();
+            state.store.save_rules(&rules).unwrap();
+        }
+        let first = preview.ensure_demo_preset().await.unwrap();
+        let edit = |view: &Value, sequence, alias: &str| ViewerAliasEdit {
+            revision: view["config_revision"].as_u64().unwrap(),
+            session: history.stats().session_id,
+            sequence,
+            alias: alias.into(),
+        };
+        let initial = edit(&first, 2, " 新读音 ");
+        let saved = preview.edit_viewer_alias(initial.clone()).await.unwrap();
+        assert!(
+            preview
+                .edit_viewer_alias(initial)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        let mut expected = first["rules"].clone();
+        expected["user_words"] =
+            serde_json::json!([{"from":"另一位","to":"旧读音"},{"from":"同名","to":"新读音"}]);
+        assert_eq!(saved["rules"], expected);
+        assert_eq!(saved["bindings"], first["bindings"]);
+        let cleared = preview
+            .edit_viewer_alias(edit(&saved, 3, "同名"))
+            .await
+            .unwrap();
+        assert_eq!(cleared["rules"]["user_words"].as_array().unwrap().len(), 1);
+        let max = "😀".repeat(20);
+        assert!(
+            preview
+                .edit_viewer_alias(edit(&cleared, 2, &format!("{max}a")))
+                .await
+                .is_err()
+        );
+        let changed = preview
+            .edit_viewer_alias(edit(&cleared, 2, &max))
+            .await
+            .unwrap();
+        let removed = preview
+            .edit_viewer_alias(edit(&changed, 1, "  "))
+            .await
+            .unwrap();
+        let old = edit(&removed, 1, "迟到");
+        history.begin_room(88);
+        assert!(
+            preview
+                .edit_viewer_alias(old)
+                .await
+                .unwrap_err()
+                .contains("切换")
+        );
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let rules = DataStore::open(_profile.path())
+            .unwrap()
+            .load_rules()
+            .unwrap();
+        assert_eq!(
+            rules.user_words,
+            vec![Replacement {
+                from: "另一位".into(),
+                to: "旧读音".into()
+            }]
+        );
+    }
 
     #[tokio::test]
     async fn viewer_card_saves_exact_identity_and_rejects_retired_cards() {

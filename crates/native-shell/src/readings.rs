@@ -37,6 +37,12 @@ impl ReadingsView {
         }
         Ok(view)
     }
+    pub fn viewer_alias(&self, name: &str) -> &str {
+        self.groups[index(Group::Viewer)]
+            .iter()
+            .find(|r| r.from == name)
+            .map_or("", |r| r.to.as_str())
+    }
     fn acknowledged(&self, e: &ReadingEdit) -> bool {
         if self.revision == e.revision {
             return false;

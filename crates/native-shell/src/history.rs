@@ -17,6 +17,9 @@ pub struct HistoryHead {
 }
 
 impl HistoryHead {
+    pub fn session(&self) -> &str {
+        &self.session
+    }
     pub fn total(&self) -> u64 {
         self.total
     }
@@ -203,6 +206,14 @@ impl HistoryPane {
         self.return_focus = None;
         self.pending = None;
         self.error = None;
+    }
+    pub fn alias_target(&self, head: &HistoryHead) -> Option<(u64, &str)> {
+        let card = self.viewer.as_ref()?;
+        if self.session != head.session || self.revision != head.revision {
+            return None;
+        }
+        let (_, name) = card.identity.as_ref()?;
+        (!name.trim().is_empty()).then_some((card.origin_sequence, name))
     }
     pub fn binding_control(
         &self,

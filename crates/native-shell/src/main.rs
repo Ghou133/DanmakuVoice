@@ -45,6 +45,7 @@ mod settings;
 mod sound_file;
 #[cfg(windows)]
 mod tray;
+mod viewer_alias;
 mod voice_edit;
 mod voices;
 
@@ -288,6 +289,7 @@ struct App {
     voice_open: bool,
     editing_preset: Option<String>,
     dots_form: Option<dots_form::Form>,
+    aliases: viewer_alias::Editor,
     voice_editor: crate::voice_edit::Editor,
     #[cfg(feature = "qa-fixtures")]
     overlay: Option<overlay_preview::OverlayPreview>,
@@ -752,6 +754,11 @@ impl eframe::App for App {
                 }
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
             }
+            if let Some(result) = b.alias_reply.take()
+                && let Some(view) = &b.view
+            {
+                self.aliases.settle(result, view.revision);
+            }
             if let Some(result) = b.dots_reply.take() {
                 match result {
                     Ok(()) => self.dots_form = None,
@@ -1188,6 +1195,9 @@ impl eframe::App for App {
                             .id_salt("history")
                             .max_rect(danmaku_native_scene::history_list_rect(r)),
                     );
+                    if let Some((seq, name)) = self.history.alias_target(&v.history) {
+                        self.aliases.show(&mut child, v, seq, name);
+                    }
                     let binding = self.history.binding_control(&mut child, v, !b.pending);
                     if let Some(edit) = binding {
                         b.edit_viewer_voice(edit);
@@ -1577,6 +1587,13 @@ impl eframe::App for App {
                 cancel.cancel();
             }
             b.audition_result = None;
+        }
+        if let Some(b) = self.bridge.as_mut()
+            && let Some(v) = &b.view
+            && let Some(edit) = self.aliases.due(&ctx, v, !b.pending)
+            && !b.edit_viewer_alias(edit)
+        {
+            self.aliases.settle(Err("保存请求未送达".into()), 0);
         }
         if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
             ctx.request_repaint_after(delay);
@@ -2060,6 +2077,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 voice_open: false,
                 editing_preset: None,
                 dots_form: None,
+                aliases: Default::default(),
                 voice_editor: Default::default(),
                 #[cfg(feature = "qa-fixtures")]
                 overlay: None,
@@ -2133,6 +2151,7 @@ mod navigation_tests {
             voice_open: false,
             editing_preset: None,
             dots_form: None,
+            aliases: Default::default(),
             voice_editor: Default::default(),
             #[cfg(feature = "qa-fixtures")]
             overlay: None,
