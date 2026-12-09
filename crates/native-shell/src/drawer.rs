@@ -1,9 +1,5 @@
 use super::drawer_motion::Pose;
-<<<<<<< HEAD
-use super::{App, Nav, onboarding, settings, sound_file};
-=======
-use super::{App, Nav, backup, settings, sound_file};
->>>>>>> 056e772
+use super::{App, Nav, settings, sound_file};
 use crate::bridge::View;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::time::Instant;
