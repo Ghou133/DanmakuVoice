@@ -159,12 +159,14 @@ if (!$trial -and @($info.Keys | Where-Object { $_ -match '^nativeLoginTrial(?:Ru
     throw 'Only Trial mode may advertise the native sign-in command or boundary.'
 }
 $trialFlag = '--native-login-trial'
-# This full conflict message is emitted from the feature-gated parser branch.
+# The conflict message alone is not exclusive to the real sign-in build.
 $trialParserMarker = '--native-login-trial is a separate temporary sign-in mode'
+# This prefix identifies the isolated profile implementation, not a usage message.
+$trialImplementationMarker = 'danmakuvoice-native-login-trial-'
 $privateReceiveFlag = '--native-receive-trial'
 $privateReceiveMarker = '--native-receive-trial is a separate private room receive mode'
+$qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
 if ($privateReceive) {
-    $qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
     if ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
         throw 'Native room receive trial must not advertise QA features or commands.'
     }
@@ -174,7 +176,6 @@ if ($privateReceive) {
         throw 'Expected trial metadata for the exact native room receive command.'
     }
 } elseif ($trial) {
-    $qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
     if ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
         throw 'Native sign-in trial must not advertise QA features or commands.'
     }
@@ -189,8 +190,8 @@ if ($privateReceive) {
         [string]::IsNullOrWhiteSpace($info.qaControllerReceiveBoundary)) {
         throw 'Expected QA metadata for the exact controller receive command.'
     }
-} elseif ($info.qaFixtures -or $info.Contains('qaControllerReceiveRun') -or $info.Contains('qaControllerReceiveBoundary')) {
-    throw 'Ordinary preview must not advertise the QA receive feature.'
+} elseif ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
+    throw 'Ordinary preview must not advertise QA features or commands.'
 }
 
 $exeSize = (Get-Item -LiteralPath $exePath).Length
@@ -207,13 +208,42 @@ try {
 if ($image.Length -ne $info.bytes -or $sha -cne $info.sha256) { throw 'Preview SHA-256/size does not match preview.json.' }
 $marker = [DanmakuPreviewPeImports]::HasAscii($image, $flag)
 if ($receive -and !$marker) { throw 'Expected controller receive flag marker in the QA image.' }
-if ($trial) {
-    $trialMarker = [DanmakuPreviewPeImports]::HasAscii($image, $trialParserMarker)
-    if (!$trialMarker) { throw 'Expected the feature-specific native sign-in trial parser marker in the image.' }
+if (!$receive) {
+    # Known QA argv branches are compiled together. Check the other distinctive
+    # markers as well, rather than treating the controller receive flag alone
+    # as the only way to spot a mislabeled QA image.
+    if ($marker) { throw "QA flag marker is not allowed in $ExpectedMode mode: $flag" }
+    $otherQaMarkers = @(
+        '--qa-controller-login', '--qa-core-flow', '--synthetic-feed', '--voice-editor-fixture',
+        '--overlay-preview-fixture', '--scene-time-ms', '--fixture-seconds'
+    )
+    foreach ($qaFlag in $otherQaMarkers) {
+        if ([DanmakuPreviewPeImports]::HasAscii($image, $qaFlag)) {
+            throw "QA flag marker is not allowed in $ExpectedMode mode: $qaFlag"
+        }
+    }
 }
-if ($privateReceive) {
-    $privateReceiveMarkerPresent = [DanmakuPreviewPeImports]::HasAscii($image, $privateReceiveMarker)
-    if (!$privateReceiveMarkerPresent) { throw 'Expected the feature-specific native room receive trial parser marker in the image.' }
+$privateReceiveMarkerPresent = [DanmakuPreviewPeImports]::HasAscii($image, $privateReceiveMarker)
+if ($privateReceive -and !$privateReceiveMarkerPresent) {
+    throw 'Expected the feature-specific native room receive trial parser marker in the image.'
+}
+if (!$privateReceive -and $privateReceiveMarkerPresent) {
+    throw 'Only PrivateReceive mode may contain the native room receive trial parser marker.'
+}
+$trialMarker = [DanmakuPreviewPeImports]::HasAscii($image, $trialParserMarker)
+if (($trial -or $privateReceive) -and !$trialMarker) {
+    throw 'Expected the native sign-in trial parser marker in the image.'
+}
+# Frozen Receive builds can carry this generic conflict message even though
+# sign-in trial is disabled. Keep their separate QA qualification unchanged.
+if (!$receive -and !$trial -and !$privateReceive -and $trialMarker) {
+    throw 'Ordinary preview must not contain the native sign-in trial parser marker.'
+}
+$trialImplementationPresent = [DanmakuPreviewPeImports]::HasAscii($image, $trialImplementationMarker)
+if ($trial -or $privateReceive) {
+    if (!$trialImplementationPresent) { throw 'Expected the native sign-in trial implementation marker in the image.' }
+} elseif ($trialImplementationPresent) {
+    throw "Native sign-in trial implementation marker is not allowed in $ExpectedMode mode."
 }
 
 $tables = [DanmakuPreviewPeImports]::Read($image)
@@ -235,6 +265,7 @@ $result = [pscustomobject][ordered]@{
     qaFixtures = $info.qaFixtures
     qaControllerReceiveRun = $info.qaControllerReceiveRun
     receiveFlagMarkerPresent = $marker
+    nativeLoginTrialImplementationMarkerPresent = $trialImplementationPresent
     directImports = @($direct)
     delayImports = @($delayed)
     evidenceBoundary = 'Static metadata, byte marker and PE names only; does not establish argument behavior, runtime loading, or operator/platform acceptance.'
