@@ -33,6 +33,24 @@
 
 当前开发分支中，只有本轮模拟确认拿到测试房间才会启动一条合成弹幕，归档后检查与该条弹幕精确匹配的内存 PCM 回执。仅确认账号（无房）、取消、撤销房间授权和关窗都不得沿用旧历史或音频状态；重新确认同一个模拟房间也会建立全新的合成会话。不会打开声卡，也不会调用真实账号、在线播放、直播间或 OBS。原有 `--qa-core-flow` 保留为独立引擎验证入口，不能与此入口或普通引擎、托盘、截图混用。
 
+### 本机模拟登录与离线接收（仅 QA）
+
+这是单独的 `--qa-controller-receive` 入口。只在本机 QA 测试件的 `preview.json` 明示 `qaFixtures: true` 和 `qaControllerReceiveRun` 时使用。若需从源码准备测试件，在有本地依赖缓存的干净提交上运行 `scripts/build-native-preview.ps1 -QaFixtures -OutputDirectory <新目录>`。可在运行程序之前，从仓库根目录静态核对暂存目录：
+
+```powershell
+pwsh -NoProfile -File scripts/test-native-controller-receive-package.ps1 -PackageDirectory 'E:\path\to\staged-preview'
+& 'E:\path\to\staged-preview\DanmakuVoice-native-preview.exe' --qa-controller-receive
+```
+
+第一条命令只读取 `preview.json` 和对应 EXE，核对入口元数据、长度、SHA-256、x64 GUI PE 和普通/延迟导入表中的依赖名，不启动程序；如需保存报告，添加 `-OutputJson <新文件>`。常规预览用 `-ExpectedMode Plain` 核对。结果不证明 Windows 实际加载行为、窗口行为、平台接入或 Store 验收。第二条只在需要亲自操作窗口时运行，不与其他 QA、真实登录、设置、托盘、截图或普通引擎模式混用。
+
+1. 开始模拟登录、模拟扫码，再确认并取得测试房间。连接后本轮归档应为空；选择确认但不取得房间，应始终没有接收和历史。
+2. 点「注入一组测试弹幕」，这一组固定包含弹幕、礼物、醒目留言、上舰和入场各一条。预期归档 5 条。
+3. 点「模拟断开」，预期原有 5 条保留，无新条目，也不会自动连接真实平台。点「模拟重连」，同一会话新增一条，预期归档共 6 条，不重放旧消息。
+4. 撤销测试房间授权，或开始下一轮测试登录，旧归档应立即消失；即使本次再次得到相同模拟房号，也应从空的归档开始。
+
+这个入口只验证合成传输、真实引擎的展示路径及内存归档。没有可扫描二维码、真实账号、平台连接、播报、声卡或 OBS；不会读取旧用户资料。与验证内存 PCM 的 `--qa-controller-login` 和 `--qa-core-flow` 分开记录结果。
+
 ### 单独的联网登录试用（非默认、待人工核验）
 
 源码的非默认 `native-login-trial` 特性可构建独立试用入口 `--native-login-trial`，不包含在常规预览或内部模拟 QA 包中。它使用全新的临时资料；只有点击开始后才访问 B 站扫码服务。该入口不做弹幕接收、播报、OBS 或旧配置接手，不支持应用内截图和复制二维码。房间核验成功不代表已连接弹幕。关闭清理本机临时资料，不代表服务端注销。

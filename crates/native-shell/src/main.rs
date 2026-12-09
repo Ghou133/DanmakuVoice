@@ -11,6 +11,10 @@ mod controller_receive;
 #[cfg(feature = "qa-fixtures")]
 mod controller_receive_view;
 #[cfg(feature = "qa-fixtures")]
+mod controller_transport_host;
+#[cfg(feature = "qa-fixtures")]
+mod controller_transport_view;
+#[cfg(feature = "qa-fixtures")]
 mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
@@ -57,6 +61,7 @@ struct Options {
     synthetic_feed: bool,
     qa_core_flow: bool,
     qa_controller_login: bool,
+    qa_controller_receive: bool,
     native_login_trial: bool,
     seconds: Option<u64>,
     scene_only: bool,
@@ -67,6 +72,10 @@ struct Options {
     overlay_preview_fixture: bool,
 }
 impl Options {
+    fn controller_qa(&self) -> bool {
+        self.qa_controller_login || self.qa_controller_receive
+    }
+
     fn parse() -> Result<Self, String> {
         Self::parse_args(std::env::args_os().skip(1))
     }
@@ -87,6 +96,7 @@ impl Options {
                 #[cfg(feature="qa-fixtures")] Some("--synthetic-feed")=>res.synthetic_feed=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-core-flow")=>res.qa_core_flow=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-login")=>res.qa_controller_login=true,
+                #[cfg(feature="qa-fixtures")] Some("--qa-controller-receive")=>res.qa_controller_receive=true,
                 #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>res.native_login_trial=true,
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
@@ -106,7 +116,7 @@ impl Options {
             }
         }
         if res.native_login_trial
-            && (res.qa_controller_login
+            && (res.controller_qa()
                 || res.engine
                 || res.qa_core_flow
                 || res.synthetic_feed
@@ -124,7 +134,13 @@ impl Options {
         {
             return Err("--native-login-trial is a separate temporary sign-in mode".into());
         }
-        if res.qa_controller_login
+        if res.qa_controller_login && res.qa_controller_receive {
+            return Err(
+                "--qa-controller-login and --qa-controller-receive are separate QA scenarios"
+                    .into(),
+            );
+        }
+        if res.controller_qa()
             && (res.engine
                 || res.qa_core_flow
                 || res.synthetic_feed
@@ -140,7 +156,12 @@ impl Options {
                 || res.overlay_preview_fixture
                 || res.voice_editor_fixture)
         {
-            return Err("--qa-controller-login is an isolated QA scenario".into());
+            return Err(if res.qa_controller_receive {
+                "--qa-controller-receive is an isolated QA scenario"
+            } else {
+                "--qa-controller-login is an isolated QA scenario"
+            }
+            .into());
         }
         if res.qa_core_flow && res.synthetic_feed {
             return Err("--qa-core-flow and --synthetic-feed are separate QA scenarios".into());
@@ -258,21 +279,40 @@ struct App {
     #[cfg(feature = "qa-fixtures")]
     core_flow: Option<core_flow_host::CoreFlowHost>,
     #[cfg(feature = "qa-fixtures")]
-    controller_login: Option<ControllerLoginQa>,
+    controller_login: Option<ControllerQa>,
     controller_status: String,
     capture_requested: bool,
     capture_result: std::sync::Arc<std::sync::OnceLock<Result<(), String>>>,
 }
 
 #[cfg(feature = "qa-fixtures")]
-type RetiredControllerReceive =
-    std::sync::Arc<std::sync::Mutex<Option<controller_receive::ControllerReceive>>>;
+type RetiredControllerBackend<Backend> = std::sync::Arc<std::sync::Mutex<Option<Backend>>>;
 
 #[cfg(feature = "qa-fixtures")]
-struct ControllerLoginQa {
+type RetiredControllerReceive = RetiredControllerBackend<controller_receive::ControllerReceive>;
+
+#[cfg(feature = "qa-fixtures")]
+type RetiredControllerTransport =
+    RetiredControllerBackend<controller_transport_host::ControllerTransportHost>;
+
+#[cfg(feature = "qa-fixtures")]
+trait ControllerQaBackend {
+    fn sync(&mut self, ctx: &egui::Context, room: Option<controller_login_host::RoomAuthorization>);
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        verified_room: bool,
+    ) -> ControllerLoginFrame;
+    fn request_close(&mut self);
+    fn try_close(&mut self, budget: Duration) -> Result<(), String>;
+}
+
+#[cfg(feature = "qa-fixtures")]
+struct ControllerLoginQa<Backend: ControllerQaBackend = controller_receive::ControllerReceive> {
     login: controller_login_host::ControllerLoginHost,
-    receive: Option<controller_receive::ControllerReceive>,
-    retired: RetiredControllerReceive,
+    receive: Option<Backend>,
+    retired: RetiredControllerBackend<Backend>,
 }
 
 #[cfg(feature = "qa-fixtures")]
@@ -282,7 +322,7 @@ struct ControllerLoginFrame {
 }
 
 #[cfg(feature = "qa-fixtures")]
-impl ControllerLoginQa {
+impl<Backend: ControllerQaBackend> ControllerLoginQa<Backend> {
     fn sync(&mut self, ctx: &egui::Context) {
         if let Some(receive) = &mut self.receive {
             receive.sync(ctx, self.login.authorized_room());
@@ -292,23 +332,13 @@ impl ControllerLoginQa {
     fn show(&mut self, ui: &mut egui::Ui, english: bool) -> Option<ControllerLoginFrame> {
         self.login.show(ui, english);
         // Apply the control action first: withdraw/restart masks both the old
-        // lake and the old verification result in the same frame.
-        self.sync(ui.ctx());
-        let receive = self.receive.as_ref()?;
-        let verified_room = receive.has_authorization();
-        let (stage, page) = receive.presentation();
-        let page = if verified_room { page } else { None };
-        let view = controller_receive_view::View::from_stage(
-            verified_room,
-            Some(stage),
-            page.as_ref().map(|page| page.stats.messages),
-        );
+        // lake and its verification status in the same frame.
+        let room = self.login.authorized_room();
+        let verified_room = room.is_some();
+        let receive = self.receive.as_mut()?;
+        receive.sync(ui.ctx(), room);
         ui.separator();
-        view.show(ui, english);
-        Some(ControllerLoginFrame {
-            page,
-            label: view.label(english),
-        })
+        Some(receive.show(ui, english, verified_room))
     }
 
     fn request_close(&mut self) {
@@ -323,10 +353,175 @@ impl ControllerLoginQa {
 }
 
 #[cfg(feature = "qa-fixtures")]
-impl Drop for ControllerLoginQa {
+impl<Backend: ControllerQaBackend> Drop for ControllerLoginQa<Backend> {
     fn drop(&mut self) {
         self.request_close();
     }
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl ControllerQaBackend for controller_receive::ControllerReceive {
+    fn sync(
+        &mut self,
+        ctx: &egui::Context,
+        room: Option<controller_login_host::RoomAuthorization>,
+    ) {
+        self.sync(ctx, room);
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        verified_room: bool,
+    ) -> ControllerLoginFrame {
+        let verified_room = verified_room && self.has_authorization();
+        let (stage, page) = self.presentation();
+        let page = if verified_room { page } else { None };
+        let view = controller_receive_view::View::from_stage(
+            verified_room,
+            Some(stage),
+            page.as_ref().map(|page| page.stats.messages),
+        );
+        view.show(ui, english);
+        ControllerLoginFrame {
+            page,
+            label: view.label(english),
+        }
+    }
+
+    fn request_close(&mut self) {
+        self.request_close();
+    }
+
+    fn try_close(&mut self, budget: Duration) -> Result<(), String> {
+        self.try_close(budget)
+    }
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl ControllerQaBackend for controller_transport_host::ControllerTransportHost {
+    fn sync(
+        &mut self,
+        ctx: &egui::Context,
+        room: Option<controller_login_host::RoomAuthorization>,
+    ) {
+        self.sync(ctx, room);
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        verified_room: bool,
+    ) -> ControllerLoginFrame {
+        use controller_transport_view::{Phase, View};
+        use danmakuvoice_engine::live::trial_transport::TrialAction;
+        let tr = |zh, en| if english { en } else { zh };
+        // Controls, archive and status all use one observation. A transport
+        // action changes a later frame; login withdrawal was applied above.
+        let (phase, mut page) = if verified_room {
+            self.presentation()
+        } else {
+            (Phase::Unauthorized, None)
+        };
+        let button =
+            |ui: &mut egui::Ui, id, label| ui.push_id(id, |ui| ui.button(label)).inner.clicked();
+        let action = match phase {
+            Phase::Connected => {
+                let batch = button(
+                    ui,
+                    "qa-transport-batch",
+                    tr("注入一批测试弹幕", "Submit test chat batch"),
+                );
+                let disconnect = button(
+                    ui,
+                    "qa-transport-disconnect",
+                    tr("模拟断开", "Simulate disconnect"),
+                );
+                if disconnect {
+                    Some(TrialAction::Disconnect)
+                } else if batch {
+                    Some(TrialAction::Batch)
+                } else {
+                    None
+                }
+            }
+            Phase::Reconnecting
+                if button(
+                    ui,
+                    "qa-transport-reconnect",
+                    tr("模拟重连", "Simulate reconnect"),
+                ) =>
+            {
+                Some(TrialAction::Reconnect)
+            }
+            _ => None,
+        };
+        if let Some(action) = action {
+            self.act(ui.ctx(), action);
+        }
+        if matches!(phase, Phase::Unauthorized | Phase::Ready | Phase::Closed) {
+            page = None;
+        }
+        let view = View::new(phase, page.as_ref().map(|page| page.stats.messages));
+        view.show(ui, english);
+        ControllerLoginFrame {
+            page,
+            label: view.label(english),
+        }
+    }
+
+    fn request_close(&mut self) {
+        self.request_close();
+    }
+
+    fn try_close(&mut self, budget: Duration) -> Result<(), String> {
+        self.try_close(budget)
+    }
+}
+
+#[cfg(feature = "qa-fixtures")]
+enum ControllerQa {
+    Login(ControllerLoginQa),
+    Transport(ControllerLoginQa<controller_transport_host::ControllerTransportHost>),
+}
+
+#[cfg(feature = "qa-fixtures")]
+impl ControllerQa {
+    fn sync(&mut self, ctx: &egui::Context) {
+        match self {
+            Self::Login(qa) => qa.sync(ctx),
+            Self::Transport(qa) => qa.sync(ctx),
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, english: bool) -> Option<ControllerLoginFrame> {
+        match self {
+            Self::Login(qa) => qa.show(ui, english),
+            Self::Transport(qa) => qa.show(ui, english),
+        }
+    }
+
+    fn request_close(&mut self) {
+        match self {
+            Self::Login(qa) => qa.request_close(),
+            Self::Transport(qa) => qa.request_close(),
+        }
+    }
+}
+
+#[cfg(feature = "qa-fixtures")]
+fn finish_retired_controller<Backend: ControllerQaBackend>(
+    retired: Option<RetiredControllerBackend<Backend>>,
+    start: Instant,
+    budget: Duration,
+) -> Result<(), String> {
+    retired
+        .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
+        .map_or(Ok(()), |mut receive| {
+            receive.try_close(budget.saturating_sub(start.elapsed()))
+        })
 }
 
 fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
@@ -570,22 +765,27 @@ impl eframe::App for App {
         }
         #[cfg(feature = "qa-fixtures")]
         let controller_login_frame = self.controller_login.as_mut().and_then(|qa| {
-            egui::Window::new(tr(
-                "QA · 模拟控制器登录",
-                "QA · Simulated controller sign-in",
-            ))
-            .id("qa-controller-login-controls".into())
-            .anchor(Align2::RIGHT_TOP, vec2(-34., 72.))
-            .default_width(286.)
-            .collapsible(false)
-            .resizable(false)
-            .show(&ctx, |ui| qa.show(ui, english))
-            .and_then(|window| window.inner.flatten())
+            let title = if self.options.qa_controller_receive {
+                tr(
+                    "QA · 模拟登录与离线接收",
+                    "QA · Simulated sign-in and receive",
+                )
+            } else {
+                tr("QA · 模拟控制器登录", "QA · Simulated controller sign-in")
+            };
+            egui::Window::new(title)
+                .id("qa-controller-login-controls".into())
+                .anchor(Align2::RIGHT_TOP, vec2(-34., 72.))
+                .default_width(286.)
+                .collapsible(false)
+                .resizable(false)
+                .show(&ctx, |ui| qa.show(ui, english))
+                .and_then(|window| window.inner.flatten())
         });
         // Read after all controls. This path never falls back to another
         // fixture's archive when the active controller lost its authorization.
         #[cfg(feature = "qa-fixtures")]
-        let synthetic_page = if self.options.qa_controller_login {
+        let synthetic_page = if self.options.controller_qa() {
             controller_login_frame
                 .as_ref()
                 .and_then(|frame| frame.page.clone())
@@ -616,7 +816,7 @@ impl eframe::App for App {
         };
         let scene = Scene {
             speech_off: self.options.synthetic_feed
-                || self.options.qa_controller_login
+                || self.options.controller_qa()
                 || self
                     .bridge
                     .as_ref()
@@ -743,12 +943,20 @@ impl eframe::App for App {
                 p.text(
                     rect(50., 141., 1., 1.).min,
                     Align2::LEFT_TOP,
-                    if self.options.qa_controller_login {
+                    if self.options.controller_qa() {
                         #[cfg(feature = "qa-fixtures")]
                         let label = controller_login_frame.as_ref().map_or_else(
                             || {
-                                controller_receive_view::View::from_stage(false, None, None)
+                                if self.options.qa_controller_receive {
+                                    controller_transport_view::View::new(
+                                        controller_transport_view::Phase::Unauthorized,
+                                        None,
+                                    )
                                     .label(english)
+                                } else {
+                                    controller_receive_view::View::from_stage(false, None, None)
+                                        .label(english)
+                                }
                             },
                             |frame| frame.label,
                         );
@@ -894,7 +1102,7 @@ impl eframe::App for App {
                     }
                 } else if !self.options.fixture
                     && !self.options.synthetic_feed
-                    && !self.options.qa_controller_login
+                    && !self.options.controller_qa()
                 {
                     p.text(
                         rect(80., 280., 1., 1.).min,
@@ -916,7 +1124,9 @@ impl eframe::App for App {
                 }
             }
             let mut want_drawer = self.drawer;
-            chrome::show(ui, r, scene.night, english, &mut want_drawer);
+            if !self.options.qa_controller_receive {
+                chrome::show(ui, r, scene.night, english, &mut want_drawer);
+            }
             if self.drawer && !want_drawer {
                 self.leave.request(Nav::CloseDrawer, now);
             } else if want_drawer {
@@ -1284,16 +1494,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options.qa_controller_login.then(Default::default);
     #[cfg(feature = "qa-fixtures")]
     let app_retired_controller_receive = retired_controller_receive.clone();
-    let cleanup_budget = if options.qa_controller_login {
+    #[cfg(feature = "qa-fixtures")]
+    let retired_controller_transport: Option<RetiredControllerTransport> =
+        options.qa_controller_receive.then(Default::default);
+    #[cfg(feature = "qa-fixtures")]
+    let app_retired_controller_transport = retired_controller_transport.clone();
+    let cleanup_budget = if options.controller_qa() {
         Duration::from_secs(5)
     } else {
         Duration::from_secs(2)
     };
+    // Leave space beside the lake history for the fixed-width QA transport panel.
+    let min_width = if options.qa_controller_receive {
+        900.
+    } else {
+        780.
+    };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_decorations(false)
+            .with_decorations(options.qa_controller_receive)
             .with_inner_size([1040., 740.])
-            .with_min_inner_size([780., 580.])
+            .with_min_inner_size([min_width, 580.])
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../../desktop/icons/tray.rgba").to_vec(),
                 width: 32,
@@ -1308,7 +1529,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             fonts::install(
                 &cc.egui_ctx,
-                options.fixture || options.synthetic_feed || options.qa_controller_login,
+                options.fixture || options.synthetic_feed || options.controller_qa(),
             )?;
             #[cfg(windows)]
             let tray =
@@ -1338,16 +1559,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .qa_core_flow
                 .then(core_flow_host::CoreFlowHost::default);
             #[cfg(feature = "qa-fixtures")]
-            let controller_login = if let Some(retired) = app_retired_controller_receive {
+            let controller_login = if options.controller_qa() {
                 let wake = cc.egui_ctx.clone();
-                Some(ControllerLoginQa {
-                    login: controller_login_host::ControllerLoginHost::open(
-                        move || wake.request_repaint(),
-                        thread_cleanup,
-                    )?,
-                    receive: Some(controller_receive::ControllerReceive::default()),
-                    retired,
-                })
+                let login = controller_login_host::ControllerLoginHost::open(
+                    move || wake.request_repaint(),
+                    thread_cleanup,
+                )?;
+                Some(
+                    match (
+                        app_retired_controller_receive,
+                        app_retired_controller_transport,
+                    ) {
+                        (Some(retired), None) => ControllerQa::Login(ControllerLoginQa {
+                            login,
+                            receive: Some(controller_receive::ControllerReceive::default()),
+                            retired,
+                        }),
+                        (None, Some(retired)) => ControllerQa::Transport(ControllerLoginQa {
+                            login,
+                            receive: Some(
+                                controller_transport_host::ControllerTransportHost::default(),
+                            ),
+                            retired,
+                        }),
+                        _ => return Err("controller QA mode has inconsistent ownership".into()),
+                    },
+                )
             } else {
                 None
             };
@@ -1403,11 +1640,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let cleanup_start = Instant::now();
     #[cfg(feature = "qa-fixtures")]
-    let receive_cleanup_result = retired_controller_receive
-        .and_then(|retired| retired.lock().unwrap_or_else(|e| e.into_inner()).take())
-        .map_or(Ok(()), |mut receive| {
-            receive.try_close(cleanup_budget.saturating_sub(cleanup_start.elapsed()))
-        });
+    let receive_cleanup_result =
+        finish_retired_controller(retired_controller_receive, cleanup_start, cleanup_budget).and(
+            finish_retired_controller(retired_controller_transport, cleanup_start, cleanup_budget),
+        );
     let cleanup_result = cleanup.finish(cleanup_budget.saturating_sub(cleanup_start.elapsed()));
     app_result?;
     #[cfg(feature = "qa-fixtures")]
@@ -1615,6 +1851,41 @@ mod fixture_arguments {
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse_args(args.iter().map(std::ffi::OsString::from))
     }
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn controller_receive_is_an_explicit_separate_offline_qa_entry() {
+        let receive = parse(&["--qa-controller-receive", "--day"]).unwrap();
+        assert!(receive.controller_qa() && receive.qa_controller_receive && receive.day);
+        assert!(!receive.qa_controller_login && !receive.qa_core_flow && !receive.synthetic_feed);
+        assert!(!receive.engine && !receive.native_login_trial && !receive.settings);
+        for flag in [
+            "--qa-controller-login",
+            "--qa-core-flow",
+            "--synthetic-feed",
+            "--offline-engine",
+            "--native-login-trial",
+            "--tray",
+            "--smoke",
+            "--fixture",
+            "--settings",
+            "--scene-only",
+            "--deep",
+            "--voice-editor-fixture",
+            "--overlay-preview-fixture",
+        ] {
+            assert!(parse(&["--qa-controller-receive", flag]).is_err());
+            assert!(parse(&[flag, "--qa-controller-receive"]).is_err());
+        }
+        for (flag, value) in [
+            ("--capture", "unused.png"),
+            ("--scene-time-ms", "1000"),
+            ("--fixture-seconds", "1"),
+        ] {
+            assert!(parse(&["--qa-controller-receive", flag, value]).is_err());
+            assert!(parse(&[flag, value, "--qa-controller-receive"]).is_err());
+        }
+    }
+
     #[test]
     fn diagnostic_flags_are_gated_and_cannot_mutate_non_fixture_runs() {
         let normal = parse(&["--offline-engine"]).unwrap();
@@ -1625,6 +1896,7 @@ mod fixture_arguments {
         assert!(!normal.synthetic_feed);
         assert!(!normal.qa_core_flow);
         assert!(!normal.qa_controller_login);
+        assert!(!normal.qa_controller_receive);
         assert!(!normal.native_login_trial);
         #[cfg(not(feature = "native-login-trial"))]
         assert!(parse(&["--native-login-trial"]).is_err());
@@ -1633,6 +1905,7 @@ mod fixture_arguments {
             assert!(parse(&["--native-login-trial"]).unwrap().native_login_trial);
             for flag in [
                 "--qa-controller-login",
+                "--qa-controller-receive",
                 "--qa-core-flow",
                 "--synthetic-feed",
                 "--offline-engine",
@@ -1654,6 +1927,8 @@ mod fixture_arguments {
         assert!(parse(&["--capture", "snapshot.png"]).is_ok());
         #[cfg(not(feature = "qa-fixtures"))]
         assert!(parse(&["--qa-controller-login"]).is_err());
+        #[cfg(not(feature = "qa-fixtures"))]
+        assert!(parse(&["--qa-controller-receive"]).is_err());
         #[cfg(not(feature = "qa-fixtures"))]
         assert!(parse(&["--qa-core-flow"]).is_err());
         #[cfg(not(feature = "qa-fixtures"))]

@@ -47,6 +47,8 @@ pub(crate) mod announcement;
 mod receive_lifecycle_tests;
 #[cfg(any(test, feature = "qa-fixtures"))]
 pub mod synthetic;
+#[cfg(feature = "qa-fixtures")]
+pub mod trial_transport;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveFailure {
@@ -668,23 +670,27 @@ async fn run_events(
             changed = room_state.changed() => {
                 if changed.is_ok() {
                     let state = room_state.borrow_and_update().clone();
-                    let code = match &state {
-                        RoomState::Stopped => DiagnosticCode::RoomStopped,
-                        RoomState::SessionExpired { .. } | RoomState::RoomNotFound { .. } => {
-                            DiagnosticCode::RoomFailed
+                    // An in-process fixture without a profile must not append
+                    // simulated failures to the global production log.
+                    if data_dir.is_some() {
+                        let code = match &state {
+                            RoomState::Stopped => DiagnosticCode::RoomStopped,
+                            RoomState::SessionExpired { .. } | RoomState::RoomNotFound { .. } => {
+                                DiagnosticCode::RoomFailed
+                            }
+                            RoomState::Connecting { .. } => DiagnosticCode::RoomConnecting,
+                            RoomState::Connected { .. } => DiagnosticCode::RoomConnected,
+                            RoomState::Reconnecting { .. } => DiagnosticCode::RoomReconnecting,
+                        };
+                        let number = match &state {
+                            RoomState::Reconnecting { attempt, .. } => Some(u64::from(*attempt)),
+                            _ => None,
+                        };
+                        if matches!(&state, RoomState::Reconnecting { .. }) {
+                            diagnostics::record(DiagnosticCode::RoomFailed, number);
                         }
-                        RoomState::Connecting { .. } => DiagnosticCode::RoomConnecting,
-                        RoomState::Connected { .. } => DiagnosticCode::RoomConnected,
-                        RoomState::Reconnecting { .. } => DiagnosticCode::RoomReconnecting,
-                    };
-                    let number = match &state {
-                        RoomState::Reconnecting { attempt, .. } => Some(u64::from(*attempt)),
-                        _ => None,
-                    };
-                    if matches!(&state, RoomState::Reconnecting { .. }) {
-                        diagnostics::record(DiagnosticCode::RoomFailed, number);
+                        diagnostics::record(code, number);
                     }
-                    diagnostics::record(code, number);
                     let terminal = matches!(
                         &state,
                         RoomState::Stopped
