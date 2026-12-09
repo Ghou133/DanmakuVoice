@@ -1,13 +1,32 @@
 """Minimal locked archives, fabricated fonts/licenses. No Cargo cache or network required."""
 import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
 import tempfile
+import tomllib
 import unittest
 
 from qa_native_licenses import EP_FONTS, app_materials, scan
 from qa_native_graph import Inconclusive
+
+
+class InventoryPinTests(unittest.TestCase):
+    def test_open_materials_match_locked_archives(self):
+        root = Path(__file__).resolve().parents[1]
+        inventory = json.loads((root / "docs/native-license-materials.json").read_bytes())
+        lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+        archives = {(row["name"], row["version"]): row["checksum"]
+                    for row in lock["package"] if row.get("source", "").startswith("registry+")}
+        seen = set()
+        for row in inventory["open_materials"]:
+            identity = row["name"], row["version"]
+            with self.subTest(package=identity):
+                self.assertNotIn(identity, seen)
+                seen.add(identity)
+                self.assertEqual(row["archive_sha256"], archives[identity])
+                self.assertRegex(row["archive_vcs_revision"], r"^[0-9a-f]{40}$")
 
 
 class ArchiveTests(unittest.TestCase):
