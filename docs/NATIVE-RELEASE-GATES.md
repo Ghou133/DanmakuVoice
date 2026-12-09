@@ -3,6 +3,14 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 已保存模型参考录音内部构建 6d496bf
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/sovits-reference-1796820993035`。普通 x64 GUI 位于 `preview/DanmakuVoice-native-preview.exe`，SHA-256 为 `838122b9091cb588dc0303ea7cb16b05853da0588c4ef2ab01c60bf9728076d8`。源码包 `DanmakuVoice-native-6d496bf-source.zip` 的 SHA-256 为 `52b1cfdd035de797eb50b9654a311f2eb4428459ed467ec95486ddfdd887bdec`，核对了 389 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。空 Cargo 缓存离线重建 EXE 的 SHA-256 为 `0fa4fed4b033fdfa59f378439ede40e790c0c213ba6917030e7b0868ec2586f5`。普通版 PE、导入表和依赖图通过；两份 EXE 均核对嵌入资产，分别在独立 TEMP 运行 `--offline-engine --smoke`，读取修订 1、退出 0、零残留。许可扫描 248 包，15 项材料待补。
+
+## GPT-SoVITS 模型音色内部构建 826522e
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/sovits-voice-1796820587043`。普通 EXE、源码 ZIP 和源码重建件的 SHA-256 依次为 `e5b5b43b6bc5142083e7f04c22cdc446e0dba75a42d2f0a476e9556db4323297`、`f18aef5ea41366baa6fdca8032a08d64e8ccc276701cc5a3cb8f2d742b34465e`、`d456df87b42264e4edf975d0b1181d9d8f314f65ad78146b09ae932f7dfbe85d`。普通版 PE、导入表及依赖图通过，两个 EXE 的嵌入素材与空配置 smoke 通过。源码核对 389 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。许可仍有 15 项缺口。
+
 ## GPT-SoVITS 模型扫描内部构建 7b1f540
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/sovits-catalog-1796820378269`。普通版 EXE、源码 ZIP、离线重建 EXE 的 SHA-256 依次为 `af94c467fffd8248dde109754c7aab2d4f200f9cace4aabdf89dc7fbfb56fa49`、`09dcb3f940df0fea42f2fa55996656333cb474719193f3c3268b5473219b3176`、`333f0690cd62123ec43a98b9a032148f0b1775747d26857763bc090daadecee9`。普通版通过 x64 GUI PE、导入表及依赖图检查。两份 EXE 核对嵌入资产后独立运行 `--offline-engine --smoke`，均取得修订 1、退出 0、TEMP 零残留。已核对源码包中的 388 个 Git 文件、677 个依赖归档、3 份 FFmpeg 材料。许可扫描 248 包、15 项材料缺口。
