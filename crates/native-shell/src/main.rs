@@ -45,6 +45,7 @@ mod rule_toggles;
 mod settings;
 mod sound_file;
 mod sovits_catalog;
+mod sovits_form;
 #[cfg(windows)]
 mod tray;
 mod viewer_alias;
@@ -290,6 +291,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
     editing_preset: Option<String>,
+    model_form: Option<sovits_form::Form>,
     model_connection: Option<String>,
     dots_form: Option<dots_form::Form>,
     reference: Option<reference_edit::Editor>,
@@ -768,6 +770,34 @@ impl eframe::App for App {
                 && editor.id == id
             {
                 editor.settle(result);
+            }
+            if let Some((id, revision, result)) = b.selected_model.take()
+                && self.voice_open
+                && self.model_connection.as_ref() == Some(&id)
+                && b.view.as_ref().is_some_and(|v| v.revision == revision)
+            {
+                match result {
+                    Ok(danmakuvoice::preview_models::ModelSelection::New(edit)) => {
+                        self.model_form = Some(sovits_form::Form::new(*edit))
+                    }
+                    Ok(danmakuvoice::preview_models::ModelSelection::Existing(id)) => {
+                        self.model_connection = None;
+                        self.editing_preset = Some(id);
+                        self.voice_editor = Default::default();
+                    }
+                    Err(error) => b.error = Some(error),
+                }
+            }
+            if let Some(result) = b.saved_model.take()
+                && let Some(form) = self.model_form.as_mut()
+            {
+                match result {
+                    Ok(()) => {
+                        self.model_form = None;
+                        self.model_connection = None;
+                    }
+                    Err(error) => form.error = Some(error),
+                }
             }
             if let Some(result) = b.dots_reply.take() {
                 match result {
@@ -1267,6 +1297,7 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                self.model_form = None;
                 self.model_connection = None;
                 self.reference = None;
             }
@@ -1283,7 +1314,15 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(connection) = self.model_connection.as_deref() {
+                if let Some(form) = &mut self.model_form {
+                    match form.show(&mut child, v.revision, english, !b.pending, || {
+                        sound_file::choose_reference(frame)
+                    }) {
+                        Some(sovits_form::Action::Save(edit)) => b.save_model(*edit),
+                        Some(sovits_form::Action::Back) => self.model_form = None,
+                        None => {}
+                    }
+                } else if let Some(connection) = self.model_connection.as_deref() {
                     let revision = v.revision;
                     match sovits_catalog::show(
                         &mut child,
@@ -1292,6 +1331,9 @@ impl eframe::App for App {
                         english,
                         !b.pending,
                     ) {
+                        Some(sovits_catalog::Action::Pick(pair)) => {
+                            b.select_model(revision, connection, pair)
+                        }
                         Some(sovits_catalog::Action::Refresh) => {
                             b.scan_models(revision, connection)
                         }
@@ -1384,7 +1426,9 @@ impl eframe::App for App {
                 if child
                     .add_enabled(
                         !self.voice_editor.saving()
-                            && !((self.dots_form.is_some() || self.reference.is_some())
+                            && !((self.model_form.is_some()
+                                || self.dots_form.is_some()
+                                || self.reference.is_some())
                                 && b.pending),
                         egui::Button::new(tr("关闭", "Close")),
                     )
@@ -2134,6 +2178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glass: Default::default(),
                 voice_open: false,
                 editing_preset: None,
+                model_form: None,
                 model_connection: None,
                 dots_form: None,
                 reference: None,
@@ -2210,6 +2255,7 @@ mod navigation_tests {
             glass: Default::default(),
             voice_open: false,
             editing_preset: None,
+            model_form: None,
             model_connection: None,
             dots_form: None,
             reference: None,

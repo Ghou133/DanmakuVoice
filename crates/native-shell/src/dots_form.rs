@@ -2,6 +2,19 @@ use danmakuvoice::preview_presets::NewDotsVoice;
 use eframe::egui;
 use std::path::PathBuf;
 
+pub(crate) fn suggested_text(path: &std::path::Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let last = stem.rsplit('_').next().unwrap_or(stem);
+    if last.chars().any(|ch| ('㐀'..='鿿').contains(&ch)) {
+        last.trim().into()
+    } else {
+        String::new()
+    }
+}
+
 pub struct Form {
     connection: String,
     revision: u64,
@@ -30,9 +43,8 @@ impl Form {
             if self.name.trim().is_empty() {
                 self.name = stem.chars().take(100).collect();
             }
-            let last = stem.rsplit('_').next().unwrap_or(stem);
-            if self.text.trim().is_empty() && last.chars().any(|ch| ('㐀'..='鿿').contains(&ch)) {
-                self.text = last.trim().into();
+            if self.text.trim().is_empty() {
+                self.text = suggested_text(&path);
             }
         }
         self.path = Some(path);

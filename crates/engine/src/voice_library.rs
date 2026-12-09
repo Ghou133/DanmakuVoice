@@ -271,6 +271,13 @@ impl ReferenceRole {
         }
     }
 
+    /// Match a preset against the same Windows path spellings accepted for stored references.
+    pub fn same_model_pair(&self, gpt: &str, sovits: &str) -> bool {
+        matches!(self, Self::GptSovits { gpt_weights_path,sovits_weights_path }
+            if normalize_model_path(gpt_weights_path)==normalize_model_path(gpt)
+            && normalize_model_path(sovits_weights_path)==normalize_model_path(sovits))
+    }
+
     pub(crate) fn storage_key(&self) -> String {
         // String-only serialization is infallible. Normalizing separators and
         // case on Windows mirrors old os.path.normcase behavior.

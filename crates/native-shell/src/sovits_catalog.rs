@@ -2,6 +2,7 @@ use danmakuvoice::preview_models::{ModelIssueKind, ModelScan};
 use eframe::egui;
 
 pub enum Action {
+    Pick(danmakuvoice::preview_models::ModelPair),
     Refresh,
     Back,
 }
@@ -46,7 +47,7 @@ pub fn show(
                     "No paired models found in the selected folder.",
                 ));
             }
-            let h = ui.text_style_height(&egui::TextStyle::Body);
+            let h = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .max_height(
                     (ui.available_height()
@@ -57,12 +58,23 @@ pub fn show(
                 .show_rows(ui, h, scan.pairs.len() + scan.issues.len(), |ui, range| {
                     for i in range {
                         if let Some(pair) = scan.pairs.get(i) {
-                            ui.add(egui::Label::new(pair.label()).truncate())
-                                .on_hover_text(format!(
-                                    "{}\n{}",
-                                    pair.gpt_path.display(),
-                                    pair.sovits_path.display()
-                                ));
+                            if ui
+                                .push_id((&pair.gpt_path, &pair.sovits_path), |ui| {
+                                    ui.add_enabled(
+                                        enabled,
+                                        egui::Button::new(pair.label()).truncate(),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{}\n{}",
+                                        pair.gpt_path.display(),
+                                        pair.sovits_path.display()
+                                    ))
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = Some(Action::Pick(pair.clone()));
+                            }
                         } else {
                             let issue = &scan.issues[i - scan.pairs.len()];
                             let reason = match issue.kind {

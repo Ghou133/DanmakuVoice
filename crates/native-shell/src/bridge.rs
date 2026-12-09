@@ -89,7 +89,10 @@ fn retain_backup(
     Ok(receipt)
 }
 
+use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    SelectModel(u64, String, ModelPair),
+    SaveModel(Box<ModelVoice>),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
@@ -118,6 +121,8 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    SelectedModel(String, u64, Result<ModelSelection, String>),
+    SavedModel(Result<Box<View>, String>),
     Audition(Result<(), String>),
     Diagnostics(Result<String, String>),
     RuleSample(Result<danmakuvoice::preview_rule_toggles::sample::RuleSampleResult, String>),
@@ -157,6 +162,8 @@ pub struct Bridge {
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
+    pub selected_model: Option<(String, u64, Result<ModelSelection, String>)>,
+    pub saved_model: Option<Result<(), String>>,
     pub models: Option<(u64, Result<danmakuvoice::preview_models::ModelScan, String>)>,
     pub dots_reply: Option<Result<(), String>>,
     pub preset_reply: Option<Result<(), String>>,
@@ -380,6 +387,15 @@ impl Bridge {
                         };
                         send(Reply::DotsReference { id, result, view });
                     }
+                    Command::SelectModel(revision, id, pair) => {
+                        let result = controller.select_model(revision, &id, pair);
+                        send(Reply::SelectedModel(id, revision, result))
+                    }
+                    Command::SaveModel(edit) => send(Reply::SavedModel(
+                        runtime
+                            .block_on(controller.save_model_voice(*edit))
+                            .and_then(View::read),
+                    )),
                     Command::ScanModels(revision, id) => send(Reply::Models(
                         revision,
                         controller.scan_models(revision, &id),
@@ -444,6 +460,8 @@ impl Bridge {
             diagnostics: None,
             restore_reply: None,
             preset_reply: None,
+            selected_model: None,
+            saved_model: None,
             models: None,
             dots_reply: None,
             reference_reply: None,
@@ -487,6 +505,14 @@ impl Bridge {
             Reply::DotsReference { id, result, view } => {
                 self.reference_reply = Some((id, result));
                 Ok(view?)
+            }
+            Reply::SelectedModel(id, revision, result) => {
+                self.selected_model = Some((id, revision, result));
+                return None;
+            }
+            Reply::SavedModel(view) => {
+                self.saved_model = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
+                view
             }
             Reply::Models(revision, result) => {
                 self.models = Some((revision, result));
@@ -681,6 +707,12 @@ impl Bridge {
         }
         self.queue_change(Command::AddDots(edit));
         self.pending
+    }
+    pub fn select_model(&mut self, revision: u64, id: &str, pair: ModelPair) {
+        self.queue_change(Command::SelectModel(revision, id.into(), pair));
+    }
+    pub fn save_model(&mut self, edit: ModelVoice) {
+        self.queue_change(Command::SaveModel(Box::new(edit)));
     }
     pub fn scan_models(&mut self, revision: u64, connection: &str) {
         if !self.pending {
@@ -1110,6 +1142,121 @@ mod tests {
         await_reply(&mut bridge);
         assert!(bridge.error.is_none());
         assert!(bridge.view.as_ref().unwrap().revision > ticket);
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn model_row_opens_reference_form_and_adds_a_saved_voice() {
+        use crate::{sovits_catalog, sovits_form};
+        use danmakuvoice::preview_presets::LocalServiceKind;
+        let temp = tempfile::tempdir().unwrap();
+        for file in [
+            "api_v2.py",
+            "runtime/python.exe",
+            "GPT_SoVITS/configs/tts_infer.yaml",
+            "GPT_weights/Star.ckpt",
+            "SoVITS_weights/Star.pth",
+            "角色_晚安.wav",
+        ] {
+            let path = temp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let kind = LocalServiceKind::GptSovits;
+        bridge.add_local_connection(bridge.view.as_ref().unwrap().revision, kind);
+        await_reply(&mut bridge);
+        bridge.choose_local_directory(bridge.view.as_ref().unwrap().revision, kind, || {
+            Ok(Some(temp.path().into()))
+        });
+        await_reply(&mut bridge);
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let Some(crate::voices::VoiceAction::ScanModels(id)) =
+            click(&ctx, "Browse GPT-SoVITS models", |ui| {
+                view.voices.ui(ui, true, true, false, revision)
+            })
+        else {
+            panic!()
+        };
+        bridge.scan_models(revision, &id);
+        await_reply(&mut bridge);
+        let Some(sovits_catalog::Action::Pick(pair)) = click(&ctx, "Star · v1", |ui| {
+            sovits_catalog::show(ui, bridge.models.as_ref(), revision, true, true)
+        }) else {
+            panic!()
+        };
+        bridge.select_model(revision, &id, pair);
+        await_reply(&mut bridge);
+        let (_, _, selection) = bridge.selected_model.take().unwrap();
+        let ModelSelection::New(edit) = selection.unwrap() else {
+            panic!()
+        };
+        let mut form = sovits_form::Form::new(*edit);
+        let mut pick = |choice: Option<PathBuf>| {
+            assert!(
+                click(&ctx, "Choose reference audio", |ui| form.show(
+                    ui,
+                    revision,
+                    true,
+                    true,
+                    || Ok(choice.clone())
+                ))
+                .is_none()
+            );
+        };
+        pick(None);
+        pick(Some(temp.path().join("角色_晚安.wav")));
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("model-voice-name")));
+        for events in [
+            vec![Event::Ime(egui::ImeEvent::Preedit {
+                text: "xing".into(),
+                active_range_chars: None,
+            })],
+            vec![
+                Event::Ime(egui::ImeEvent::Commit("星".into())),
+                Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(
+                        form.show(ui, revision, true, true, || unreachable!())
+                            .is_none()
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let Some(sovits_form::Action::Save(edit)) = click(&ctx, "Add voice", |ui| {
+            form.show(ui, revision, true, true, || unreachable!())
+        }) else {
+            panic!("unable to submit reference")
+        };
+        assert_eq!(edit.text, "晚安");
+        assert!(edit.name.contains('星'));
+        let expected = edit.name.clone();
+        bridge.save_model(*edit);
+        await_reply(&mut bridge);
+        assert_eq!(bridge.saved_model.take(), Some(Ok(())));
+        assert_eq!(
+            bridge.view.as_ref().unwrap().voices.current_name(),
+            Some(expected.as_str())
+        );
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
