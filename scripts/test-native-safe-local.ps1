@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive','desktop-chat','engine-chat')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','engine-audience','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive','desktop-chat','engine-chat')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +28,8 @@ $matrix = @{
     'engine-audience' = @('-p', 'danmakuvoice-engine', '--lib', 'audience::tests::')
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
     # Desktop controller epoch checks use temporary isolated profiles only.
+    'desktop-chat' = @('-p','danmakuvoice-desktop-core','--features','qa-native-chat','--lib','chat_send::tests::')
+    'engine-chat' = @('-p','danmakuvoice-engine','--lib','chat_send::tests::')
     'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')
     'desktop-receive' = @('-p', 'danmakuvoice-desktop-core', '--features', 'native-receive-trial', '--lib', '--', '--test-threads=1', 'app::native_bili_qr::receive_trial::tests::', 'app::native_bili_qr::receive_authority_tests::')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
@@ -37,6 +39,8 @@ $matrix = @{
         'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal')
 }
 $requiredFixtures = @{
+    'desktop-chat' = @('app::chat_send::tests::native_chat_rechecks_room_before_post_and_discards_a_late_acceptance')
+    'engine-chat' = @('chat_send::tests::room_owner_and_current_account_are_reverified_before_write')
     'engine-transport' = @(
         'bilibili::tests::stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection'
         'bilibili::tests::stalled_room_writes_fail_as_reconnectable_stream_errors'

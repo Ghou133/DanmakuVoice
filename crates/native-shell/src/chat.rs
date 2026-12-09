@@ -1,11 +1,13 @@
 use danmakuvoice::{NativeChatAction, NativeChatScope};
 use eframe::egui::{self, Button, Event, ImeEvent, Key, TextEdit, Ui};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 pub struct ChatView {
     pub scope: NativeChatScope,
+    account_id: Option<u64>,
     message_limit: usize,
     emoticons: Vec<Pack>,
     warnings: Vec<String>,
@@ -14,8 +16,51 @@ pub struct ChatView {
 
 #[derive(Debug, Deserialize)]
 struct Pack {
+    source: String,
+    pkg_type: Option<u64>,
     name: String,
     emoticons: Vec<Sticker>,
+}
+
+struct SelectedPack {
+    source: String,
+    kind: Option<u64>,
+    name: String,
+    tokens: HashSet<String>,
+}
+
+impl SelectedPack {
+    fn from_pack(pack: &Pack) -> Self {
+        Self {
+            source: pack.source.clone(),
+            kind: pack.pkg_type,
+            name: pack.name.clone(),
+            tokens: pack
+                .emoticons
+                .iter()
+                .map(|s| s.emoticon_unique.clone())
+                .collect(),
+        }
+    }
+
+    fn locate(&self, packs: &[Pack]) -> Option<usize> {
+        packs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.source == self.source && p.pkg_type == self.kind && p.name == self.name
+            })
+            .max_by_key(|(i, p)| {
+                (
+                    p.emoticons
+                        .iter()
+                        .filter(|s| self.tokens.contains(&s.emoticon_unique))
+                        .count(),
+                    std::cmp::Reverse(*i),
+                )
+            })
+            .map(|(i, _)| i)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,9 +76,13 @@ impl ChatView {
         if value["scope"].is_null() {
             return Ok(None);
         }
-        serde_json::from_value(value)
-            .map(|view| Some(Arc::new(view)))
-            .map_err(|_| "无法读取弹幕发送区".into())
+        let mut view: Self = serde_json::from_value(value).map_err(|_| "无法读取弹幕发送区")?;
+        if view.account_id.is_none() || view.account_id != view.scope.uid {
+            view.message_limit = 20;
+            view.emoticons.clear();
+            view.warnings.clear();
+        }
+        Ok(Some(Arc::new(view)))
     }
 }
 
@@ -44,6 +93,9 @@ pub struct Composer {
     composing: bool,
     restore_focus: bool,
     picker: bool,
+    pack: usize,
+    selected_pack: Option<SelectedPack>,
+    refresh_pack: bool,
     metadata_requested: bool,
     sent_text: Option<String>,
     sending: bool,
@@ -64,6 +116,7 @@ impl Composer {
         if current != Some(request) || self.scope != Some(request) {
             return;
         }
+        self.refresh_pack = true;
         if let Some(text) = self.sent_text.take()
             && result.is_ok()
             && self.draft == text
@@ -152,7 +205,20 @@ impl Composer {
                     action = Some(NativeChatAction::Refresh);
                 }
             }
-            let enter = field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter = field.has_focus()
+                && ui.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                repeat: false,
+                                ..
+                            }
+                        )
+                    })
+                });
             if ui
                 .add_enabled(valid, Button::new(tr("发送", "Send")))
                 .clicked()
@@ -187,6 +253,14 @@ impl Composer {
             ui.label(error);
         }
         if self.picker {
+            if std::mem::take(&mut self.refresh_pack) {
+                self.pack = self
+                    .selected_pack
+                    .as_ref()
+                    .and_then(|s| s.locate(&view.emoticons))
+                    .unwrap_or(self.pack)
+                    .min(view.emoticons.len().saturating_sub(1));
+            }
             let mut open = true;
             egui::Window::new(tr("表情包", "Emoticons"))
                 .id("chat-emoticons".into())
@@ -201,8 +275,21 @@ impl Composer {
                     if view.emoticons.is_empty() {
                         ui.label(tr("暂无可发送的表情包", "No emoticons available"));
                     }
-                    for pack in &view.emoticons {
-                        ui.label(&pack.name);
+                    ui.horizontal_wrapped(|ui| {
+                        for (index, pack) in view.emoticons.iter().enumerate() {
+                            if ui
+                                .selectable_label(self.pack == index, &pack.name)
+                                .clicked()
+                            {
+                                self.pack = index;
+                                self.selected_pack = Some(SelectedPack::from_pack(pack));
+                            }
+                        }
+                    });
+                    if let Some(pack) = view.emoticons.get(self.pack) {
+                        if self.selected_pack.is_none() {
+                            self.selected_pack = Some(SelectedPack::from_pack(pack));
+                        }
                         ui.horizontal_wrapped(|ui| {
                             for item in &pack.emoticons {
                                 let button = ui.add_enabled(
@@ -234,5 +321,28 @@ impl Composer {
             self.metadata_requested = true;
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pack(source: &str, tokens: &[&str]) -> Pack {
+        serde_json::from_value(json!({"source":source, "name":"同名包", "pkg_type":1,
+            "emoticons":tokens.iter().map(|key|json!({"emoji":key,"emoticon_unique":key,"allowed":true})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    #[test]
+    fn refreshed_duplicate_pack_labels_keep_the_selected_platform_tokens() {
+        let selection = SelectedPack::from_pack(&pack("live", &["a", "b"]));
+        let next = [
+            pack("account", &["a", "b"]),
+            pack("live", &["x"]),
+            pack("live", &["b", "c"]),
+        ];
+        assert_eq!(selection.locate(&next), Some(2));
+        assert_eq!(selection.locate(&next[..1]), None);
     }
 }
