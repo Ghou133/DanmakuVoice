@@ -28,13 +28,15 @@ impl OfflinePreview {
         Ok(())
     }
 
-    pub async fn start_native_overlay(&self) {
+    pub async fn start_native_overlay(&self) -> Option<tokio::task::JoinHandle<()>> {
         if self.app.lock().is_ok_and(|s| s.saved_account_qr) {
             self.app
                 .start_overlay(crate::bundled_overlay_assets())
                 .await;
             let app = self.app.clone();
-            tokio::spawn(async move { app.run_overlay_feed().await });
+            Some(tokio::spawn(async move { app.run_overlay_feed().await }))
+        } else {
+            None
         }
     }
 
@@ -43,7 +45,7 @@ impl OfflinePreview {
         revision: u64,
         action: OverlayAction,
     ) -> Result<Value, String> {
-        let _serial = self.changes.lock().await;
+        let serial = self.changes.lock().await;
         {
             let state = self.app.lock()?;
             if !state.saved_account_qr
@@ -64,6 +66,19 @@ impl OfflinePreview {
                 json!({"kind":if paid {"super_chat"} else {"danmaku"}}),
             ),
             OverlayAction::Add | OverlayAction::Sync => {
+                let mut revision = revision;
+                if matches!(action, OverlayAction::Add) {
+                    let mut settings = self.app.lock()?.overlay_settings.clone();
+                    if !settings.enabled {
+                        settings.enabled = true;
+                        let saved = self
+                            .app
+                            .dispatch("overlay.save", json!({"settings":settings}))
+                            .await?;
+                        revision = saved["config_revision"].as_u64().ok_or("缺少配置修订")?;
+                    }
+                }
+                drop(serial);
                 let found = self
                     .app
                     .put_obs_overlay_mode(

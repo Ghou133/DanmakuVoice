@@ -77,51 +77,9 @@ impl OverlayPane {
                     ui.label("主标题");
                     let heading = ui.text_edit_singleline(&mut draft.title);
                     ui.label("副标题");
-                    ui.text_edit_singleline(&mut draft.tagline);
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 100.),
-                        egui::Sense::click_and_drag(),
-                    );
-                    ui.painter()
-                        .rect_filled(rect, 4., egui::Color32::from_gray(31));
-                    let anchor = match draft.corner {
-                        OverlayCorner::TopLeft => rect.left_top(),
-                        OverlayCorner::TopRight => rect.right_top(),
-                        OverlayCorner::BottomLeft => rect.left_bottom(),
-                        OverlayCorner::BottomRight => rect.right_bottom(),
-                    };
-                    let align = match draft.corner {
-                        OverlayCorner::TopLeft => egui::Align2::LEFT_TOP,
-                        OverlayCorner::TopRight => egui::Align2::RIGHT_TOP,
-                        OverlayCorner::BottomLeft => egui::Align2::LEFT_BOTTOM,
-                        OverlayCorner::BottomRight => egui::Align2::RIGHT_BOTTOM,
-                    };
-                    let ratio = egui::vec2(
-                        saved.canvas[0] / rect.width(),
-                        saved.canvas[1] / rect.height(),
-                    );
-                    if response.dragged() {
-                        let delta = response.drag_delta();
-                        draft.offset_x = (draft.offset_x + (delta.x * ratio.x).round() as i32)
-                            .clamp(-8192, 8192);
-                        draft.offset_y = (draft.offset_y + (delta.y * ratio.y).round() as i32)
-                            .clamp(-8192, 8192);
-                    }
-                    ui.painter().with_clip_rect(rect).text(
-                        anchor
-                            + egui::vec2(
-                                draft.offset_x as f32 / ratio.x,
-                                draft.offset_y as f32 / ratio.y,
-                            ),
-                        align,
-                        &draft.title,
-                        egui::FontId::proportional(14. * draft.scale),
-                        egui::Color32::WHITE,
-                    );
-                    if response.double_clicked() {
-                        heading.request_focus();
-                    }
-                    ui.label("拖动调整位置，双击编辑主标题");
+                    let subheading = ui.text_edit_singleline(&mut draft.tagline);
+                    placement_editor(ui, draft, saved.canvas, heading.id, subheading.id);
+                    ui.label("拖动标题调整位置，拖动右下角缩放，双击标题或副标题编辑");
                     ui.horizontal_wrapped(|ui| {
                         for (corner, name) in [
                             (OverlayCorner::TopLeft, "左上"),
@@ -175,6 +133,12 @@ impl OverlayPane {
                     {
                         action = Some(OverlayAction::Save(draft.clone()));
                     }
+                    if ui
+                        .add_enabled(*draft == saved.settings, egui::Button::new("添加到 OBS"))
+                        .clicked()
+                    {
+                        action = Some(OverlayAction::Add);
+                    }
                     ui.add_enabled_ui(saved.running, |ui| {
                         if ui
                             .add_enabled(
@@ -199,7 +163,6 @@ impl OverlayPane {
                             for (label, op) in [
                                 ("预览弹幕", OverlayAction::Sample(false)),
                                 ("预览醒目留言", OverlayAction::Sample(true)),
-                                ("添加到 OBS", OverlayAction::Add),
                                 ("同步已有来源", OverlayAction::Sync),
                                 ("重置来源地址", OverlayAction::ResetToken),
                             ] {
@@ -220,4 +183,131 @@ impl OverlayPane {
             });
         (true, action)
     }
+}
+
+/// Drag in source coordinates. The browser artwork uses 72/48 design-pixel margins.
+fn placement_editor(
+    ui: &mut egui::Ui,
+    draft: &mut OverlaySettings,
+    canvas: [f32; 2],
+    heading: egui::Id,
+    subheading: egui::Id,
+) {
+    let canvas = egui::vec2(canvas[0].max(1.), canvas[1].max(1.));
+    let ratio = (ui.available_width() / canvas.x).min(170. / canvas.y);
+    if ratio <= 0. {
+        return;
+    }
+    let (stage, _) = ui.allocate_exact_size(canvas * ratio, egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(stage);
+    painter.rect_filled(stage, 4., egui::Color32::from_gray(31));
+    let design = (canvas.x / 1920.).min(canvas.y / 1080.) * ratio;
+    let margin = egui::vec2(72., 48.) * design * draft.scale;
+    let size = egui::vec2(540., 188.) * design * draft.scale;
+    let left = stage.left_top() + margin;
+    let right = stage.right_bottom() - size - margin;
+    let mut at_right = matches!(
+        draft.corner,
+        OverlayCorner::TopRight | OverlayCorner::BottomRight
+    );
+    let mut at_bottom = matches!(
+        draft.corner,
+        OverlayCorner::BottomLeft | OverlayCorner::BottomRight
+    );
+    let origin = egui::pos2(
+        if at_right { right.x } else { left.x },
+        if at_bottom { right.y } else { left.y },
+    );
+    let block = egui::Rect::from_min_size(
+        origin + egui::vec2(draft.offset_x as f32, draft.offset_y as f32) * ratio,
+        size,
+    );
+    let response = ui.interact(
+        stage.intersect(block),
+        ui.id().with("overlay-block"),
+        egui::Sense::click_and_drag(),
+    );
+    let handle = egui::Rect::from_min_size(block.max - egui::vec2(12., 12.), egui::vec2(12., 12.));
+    let resize = ui
+        .interact(
+            stage.intersect(handle),
+            ui.id().with("overlay-scale"),
+            egui::Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+    painter.rect_filled(block, 3., egui::Color32::from_gray(52));
+    for (at, text) in [
+        (block.min, &draft.title),
+        (block.left_center(), &draft.tagline),
+    ] {
+        painter.with_clip_rect(block.intersect(stage)).text(
+            at,
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional((68. * design * draft.scale).clamp(6., 24.)),
+            egui::Color32::WHITE,
+        );
+    }
+    painter.line_segment(
+        [handle.right_top(), handle.left_bottom()],
+        egui::Stroke::new(2., egui::Color32::LIGHT_GRAY),
+    );
+    if response.double_clicked()
+        && let Some(point) = response.interact_pointer_pos()
+    {
+        ui.memory_mut(|m| {
+            m.request_focus(if point.y < block.center().y {
+                heading
+            } else {
+                subheading
+            })
+        });
+    }
+    if !resize.dragged() && !response.dragged() {
+        return;
+    }
+    let mut pos = block.min;
+    if resize.dragged() {
+        let factor = 1. + resize.drag_delta().dot(size) / size.length_sq();
+        draft.scale = (draft.scale * factor).clamp(0.5, 2.);
+    } else {
+        pos += response.drag_delta();
+    }
+    let margin = egui::vec2(72., 48.) * design * draft.scale;
+    let size = egui::vec2(540., 188.) * design * draft.scale;
+    let left = stage.left_top() + margin;
+    let right = stage.right_bottom() - size - margin;
+    pos.x = pos
+        .x
+        .clamp(stage.left(), (stage.right() - size.x).max(stage.left()));
+    pos.y = pos
+        .y
+        .clamp(stage.top(), (stage.bottom() - size.y).max(stage.top()));
+    if !resize.dragged() {
+        if (pos.x - left.x).abs() <= 12. {
+            pos.x = left.x;
+            at_right = false;
+        } else if (pos.x - right.x).abs() <= 12. {
+            pos.x = right.x;
+            at_right = true;
+        }
+        if (pos.y - left.y).abs() <= 12. {
+            pos.y = left.y;
+        } else if (pos.y - right.y).abs() <= 12. {
+            pos.y = right.y;
+        }
+        at_bottom = pos.y + size.y / 2. > stage.center().y;
+    }
+    draft.corner = match (at_right, at_bottom) {
+        (false, false) => OverlayCorner::TopLeft,
+        (true, false) => OverlayCorner::TopRight,
+        (false, true) => OverlayCorner::BottomLeft,
+        (true, true) => OverlayCorner::BottomRight,
+    };
+    draft.offset_x = ((pos.x - if at_right { right.x } else { left.x }) / ratio)
+        .round()
+        .clamp(-8192., 8192.) as i32;
+    draft.offset_y = ((pos.y - if at_bottom { right.y } else { left.y }) / ratio)
+        .round()
+        .clamp(-8192., 8192.) as i32;
 }

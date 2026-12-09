@@ -954,6 +954,7 @@ impl Application {
     /// This cannot add a source or alter scene visibility. Automatic callers
     /// also respect the endpoint most recently saved by another app instance.
     pub(super) async fn sync_existing_obs_overlay(&self, payload: &Value) -> Result<Value, String> {
+        self.require_network()?;
         self.put_obs_overlay_mode(
             true,
             false,
@@ -2414,6 +2415,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(app.snapshot().unwrap()["obs"]["status"]["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn native_overlay_add_from_disabled_rejects_late_source_after_endpoint_edit() {
+        use crate::{
+            OfflinePreview,
+            preview_obs::{ObsSettingsEdit, OverlayAction},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let profile =
+            Arc::new(OfflinePreview::open_account_profile(Some(directory.path())).unwrap());
+        assert!(
+            profile
+                .app
+                .sync_existing_obs_overlay(&json!({"automatic":true}))
+                .await
+                .unwrap_err()
+                .contains("离线测试窗口")
+        );
+        let fixture = obs_fixture(None, true).await;
+        // Both the explicit operation and update-only recovery use the same owned peer.
+        let settings = ObsSettings {
+            port: fixture.port,
+            ..Default::default()
+        };
+        let rev = |snap: Value| snap["config_revision"].as_u64().unwrap();
+        let first = rev(profile.snapshot_since(None).unwrap());
+        let ready = rev(profile
+            .edit_obs_settings(ObsSettingsEdit {
+                revision: first,
+                settings: settings.clone(),
+            })
+            .await
+            .unwrap());
+        profile
+            .app
+            .start_overlay(crate::bundled_overlay_assets())
+            .await;
+        let endpoint = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let pending = tokio::spawn({
+            let profile = profile.clone();
+            async move { profile.overlay_action(ready, OverlayAction::Add).await }
+        });
+        tokio::time::timeout(Duration::from_secs(4), fixture.first_version.notified())
+            .await
+            .unwrap();
+        let snapshot = profile.snapshot_since(None).unwrap();
+        assert_eq!(snapshot["overlay"]["running"], true);
+        profile
+            .edit_obs_settings(ObsSettingsEdit {
+                revision: rev(snapshot),
+                settings: ObsSettings {
+                    port: endpoint.local_addr().unwrap().port(),
+                    ..settings
+                },
+            })
+            .await
+            .unwrap();
+        fixture.release_version.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), pending)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            !fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(kind, _)| kind == "CreateInput")
+        );
     }
 
     #[tokio::test]

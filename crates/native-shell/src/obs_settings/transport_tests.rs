@@ -203,17 +203,30 @@ impl Window {
         let pos = self
             .locate(label)
             .unwrap_or_else(|| panic!("missing control {label}"));
-        for pressed in [true, false] {
-            self.frame(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
-        }
+        self.click_at(pos);
+    }
+
+    fn pointer(&mut self, pos: egui::Pos2, pressed: bool) -> egui::FullOutput {
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ])
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) -> egui::FullOutput {
+        self.pointer(pos, true);
+        self.pointer(pos, false)
+    }
+
+    fn drag(&mut self, from: egui::Pos2, delta: egui::Vec2) {
+        self.pointer(from, true);
+        self.frame(vec![Event::PointerMoved(from + delta)]);
+        self.pointer(from + delta, false);
     }
 
     fn target(&mut self, old: &str, new: &str) {
@@ -446,6 +459,8 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
                         created += 1;
                         Value::Null
                     }
+                    "GetSceneItemId" => json!({"sceneItemId":7}),
+                    "GetSceneItemEnabled" => json!({"sceneItemEnabled":true}),
                     "GetSourceActive" => json!({"videoActive":false,"videoShowing":false}),
                     other => panic!("unexpected source mutation or request {other}"),
                 };
@@ -481,6 +496,11 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         "C26 fixture"
     );
     let url = w.bridge.view.as_ref().unwrap().overlay.url.clone();
+    let preview = w.locate("打开网页预览").unwrap();
+    let output = w.click_at(preview);
+    assert!(output.platform_output.commands.iter().any(|cmd|
+        matches!(cmd, egui::OutputCommand::OpenUrl(target) if target.url == url && target.new_tab)
+    ));
     let address = url.strip_prefix("http://").unwrap();
     let (host, path) = address.split_once('/').unwrap();
     let mut page = std::net::TcpStream::connect(host).unwrap();
@@ -516,8 +536,84 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     w.wait();
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(std::net::TcpStream::connect(host).is_err());
+    w.click("添加到 OBS");
+    w.wait();
+    assert!(w.bridge.view.as_ref().unwrap().overlay.running);
+    assert!(w.bridge.overlay_pane.error.is_none());
     done.store(true, Ordering::Release);
     assert_eq!(server.join().unwrap(), 1);
+    w.click("同步已有来源");
+    w.wait();
+    let error = w
+        .bridge
+        .overlay_pane
+        .error
+        .clone()
+        .expect("disconnected source sync failed");
+    assert!(w.locate(&error).is_some(), "sync failure is visible");
+    assert!(
+        w.locate("同步已有来源").is_some(),
+        "manual retry remains available"
+    );
+    w.finish();
+}
+
+#[test]
+fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
+    let mut w = Window::open(1);
+    w.overlay = true;
+    w.click("网页叠加层");
+    fn block(w: &mut Window) -> egui::Rect {
+        w.frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_gray(52) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("painted title block")
+    }
+    let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    let first = block(&mut w);
+    w.drag(first.center(), egui::vec2(35., -38.));
+    let moved = block(&mut w);
+    assert_ne!(moved.min, first.min);
+    w.drag(moved.max - egui::vec2(4., 4.), egui::vec2(22., 7.));
+    let scaled = block(&mut w);
+    assert!(scaled.width() > first.width());
+    // Leave the preceding drag outside egui's multi-click interval.
+    for _ in 0..40 {
+        w.frame(vec![]);
+    }
+    let title = scaled.min + egui::vec2(10., 3.);
+    w.click_at(title);
+    w.click_at(title);
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Text("Placement fixture".into()),
+    ]);
+    for label in ["暗角", "历史清晰度"] {
+        let pos = w.locate(label).unwrap();
+        w.click_at(egui::pos2(43., pos.y));
+    }
+    w.click("保存叠加层设置");
+    assert!(w.bridge.pending);
+    w.wait();
+    let overlay = &w.bridge.view.as_ref().unwrap().overlay;
+    assert!(!overlay.running);
+    assert_eq!(overlay.settings.title, "Placement fixture");
+    assert!(overlay.settings.scale > initial.scale);
+    assert_ne!(overlay.settings.offset_x, initial.offset_x);
+    assert_ne!(overlay.settings.vignette, initial.vignette);
+    assert_ne!(overlay.settings.history_opacity, initial.history_opacity);
     w.finish();
 }
 
