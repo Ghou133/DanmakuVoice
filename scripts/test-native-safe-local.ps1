@@ -1,0 +1,96 @@
+#requires -Version 7.0
+# Scoped engineering checks, not a workspace or real-device acceptance run.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateSet('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+if (-not $IsWindows) { throw 'Use Windows PowerShell 7 on the test host.' }
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory, (Get-Location).ProviderPath)
+if (Test-Path -LiteralPath $outputPath) { throw 'Choose a new evidence directory.' }
+$cargoExe = (Get-Command cargo -CommandType Application | Select-Object -First 1).Source
+if (-not $cargoExe) { throw 'Cargo is unavailable.' }
+$matrix = @{
+    'native-mixed' = @('-p', 'danmakuvoice-native', '--features', 'qa-fixtures,native-receive-trial')
+    'scene' = @('-p', 'danmaku-native-scene')
+    'engine-live' = @('-p', 'danmakuvoice-engine', '--features', 'qa-fixtures', '--lib', 'live::')
+    'engine-audio' = @('-p', 'danmakuvoice-engine', '--lib', 'audio::')
+    'engine-ffmpeg' = @('-p', 'danmakuvoice-engine', '--lib', 'ffmpeg::')
+}
+function Get-CleanRevision {
+    $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0 -or $status.Count -gt 0) {
+        throw 'Use a clean local checkout or isolated worktree.'
+    }
+    $id = git -C $root rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $id -notmatch '^[0-9a-f]{40}$') { throw 'Source revision could not be verified.' }
+    $id
+}
+$commit = Get-CleanRevision
+$rust = rustc --version
+if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain could not be verified.' }
+# Require an evidence folder outside the source tree unless it is inside its ignored target directory.
+$relative = [IO.Path]::GetRelativePath($root, $outputPath)
+if (-not [IO.Path]::IsPathRooted($relative) -and $relative -notmatch '^\.\.(\\|$)' -and $relative -notmatch '^target\\') {
+    throw 'Keep the evidence outside the worktree or under its ignored target directory.'
+}
+New-Item -ItemType Directory -Path $outputPath | Out-Null
+$reportPath = Join-Path $outputPath 'result.json'
+$report = [ordered]@{
+    source = $commit; rust = $rust; scope = 'offline synthetic Windows tests, not full workspace or real hardware'
+    startedUtc = [DateTime]::UtcNow.ToString('o'); completedUtc = $null
+    sourceUnchanged = $false; verdict = 'incomplete'; suites = @()
+}
+function Write-Report {
+    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportPath -Encoding utf8NoBOM
+}
+Write-Report
+$oldEnv = @{}
+foreach ($key in 'TEMP', 'TMP', 'CARGO_NET_OFFLINE') {
+    $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+}
+Push-Location -LiteralPath $root
+try {
+    $env:CARGO_NET_OFFLINE = 'true'
+    foreach ($name in ($Suite | Select-Object -Unique)) {
+        $scratch = Join-Path $outputPath "temp-$name"
+        New-Item -ItemType Directory -Path $scratch | Out-Null
+        $env:TEMP = $env:TMP = $scratch
+        $log = Join-Path $outputPath "$name.log"
+        $argsForSuite = $matrix[$name]
+        & $cargoExe test --locked --offline @argsForSuite 2>&1 | ForEach-Object { $_.ToString() } |
+            Tee-Object -FilePath $log
+        $testExit = $LASTEXITCODE
+        $summaries = @(Select-String -LiteralPath $log -Pattern '^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;')
+        $passCount = 0; $failCount = 0; $ignoreCount = 0
+        foreach ($summary in $summaries) {
+            $groups = $summary.Matches[0].Groups
+            $passCount += [int]$groups[2].Value
+            $failCount += [int]$groups[3].Value
+            $ignoreCount += [int]$groups[4].Value
+        }
+        $left = @(Get-ChildItem -Force -LiteralPath $scratch).Count
+        $report.suites += [ordered]@{
+            name = $name; args = $argsForSuite; exit = $testExit; confirmedPass = $passCount
+            confirmedFail = $failCount; ignored = $ignoreCount; tempEntriesRemaining = $left
+            passed = ($testExit -eq 0 -and $passCount -gt 0 -and $failCount -eq 0 -and $left -eq 0)
+        }
+        Write-Report
+    }
+    if ((Get-CleanRevision) -ne $commit) { throw 'Source changed while tests ran.' }
+    $report.sourceUnchanged = $true
+    $report.verdict = if ($report.suites | Where-Object { -not $_.passed }) { 'not-passed' } else { 'passed' }
+} finally {
+    foreach ($key in $oldEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $oldEnv[$key], 'Process')
+    }
+    Pop-Location
+    $report.completedUtc = [DateTime]::UtcNow.ToString('o')
+    Write-Report
+}
+if ($report.verdict -ne 'passed') { exit 1 }
