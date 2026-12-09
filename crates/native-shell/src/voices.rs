@@ -426,14 +426,64 @@ impl VoicePanel {
         let preset = record
             .filter(|r| r.binding.enabled)
             .map(|r| r.binding.preset_id.as_str());
-        choose_voice(
-            ui,
-            preset,
-            record.is_some(),
-            self.rows.iter().map(|r| (r.id.as_str(), r.name.as_str())),
-            english,
-            ready,
-        )
+        let mut change = None;
+        let width = ui.available_width().clamp(1., 304.);
+        let follow = if english {
+            "Follow default"
+        } else {
+            "跟随默认"
+        };
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            // Reserve the list height in the surrounding horizontal identity row.
+            ui.set_height(44. * (self.rows.len().min(3) + 1) as f32 - 2.);
+            ui.visuals_mut().selection.bg_fill = ui.visuals().widgets.active.bg_fill;
+            egui::ScrollArea::vertical()
+                .id_salt("viewer-voice-rows")
+                .max_height(174.)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    let width = ui.available_width();
+                    let choice = |ui: &mut egui::Ui,
+                                  label: &str,
+                                  service: Option<Service>,
+                                  selected: bool| {
+                        let mut button = egui::Button::new(label)
+                            .selected(selected)
+                            .frame_when_inactive(selected)
+                            .min_size(egui::vec2(width, 42.))
+                            .corner_radius(8)
+                            .truncate();
+                        if let Some(service) = service {
+                            button = button.right_text(
+                                egui::RichText::new(service.label(english)).small().weak(),
+                            );
+                        }
+                        ui.add_enabled(ready, button)
+                    };
+                    if choice(ui, follow, None, preset.is_none()).clicked() && record.is_some() {
+                        change = Some(None);
+                    }
+                    for row in &self.rows {
+                        let selected = preset == Some(row.id.as_str());
+                        let response = ui
+                            .push_id(&row.id, |ui| {
+                                choice(ui, &row.name, Some(row.service), selected)
+                            })
+                            .inner
+                            .on_hover_text(format!(
+                                "{} · {}",
+                                row.name,
+                                row.service.label(english)
+                            ));
+                        if response.clicked() && !selected {
+                            change = Some(Some(row.id.clone()));
+                        }
+                    }
+                });
+        });
+        change
     }
     pub fn service_starting(&self) -> bool {
         self.service_status.iter().any(|(_, _, starting)| *starting)
@@ -466,19 +516,130 @@ impl VoicePanel {
     ) -> Option<VoiceAction> {
         let mut value = speech;
         let changed = ui
-            .add_enabled(
-                enabled,
-                egui::Checkbox::new(
-                    &mut value,
-                    if english {
-                        "Read messages aloud"
-                    } else {
-                        "播报弹幕"
-                    },
-                ),
-            )
-            .changed();
+            .horizontal_wrapped(|ui| {
+                ui.weak(egui::RichText::new("NOW READING").small());
+                ui.add_enabled(
+                    enabled,
+                    egui::Checkbox::new(
+                        &mut value,
+                        if english {
+                            "Read messages aloud"
+                        } else {
+                            "播报弹幕"
+                        },
+                    ),
+                )
+                .changed()
+            })
+            .inner;
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        ui.separator();
+        if self.rows.is_empty() {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Play test tone"
+                    } else {
+                        "播放测试音"
+                    }),
+                )
+                .clicked()
+            {
+                action = Some(VoiceAction::Audition(
+                    danmakuvoice::preview_sounds::LakeAudition::Tone,
+                ));
+            }
+            ui.label(if english {
+                "No saved voices"
+            } else {
+                "还没有声音"
+            });
+        } else {
+            for row in &self.rows {
+                ui.horizontal_wrapped(|ui| {
+                    if row.selected {
+                        ui.strong(if english { "Default" } else { "默认" });
+                        ui.label(&row.name);
+                    } else {
+                        let choice = ui
+                            .push_id(&row.id, |ui| {
+                                ui.add_enabled(enabled, egui::Button::new(&row.name))
+                            })
+                            .inner
+                            .on_hover_text(if english {
+                                "Set as default"
+                            } else {
+                                "设为默认"
+                            });
+                        witness(&row.id, &choice);
+                        if choice.clicked() {
+                            action = Some(VoiceAction::Default(DefaultPresetEdit {
+                                revision,
+                                id: row.id.clone(),
+                            }));
+                        }
+                    }
+                    ui.weak(row.service.label(english));
+                    if ui
+                        .push_id(("audition", &row.id), |ui| {
+                            ui.add_enabled(
+                                enabled,
+                                egui::Button::new(if english { "Preview" } else { "试听" }),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        action = Some(VoiceAction::Audition(
+                            danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
+                        ));
+                    }
+                    if row.fields.is_some()
+                        && ui
+                            .push_id(("edit", &row.id), |ui| {
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::Button::new(if english { "Edit" } else { "编辑" }),
+                                )
+                            })
+                            .inner
+                            .clicked()
+                    {
+                        action = Some(VoiceAction::Edit(row.id.clone()));
+                    }
+                    if (row.service == Service::Dots || row.model_reference)
+                        && ui
+                            .push_id(("dots-reference", &row.id), |ui| {
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::Button::new(if english {
+                                        "Reference audio"
+                                    } else {
+                                        "参考录音"
+                                    }),
+                                )
+                            })
+                            .inner
+                            .clicked()
+                    {
+                        action = Some(if row.model_reference {
+                            VoiceAction::ModelReference(row.id.clone())
+                        } else {
+                            VoiceAction::Reference(row.id.clone())
+                        });
+                    }
+                });
+                ui.weak(row.status.text(english));
+                ui.separator();
+            }
+        }
+        ui.add_space(6.);
+        ui.strong(if english {
+            "Manage voices"
+        } else {
+            "管理声音"
+        });
         for SavedConnection {
             id,
             provider,
@@ -772,126 +933,6 @@ impl VoicePanel {
                 }
             });
         }
-        ui.separator();
-        if self.rows.is_empty() {
-            if ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(if english {
-                        "Play test tone"
-                    } else {
-                        "播放测试音"
-                    }),
-                )
-                .clicked()
-            {
-                action = Some(VoiceAction::Audition(
-                    danmakuvoice::preview_sounds::LakeAudition::Tone,
-                ));
-            }
-            ui.label(if english {
-                "No saved voices"
-            } else {
-                "还没有声音"
-            });
-        } else {
-            egui::ScrollArea::vertical()
-                .max_height(
-                    (ui.available_height()
-                        - ui.spacing().interact_size.y
-                        - ui.spacing().item_spacing.y)
-                        .clamp(0.0, 250.0),
-                )
-                .show(ui, |ui| {
-                    for row in &self.rows {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .push_id(("audition", &row.id), |ui| {
-                                    ui.add_enabled(
-                                        enabled,
-                                        egui::Button::new(if english {
-                                            "Preview"
-                                        } else {
-                                            "试听"
-                                        }),
-                                    )
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                action = Some(VoiceAction::Audition(
-                                    danmakuvoice::preview_sounds::LakeAudition::Preset(
-                                        row.id.clone(),
-                                    ),
-                                ));
-                            }
-                            if row.fields.is_some()
-                                && ui
-                                    .push_id(("edit", &row.id), |ui| {
-                                        ui.add_enabled(
-                                            enabled,
-                                            egui::Button::new(if english {
-                                                "Edit"
-                                            } else {
-                                                "编辑"
-                                            }),
-                                        )
-                                    })
-                                    .inner
-                                    .clicked()
-                            {
-                                action = Some(VoiceAction::Edit(row.id.clone()));
-                            }
-                            if (row.service == Service::Dots || row.model_reference)
-                                && ui
-                                    .push_id(("dots-reference", &row.id), |ui| {
-                                        ui.add_enabled(
-                                            enabled,
-                                            egui::Button::new(if english {
-                                                "Reference audio"
-                                            } else {
-                                                "参考录音"
-                                            }),
-                                        )
-                                    })
-                                    .inner
-                                    .clicked()
-                            {
-                                action = Some(if row.model_reference {
-                                    VoiceAction::ModelReference(row.id.clone())
-                                } else {
-                                    VoiceAction::Reference(row.id.clone())
-                                });
-                            }
-                            if row.selected {
-                                ui.strong(if english { "Default" } else { "默认" });
-                                ui.label(&row.name);
-                            } else {
-                                let choice = ui
-                                    .push_id(&row.id, |ui| {
-                                        ui.add_enabled(enabled, egui::Button::new(&row.name))
-                                    })
-                                    .inner
-                                    .on_hover_text(if english {
-                                        "Set as default"
-                                    } else {
-                                        "设为默认"
-                                    });
-                                witness(&row.id, &choice);
-                                if choice.clicked() {
-                                    action = Some(VoiceAction::Default(DefaultPresetEdit {
-                                        revision,
-                                        id: row.id.clone(),
-                                    }));
-                                }
-                            }
-                            ui.weak(row.service.label(english));
-                        });
-                        ui.weak(row.status.text(english));
-                        ui.separator();
-                    }
-                });
-        }
         action
     }
 }
@@ -941,6 +982,83 @@ mod tests {
             );
             output.textures_delta.clear();
             action
+        }
+    }
+
+    #[test]
+    fn viewer_rows_fit_the_host_identity_row_and_choose_by_id() {
+        let panel = VoicePanel::read(&json!({
+            "connections": [],
+            "presets": [
+                {"id":"first", "name":"Shared", "provider":"dots"},
+                {"id":"second", "name":"Shared", "provider":"fish_audio"}
+            ]
+        }))
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut click = egui::Pos2::ZERO;
+        let mut frame = |ready, pressed: Option<bool>| {
+            let events = pressed
+                .map(|pressed| {
+                    vec![
+                        egui::Event::PointerMoved(click),
+                        egui::Event::PointerButton {
+                            pos: click,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
+            let mut result = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(330., 250.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Viewer voice");
+                        result = panel.viewer_choice(ui, Some(42), "Viewer", true, ready);
+                    });
+                    let _ = ui.button("Preview");
+                },
+            );
+            out.textures_delta.clear();
+            if pressed.is_none() {
+                let mut rows = Vec::new();
+                let mut next = None;
+                for shape in out.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        let bounds = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        match t.galley.text() {
+                            "Shared" => {
+                                assert!(shape.clip_rect.contains_rect(bounds));
+                                rows.push(bounds);
+                            }
+                            "Preview" => next = Some(bounds),
+                            _ => {}
+                        }
+                    }
+                }
+                assert_eq!(rows.len(), 2);
+                assert!(rows[1].bottom() < next.unwrap().top());
+                click = rows[1].center();
+            }
+            result
+        };
+        for ready in [false, true] {
+            assert_eq!(frame(ready, None), None);
+            assert_eq!(frame(ready, Some(true)), None);
+            assert_eq!(
+                frame(ready, Some(false)),
+                ready.then(|| Some("second".to_owned()))
+            );
         }
     }
 
