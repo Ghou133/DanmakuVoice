@@ -8,9 +8,9 @@
 
 | ID | 用户能力 | 旧 UI / 符号 | Rust / 辅助代码 | 旧命令（一个命令一个反引号） | 原生对照与失败路径 | 原生状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| C01 | 首次欢迎、引导汇总与重开 | renderStep/onboarding.finish | app.rs; bilibili.rs | `onboarding.finish`、`onboarding.reset`、`onboarding.anonymous` | 空目录不请求二维码；只看模式不打开音频或 TTS；--setup 不删除账号；旧匿名入口继续拒绝。 | 待验 |
+| C01 | 首次欢迎、引导汇总与重开 | renderStep/onboarding.finish | app.rs; bilibili.rs | `onboarding.finish`、`onboarding.reset`、`onboarding.anonymous` | 空目录不请求二维码；只看模式不打开音频或 TTS；--setup 不删除账号；旧匿名入口继续拒绝。 | `0bd4fa8` 普通及源码重建内部版无参数启动已验证欢迎及隔离引擎就绪。引导完成持久化、跨启动重开待验。 |
 | C02 | B站扫码、换号与房间 | startQr/poll/commitLakeRoomNumber | app.rs; bilibili.rs | `bili.qr.begin`、`bili.qr.poll`、`bili.qr.cancel`、`bili.use_account`、`bili.logout`、`live.save` | 用户发起才展示 QR；等待、过期、取消、无房间、登出均有反馈；换号/换房使旧请求失效，不使用旧身份。 | `874cfec` 接通扫码及同票本人房间核验；`c8e1cfd` 将接收试用接入湖面。取消、换票和迟到回复经注入测试；真实扫码与完整账号管理待验。 |
-| C03 | 接收、断开、重连与单独关闭朗读 | updateLive/renderRoomSettings | app.rs; live.rs; event_pipeline.rs | `live.connect`、`live.disconnect` | 模拟网络中断和同房重连；收听开关不等于断开；同一条消息只显示一次，排队语音固定当时路由。 | `c8e1cfd` 离屏验证湖面停收及归档隔离。真实接收、完整重连、独立朗读开关与设备输出待验。 |
+| C03 | 接收、断开、重连与单独关闭朗读 | updateLive/renderRoomSettings | app.rs; live.rs; event_pipeline.rs | `live.connect`、`live.disconnect` | 模拟网络中断和同房重连；收听开关不等于断开；同一条消息只显示一次，排队语音固定当时路由。 | `c8e1cfd` 离屏验证湖面停收及归档隔离。`213668b` 注入验证通知中断至停止收尾期间撤下旧页。真实接收、完整重连、独立朗读开关与设备输出待验。 |
 | C04 | 湖面/倒影、主题、后台恢复 | syncLakeReadingProgress/updateLakePeek/revealTheme | app.rs; playback.rs; scheduler.rs | — | 两主题、长中英文、表情、静音、逐字进度/悬停三条；失焦和最小化停界面不停后台；恢复不重播已展示动画。连续帧另验。 | 待验 |
 | C05 | 下潜、游标与本场历史 | loadLakeHistory/renderLakeTranscript | app.rs; live_history.rs | `live.history` | 多于100条并有新事件时游标不重不漏、维持滚动锚点；UID与同名区别；换号/房间/场次轮转，晚到表情刷新不重排。 | 64 条分页、旧页时接收新消息、键盘与停收隔离已用注入历史验证，完整场次体验待验 |
 | C06 | 观众列表/搜索与脱敏 | openAudience/maybeLoadMoreAudience | app.rs; audience.rs | `live.audience.refresh`、`live.audience.more` | 离线/未播/不可确定数量分别显示；只按 UID 排除自己、匿名用户不猜身份；分页错误不吞已有列表。 | 待验 |

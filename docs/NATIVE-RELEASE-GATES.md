@@ -3,6 +3,14 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 读法搜索内部构建 08e521f
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/reading-search-1796821607944`。普通 x64 GUI `preview/DanmakuVoice-native-preview.exe` 的 SHA-256 为 `74e77ce8be52a7b0e7ad0535a88d0156ecb6015ed948596a22c1fed272aa60cb`，源码包 `DanmakuVoice-native-08e521f-source.zip` 为 `bf3b231297f7a573e5a2e11c15a61cb4fc03e048b5ef6a1593a9dd167dba5c69`，空 Cargo 缓存离线重建 EXE 为 `5ff2d1759a3e2543ac40d01c36892bea0dfcedf91454f33813938e5497fe8e86`。核对 389 个 Git 文件、677 个锁定依赖归档和 3 份 FFmpeg 材料。普通 EXE 通过 PE 和依赖图检查，两份 EXE 的嵌入素材、隔离 smoke、退出码及 TEMP 清理通过。许可清单 248 包，15 项材料待补。
+
+## 空配置欢迎内部构建 0bd4fa8
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/plain-start-1796821851845`。普通 x64 GUI `preview/DanmakuVoice-native-preview.exe` 的 SHA-256 为 `7d6db500b209be10b35dfb20005466760ba1ad942cf167d395147d2bea23b6e1`，源码包 `DanmakuVoice-native-0bd4fa8-source.zip` 为 `ac6b6950396d693806564c68328646a932b1d26d3031f664881c72309b879606`，空 Cargo 缓存离线重建 EXE 为 `acab3a44356360cb87cf21598be7269d9d4e4e4559fbff73d4fb67e81c45cee9`。核对 389 个 Git 文件、677 个锁定依赖归档和 3 份 FFmpeg 材料。普通 EXE 通过 PE 和依赖图检查，两份 EXE 的嵌入素材、隔离 smoke、退出码及 TEMP 清理通过。许可清单 248 包，15 项材料待补。
+
 ## 原生移除声音内部构建 7062585
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/preset-remove-1796821239791`。普通 x64 GUI 位于 `preview/DanmakuVoice-native-preview.exe`，SHA-256 为 `82f10130ebb3e4dc23e5039b9fd36397503b2c80c1a70abf579ef3ee8f6edbaf`。源码包 `DanmakuVoice-native-7062585-source.zip` 的 SHA-256 为 `feb49e24966e35ef32abab85e3d31f8e3100f4681b99fb70787c81ebdd998d79`，核对了 389 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。空 Cargo 缓存离线重建 EXE 的 SHA-256 为 `2d7c8c47cd861cb7e6d02e7671fd1463d3eea4932326457debcccf2cbd4a7dee`。普通版 PE、导入表和依赖图通过；两份 EXE 均核对嵌入资产，分别在独立 TEMP 运行 `--offline-engine --smoke`，读取修订 1、退出 0、零残留。许可扫描 248 包，15 项材料待补。
