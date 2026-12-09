@@ -50,6 +50,11 @@ impl Clock {
         let font =
             |size, family: &'static str| FontId::new(size * scale, FontFamily::Name(family.into()));
         let density = painter.ctx().pixels_per_point();
+        let dim = if self.night {
+            Color32::from_rgba_unmultiplied(245, 242, 248, 107)
+        } else {
+            Color32::from_rgba_unmultiplied(42, 35, 64, 133)
+        };
         if self.layout.as_ref().is_none_or(|layout| {
             layout.scale != scale
                 || layout.density != density
@@ -60,16 +65,20 @@ impl Clock {
             let mut title = egui::text::LayoutJob::simple_singleline(
                 self.title.clone(),
                 font(64., crate::fonts::ITALIC),
-                muted,
+                dim,
             );
             title.sections[0].format.line_height = Some(64. * scale);
             let title = painter.layout_job(title);
             let mut date = egui::text::LayoutJob::simple_singleline(
                 self.date.clone(),
-                font(13., crate::fonts::NUMERAL),
-                muted,
+                FontId::new(
+                    if bounds.width() <= 780. { 11. } else { 13. },
+                    FontFamily::Name(crate::fonts::NUMERAL.into()),
+                ),
+                dim,
             );
-            date.sections[0].format.extra_letter_spacing = 4.16 * scale;
+            date.sections[0].format.extra_letter_spacing =
+                if bounds.width() <= 780. { 2.64 } else { 4.16 };
             let date = painter.layout_job(date);
             let mut label = egui::text::LayoutJob::simple_singleline(
                 room.to_owned(),
@@ -89,7 +98,11 @@ impl Clock {
             });
         }
         let layout = self.layout.as_ref().unwrap();
-        painter.galley(point(92., 52.), layout.title.clone(), muted);
+        painter.galley(
+            point(92., 52.) - egui::vec2(0., 9. * scale),
+            layout.title.clone(),
+            muted,
+        );
         painter.galley(point(96., 128.), layout.date.clone(), muted);
         let area = Rect::from_min_size(point(96., 152.), layout.room.size());
         painter.galley(area.min, layout.room.clone(), ink);

@@ -101,9 +101,20 @@ pub struct NativeRoomUpdates {
     source: std::sync::Weak<LiveController>,
     app: std::sync::Weak<Mutex<Controller>>,
     queue: Option<watch::Receiver<QueueSnapshot>>,
+    #[cfg(feature = "qa-audio-output")]
+    memory_clock: Option<danmakuvoice_engine::audio::AudioProgressReader>,
 }
 
 impl NativeRoomUpdates {
+    #[cfg(feature = "qa-audio-output")]
+    pub fn with_memory_clock(
+        mut self,
+        clock: danmakuvoice_engine::audio::AudioProgressReader,
+    ) -> Self {
+        self.memory_clock = Some(clock);
+        self
+    }
+
     pub async fn audience_feed(&self) -> Option<danmakuvoice_engine::audience::AudienceFeed> {
         self.source.upgrade()?.audience_feed().await
     }
@@ -135,6 +146,10 @@ impl NativeRoomUpdates {
                 .is_some_and(|live| Arc::ptr_eq(live, &source))
         {
             return None;
+        }
+        #[cfg(feature = "qa-audio-output")]
+        if let Some(reader) = &self.memory_clock {
+            return Some(reader.clone());
         }
         Some(state.audio.as_ref()?.writer.progress_reader())
     }
@@ -370,6 +385,8 @@ impl crate::OfflinePreview {
             }
             state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
             Ok(NativeRoomUpdates {
+                #[cfg(feature = "qa-audio-output")]
+                memory_clock: None,
                 session: NativeRoomSession {
                     profile: self.instance_id,
                     generation: state.live_generation,

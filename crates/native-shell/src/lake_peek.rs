@@ -1,7 +1,7 @@
 use danmakuvoice::{HistoryItem, LiveEvent, NativeRoomFrame};
 use eframe::egui;
 
-fn same_event(left: &LiveEvent, right: &LiveEvent) -> bool {
+pub(crate) fn same_event(left: &LiveEvent, right: &LiveEvent) -> bool {
     left.room_id == right.room_id
         && if left.platform_event_id.is_some() || right.platform_event_id.is_some() {
             left.platform_event_id == right.platform_event_id

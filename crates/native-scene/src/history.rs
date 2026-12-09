@@ -34,7 +34,14 @@ pub fn history_list_rect(window: Rect) -> Rect {
         ),
     )
 }
-fn avatar(ui: &Ui, center: Pos2, tex: Option<TextureId>, fallback: Color32, opacity: f32) {
+pub fn lake_avatar(
+    ui: &Ui,
+    center: Pos2,
+    radius: f32,
+    tex: Option<TextureId>,
+    fallback: Color32,
+    opacity: f32,
+) {
     if let Some(texture) = tex {
         let mut m = Mesh::with_texture(texture);
         let col = Color32::WHITE.gamma_multiply(opacity);
@@ -47,7 +54,7 @@ fn avatar(ui: &Ui, center: Pos2, tex: Option<TextureId>, fallback: Color32, opac
             let (s, c) = (i as f32 * std::f32::consts::TAU / 24.).sin_cos();
             let v = vec2(c, s);
             m.vertices.push(egui::epaint::Vertex {
-                pos: center + 10. * v,
+                pos: center + radius * v,
                 uv: pos2(0.5, 0.5) + 0.5 * v,
                 color: col,
             });
@@ -58,7 +65,7 @@ fn avatar(ui: &Ui, center: Pos2, tex: Option<TextureId>, fallback: Color32, opac
         ui.painter().add(Shape::mesh(m));
     } else {
         ui.painter()
-            .circle_filled(center, 10., fallback.gamma_multiply(opacity));
+            .circle_filled(center, radius, fallback.gamma_multiply(opacity));
         let ink = rgb(0x493a59, 0.68 * opacity);
         for x in [-3., 3.] {
             ui.painter().circle_filled(center + vec2(x, -1.), 1., ink);
@@ -215,7 +222,7 @@ fn paint_entry(
         );
     }
     let center = r.left_top() + vec2(22., 18.);
-    avatar(ui, center, row.avatar, row.fallback_color, opacity);
+    lake_avatar(ui, center, 10., row.avatar, row.fallback_color, opacity);
     let meta = rgb(
         if night { 0xf5f2f8 } else { 0xf8f4fc },
         opacity * if night { 0.66 } else { 0.8 },

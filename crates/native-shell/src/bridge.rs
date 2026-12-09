@@ -493,6 +493,10 @@ impl Bridge {
         scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
         dials: mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
     ) -> Self {
+        let AuditionOutput::Memory(writer) = &output else {
+            panic!("injected room requires memory output");
+        };
+        let clock = writer.progress_reader();
         let mut bridge = Self::worker_with_entry(
             ctx,
             cleanup,
@@ -501,12 +505,14 @@ impl Bridge {
             false,
             move || Ok(profile),
             move |runtime, controller, entry, cancel| {
-                runtime.block_on(controller.enter_memory_room(
-                    entry,
-                    scheduler.clone(),
-                    cancel,
-                    dials.clone(),
-                ))
+                runtime
+                    .block_on(controller.enter_memory_room(
+                        entry,
+                        scheduler.clone(),
+                        cancel,
+                        dials.clone(),
+                    ))
+                    .map(|updates| updates.with_memory_clock(clock.clone()))
             },
         );
         bridge.login = Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0);

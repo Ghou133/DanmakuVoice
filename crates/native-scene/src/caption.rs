@@ -61,6 +61,30 @@ pub fn paint_caption(
     matched_progress: Option<f32>,
     entrance_age: Option<f32>,
 ) {
+    paint_lines(
+        painter,
+        layout,
+        scene,
+        galley,
+        matched_progress,
+        entrance_age,
+        false,
+    );
+}
+
+pub fn paint_waiting(painter: &Painter, layout: &Layout, scene: Scene, galley: &Arc<Galley>) {
+    paint_lines(painter, layout, scene, galley, None, None, true);
+}
+
+fn paint_lines(
+    painter: &Painter,
+    layout: &Layout,
+    scene: Scene,
+    galley: &Arc<Galley>,
+    matched_progress: Option<f32>,
+    entrance_age: Option<f32>,
+    waiting: bool,
+) {
     if scene.deep || galley.is_empty() {
         return;
     }
@@ -84,13 +108,19 @@ pub fn paint_caption(
     let lit = matched_progress
         .filter(|r| r.is_finite())
         .map_or(count, |r| (r.clamp(0., 1.) * count as f32).ceil() as usize);
-    let top_pos = pos2(
-        layout.caption_left,
-        layout.horizon_y - 16. - galley.rows[used - 1].rect().bottom(),
-    );
-    let field_h = (layout.horizon_y - top_pos.y).max(1.);
+    let height = galley.rows[used - 1].rect().bottom();
     let frequency = crate::caption_ripple::frequency(scene.elapsed_secs);
     for mirror in [false, true] {
+        // CSS gives the current article a 68px minimum height. Its independent
+        // reflection has only the actual line height and bottom padding.
+        let block = if waiting && !mirror {
+            height.max(68.)
+        } else {
+            height
+        };
+        // Account for the vertical baseline difference in the bundled text atlas.
+        let top_pos = pos2(layout.caption_left, layout.horizon_y - 19. - block);
+        let field_h = (layout.horizon_y - top_pos.y).max(1.);
         // Leave UVs in texels: egui resolves them at end-of-frame, after any
         // other window widgets grew the shared font atlas.
         let mut shaped = (**galley).clone();
@@ -135,6 +165,17 @@ pub fn paint_caption(
                     0x2a2340
                 };
                 let color_alpha = entrance
+                    * if waiting {
+                        if scene.night {
+                            0.66
+                        } else if mirror {
+                            0.8
+                        } else {
+                            0.72
+                        }
+                    } else {
+                        1.
+                    }
                     * if read {
                         1.
                     } else if mirror {

@@ -934,20 +934,18 @@ pub(crate) fn keyboard_scroll_area(
 /// The feed and card both used local HH:MM in the HTML app. Clock labels are
 /// presentation only: ordering, keys, viewer selection and cursors remain sequence-based.
 fn observed_clock(ui: &egui::Ui, item: &HistoryItem) -> String {
-    let ms = item.event.observed_at_ms;
-    if ms != 0 {
-        // Repaint of unchanged visible rows must not query the OS every frame.
-        // Unused entries expire next frame; recheck a changed system zone within a minute.
-        let generation = ui.input(|i| (i.time / 60.) as u64);
-        type VisibleClocks = egui::cache::FrameCache<Option<(u16, u16)>, LocalClock>;
-        let hm = ui.memory_mut(|m| *m.caches.cache::<VisibleClocks>().get((ms, generation)));
-        if let Some((h, m)) = hm {
-            return format!("{h:02}:{m:02}");
-        }
+    event_clock(ui, item.event.observed_at_ms).unwrap_or_else(|| format!("#{}", item.sequence))
+}
+
+pub(crate) fn event_clock(ui: &egui::Ui, ms: u64) -> Option<String> {
+    if ms == 0 {
+        return None;
     }
-    // 0 is the normalized "not observed" sentinel. Don't invent a clock if
-    // the input is out of range or the OS cannot supply local-time rules.
-    format!("#{}", item.sequence)
+    // Cache visible times and recheck the system zone within a minute.
+    let generation = ui.input(|i| (i.time / 60.) as u64);
+    type VisibleClocks = egui::cache::FrameCache<Option<(u16, u16)>, LocalClock>;
+    let hm = ui.memory_mut(|m| *m.caches.cache::<VisibleClocks>().get((ms, generation)));
+    hm.map(|(h, m)| format!("{h:02}:{m:02}"))
 }
 
 #[derive(Default)]
@@ -1024,7 +1022,7 @@ pub(crate) fn avatar_fallback_color(uid: Option<u64>, name: &str) -> egui::Color
     COLORS[(hash % 7) as usize]
 }
 
-fn archive_price(yuan: f64) -> Option<String> {
+pub(crate) fn archive_price(yuan: f64) -> Option<String> {
     if !yuan.is_finite() || yuan <= 0. {
         return None;
     }

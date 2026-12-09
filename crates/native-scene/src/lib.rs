@@ -7,14 +7,15 @@ pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
 pub use history::{
     COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry, history_entry, history_list_rect,
+    lake_avatar,
 };
 mod typography;
 pub use typography::{CaptionFormat, format_caption, layout_caption, matched_progress};
 mod transition;
-pub use transition::paint_theme_transition;
+pub use transition::{ORB_TRANSITION, paint_theme_transition};
 mod caption;
 mod caption_ripple;
-pub use caption::paint_caption;
+pub use caption::{paint_caption, paint_waiting};
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use std::sync::OnceLock;
 
