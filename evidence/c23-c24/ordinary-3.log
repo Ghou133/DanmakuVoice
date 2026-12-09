@@ -1,0 +1,21 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.38s
+     Running unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-4902f0e21df615fe.exe)
+
+running 1 test
+native_engine_ready_ms=77
+
+thread 'bridge::lake_title_tests::ordinary_header_edits_the_lake_and_rejects_obsolete_receipts' (41684) panicked at crates\native-shell\src\bridge\lake_title_tests.rs:263:5:
+assertion failed: matches!(commands.try_recv(),
+    Ok(Command::Console(ConsoleHost::Lake, _, ConsoleAction::Update { .. })))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test bridge::lake_title_tests::ordinary_header_edits_the_lake_and_rejects_obsolete_receipts ... FAILED
+
+failures:
+
+failures:
+    bridge::lake_title_tests::ordinary_header_edits_the_lake_and_rejects_obsolete_receipts
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 195 filtered out; finished in 3.99s
+
+error: test failed, to rerun pass `-p danmakuvoice-native --bin danmakuvoice-native`

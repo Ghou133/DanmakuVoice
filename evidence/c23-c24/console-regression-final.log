@@ -1,0 +1,10 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-4902f0e21df615fe.exe)
+
+running 4 tests
+test broadcast_console::tests::old_room_receipts_leave_the_current_rooms_draft_open ... ok
+test broadcast_console::lake_editor::tests::validates_pasted_text_and_current_category_membership ... ok
+test broadcast_console::tests::c19_console_translates_controls_without_translating_title_or_submitting_candidates ... ok
+test broadcast_console::tests::c19_console_pending_language_and_outcome_frames ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 193 filtered out; finished in 0.06s

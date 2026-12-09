@@ -1172,6 +1172,26 @@ impl eframe::App for App {
                 || (!self.reduced
                     && active
                     && self.drawer_motion.blocks_lake(ctx.input(|i| i.time)));
+            if let Some(b) = &mut self.bridge
+                && b.lake_editor.as_ref().is_some_and(|editor| {
+                    scene.deep
+                        || settings_modal
+                        || self.voice_open
+                        || self.options.setup
+                        || self.audience.open()
+                        || b.login.is_none()
+                        || !b
+                            .view
+                            .as_ref()
+                            .is_some_and(|v| v.moderation_enabled && editor.matches(&v.console))
+                })
+            {
+                b.lake_editor = None;
+            }
+            let editing_title = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.lake_editor.is_some());
             let orb_clicked = !settings_modal && {
                 let response = ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
@@ -1321,10 +1341,9 @@ impl eframe::App for App {
                 && !self.voice_open
                 && !self.audience.open()
                 && !(scene.deep && self.history.viewer_open())
-                && !self
-                    .bridge
-                    .as_ref()
-                    .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
+                && !self.bridge.as_ref().is_some_and(|b| {
+                    b.chat.owns_keyboard() || b.console_pane.is_open() || b.lake_editor.is_some()
+                })
                 && !egui::Popup::is_any_open(&ctx)
                 && ctx.memory(|m| {
                     m.focused().is_none()
@@ -1374,6 +1393,7 @@ impl eframe::App for App {
                         .pointer_hover_pos()
                         .is_some_and(|p| danmaku_native_scene::history_list_rect(r).contains(p)))
                 && !(dock_active && ui.rect_contains_pointer(voice_dock))
+                && !editing_title
                 && scroll.abs() > 1.
             {
                 let deep = scroll < 0.;
@@ -1385,28 +1405,22 @@ impl eframe::App for App {
             // Input above only changes next-frame options. This frame's
             // content must use the same scene as its already-painted lake.
             let p = ui.painter().clone();
+            let lake_title_enabled = !scene.deep
+                && !settings_modal
+                && !self.voice_open
+                && !self.audience.open()
+                && self.bridge.as_ref().is_some_and(|b| {
+                    b.login.is_some()
+                        && (!b.pending || editing_title)
+                        && b.view
+                            .as_ref()
+                            .is_some_and(|v| v.moderation_enabled && v.console.scope.uid.is_some())
+                });
+            let mut title_clicked = false;
             if !scene.deep {
-                let view = self.bridge.as_ref().and_then(|b| b.view.as_ref());
-                if !settings_modal
-                    && !self.voice_open
-                    && !self.audience.open()
-                    && self
-                        .bridge
-                        .as_ref()
-                        .is_some_and(|b| b.login.is_some() && !b.pending)
-                    && view.is_some_and(|v| {
-                        v.moderation_enabled
-                            && v.console.scope.room.is_some()
-                            && v.console.scope.room == v.console.scope.selected
-                    })
-                    && ui
-                        .interact(header_area, ui.id().with("lake-title"), Sense::click())
-                        .on_hover_text(tr("修改直播标题和分区", "Edit stream title and category"))
-                        .clicked()
-                    && let Some(b) = self.bridge.as_mut()
-                {
-                    b.console_pane.open_from_header();
-                    self.drawer = true;
+                if lake_title_enabled {
+                    title_clicked =
+                        broadcast_console::edit_gesture(ui, header_area, "lake-title", english);
                 }
                 p.text(
                     rect(96., 177., 1., 1.).min,
@@ -1486,8 +1500,19 @@ impl eframe::App for App {
                         room.caption_fraction()
                     });
                 let incoming = featured.map(|event| history::lake_event_text(event, english));
+                let preparation = self
+                    .bridge
+                    .as_ref()
+                    .filter(|b| b.login.is_some())
+                    .and_then(|b| b.view.as_ref())
+                    .filter(|v| v.moderation_enabled)
+                    .and_then(|v| v.console.preparation_title())
+                    .filter(|_| incoming.is_none() && !self.options.fixture);
                 let (spoken, progress) = (
-                    incoming.as_deref().unwrap_or("waiting for the first word…"),
+                    incoming
+                        .as_deref()
+                        .or(preparation)
+                        .unwrap_or("waiting for the first word…"),
                     caption_progress,
                 );
                 #[cfg(feature = "qa-fixtures")]
@@ -1510,7 +1535,8 @@ impl eframe::App for App {
                         &self.history.assets.runs(ui.ctx(), event),
                     )
                 });
-                let galley = if self.options.fixture || incoming.is_some() {
+                let galley = if self.options.fixture || incoming.is_some() || preparation.is_some()
+                {
                     danmaku_native_scene::layout_caption(
                         &p,
                         inline.as_ref().map_or(spoken, |runs| runs.text.as_str()),
@@ -1545,9 +1571,22 @@ impl eframe::App for App {
                     live_fixture_scene::paint_caption(&p, &l, scene, r.width(), caption);
                     painted = true;
                 }
-                if !painted {
-                    danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
-                    if let Some(inline) = inline {
+                if !painted && !editing_title {
+                    if preparation.is_some() && lake_title_enabled {
+                        let bottom = egui::pos2(l.caption_left, l.horizon_y - 16.);
+                        let bounds =
+                            Rect::from_min_size(bottom - vec2(0., galley.size().y), galley.size());
+                        title_clicked |= broadcast_console::edit_gesture(
+                            ui,
+                            bounds,
+                            "lake-preparation-title",
+                            english,
+                        );
+                    }
+                    if !title_clicked {
+                        danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                    }
+                    if !title_clicked && let Some(inline) = inline {
                         inline.paint_lake(&p, &l, &galley);
                     }
                 }
@@ -1556,10 +1595,11 @@ impl eframe::App for App {
                     .filter(|(room, view)| {
                         room.history.session_id == view.history.session()
                             && active
-                            && !self
-                                .bridge
-                                .as_ref()
-                                .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
+                            && !self.bridge.as_ref().is_some_and(|b| {
+                                b.chat.owns_keyboard()
+                                    || b.console_pane.is_open()
+                                    || b.lake_editor.is_some()
+                            })
                             && !egui::Popup::is_any_open(&ctx)
                             && ctx.memory(|m| m.top_modal_layer().is_none())
                             && !self.options.deep
@@ -1736,6 +1776,45 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
             }
+            if title_clicked && let Some(b) = &mut self.bridge {
+                b.toggle_lake_editor();
+                ctx.request_repaint();
+            }
+            if let Some(b) = &mut self.bridge
+                && b.lake_editor.is_some()
+            {
+                let left = 94. * sx;
+                let width = (r.width() - 2. * left).min(750.);
+                let area = Rect::from_min_size(
+                    egui::pos2(
+                        r.left() + left,
+                        l.horizon_y - if width < 625. { 105. } else { 118. },
+                    ),
+                    vec2(width, 118.),
+                );
+                let mut editor_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("lake-broadcast-editor")
+                        .max_rect(area),
+                );
+                drawer::style(&mut editor_ui, scene.night);
+                let outside = !title_clicked
+                    && !egui::Popup::is_any_open(&ctx)
+                    && ctx.input(|i| {
+                        i.pointer.primary_pressed()
+                            && i.pointer.interact_pos().is_some_and(|pos| {
+                                !area.contains(pos) && !header_area.contains(pos)
+                            })
+                    });
+                if outside {
+                    b.lake_editor = None;
+                } else {
+                    b.show_lake_editor(&mut editor_ui);
+                    if b.lake_editor.is_none() {
+                        ctx.memory_mut(|m| m.request_focus(ui.id().with("lake-title")));
+                    }
+                }
+            }
             let settings_voice = self.voice_open
                 && matches!(
                     self.drawer_page,
@@ -1847,7 +1926,12 @@ impl eframe::App for App {
             let settings_open = self.drawer || settings_voice;
             // A dismissed login or provider editor must retire its ticket and
             // texture immediately, including during the decorative sheet exit.
-            let retain_contents = self.guide.is_none()
+            let private_console = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.console_pane.showing_private_content());
+            let retain_contents = !private_console
+                && self.guide.is_none()
                 && !self
                     .bridge
                     .as_ref()
@@ -2238,7 +2322,10 @@ impl eframe::App for App {
                 });
             }
             if let Some(surface) = &mut surface {
-                if self.drawer && !settings_voice {
+                if self.drawer
+                    && !settings_voice
+                    && !(private_console && self.leave.dest == Some(Nav::CloseDrawer))
+                {
                     self.show_drawer(&mut surface.ui, frame, english, scene.night, now, pose);
                 }
                 if self.drawer && self.leave.dest == Some(Nav::CloseDrawer) {

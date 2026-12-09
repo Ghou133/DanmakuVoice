@@ -1,0 +1,74 @@
+{
+  "fixture-face-console.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "2da667d3aa40802d98c041b6abb9dc852875b40816a08822e38dae9507b40b21"
+  },
+  "fixture-face-dismissed.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "ee137c30dc52d7c5c7e356d95fd1da5b31ee2ed1922d9c51b6704748306c1131"
+  },
+  "fixture-private-drawer-exit.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "b88c738e686f5c8b58b2789701ba1341780fed1b5e46374823f1a203dbba23fb"
+  },
+  "ordinary-category.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "ff13271a71f966af2000ddc9d4871dc2d324fc5b399aa9ae9dc38617a33dce44"
+  },
+  "ordinary-failed-save.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "13c8f7f170bc7611531b2cb63401976254da4df8fb9a28551bf82901491996ae"
+  },
+  "ordinary-light-en-780.png": {
+    "size": [
+      780,
+      580
+    ],
+    "sha256": "f0e7e920189fa367c5dca7adb427c9483e495a71d5b2f49c170aea95d1fc7953"
+  },
+  "ordinary-open-1040.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "12af825e4c8cab876d5993807a221804fcf98861421ec3f73b9dc9f8e7780cac"
+  },
+  "ordinary-preparation.png": {
+    "size": [
+      1040,
+      740
+    ],
+    "sha256": "5122b1ca3192c8e33d3ca2e043436fb1324933101131c471e859641c1b63c9f5"
+  },
+  "reference_tiles": {
+    "../obs-parity-evidence/legacy/dist/broadcast-tests/main-info-zh.png": {
+      "size": [
+        1040,
+        740
+      ],
+      "sha256": "322f96ca2b5cfad56ab1967983ae915cadafdc77881a8357447e80a08d2f76ff"
+    },
+    "../obs-parity-evidence/native-inspected/console-1040-1.png": {
+      "size": [
+        1040,
+        740
+      ],
+      "sha256": "e48910c3db2d11dea20d32d77ca78e2949208f11130fb1d6d1da203d8e058f53"
+    }
+  }
+}

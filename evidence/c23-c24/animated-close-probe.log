@@ -1,0 +1,20 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.97s
+     Running unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-b1a9316f3367bcc3.exe)
+
+running 1 test
+native_engine_ready_ms=72
+
+thread 'bridge::lake_title_tests::loopback_owner_save_and_face_challenge_through_window_controls' (36480) panicked at crates\native-shell\src\bridge\lake_title_tests.rs:456:9:
+closed drawer replayed the revealed key
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test bridge::lake_title_tests::loopback_owner_save_and_face_challenge_through_window_controls ... FAILED
+
+failures:
+
+failures:
+    bridge::lake_title_tests::loopback_owner_save_and_face_challenge_through_window_controls
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 295 filtered out; finished in 5.41s
+
+error: test failed, to rerun pass `-p danmakuvoice-native --bin danmakuvoice-native`

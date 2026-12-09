@@ -1,6 +1,8 @@
+mod lake_editor;
 use danmakuvoice::native_console::{ConsoleAction, ConsoleScope};
 use danmakuvoice::native_console::{ConsoleOutcome, FaceTicket, StreamField};
 use eframe::egui;
+pub(crate) use lake_editor::{ConsoleHost, LakeEditor, edit_gesture};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,50 @@ pub struct ConsoleView {
     has_key: bool,
 }
 impl ConsoleView {
+    pub(crate) fn preparation_title(&self) -> Option<&str> {
+        (self.scope.room.is_some() && !self.live && !self.title.is_empty()).then_some(&self.title)
+    }
+    fn group(&self, id: u64) -> Option<&AreaGroup> {
+        self.areas
+            .iter()
+            .find(|g| g.children.iter().any(|(child, _)| *child == id))
+    }
+    fn categories(&self, ui: &mut egui::Ui, area: &mut u64, english: bool, compact: bool) {
+        let tr = |zh, en| if english { en } else { zh };
+        let combo = |id, label: &'static str| {
+            if compact {
+                egui::ComboBox::from_id_salt(id)
+            } else {
+                egui::ComboBox::new(id, label)
+            }
+        };
+        let selected = self.group(*area);
+        combo("broadcast-parent", tr("分区", "Category"))
+            .selected_text(selected.map_or(tr("请选择", "Select a category"), |g| g.name.as_str()))
+            .show_ui(ui, |ui| {
+                for group in &self.areas {
+                    let current = group.children.iter().any(|(id, _)| id == area);
+                    if ui.selectable_label(current, &group.name).clicked() && !current {
+                        *area = group.children[0].0;
+                    }
+                }
+            });
+        if let Some(group) = self.group(*area) {
+            combo("broadcast-category", tr("子分区", "Subcategory"))
+                .selected_text(
+                    group
+                        .children
+                        .iter()
+                        .find(|(id, _)| id == area)
+                        .map_or("", |(_, name)| name.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    for (id, name) in &group.children {
+                        ui.selectable_value(area, *id, name);
+                    }
+                });
+        }
+    }
     pub fn read(view: &Value) -> Result<Self, String> {
         let v = &view["broadcast"];
         let lake_room =
@@ -103,11 +149,11 @@ pub struct ConsolePane {
     revealed: Option<(ConsoleScope, StreamField, StreamField)>,
 }
 impl ConsolePane {
-    pub fn open_from_header(&mut self) {
-        self.open = true;
-    }
     pub fn is_open(&self) -> bool {
         self.open
+    }
+    pub(crate) fn showing_private_content(&self) -> bool {
+        self.face.is_some() || self.revealed.is_some()
     }
     fn clear_face(&mut self) {
         self.texture = None;
@@ -160,6 +206,7 @@ impl ConsolePane {
                 Status::default()
             }
             Ok(ConsoleOutcome::Checked(_)) if self.expired => Status::timeout(),
+            Ok(ConsoleOutcome::Checked(_)) if self.face.is_none() => return,
             Ok(ConsoleOutcome::Checked(verified)) => {
                 self.verified = verified;
                 self.next_poll = Some(Instant::now() + Duration::from_secs(5));
@@ -433,43 +480,7 @@ impl ConsolePane {
                             self.title_composing = false;
                         }
                         ui.label(format!("{} / 40", title.chars().count()));
-                        let group_for = |id| {
-                            view.areas
-                                .iter()
-                                .find(|g| g.children.iter().any(|(child, _)| *child == id))
-                        };
-                        let selected = group_for(*area);
-                        egui::ComboBox::new("broadcast-parent", tr("分区", "Category"))
-                            .selected_text(
-                                selected.map_or(tr("请选择", "Select a category"), |g| {
-                                    g.name.as_str()
-                                }),
-                            )
-                            .show_ui(ui, |ui| {
-                                for group in &view.areas {
-                                    let current = group.children.iter().any(|(id, _)| id == area);
-                                    if ui.selectable_label(current, &group.name).clicked()
-                                        && !current
-                                    {
-                                        *area = group.children[0].0;
-                                    }
-                                }
-                            });
-                        if let Some(group) = group_for(*area) {
-                            egui::ComboBox::new("broadcast-category", tr("子分区", "Subcategory"))
-                                .selected_text(
-                                    group
-                                        .children
-                                        .iter()
-                                        .find(|(id, _)| id == area)
-                                        .map_or("", |(_, name)| name.as_str()),
-                                )
-                                .show_ui(ui, |ui| {
-                                    for (id, name) in &group.children {
-                                        ui.selectable_value(area, *id, name);
-                                    }
-                                });
-                        }
+                        view.categories(ui, area, english, false);
                         let dirty = *title != view.title || *area != view.area;
                         let valid =
                             *area > 0 && !title.trim().is_empty() && !ime && !self.title_composing;
