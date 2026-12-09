@@ -16,6 +16,12 @@ struct PendingGift {
     window: Duration,
 }
 
+impl PendingGift {
+    fn is_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_update) >= self.window
+    }
+}
+
 /// One room/session owns this instance. `clear` discards outstanding groups on
 /// stop; no pending gift can reappear after a later explicit restart.
 pub struct EventPipeline {
@@ -49,45 +55,50 @@ impl EventPipeline {
         if event.kind != EventKind::Gift || !self.merge.enabled {
             return vec![event];
         }
-        let mut ready = Vec::new();
+        let mut check_expired = self.gifts.len() >= MAX_GIFT_GROUPS;
         if let Some(group) = self
             .gifts
             .iter_mut()
             .find(|group| same_gift(&group.event, &event))
         {
-            group.event.quantity = group.event.quantity.saturating_add(event.quantity);
-            group.event.price_yuan = (group.event.price_yuan + event.price_yuan).min(1.0e12);
-            group.event.observed_at_ms = event.observed_at_ms;
-            group.event.platform_event_id = None;
-            group.last_update = now;
-            group.window = (group.window + Duration::from_secs_f64(self.merge.increment_seconds))
+            if !group.is_due(now) {
+                group.event.quantity = group.event.quantity.saturating_add(event.quantity);
+                group.event.price_yuan = (group.event.price_yuan + event.price_yuan).min(1.0e12);
+                group.event.observed_at_ms = event.observed_at_ms;
+                group.event.platform_event_id = None;
+                group.last_update = now;
+                group.window = (group.window
+                    + Duration::from_secs_f64(self.merge.increment_seconds))
                 .min(Duration::from_secs_f64(self.merge.maximum_seconds));
-        } else {
-            if self.gifts.len() >= MAX_GIFT_GROUPS {
-                ready.push(self.gifts.remove(0).event);
+                return Vec::new();
             }
-            self.gifts.push(PendingGift {
-                event,
-                last_update: now,
-                window: Duration::from_secs_f64(self.merge.initial_seconds),
-            });
+            // A packet can arrive between the quiet deadline and the next
+            // periodic flush. It belongs to a new burst, not the expired one.
+            check_expired = true;
         }
+        let mut ready = if check_expired {
+            self.drain_due(now)
+        } else {
+            Vec::new()
+        };
+        if self.gifts.len() >= MAX_GIFT_GROUPS {
+            // Every remaining group is active. Preserve the bounded fallback.
+            ready.push(self.gifts.remove(0).event);
+        }
+        self.gifts.push(PendingGift {
+            event,
+            last_update: now,
+            window: Duration::from_secs_f64(self.merge.initial_seconds),
+        });
         ready
     }
 
     /// Flush only groups whose quiet window elapsed, preserving arrival order.
     pub fn drain_due(&mut self, now: Instant) -> Vec<LiveEvent> {
-        let mut ready = Vec::new();
-        let mut index = 0;
-        while index < self.gifts.len() {
-            let group = &self.gifts[index];
-            if now.saturating_duration_since(group.last_update) >= group.window {
-                ready.push(self.gifts.remove(index).event);
-            } else {
-                index += 1;
-            }
-        }
-        ready
+        self.gifts
+            .extract_if(.., |group| group.is_due(now))
+            .map(|group| group.event)
+            .collect()
     }
 
     /// A settings change starts a new grouping epoch. Flush old groups so a
@@ -351,6 +362,120 @@ mod tests {
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].quantity, 3);
         assert_eq!(ready[0].price_yuan, 3.0);
+    }
+
+    #[test]
+    fn a_gift_after_its_quiet_deadline_cannot_revive_a_previous_burst_between_ticks() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        for delay in [99, 100, 101, 225] {
+            let seed = || {
+                let mut pipeline = EventPipeline::new(GiftMergeSettings {
+                    enabled: true,
+                    initial_seconds: 0.1,
+                    increment_seconds: 0.05,
+                    maximum_seconds: 0.2,
+                })
+                .unwrap();
+                assert!(pipeline.ingest(gift(1, "A", 1, 1.0, "a1"), now).is_empty());
+                assert!(
+                    pipeline
+                        .ingest(gift(2, "B", 3, 3.0, "b1"), now + ms(30))
+                        .is_empty()
+                );
+                pipeline
+            };
+            let later = gift(1, "A", 2, 2.0, "a2");
+            let mut tick_first = seed();
+            let mut event_first = seed();
+            let arrival = now + ms(delay);
+            let mut reference = tick_first.drain_due(arrival);
+            reference.extend(tick_first.ingest(later.clone(), arrival));
+            let mut actual = event_first.ingest(later, arrival);
+            actual.extend(event_first.drain_due(arrival));
+            // Both orderings at the same timestamp must leave identical groups
+            // and preserve distinct ready gifts in their original arrival order.
+            assert_eq!(actual, reference, "arrival at {delay} ms");
+            assert_eq!(event_first.pending_gifts(), tick_first.pending_gifts());
+            assert_eq!(
+                event_first.drain_due(now + ms(1000)),
+                tick_first.drain_due(now + ms(1000)),
+                "later flush after arrival at {delay} ms"
+            );
+        }
+    }
+    #[test]
+    fn a_full_gift_table_drains_elapsed_groups_before_evicting_a_still_active_sender() {
+        let now = Instant::now();
+        let mut pipeline = EventPipeline::new(GiftMergeSettings {
+            enabled: true,
+            initial_seconds: 0.1,
+            increment_seconds: 0.0,
+            maximum_seconds: 0.1,
+        })
+        .unwrap();
+        for uid in 1..=MAX_GIFT_GROUPS as u64 {
+            assert!(
+                pipeline
+                    .ingest(gift(uid, "fixture", 1, 1.0, &format!("old-{uid}")), now)
+                    .is_empty()
+            );
+        }
+        assert!(
+            pipeline
+                .ingest(
+                    gift(1, "fixture", 2, 2.0, "again"),
+                    now + Duration::from_millis(99)
+                )
+                .is_empty()
+        );
+        let ready = pipeline.ingest(
+            gift(1000, "fixture", 1, 1.0, "new"),
+            now + Duration::from_millis(125),
+        );
+        assert_eq!(
+            ready.iter().map(|e| e.user_id.unwrap()).collect::<Vec<_>>(),
+            (2..=MAX_GIFT_GROUPS as u64).collect::<Vec<_>>()
+        );
+        assert_eq!(pipeline.pending_gifts(), 2);
+        let remaining = pipeline.drain_due(now + Duration::from_secs(1));
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|e| (e.user_id, e.quantity))
+                .collect::<Vec<_>>(),
+            [(Some(1), 3), (Some(1000), 1)]
+        );
+    }
+
+    #[test]
+    fn a_full_active_table_still_flushes_only_the_oldest_group() {
+        let now = Instant::now();
+        let mut pipeline = EventPipeline::new(GiftMergeSettings {
+            enabled: true,
+            ..GiftMergeSettings::default()
+        })
+        .unwrap();
+        for uid in 1..=MAX_GIFT_GROUPS as u64 {
+            assert!(
+                pipeline
+                    .ingest(gift(uid, "fixture", 1, 1.0, &uid.to_string()), now)
+                    .is_empty()
+            );
+        }
+        let uid = MAX_GIFT_GROUPS as u64 + 1;
+        let last = gift(uid, "fixture", 2, 2.0, &uid.to_string());
+        let ready = pipeline.ingest(last.clone(), now);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].user_id, Some(1));
+        assert_eq!(pipeline.pending_gifts(), MAX_GIFT_GROUPS);
+        assert!(pipeline.ingest(last, now).is_empty());
+        let tail = pipeline.drain_due(now + Duration::from_secs(60));
+        assert_eq!(
+            tail.iter().map(|e| e.user_id.unwrap()).collect::<Vec<_>>(),
+            (2..=uid).collect::<Vec<_>>()
+        );
+        assert_eq!(tail.last().unwrap().quantity, 2);
     }
 
     #[test]
