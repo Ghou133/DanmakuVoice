@@ -1156,7 +1156,6 @@ impl Application {
                 "queue.stop"
                     | "live.disconnect"
                     | "live.connect"
-                    | "live.save"
                     | "onboarding.finish"
                     | "onboarding.reset"
                     | "bili.use_account"
@@ -1543,6 +1542,9 @@ impl Application {
                 }
                 state.store.save_live_settings(&settings).map_err(display)?;
                 if previous_room != settings.room_id {
+                    // Group settings and rejected edits are not room switches.
+                    // Only the committed new room relinquishes the carried chat.
+                    state.carried_events.clear();
                     state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
                 }
                 state.save_preferences()?;

@@ -2309,6 +2309,53 @@ async fn configuration_restore_requires_confirmation_and_restores_exported_rules
 }
 
 #[tokio::test]
+async fn saving_gift_grouping_preserves_carried_chat_until_a_successful_room_change() {
+    // This constructor neither probes devices nor starts OBS or a live connection.
+    let profile = crate::OfflinePreview::open().unwrap();
+    let app = &profile.app;
+    app.dispatch("live.save", json!({"room_id":111}))
+        .await
+        .unwrap();
+    let carried = vec![LiveEvent::danmaku(
+        111,
+        None,
+        "fixture",
+        "carried between speech sessions",
+    )];
+    let settings =
+        json!({"enabled":true,"initial_seconds":1.5,"increment_seconds":0.5,"maximum_seconds":5.0});
+    let mut actual = Vec::new();
+    for (payload, success) in [
+        (json!({"gift_merge":settings}), true),
+        (
+            json!({"gift_merge":{"enabled":true,"initial_seconds":2.0,"increment_seconds":0.0,"maximum_seconds":1.0}}),
+            false,
+        ),
+        (json!({"room_id":0}), false),
+        (json!({"room_id":111}), true),
+        (json!({"room_id":222}), true),
+    ] {
+        // Materialize the narrow state produced by a speech-mode restart.
+        app.lock().unwrap().carried_events = carried.clone();
+        assert_eq!(
+            app.snapshot().unwrap()["live"]["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(app.dispatch("live.save", payload).await.is_ok(), success);
+        let snap = app.snapshot().unwrap();
+        actual.push((
+            snap["live_settings"]["room_id"].as_u64().unwrap(),
+            snap["live"]["events"].as_array().unwrap().len(),
+        ));
+    }
+    assert_eq!(actual, [(111, 1), (111, 1), (111, 1), (111, 1), (222, 0)]);
+    assert!(app.lock().unwrap().carried_events.is_empty());
+}
+
+#[tokio::test]
 async fn gift_merge_can_change_during_connection_without_retargeting_room() {
     let (_directory, app) = isolated(true);
     app.lock().unwrap().connecting = true;
