@@ -158,23 +158,7 @@ impl NativeReceiveTrial<'_> {
             (NativeReceivePhase::Connecting, Some(transport)) => {
                 let updates = transport.subscribe();
                 let current = updates.borrow();
-                match &current.room_state {
-                    RoomState::Connecting { .. } => NativeReceivePhase::Connecting,
-                    RoomState::Connected { .. } => NativeReceivePhase::Connected,
-                    RoomState::Reconnecting { .. } => NativeReceivePhase::Reconnecting,
-                    RoomState::RoomNotFound { .. } => NativeReceivePhase::RoomUnavailable,
-                    RoomState::SessionExpired { .. } => NativeReceivePhase::SignInExpired,
-                    // A controller starts with Stopped before transport reports.
-                    RoomState::Stopped if current.room_id.is_none() => {
-                        NativeReceivePhase::Connecting
-                    }
-                    RoomState::Stopped
-                        if self.archive.stats().messages >= PRIVATE_RECEIVE_TRIAL_MAX_EVENTS =>
-                    {
-                        NativeReceivePhase::LimitReached
-                    }
-                    RoomState::Stopped => NativeReceivePhase::Stopped,
-                }
+                transport_phase(&current, &self.archive)
             }
             (phase, _) => phase,
         };
@@ -214,6 +198,31 @@ impl NativeReceiveTrial<'_> {
         }
         self.archive = LiveHistory::default();
         Ok(())
+    }
+}
+
+fn transport_phase(current: &LiveSnapshot, archive: &LiveHistory) -> NativeReceivePhase {
+    match &current.room_state {
+        // run_room announces Connecting for *every* attempt. The canonical ID
+        // is latched after a connection, and a valid event may reach history
+        // even when a short Connected transition was coalesced by the watch.
+        // Neither signal crosses receive scopes: each starts a new controller.
+        RoomState::Connecting { .. }
+            if current.resolved_room_id.is_some() || !current.recent_events.is_empty() =>
+        {
+            NativeReceivePhase::Reconnecting
+        }
+        RoomState::Connecting { .. } => NativeReceivePhase::Connecting,
+        RoomState::Connected { .. } => NativeReceivePhase::Connected,
+        RoomState::Reconnecting { .. } => NativeReceivePhase::Reconnecting,
+        RoomState::RoomNotFound { .. } => NativeReceivePhase::RoomUnavailable,
+        RoomState::SessionExpired { .. } => NativeReceivePhase::SignInExpired,
+        // A controller starts with Stopped before transport reports.
+        RoomState::Stopped if current.room_id.is_none() => NativeReceivePhase::Connecting,
+        RoomState::Stopped if archive.stats().messages >= PRIVATE_RECEIVE_TRIAL_MAX_EVENTS => {
+            NativeReceivePhase::LimitReached
+        }
+        RoomState::Stopped => NativeReceivePhase::Stopped,
     }
 }
 

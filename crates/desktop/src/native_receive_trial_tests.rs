@@ -274,3 +274,92 @@ fn receive_page_projects_only_bounded_plain_text_counts_and_order() {
         ("游客", "礼 ×2")
     );
 }
+
+/// run_room transitions Reconnecting (backoff) -> Connecting (new handshake)
+/// -> Connected. The middle transition used to hide the history for each
+/// handshake, including long room-info or socket waits.
+#[test]
+fn retry_handshake_keeps_existing_receive_history_eligible_until_terminal() {
+    use super::transport_phase;
+    use danmakuvoice_engine::{
+        bilibili::RoomState, live::LiveSnapshot, live_history::LiveHistory, model::LiveEvent,
+    };
+    let archive = LiveHistory::default();
+    let connecting = RoomState::Connecting {
+        room_id: FIXTURE_ROOM,
+    };
+    let mut current = LiveSnapshot {
+        room_id: Some(FIXTURE_ROOM),
+        room_state: connecting.clone(),
+        running: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Connecting
+    );
+
+    // A rejected packet alone is not a displayed event or proof of connection.
+    current.received = 1;
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Connecting
+    );
+
+    // Also cover coalesced state publications: the worker might have received
+    // real events without observing the brief Connected watch value.
+    current
+        .recent_events
+        .push(LiveEvent::danmaku(FIXTURE_ROOM, None, "fixture", "one"));
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Reconnecting
+    );
+    current.recent_events.clear();
+
+    // A prior confirmed connection without any events is still a reconnect.
+    current.resolved_room_id = Some(FIXTURE_ROOM);
+    current.room_state = RoomState::Reconnecting {
+        room_id: FIXTURE_ROOM,
+        attempt: 1,
+        delay: std::time::Duration::from_secs(1),
+        api_code: None,
+    };
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Reconnecting
+    );
+    current.room_state = connecting;
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Reconnecting
+    );
+    current.room_state = RoomState::Connected {
+        room_id: FIXTURE_ROOM,
+    };
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Connected
+    );
+
+    // A prior connection cannot mask a terminal cause.
+    current.room_state = RoomState::SessionExpired {
+        room_id: FIXTURE_ROOM,
+    };
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::SignInExpired
+    );
+    current.room_state = RoomState::RoomNotFound {
+        room_id: FIXTURE_ROOM,
+    };
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::RoomUnavailable
+    );
+    current.room_state = RoomState::Stopped;
+    assert_eq!(
+        transport_phase(&current, &archive),
+        NativeReceivePhase::Stopped
+    );
+}

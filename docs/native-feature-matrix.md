@@ -1,6 +1,6 @@
 # 下一代原生功能对照（基线，而非通过报告）
 
-基线为本地 main 提交 `ff2747b5bf40dc2666fde36343b77f6155193dc6`。**每一行的原生端到端状态均为待验**。命令名来自旧 Rust 实现，不代表原生窗口已经调用或通过验收。业务真值仍在 engine/Application，UI 不重写网络协议、不触碰数据目录或凭据。每个测试用全新合成数据，网络写操作只进 mock，真实账号门槛另列。主窗原生化不改 OBS 浏览器来源。
+基线为本地 main 提交 `ff2747b5bf40dc2666fde36343b77f6155193dc6`。**每一行的完整原生端到端状态均为待验**，已通过的部分证据单独列明。命令名来自旧 Rust 实现，不代表原生窗口已经调用或通过验收。业务真值仍在 engine/Application，UI 不重写网络协议、不触碰数据目录或凭据。每个测试用全新合成数据，网络写操作只进 mock，真实账号门槛另列。主窗原生化不改 OBS 浏览器来源。
 
 存在冲突时采用该版本可执行代码与回归测试，而非恢复下线页面。特别是：发消息独立于开播台；当前有 `60043` 含 voucher 的验证分支；官方豆包网页是独立授权窗口，并非主界面；静音徽章与脱敏诊断均已存在。
 
@@ -9,8 +9,8 @@
 | ID | 用户能力 | 旧 UI / 符号 | Rust / 辅助代码 | 旧命令（一个命令一个反引号） | 原生对照与失败路径 | 原生状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | C01 | 首次欢迎、引导汇总与重开 | renderStep/onboarding.finish | app.rs; bilibili.rs | `onboarding.finish`、`onboarding.reset`、`onboarding.anonymous` | 空目录不请求二维码；只看模式不打开音频或 TTS；--setup 不删除账号；旧匿名入口继续拒绝。 | 待验 |
-| C02 | B站扫码、换号与房间 | startQr/poll/commitLakeRoomNumber | app.rs; bilibili.rs | `bili.qr.begin`、`bili.qr.poll`、`bili.qr.cancel`、`bili.use_account`、`bili.logout`、`live.save` | 用户发起才展示 QR；等待、过期、取消、无房间、登出均有反馈；换号/换房使旧请求失效，不使用旧身份。 | 待验 |
-| C03 | 接收、断开、重连与单独关闭朗读 | updateLive/renderRoomSettings | app.rs; live.rs; event_pipeline.rs | `live.connect`、`live.disconnect` | 模拟网络中断和同房重连；收听开关不等于断开；同一条消息只显示一次，排队语音固定当时路由。 | 待验 |
+| C02 | B站扫码、换号与房间 | startQr/poll/commitLakeRoomNumber | app.rs; bilibili.rs | `bili.qr.begin`、`bili.qr.poll`、`bili.qr.cancel`、`bili.use_account`、`bili.logout`、`live.save` | 用户发起才展示 QR；等待、过期、取消、无房间、登出均有反馈；换号/换房使旧请求失效，不使用旧身份。 | `874cfec` 独立试用接通扫码和同票本人房间核验；合成取消和换票通过；真实扫码、完整账号管理仍待验 |
+| C03 | 接收、断开、重连与单独关闭朗读 | updateLive/renderRoomSettings | app.rs; live.rs; event_pipeline.rs | `live.connect`、`live.disconnect` | 模拟网络中断和同房重连；收听开关不等于断开；同一条消息只显示一次，排队语音固定当时路由。 | `874cfec` 只读接收试用接线和合成回归；真实接收、独立朗读开关及设备输出仍待验 |
 | C04 | 湖面/倒影、主题、后台恢复 | syncLakeReadingProgress/updateLakePeek/revealTheme | app.rs; playback.rs; scheduler.rs | — | 两主题、长中英文、表情、静音、逐字进度/悬停三条；失焦和最小化停界面不停后台；恢复不重播已展示动画。连续帧另验。 | 待验 |
 | C05 | 下潜、游标与本场历史 | loadLakeHistory/renderLakeTranscript | app.rs; live_history.rs | `live.history` | 多于100条并有新事件时游标不重不漏、维持滚动锚点；UID与同名区别；换号/房间/场次轮转，晚到表情刷新不重排。 | 待验 |
 | C06 | 观众列表/搜索与脱敏 | openAudience/maybeLoadMoreAudience | app.rs; audience.rs | `live.audience.refresh`、`live.audience.more` | 离线/未播/不可确定数量分别显示；只按 UID 排除自己、匿名用户不猜身份；分页错误不吞已有列表。 | 待验 |

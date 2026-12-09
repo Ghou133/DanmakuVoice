@@ -186,9 +186,15 @@ fn history_rows(view: Option<&NativeReceiveView>) -> Option<&[NativeReceiveRow]>
 /// Pass None before authorization or immediately upon hiding/revoking it.
 /// Even an unexpected page on a non-displayable phase cannot render.
 pub(crate) fn show_history(ui: &mut egui::Ui, view: Option<&NativeReceiveView>, english: bool) {
-    let Some(rows) = history_rows(view) else {
-        // Keep no stale scroll position when a scope is hidden/replaced.
-        egui::scroll_area::State::default().store(ui.ctx(), ui.make_persistent_id(HISTORY_SCROLL));
+    let rows = history_rows(view);
+    if rows.is_none_or(<[_]>::is_empty) {
+        // ScrollArea hashes its salt to an IdSalt before combining it with the
+        // parent. A raw string here names a different widget; removing the
+        // actual state clears both the old position and kinetic scrolling.
+        let id = ui.make_persistent_id(egui::IdSalt::new(HISTORY_SCROLL));
+        ui.data_mut(|d| d.remove::<egui::scroll_area::State>(id));
+    }
+    let Some(rows) = rows else {
         return;
     };
     let t = |pair: CopyPair| if english { pair.1 } else { pair.0 };
@@ -464,6 +470,71 @@ mod tests {
     }
 
     #[test]
+    fn replacement_history_opens_at_newest_after_scrolling_previous_session() {
+        let messages = |prefix: &str| {
+            page(
+                NativeReceivePhase::Connected,
+                (1..=64)
+                    .rev()
+                    .map(|n| {
+                        item(
+                            n,
+                            EventKind::Danmaku,
+                            "Test viewer",
+                            &format!("{prefix} {n}"),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let a = messages("Earlier");
+        let b = messages("New");
+        let empty = page(NativeReceivePhase::Connected, vec![]);
+        for masked in [None, Some(&empty)] {
+            let ctx = egui::Context::default();
+            let first_y = history_frame(&ctx, Some(&a), true)
+                .find("Earlier 64")
+                .unwrap()
+                .y;
+            let _ = render_frame(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(75.0, 120.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -210.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                |ui| {
+                    show_history(ui, Some(&a), true);
+                    None
+                },
+            );
+            for _ in 0..40 {
+                let _ = history_frame(&ctx, Some(&a), true);
+            }
+            let scrolled = history_frame(&ctx, Some(&a), true);
+            assert!(
+                scrolled
+                    .find("Earlier 64")
+                    .is_none_or(|p| p.y < first_y - 8.0)
+            );
+            let _ = history_frame(&ctx, masked, true);
+            let next = history_frame(&ctx, Some(&b), true);
+            let y = next
+                .find("New 64")
+                .expect("the newest row must be on screen")
+                .y;
+            assert!(
+                (y - first_y).abs() < 1.0,
+                "replacement inherited scroll offset: {y} vs {first_y}"
+            );
+        }
+    }
+
+    #[test]
     fn history_never_exceeds_newest_sixty_four_from_desktop() {
         let view = page(
             NativeReceivePhase::Connected,
@@ -539,6 +610,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keyboard_focus_cannot_cross_from_start_to_stop_or_restart_replaced_scope() {
+        let ctx = egui::Context::default();
+        let key = |phase, key, pressed, repeat| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, phase, None, false, vec![event]).action
+        };
+        let tab = |phase| {
+            assert_eq!(key(phase, egui::Key::Tab, true, false), None);
+            assert_eq!(key(phase, egui::Key::Tab, false, false), None);
+            ctx.memory(|memory| memory.focused())
+                .expect("receive control reachable without a pointer")
+        };
+        let _ = frame(&ctx, Phase::Ready, None, false, vec![]);
+        assert_eq!(key(Phase::Ready, egui::Key::Enter, true, false), None);
+        assert_eq!(key(Phase::Ready, egui::Key::Enter, false, false), None);
+        let start_id = tab(Phase::Ready);
+        assert_eq!(
+            key(Phase::Ready, egui::Key::Enter, true, false),
+            Some(Action::Start)
+        );
+        assert_eq!(key(Phase::Connecting, egui::Key::Enter, true, true), None);
+        assert_eq!(
+            key(Phase::Reconnecting, egui::Key::Enter, false, false),
+            None
+        );
+        let stop_id = tab(Phase::Reconnecting);
+        assert_ne!(start_id, stop_id);
+        assert_eq!(
+            key(Phase::Reconnecting, egui::Key::Space, true, false),
+            Some(Action::Stop)
+        );
+        let revoked = Phase::Stopped {
+            same_authority: false,
+        };
+        assert_eq!(key(revoked, egui::Key::Space, true, true), None);
+        assert_eq!(key(revoked, egui::Key::Space, false, false), None);
+        assert_eq!(key(Phase::Ready, egui::Key::Space, true, false), None);
     }
 
     #[test]
