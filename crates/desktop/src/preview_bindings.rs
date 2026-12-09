@@ -69,58 +69,18 @@ impl OfflinePreview {
     /// Dictionary rows can outlive the session in which a viewer was seen.
     /// Resolve identity from the saved record, never from its display label.
     pub async fn edit_dictionary_voice(&self, edit: DictionaryVoiceEdit) -> Result<Value, String> {
-        let _serialize = self.changes.lock().await;
-        {
-            let mut state = self.app.lock()?;
-            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
-                return Err("当前无法编辑词典声音".into());
-            }
-            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
-                return Err("词典已更新，请核对后重试".into());
-            }
-            let records = state.store.binding_records().map_err(display)?;
-            match edit.target {
-                DictionaryTarget::Binding(id) => {
-                    let mut binding = records
-                        .into_iter()
-                        .find(|r| r.id == id)
-                        .ok_or("原绑定已移除")?
-                        .binding;
-                    if let Some(preset) = edit.preset {
-                        binding.preset_id = preset;
-                        binding.enabled = true;
-                        state.store.save_binding(&id, &binding).map_err(display)?;
-                    } else {
-                        state.store.delete_binding(&id).map_err(display)?;
-                    }
-                }
-                DictionaryTarget::UnboundName(name) => {
-                    let rules = state.store.load_rules().map_err(display)?;
-                    if !rules.user_words.iter().any(|row| row.from == name)
-                        || viewer_record(&records, None, &name).is_some()
-                    {
-                        return Err("原读法或绑定已变动".into());
-                    }
-                    let preset_id = edit.preset.ok_or("尚未选择声音")?;
-                    state
-                        .store
-                        .save_binding(
-                            &super::Uuid::new_v4().to_string(),
-                            &VoiceBinding {
-                                platform: "bilibili".into(),
-                                user_id: None,
-                                user_name: Some(name),
-                                legacy_user_name: None,
-                                preset_id,
-                                enabled: true,
-                            },
-                        )
-                        .map_err(display)?;
-                }
-            }
-            state.config_snapshot = None;
-        }
-        self.app.snapshot()
+        use crate::preview_readings::{ReadingEdit, ReadingGroup};
+        self.save_reading_row(
+            ReadingEdit {
+                revision: edit.revision,
+                group: ReadingGroup::Viewer,
+                original: None,
+                replacement: None,
+                voice: Some((edit.target, edit.preset)),
+            },
+            true,
+        )
+        .await
     }
 
     pub async fn edit_viewer_voice(&self, edit: ViewerVoiceEdit) -> Result<Value, String> {

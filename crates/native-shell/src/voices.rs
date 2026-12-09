@@ -121,47 +121,6 @@ pub enum VoiceAction {
     Default(DefaultPresetEdit),
 }
 
-pub(crate) fn choose_voice<'a>(
-    ui: &mut egui::Ui,
-    preset: Option<&str>,
-    has_binding: bool,
-    choices: impl Iterator<Item = (&'a str, &'a str)> + Clone,
-    english: bool,
-    ready: bool,
-) -> Option<Option<String>> {
-    let follow = if english {
-        "Follow default"
-    } else {
-        "跟随默认"
-    };
-    let selected = choices
-        .clone()
-        .find(|(id, _)| Some(*id) == preset)
-        .map_or(follow, |(_, label)| label);
-    let mut change = None;
-    ui.add_enabled_ui(ready, |ui| {
-        egui::ComboBox::from_id_salt("viewer-voice")
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(preset.is_none(), follow).clicked() && has_binding {
-                    change = Some(None);
-                }
-                for (id, label) in choices {
-                    let active = Some(id) == preset;
-                    if ui
-                        .push_id(id, |ui| ui.selectable_label(active, label))
-                        .inner
-                        .clicked()
-                        && !active
-                    {
-                        change = Some(Some(id.to_owned()));
-                    }
-                }
-            });
-    });
-    change
-}
-
 pub(crate) fn picker_rect(window: egui::Rect, dock: egui::Rect, rows: usize) -> egui::Rect {
     let mut panel = danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Voice);
     panel.max.y = dock.top() - 8.;
@@ -231,6 +190,13 @@ impl VoicePanel {
                 .map_or("", |name| name.as_str());
             let voice = crate::readings::BoundVoice {
                 id: record.id.clone(),
+                named: binding.user_id.is_none(),
+                source: binding
+                    .user_name
+                    .as_ref()
+                    .or(binding.legacy_user_name.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| format!("UID {}", binding.user_id.unwrap_or_default())),
                 preset_id: binding.preset_id.clone(),
                 enabled: binding.enabled,
                 label: voice.to_owned(),

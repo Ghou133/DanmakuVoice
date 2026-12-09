@@ -153,7 +153,6 @@ enum Command {
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
     ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
     ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
-    DictionaryVoice(danmakuvoice::preview_bindings::DictionaryVoiceEdit),
     LoadDotsReference(u64, String),
     ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
@@ -816,11 +815,6 @@ impl Bridge {
                     Command::DefaultPreset(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.select_default_preset(edit))
-                            .and_then(View::read),
-                    )),
-                    Command::DictionaryVoice(edit) => send(Reply::View(
-                        runtime
-                            .block_on(controller.edit_dictionary_voice(edit))
                             .and_then(View::read),
                     )),
                     Command::Reading(edit) => send(Reply::View(
@@ -1693,12 +1687,6 @@ impl Bridge {
                 Command::Sound(SoundEdit { revision, change })
             }
         });
-    }
-    pub fn edit_dictionary_voice(
-        &mut self,
-        edit: danmakuvoice::preview_bindings::DictionaryVoiceEdit,
-    ) {
-        self.queue_change(Command::DictionaryVoice(edit));
     }
     pub(crate) fn poll_doubao(&mut self, ctx: &eframe::egui::Context) {
         if self.doubao_scan.poll(ctx) {
@@ -2644,11 +2632,12 @@ mod tests {
     #[test]
     fn dictionary_picker_saves_a_named_binding_and_restores_default_without_touching_alias() {
         use danmakuvoice::preview_readings::{ReadingEdit, ReadingGroup, ReadingPair};
-        let ctx = egui::Context::default();
+        let ctx = crate::readings::dictionary_test_context();
         let cleanup = Cleanup::default();
         let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
         await_reply(&mut bridge);
         bridge.edit_reading(ReadingEdit {
+            voice: None,
             revision: bridge.view.as_ref().unwrap().revision,
             group: ReadingGroup::Viewer,
             original: None,
@@ -2664,16 +2653,14 @@ mod tests {
             ("离线测试音色", "跟随默认", false),
         ] {
             let view = bridge.view.as_ref().unwrap();
-            let mut draw = |ui: &mut egui::Ui| {
-                assert!(pane.show(ui, &view.readings, false, true).is_none());
-                pane.voice_edit.take()
-            };
+            let mut draw = |ui: &mut egui::Ui| pane.show(ui, &view.readings, false, true);
+            assert!(click(&ctx, "名字", &mut draw).is_none());
             assert!(click(&ctx, open, &mut draw).is_none());
             let edit = click(&ctx, choice, draw).expect("dictionary voice choice");
-            bridge.edit_dictionary_voice(edit.clone());
+            bridge.edit_reading(edit.clone());
             await_reply(&mut bridge);
             assert!(bridge.error.is_none(), "{:?}", bridge.error);
-            bridge.edit_dictionary_voice(edit);
+            bridge.edit_reading(edit);
             await_reply(&mut bridge);
             assert!(bridge.error.as_deref().unwrap().contains("已更新"));
             assert!(bridge.submit_backup());

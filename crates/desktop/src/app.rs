@@ -27,6 +27,8 @@ pub mod preview_models;
 pub mod preview_obs;
 #[path = "preview_presets.rs"]
 pub mod preview_presets;
+#[path = "preview_readings.rs"]
+pub mod preview_readings;
 #[path = "preview_restore.rs"]
 pub mod preview_restore;
 #[path = "preview_sounds.rs"]

@@ -143,6 +143,7 @@ mod tests {
         let state = first.apply(PreviewAction::VolumePercent(37)).await.unwrap();
         first
             .edit_reading(ReadingEdit {
+                voice: None,
                 group: ReadingGroup::Word,
                 revision: state["config_revision"].as_u64().unwrap(),
                 original: None,

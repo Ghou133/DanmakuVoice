@@ -1,6 +1,6 @@
 //! Native inline editor for the three pronunciation dictionaries. Selection of
-//! per-viewer voices uses a separate revision-checked binding transaction.
-use danmakuvoice::preview_bindings::{DictionaryTarget, DictionaryVoiceEdit};
+//! per-viewer voices commits with the pronunciation at the same revision.
+use danmakuvoice::preview_bindings::DictionaryTarget;
 use danmakuvoice::preview_readings::{ReadingEdit, ReadingGroup as Group, ReadingPair as Pair};
 use eframe::egui::{self, Ui};
 use serde_json::Value;
@@ -18,6 +18,8 @@ fn index(g: Group) -> usize {
 pub struct BoundVoice {
     pub id: String,
     pub preset_id: String,
+    pub source: String,
+    pub named: bool,
     pub enabled: bool,
     pub label: String,
 }
@@ -68,6 +70,30 @@ impl ReadingsView {
         if self.revision == e.revision {
             return false;
         }
+        if let Some((target, desired)) = &e.voice {
+            let voices = &self.viewer_voices;
+            let found = match target {
+                DictionaryTarget::Binding(id) => voices
+                    .named
+                    .values()
+                    .chain(voices.unmatched.iter().map(|(_, b)| b))
+                    .find(|b| &b.id == id),
+                DictionaryTarget::UnboundName(name) => voices.named.get(name).or_else(|| {
+                    voices
+                        .unmatched
+                        .iter()
+                        .find(|(_, b)| b.named && &b.source == name)
+                        .map(|(_, b)| b)
+                }),
+            };
+            let matches = match desired {
+                Some(id) => found.is_some_and(|b| b.enabled && &b.preset_id == id),
+                None => found.is_none(),
+            };
+            if !matches {
+                return false;
+            }
+        }
         let rows = &self.groups[index(e.group)];
         e.replacement.as_ref().is_none_or(|p| rows.contains(p))
             && e.original.as_ref().is_none_or(|o| {
@@ -77,6 +103,8 @@ impl ReadingsView {
     }
 }
 struct Draft {
+    binding: Option<BoundVoice>,
+    choice: Option<Option<String>>,
     generation: u64,
     group: Group,
     original: Option<Pair>,
@@ -98,12 +126,21 @@ impl Draft {
             from: from.into(),
             to: to.into(),
         });
-        if self.original == replacement {
+        let original = self.original.clone().filter(|p| !p.to.is_empty());
+        let voice = self.choice.clone().map(|preset| {
+            let target = self.binding.as_ref().map_or_else(
+                || DictionaryTarget::UnboundName(from.into()),
+                |b| DictionaryTarget::Binding(b.id.clone()),
+            );
+            (target, preset)
+        });
+        if original == replacement && voice.is_none() {
             return None;
         }
         Some(ReadingEdit {
+            voice,
             group: self.group,
-            original: self.original.clone(),
+            original,
             replacement,
             revision: self.revision,
         })
@@ -120,42 +157,9 @@ pub struct ReadingsPane {
     draft: Option<Draft>,
     draft_generation: u64,
     pending: Option<ReadingEdit>,
-    pub voice_edit: Option<DictionaryVoiceEdit>,
     failed: bool,
 }
 impl ReadingsPane {
-    fn choose_voice(
-        &mut self,
-        ui: &mut Ui,
-        v: &ReadingsView,
-        name: &str,
-        bound: Option<&BoundVoice>,
-        english: bool,
-        enabled: bool,
-    ) {
-        let preset = bound.filter(|b| b.enabled).map(|b| b.preset_id.as_str());
-        if let Some(change) = crate::voices::choose_voice(
-            ui,
-            preset,
-            bound.is_some(),
-            v.viewer_voices
-                .choices
-                .iter()
-                .map(|(id, label)| (id.as_str(), label.as_str())),
-            english,
-            enabled && self.draft.is_none(),
-        ) {
-            self.voice_edit = Some(DictionaryVoiceEdit {
-                revision: v.revision,
-                target: bound.map_or_else(
-                    || DictionaryTarget::UnboundName(name.into()),
-                    |b| DictionaryTarget::Binding(b.id.clone()),
-                ),
-                preset: change,
-            });
-        }
-    }
-
     fn settle(&mut self, v: &ReadingsView) {
         if let Some(last) = self.pending.take() {
             if v.acknowledged(&last) {
@@ -212,6 +216,8 @@ impl ReadingsPane {
         });
         self.draft_generation = self.draft_generation.wrapping_add(1);
         self.draft = Some(Draft {
+            choice: None,
+            binding: None,
             generation: self.draft_generation,
             group,
             original,
@@ -240,7 +246,7 @@ impl ReadingsPane {
         if enabled {
             self.settle(v);
         }
-        self.voice_edit = None;
+
         let editor_enabled = enabled && self.pending.is_none();
         let mut selected = None;
         let mut command = None;
@@ -363,7 +369,7 @@ impl ReadingsPane {
                                 )
                             });
                             if response.clicked() {
-                                selected = Some((group, None));
+                                selected = Some((group, None, None));
                             }
                         });
                     });
@@ -381,14 +387,44 @@ impl ReadingsPane {
                             editor_enabled,
                             self.failed,
                             v.revision,
+                            &v.viewer_voices.choices,
                         );
                     }
-                    for p in list {
+                    let saved = list.iter().map(|p| {
+                        (
+                            p.clone(),
+                            p.from.as_str(),
+                            if group == Group::Viewer {
+                                v.viewer_voices.named.get(&p.from)
+                            } else {
+                                None
+                            },
+                        )
+                    });
+                    let bound_only = v
+                        .viewer_voices
+                        .unmatched
+                        .iter()
+                        .filter(|_| group == Group::Viewer)
+                        .map(|(label, b)| {
+                            (
+                                Pair {
+                                    from: b.source.clone(),
+                                    to: String::new(),
+                                },
+                                label.as_str(),
+                                Some(b),
+                            )
+                        });
+                    let mut edited_in_place = false;
+                    for (p, label, bound) in saved.chain(bound_only) {
                         let editing = self.draft.as_ref().is_some_and(|d| {
                             d.group == group
-                                && d.original.as_ref().is_some_and(|o| o.from == p.from)
+                                && d.original.as_ref() == Some(&p)
+                                && d.binding.as_ref().map(|b| &b.id) == bound.map(|b| &b.id)
                         });
                         if editing {
+                            edited_in_place = true;
                             let (c, x) = editor(
                                 ui,
                                 self.draft.as_mut().unwrap(),
@@ -396,6 +432,7 @@ impl ReadingsPane {
                                 editor_enabled,
                                 self.failed,
                                 v.revision,
+                                &v.viewer_voices.choices,
                             );
                             if c.is_some() {
                                 command = c;
@@ -403,100 +440,98 @@ impl ReadingsPane {
                             close |= x;
                             continue;
                         }
-                        let voice = if group == Group::Viewer {
-                            v.viewer_voices
-                                .named
-                                .get(&p.from)
-                                .map(|b| b.label.as_str())
-                                .unwrap_or_default()
-                        } else {
-                            ""
-                        };
-                        if !search.is_empty()
-                            && !format!("{} {} {}", p.from, p.to, voice)
-                                .to_lowercase()
-                                .contains(&search)
+                        let voice = bound.map_or("", |b| b.label.as_str());
+                        if !format!("{label} {} {voice}", p.to)
+                            .to_lowercase()
+                            .contains(&search)
                         {
                             continue;
                         }
-                        ui.push_id((group.key(), &p.from), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        enabled && self.draft.is_none(),
-                                        egui::Button::new(&p.from),
+                        ui.push_id((group.key(), label, bound.map(|b| &b.id)), |ui| {
+                            let row = Row::new(ui, &p.to, voice);
+                            let edit_label = format!("{}: {label}", t("编辑读法", "Edit reading"));
+                            let mut controls = row.cell(ui, row.rect, "controls");
+                            if !editor_enabled || self.draft.is_some() {
+                                controls.disable();
+                            }
+                            let edit = {
+                                let ui = &mut controls;
+                                let response = ui.interact(
+                                    row.body(),
+                                    ui.id().with("edit"),
+                                    egui::Sense::click(),
+                                );
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        response.enabled(),
+                                        &edit_label,
                                     )
-                                    .clicked()
-                                {
-                                    selected = Some((group, Some(p.clone())));
-                                }
-                                ui.label(&p.to);
-                                if group == Group::Viewer {
-                                    self.choose_voice(
-                                        ui,
-                                        v,
-                                        &p.from,
-                                        v.viewer_voices.named.get(&p.from),
-                                        english,
-                                        enabled,
-                                    );
-                                }
-                                if ui
-                                    .add_enabled(
-                                        enabled && self.draft.is_none(),
-                                        egui::Button::new("×"),
+                                });
+                                response
+                            };
+                            row.mark(ui, group, label);
+                            row.text(ui, row.from, label, 12.);
+                            row.text(ui, row.arrow, "→", 12.);
+                            if edit.clicked() {
+                                selected = Some((group, Some(p.clone()), bound.cloned()));
+                            }
+                            let remove_label = t("删除这条读法", "Remove this reading");
+                            let remove = {
+                                let ui = &mut controls;
+                                let r = ui.interact(
+                                    row.tail,
+                                    ui.id().with("delete"),
+                                    egui::Sense::click(),
+                                );
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        r.enabled(),
+                                        remove_label,
                                     )
-                                    .on_hover_text(t("删除这条读法", "Remove this reading"))
-                                    .clicked()
+                                });
+                                if r.has_focus()
+                                    || edit.has_focus()
+                                    || ui.rect_contains_pointer(row.rect)
                                 {
-                                    selected = Some((group, Some(p.clone())));
-                                    command = Some(ReadingEdit {
-                                        group,
-                                        original: Some(p.clone()),
-                                        replacement: None,
-                                        revision: v.revision,
-                                    });
+                                    row.text(ui, row.tail.shrink(6.), "×", 15.);
                                 }
-                            });
-                        });
-                    }
-                    if group == Group::Viewer {
-                        for (name, voice) in &v.viewer_voices.unmatched {
-                            if search.is_empty()
-                                || format!("{name} {}", voice.label)
-                                    .to_lowercase()
-                                    .contains(&search)
-                            {
-                                ui.push_id(("bound-reading", &voice.id), |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(name);
-                                        self.choose_voice(
-                                            ui,
-                                            v,
-                                            name,
-                                            Some(voice),
-                                            english,
-                                            enabled,
-                                        );
-                                    });
+                                r.on_hover_text(remove_label)
+                            };
+                            if remove.clicked() {
+                                selected = Some((group, Some(p.clone()), bound.cloned()));
+                                command = Some(ReadingEdit {
+                                    group,
+                                    revision: v.revision,
+                                    original: (!p.to.is_empty()).then_some(p),
+                                    replacement: None,
+                                    voice: bound
+                                        .map(|b| (DictionaryTarget::Binding(b.id.clone()), None)),
                                 });
                             }
-                        }
+                        });
                     }
                     // If another change removed the row while editing, retain the
                     // draft and explicitly surface the conflict (no silent overwrite).
                     if let Some(d) = self.draft.as_mut()
                         && d.group == group
-                        && d.original
-                            .as_ref()
-                            .is_some_and(|o| !list.iter().any(|x| x.from == o.from))
+                        && d.original.is_some()
+                        && !edited_in_place
                     {
                         ui.weak(t(
                             "原行已变动，草稿仍在。",
                             "The original row changed. Your draft is retained.",
                         ));
-                        let (c, x) =
-                            editor(ui, d, english, editor_enabled, self.failed, v.revision);
+                        let (c, x) = editor(
+                            ui,
+                            d,
+                            english,
+                            editor_enabled,
+                            self.failed,
+                            v.revision,
+                            &v.viewer_voices.choices,
+                        );
                         if c.is_some() {
                             command = c;
                         }
@@ -508,17 +543,208 @@ impl ReadingsPane {
             self.draft = None;
             self.failed = false;
         }
-        if let Some((g, p)) = selected {
+        if let Some((g, p, binding)) = selected {
             self.open(g, p, v.revision);
+            self.draft.as_mut().unwrap().binding = binding;
         }
         if command.as_ref().is_some_and(|e| e.replacement.is_none())
             && let Some(d) = &mut self.draft
         {
             d.value.to.clear();
+            d.choice = command
+                .as_ref()
+                .and_then(|e| e.voice.as_ref().map(|(_, preset)| preset.clone()));
         }
         command.and_then(|e| self.send(e))
     }
 }
+/// The shown row and inline editor share the four CSS tracks and the delete tail.
+struct Row {
+    rect: egui::Rect,
+    mark: egui::Rect,
+    from: egui::Rect,
+    arrow: egui::Rect,
+    to: egui::Rect,
+    tail: egui::Rect,
+}
+
+impl Row {
+    fn new(ui: &mut Ui, reading: &str, voice: &str) -> Self {
+        let width = ui.available_width();
+        let flexible = (width - 16. - 14. - 24. - 28.).max(0.);
+        let from = (flexible / 2.2).max(60.).min((flexible - 65.).max(0.));
+        let track = (flexible - from).max(1.);
+        let color = ui.visuals().text_color();
+        let reading = (!reading.is_empty()).then(|| {
+            ui.painter().layout(
+                reading.into(),
+                egui::FontId::new(14., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+                color,
+                track,
+            )
+        });
+        let reading_size = reading.as_ref().map_or(egui::Vec2::ZERO, |g| g.size());
+        let badge_width = if voice.is_empty() {
+            0.
+        } else {
+            16. + ui
+                .painter()
+                .layout_no_wrap(voice.into(), egui::FontId::proportional(11.), color)
+                .size()
+                .x
+        };
+        let wrap_badge =
+            reading.is_some() && badge_width > 0. && reading_size.x + 4. + badge_width > track;
+        let content_height = reading_size.y + if wrap_badge { 18. } else { 0. };
+        let height = (21. + content_height).max(44.);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let span = |x: f32, w: f32| {
+            egui::Rect::from_min_size(
+                rect.min + egui::vec2(x, 0.),
+                egui::vec2(w.max(0.), rect.height()),
+            )
+        };
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_top()],
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        let row = Self {
+            rect,
+            mark: span(0., 16.),
+            from: span(24., from),
+            arrow: span(32. + from, 14.),
+            to: span(54. + from, flexible - from),
+            tail: span(width - 28., 28.),
+        };
+        let top = row.to.center().y - content_height / 2.;
+        if let Some(galley) = reading {
+            ui.painter()
+                .galley(egui::pos2(row.to.left(), top), galley, color);
+        }
+        if badge_width > 0. {
+            let mut cell = row.to;
+            if wrap_badge {
+                cell = cell.translate(egui::vec2(0., top + reading_size.y + 10. - cell.center().y));
+            } else if reading_size.x > 0. {
+                cell.min.x += reading_size.x + 4.;
+            }
+            row.voice(ui, cell, voice);
+        }
+        row
+    }
+    fn body(&self) -> egui::Rect {
+        egui::Rect::from_min_max(self.rect.min, self.to.max)
+    }
+    fn mark(&self, ui: &Ui, group: Group, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        match group {
+            Group::Viewer => {
+                ui.painter().circle_filled(
+                    self.mark.center(),
+                    4.,
+                    match name
+                        .chars()
+                        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32))
+                        % 7
+                    {
+                        1 | 3 => egui::Color32::from_rgb(168, 191, 243),
+                        2 | 5 => egui::Color32::from_rgb(222, 188, 123),
+                        _ => egui::Color32::from_rgb(244, 180, 203),
+                    },
+                );
+            }
+            Group::Emote => {
+                self.text(ui, self.mark, "☺", 14.);
+            }
+            Group::Word => {}
+        }
+    }
+    fn text(&self, ui: &Ui, rect: egui::Rect, text: &str, size: f32) {
+        let font = egui::FontId::proportional(size);
+        let color = ui.visuals().weak_text_color();
+        let job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping::truncate_at_width(rect.width()),
+            ..egui::text::LayoutJob::simple_singleline(text.into(), font, color)
+        };
+        let galley = ui.painter().layout_job(job);
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .galley(
+                rect.left_center() - egui::vec2(0., galley.size().y / 2.),
+                galley,
+                color,
+            );
+    }
+    fn voice(&self, ui: &Ui, mut rect: egui::Rect, name: &str) {
+        let color = ui.visuals().selection.stroke.color;
+        for (i, h) in [4., 8., 12., 6.].into_iter().enumerate() {
+            let center = rect.left_center() + egui::vec2(2. + 3. * i as f32, 0.);
+            ui.painter().line_segment(
+                [
+                    center - egui::vec2(0., h / 2.),
+                    center + egui::vec2(0., h / 2.),
+                ],
+                (1.5, color),
+            );
+        }
+        rect.min.x += 16.;
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                name,
+                egui::FontId::proportional(11.),
+                color,
+            );
+    }
+    fn cell(&self, ui: &mut Ui, rect: egui::Rect, id: &str) -> Ui {
+        ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id)
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        )
+    }
+    fn field(
+        &self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        value: &mut String,
+        hint: &str,
+        size: f32,
+    ) -> egui::Response {
+        let mut cell = self.cell(ui, rect, if size == 14. { "to" } else { "from" });
+        let input = cell.add(
+            egui::TextEdit::singleline(value)
+                .return_key(None)
+                .desired_width(rect.width())
+                .font(if size == 14. {
+                    egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::DISPLAY.into()))
+                } else {
+                    egui::FontId::proportional(size)
+                })
+                .margin(0)
+                .frame(egui::Frame::NONE)
+                .hint_text(hint),
+        );
+        ui.ctx()
+            .accesskit_node_builder(input.id, |node| node.set_label(hint));
+        let stroke = if input.has_focus() {
+            ui.visuals().selection.stroke
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        ui.painter().line_segment(
+            [input.rect.left_bottom(), input.rect.right_bottom()],
+            stroke,
+        );
+        input
+    }
+}
+
 fn editor(
     ui: &mut Ui,
     d: &mut Draft,
@@ -526,143 +752,237 @@ fn editor(
     enabled: bool,
     failed: bool,
     current_revision: u64,
+    choices: &[(String, String)],
+) -> (Option<ReadingEdit>, bool) {
+    ui.push_id((d.group.key(), "inline", d.generation), |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            editor_contents(ui, d, english, enabled, failed, current_revision, choices)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn editor_contents(
+    ui: &mut Ui,
+    d: &mut Draft,
+    english: bool,
+    enabled: bool,
+    failed: bool,
+    current_revision: u64,
+    choices: &[(String, String)],
 ) -> (Option<ReadingEdit>, bool) {
     let t = |zh, en| if english { en } else { zh };
     let mut command = None;
     let mut close = false;
-    ui.push_id((d.group.key(), "inline", d.generation), |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            let composing_before_input = d.composing;
-            let (enter_key, escape_key) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Enter),
-                    i.key_pressed(egui::Key::Escape),
-                )
-            });
-            let mut focus = false;
-            let mut input_lost = false;
-            let mut from_id = None;
-            // Enter belongs to the row, not to an individual edit. If the row
-            // can't save yet (or Enter confirms an IME candidate), keep focus.
-            if d.original.is_none() || d.group == Group::Word {
-                let input = ui.add(
-                    egui::TextEdit::singleline(&mut d.value.from)
-                        .return_key(None)
-                        .hint_text(t("原文", "Original")),
+    let composing_before_input = d.composing;
+    let (enter_key, escape_key) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    let mut focus = false;
+    let mut input_lost = false;
+    let mut from_id = None;
+    // Enter belongs to the row, not to an individual edit. If the row
+    // can't save yet (or Enter confirms an IME candidate), keep focus.
+    let row = Row::new(ui, "", "");
+    let from = if d.original.is_none() {
+        ""
+    } else {
+        &d.value.from
+    };
+    row.mark(ui, d.group, from);
+    row.text(ui, row.arrow, "→", 12.);
+    if d.original.is_none() || d.group == Group::Word {
+        let hint = match d.group {
+            Group::Viewer => t("观众名字", "Viewer name"),
+            Group::Emote => t("[表情名]", "[Emote name]"),
+            Group::Word => t("原文", "Original"),
+        };
+        let input = row.field(ui, row.from, &mut d.value.from, hint, 12.);
+        from_id = Some(input.id);
+        if d.focus && d.original.is_none() {
+            input.request_focus();
+            d.focus = false;
+        }
+        focus |= input.has_focus();
+        input_lost |= input.lost_focus();
+    } else {
+        row.text(ui, row.from, &d.value.from, 12.);
+    }
+    let mut field = row.to;
+    let preset = d.choice.as_ref().map(Option::as_deref).unwrap_or_else(|| {
+        d.binding
+            .as_ref()
+            .filter(|b| b.enabled)
+            .map(|b| b.preset_id.as_str())
+    });
+    let follow = t("跟随默认", "Use default");
+    let label = choices
+        .iter()
+        .find(|(id, _)| Some(id.as_str()) == preset)
+        .map_or(follow, |(_, name)| name.as_str());
+    let mut picker = field;
+    if d.group == Group::Viewer {
+        let width = ui
+            .painter()
+            .layout_no_wrap(
+                label.into(),
+                egui::FontId::proportional(11.),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            + 18.;
+        picker.min.x = picker.right() - width.min(field.width() * 0.65);
+        field.max.x = (picker.left() - 8.).max(field.left() + 1.);
+    }
+    let to = row.field(ui, field, &mut d.value.to, t("读法", "Reading"), 14.);
+    let mut voice_changed = false;
+    if d.group == Group::Viewer {
+        let mut child = row.cell(ui, picker, "voice");
+        child.spacing_mut().button_padding = egui::Vec2::ZERO;
+        child.spacing_mut().icon_width = 10.;
+        child.spacing_mut().icon_spacing = 4.;
+        {
+            let visuals = &mut child.visuals_mut().widgets.inactive;
+            visuals.weak_bg_fill = egui::Color32::TRANSPARENT;
+            visuals.bg_stroke = egui::Stroke::NONE;
+        }
+        let combo = egui::ComboBox::from_id_salt("preset")
+            .width(picker.width())
+            .truncate()
+            .selected_text(
+                egui::RichText::new(label)
+                    .size(11.)
+                    .color(ui.visuals().selection.stroke.color),
+            )
+            .show_ui(&mut child, |ui| {
+                let options = std::iter::once((None, follow)).chain(
+                    choices
+                        .iter()
+                        .map(|(id, name)| (Some(id.as_str()), name.as_str())),
                 );
-                from_id = Some(input.id);
-                if d.focus {
-                    input.request_focus();
-                    d.focus = false;
-                }
-                focus |= input.has_focus();
-                input_lost |= input.lost_focus();
-            } else {
-                ui.label(&d.value.from);
-            }
-            let to = ui.add(
-                egui::TextEdit::singleline(&mut d.value.to)
-                    .return_key(None)
-                    .hint_text(t("读作", "Read as")),
-            );
-            if d.focus {
-                to.request_focus();
-                d.focus = false;
-            }
-            focus |= to.has_focus();
-            input_lost |= to.lost_focus();
-            let mut ime_event = false;
-            if focus || d.had_focus || input_lost {
-                ui.input(|i| {
-                    for event in &i.events {
-                        if let egui::Event::Ime(e) = event {
-                            ime_event = true;
-                            match e {
-                                // egui TextEdit ignores these single newline
-                                // events without removing provisional text.
-                                egui::ImeEvent::Preedit { text, .. }
-                                | egui::ImeEvent::Commit(text)
-                                    if matches!(text.as_str(), "\n" | "\r") => {}
-                                egui::ImeEvent::Preedit { text, .. } => {
-                                    d.composing = !text.is_empty()
-                                }
-                                egui::ImeEvent::Commit(_) => d.composing = false,
-                                _ => {}
-                            }
-                        }
-                    }
-                });
-            }
-            // A platform can end its composition without forwarding a clear
-            // or commit. Preedit is already in the text buffer: never infer
-            // a save from blur or guess which part of the draft was committed.
-            // Keep a pressed Discard alive until release even if the IME sends
-            // its final event in response to the button taking focus.
-            let discard_in_progress = d.discard_pressed;
-            let show_composition_discard =
-                composing_before_input || d.composing || discard_in_progress;
-            if show_composition_discard {
-                let discard = ui.button(t("放弃未保存草稿", "Discard unsaved draft"));
-                d.discard_pressed = enabled && discard.is_pointer_button_down_on();
-                if enabled && discard.clicked() {
-                    ui.memory_mut(|memory| {
-                        for id in [from_id, Some(to.id)].into_iter().flatten() {
-                            if memory.owns_ime_events(id) {
-                                memory.interrupt_ime();
-                                memory.surrender_focus(id);
-                            }
-                        }
-                    });
-                    ui.ctx().request_repaint();
-                    close = true;
-                    return;
-                }
-            }
-            // Commit the whole row, not when tabbing between its two fields.
-            if enabled
-                && !ime_event
-                && !d.composing
-                && !failed
-                && !discard_in_progress
-                && !d.discard_pressed
-            {
-                let escape = (d.had_focus || focus || input_lost) && escape_key;
-                let enter = (focus || input_lost) && enter_key;
-                if escape {
-                    close = true;
-                } else if enter || (d.had_focus && !focus && input_lost) {
-                    command = d.command();
-                    if command.is_none()
-                        && (d.original.is_some()
-                            || (d.value.from.trim().is_empty() && d.value.to.trim().is_empty()))
+                for (id, name) in options {
+                    if ui.selectable_label(id == preset, name).clicked()
+                        && (id != preset || (id.is_none() && d.binding.is_some()))
                     {
-                        close = true;
+                        return Some(id.map(str::to_owned));
+                    }
+                }
+                None
+            });
+        ui.ctx().accesskit_node_builder(combo.response.id, |node| {
+            node.set_label(t("TA 的声音", "Their voice"))
+        });
+        focus |= combo.response.has_focus()
+            || combo.inner.is_some()
+            || combo.response.is_pointer_button_down_on();
+        input_lost |= combo.response.lost_focus();
+        if let Some(choice) = combo.inner.flatten() {
+            d.choice = if choice.is_none() && d.binding.is_none() {
+                None
+            } else {
+                Some(choice)
+            };
+            voice_changed = true;
+        }
+    }
+    if d.focus {
+        to.request_focus();
+        d.focus = false;
+    }
+    focus |= to.has_focus();
+    input_lost |= to.lost_focus();
+    let mut ime_event = false;
+    if focus || d.had_focus || input_lost {
+        ui.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(e) = event {
+                    ime_event = true;
+                    match e {
+                        // egui TextEdit ignores these single newline
+                        // events without removing provisional text.
+                        egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)
+                            if matches!(text.as_str(), "\n" | "\r") => {}
+                        egui::ImeEvent::Preedit { text, .. } => d.composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) => d.composing = false,
+                        _ => {}
                     }
                 }
             }
-            d.had_focus = focus;
-            if failed && !show_composition_discard {
-                ui.weak(t(
+        });
+    }
+    // A platform can end its composition without forwarding a clear
+    // or commit. Preedit is already in the text buffer: never infer
+    // a save from blur or guess which part of the draft was committed.
+    // Keep a pressed Discard alive until release even if the IME sends
+    // its final event in response to the button taking focus.
+    let discard_in_progress = d.discard_pressed;
+    let show_composition_discard = composing_before_input || d.composing || discard_in_progress;
+    if show_composition_discard {
+        let discard = ui.button(t("放弃未保存草稿", "Discard unsaved draft"));
+        d.discard_pressed = enabled && discard.is_pointer_button_down_on();
+        if enabled && discard.clicked() {
+            ui.memory_mut(|memory| {
+                for id in [from_id, Some(to.id)].into_iter().flatten() {
+                    if memory.owns_ime_events(id) {
+                        memory.interrupt_ime();
+                        memory.surrender_focus(id);
+                    }
+                }
+            });
+            ui.ctx().request_repaint();
+            return (None, true);
+        }
+    }
+    // Commit the whole row, not when tabbing between its two fields.
+    if enabled
+        && !ime_event
+        && !d.composing
+        && !failed
+        && !discard_in_progress
+        && !d.discard_pressed
+    {
+        let escape = (d.had_focus || focus || input_lost) && escape_key;
+        let enter = (focus || input_lost) && enter_key;
+        if escape {
+            close = true;
+        } else if voice_changed || enter || (d.had_focus && !focus && input_lost) {
+            command = d.command();
+            if command.is_none()
+                && (d.original.is_some()
+                    || (d.value.from.trim().is_empty()
+                        && d.value.to.trim().is_empty()
+                        && d.choice.is_none()))
+            {
+                close = true;
+            }
+        }
+    }
+    d.had_focus = focus;
+    if failed && !show_composition_discard {
+        ui.weak(t(
                     "未保存。请核对再重试；原行已变动时，请放下草稿后重新打开。",
                     "Not saved. Review and retry. If the original row changed, discard the draft and reopen it.",
                 ));
-                ui.horizontal(|ui| {
-                    if ui.button(t("重试", "Retry")).clicked() {
-                        d.revision = current_revision;
-                        command = d.command();
-                    }
-                    if ui.button(t("丢弃草稿", "Discard draft")).clicked() {
-                        close = true;
-                    }
-                });
+        ui.horizontal(|ui| {
+            if ui.button(t("重试", "Retry")).clicked() {
+                d.revision = current_revision;
+                command = d.command();
+            }
+            if ui.button(t("丢弃草稿", "Discard draft")).clicked() {
+                close = true;
             }
         });
-    });
+    }
     (command, close)
 }
 
 #[cfg(test)]
-fn dictionary_test_context() -> egui::Context {
+pub(crate) fn dictionary_test_context() -> egui::Context {
     let ctx = egui::Context::default();
     let mut fonts = egui::FontDefinitions::default();
     fonts.families.insert(
@@ -686,6 +1006,8 @@ mod tests {
     }
     fn new_draft() -> Draft {
         Draft {
+            choice: None,
+            binding: None,
             generation: 0,
             group: Group::Viewer,
             original: Some(pair("观众", "旧读法")),
@@ -715,7 +1037,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let (e, b) = editor(ui, d, false, true, false, 7);
+                let (e, b) = editor(ui, d, false, true, false, 7, &[]);
                 if e.is_some() {
                     out = e;
                 }
@@ -727,7 +1049,7 @@ mod tests {
     }
     #[test]
     fn ime_confirm_enter_does_not_save_and_escape_cancels_changes() {
-        let ctx = Context::default();
+        let ctx = dictionary_test_context();
         let mut d = new_draft();
         frame(&ctx, &mut d, vec![]);
         frame(
@@ -747,7 +1069,7 @@ mod tests {
         assert!(save.is_none() && !close);
         assert!(!d.composing);
         // In a new editor, escape never degrades to a blur commit.
-        let ctx = Context::default();
+        let ctx = dictionary_test_context();
         let mut d = new_draft();
         frame(&ctx, &mut d, vec![]);
         let (save, close) = frame(&ctx, &mut d, vec![key(Key::Escape)]);
@@ -756,7 +1078,7 @@ mod tests {
     #[test]
     fn ignored_ime_newline_does_not_authorize_saving_preedit() {
         for newline in ["\n", "\r"] {
-            let ctx = Context::default();
+            let ctx = dictionary_test_context();
             let mut d = new_draft();
             frame(&ctx, &mut d, vec![]);
             frame(
@@ -806,7 +1128,7 @@ mod tests {
 
     #[test]
     fn explicit_enter_saves_trimmed_row_and_rejects_partial_insert() {
-        let ctx = Context::default();
+        let ctx = dictionary_test_context();
         let mut d = new_draft();
         frame(&ctx, &mut d, vec![]);
         let (save, close) = frame(&ctx, &mut d, vec![key(Key::Enter)]);
@@ -819,7 +1141,7 @@ mod tests {
     #[test]
     fn incomplete_new_row_keeps_keyboard_focus_to_finish_or_cancel() {
         for cancel in [false, true] {
-            let ctx = Context::default();
+            let ctx = dictionary_test_context();
             let mut pane = ReadingsPane::default();
             pane.open(Group::Word, None, 7);
             let d = pane.draft.as_mut().unwrap();
@@ -897,7 +1219,7 @@ mod tests {
     #[test]
     fn explicit_discard_recovers_unfinished_preedit_without_saving_it() {
         for ime_confirms_on_click in [false, true] {
-            let ctx = Context::default();
+            let ctx = dictionary_test_context();
             let original = pair("观众", "旧读法");
             let mut view = ReadingsView {
                 revision: 7,
@@ -1016,7 +1338,7 @@ mod tests {
             {"id":"unknown","binding":{"platform":"bilibili","user_id":57,"preset_id":"b","enabled":true}}]);
         let voices = crate::voices::VoicePanel::read(&source).unwrap();
         let view = ReadingsView::read(&source, &voices).unwrap();
-        let ctx = Context::default();
+        let ctx = dictionary_test_context();
         let mut pane = ReadingsPane::default();
         for (query, visible, hidden) in [
             ("rAiN", "Alice", "Rust"),
@@ -1052,6 +1374,7 @@ mod tests {
     fn response_needs_new_revision_and_the_expected_value() {
         let source = json!({"config_revision":6,"rules":{"user_words":[],"message_words":[{"from":"待改","to":"旧"}],"emote_words":[]}});
         let e = ReadingEdit {
+            voice: None,
             revision: 6,
             group: Group::Word,
             original: Some(pair("待改", "旧")),
