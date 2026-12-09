@@ -679,6 +679,37 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn edited_room_retires_verified_owner_until_next_qr_and_rejects_stale_edits() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let qr = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &qr, Ok(FAKE_ROOM)).await;
+        let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        assert!(profile.edit_room_number(revision, 0).await.is_err());
+        let next = profile.edit_room_number(revision, 88).await.unwrap();
+        assert_eq!(next["live_settings"]["room_id"], 88);
+        assert_eq!(next["account"]["user_id"], FAKE_UID);
+        assert!(next["setup"]["uid"].is_null());
+        assert!(profile.account_qr().status(&qr).is_none());
+        assert!(profile.edit_room_number(revision, 89).await.is_err());
+        drop(profile);
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let reopened = profile.snapshot_since(None).unwrap();
+        assert_eq!(reopened["setup"]["room_id"], 88);
+        assert!(reopened["setup"]["uid"].is_null());
+        let qr = profile.account_qr().start().unwrap();
+        let revision = reopened["config_revision"].as_u64().unwrap();
+        assert!(profile.edit_room_number(revision, 99).await.is_err());
+        finish_invented_qr(&profile.app, &qr, Ok(88)).await;
+        let verified = profile.snapshot_since(None).unwrap();
+        assert_eq!(verified["setup"]["uid"], FAKE_UID);
+        assert_eq!(verified["setup"]["room_id"], 88);
+        assert_eq!(verified["live"]["running"], false);
+    }
+
+    #[tokio::test]
     async fn saved_account_logout_honors_review_and_rolls_back_failed_storage() {
         let parent = tempfile::tempdir().unwrap();
         let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();

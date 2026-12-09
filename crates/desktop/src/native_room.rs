@@ -223,6 +223,58 @@ impl crate::OfflinePreview {
         self.app.logout_bili(Some(reviewed)).await
     }
 
+    /// Editing the selected number is not proof that it belongs to the saved
+    /// account. Only a successful own-room lookup can bind the owner again.
+    pub async fn edit_room_number(&self, revision: u64, number: u64) -> Result<Value, String> {
+        let _serial = self.changes.lock().await;
+        let _transition = self.app.begin_reconfiguration()?;
+        {
+            let mut state = self.app.lock()?;
+            if !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision
+                || state.live.is_some()
+                || state.connecting
+                || state.stopping
+                || state.qr_busy
+                || state
+                    .native_bili_qr
+                    .as_ref()
+                    .is_some_and(|qr| !qr.status.terminal())
+            {
+                return Err("请先结束登录或接收，再重新核对房间号".into());
+            }
+            if !(1..=9_007_199_254_740_991).contains(&number) {
+                return Err("直播间号无效".into());
+            }
+            let mut live = state.store.load_live_settings().map_err(display)?;
+            if live.room_id != Some(number) {
+                let mut prefs = state.prefs.clone();
+                prefs.broadcaster_uid = None;
+                live.room_id = Some(number);
+                state
+                    .store
+                    .with_savepoint(|store| {
+                        store.save_live_settings(&live)?;
+                        store.save_desktop_preferences(&prefs)
+                    })
+                    .map_err(display)?;
+                state.prefs = prefs;
+                state.config_snapshot = None;
+                state.cancel_qr();
+                state.broadcast.invalidate();
+                state.moderation.invalidate();
+                state.chat_send.invalidate();
+                state.last_live = LiveSnapshot::default();
+                state.live_history = LiveHistory::default();
+                state.carried_events.clear();
+                state.overlay_broadcast_observation = None;
+            }
+        }
+        self.snapshot_since(None)
+    }
+
     pub async fn enter_account_room(
         &self,
         entry: NativeRoomEntry,

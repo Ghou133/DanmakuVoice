@@ -1,5 +1,5 @@
 use super::drawer_motion::Pose;
-use super::{App, Nav, backup, onboarding, settings, sound_file};
+use super::{App, Nav, backup, settings, sound_file};
 use crate::bridge::View;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::time::Instant;
@@ -189,7 +189,17 @@ impl App {
             && self.drawer_page != Page::About
             && !self.nested_drawer_editor();
         if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose) {
-            self.leave.request(action, now);
+            if action == Nav::Back
+                && let Some(b) = &mut self.bridge
+                && b.room_qr.is_some()
+            {
+                b.dismiss_room_qr();
+            } else {
+                self.leave.request(action, now);
+            }
+        }
+        if self.leave.dest.is_some() && self.bridge.as_ref().is_some_and(|b| b.room_qr.is_some()) {
+            return;
         }
         let height = (bottom - ui.next_widget_position().y).max(1.);
         let mut body = page_body(ui, pose);
@@ -224,26 +234,6 @@ impl App {
                 return;
             }
             if b.logout_review.is_some() && b.show_logout(ui, english) {
-                return;
-            }
-            if self.drawer_page == Page::Room
-                && let Some(cancel) = &b.room_cancel
-            {
-                if ui.button(tr("取消连接", "Cancel connection")).clicked() {
-                    cancel.cancel();
-                }
-                return;
-            }
-            if self.drawer_page == Page::Room
-                && b.room.is_some()
-                && ui
-                    .add_enabled(
-                        !b.pending,
-                        egui::Button::new(tr("停止接收", "Stop receiving")),
-                    )
-                    .clicked()
-            {
-                b.stop_room();
                 return;
             }
         }
@@ -314,49 +304,12 @@ impl App {
                 }
             }
             Page::Room => {
+                if b.show_room_account(ui, english) {
+                    return;
+                }
                 if b.show_console(ui) {
                     return;
                 }
-                if let Some(v) = &b.view {
-                    ui.label(&v.console.lake_room);
-                }
-                if let Some(login) = &b.login
-                    && b.room.is_none()
-                {
-                    if let Some(entry) = b
-                        .view
-                        .as_ref()
-                        .and_then(|v| v.onboarding.reconnect_entry(v.revision))
-                    {
-                        let label =
-                            format!("{} {}", tr("连接直播间", "Connect to room"), entry.room);
-                        if ui
-                            .add_enabled(!b.pending, egui::Button::new(label))
-                            .clicked()
-                        {
-                            b.enter_room(entry);
-                            return;
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            !b.pending,
-                            egui::Button::new(tr(
-                                "扫码更换或重新核验账号",
-                                "Change or verify account",
-                            )),
-                        )
-                        .clicked()
-                    {
-                        login.dismiss();
-                        self.guide = Some(onboarding::Guide::change_account());
-                        return;
-                    }
-                }
-                if b.show_logout(ui, english) {
-                    return;
-                }
-
                 if ui.button(tr("查看首次引导", "Setup guide")).clicked() {
                     self.guide = Some(Default::default());
                 }

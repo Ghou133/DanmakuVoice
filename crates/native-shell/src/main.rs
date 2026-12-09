@@ -715,6 +715,8 @@ impl App {
             login.dismiss();
         }
         if let Some(b) = &mut self.bridge {
+            b.room_edit = None;
+            b.room_qr = None;
             b.close_console();
         }
         self.guide = None;
@@ -734,6 +736,18 @@ impl App {
         ctx.request_repaint();
     }
 }
+fn room_status(room: &danmakuvoice::NativeRoomFrame, english: bool) -> &'static str {
+    let tr = |zh, en| if english { en } else { zh };
+    match room.status {
+        "connected" => tr("正在接收", "Receiving"),
+        "connecting" => tr("正在连接直播间", "Connecting"),
+        "reconnecting" => tr("正在重连", "Reconnecting"),
+        "session_expired" => tr("登录已失效", "Sign-in expired"),
+        "room_not_found" => tr("未找到直播间", "Room not found"),
+        _ if room.running => tr("等待直播间", "Waiting for room"),
+        _ => tr("接收已停止", "Reception stopped"),
+    }
+}
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let active =
@@ -747,6 +761,11 @@ impl eframe::App for App {
             && ctx.input(|i| i.viewport().minimized.unwrap_or(false))
         {
             guide.suspend_account();
+        }
+        if ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+            && let Some(qr) = self.bridge.as_mut().and_then(|b| b.room_qr.as_mut())
+        {
+            qr.suspend_texture();
         }
         #[cfg(feature = "native-receive-trial")]
         if let Some(trial) = &mut self.receive_trial {
@@ -1446,15 +1465,7 @@ impl eframe::App for App {
                         let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
                         label
                     } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_ref()) {
-                        match room.status {
-                            "connected" => tr("正在接收", "Receiving"),
-                            "connecting" => tr("正在连接直播间", "Connecting"),
-                            "reconnecting" => tr("正在重连", "Reconnecting"),
-                            "session_expired" => tr("登录已失效", "Sign-in expired"),
-                            "room_not_found" => tr("未找到直播间", "Room not found"),
-                            _ if room.running => tr("等待直播间", "Waiting for room"),
-                            _ => tr("接收已停止", "Reception stopped"),
-                        }
+                        room_status(room, english)
                     } else if self.options.fixture {
                         tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
                     } else {
@@ -1838,10 +1849,9 @@ impl eframe::App for App {
             // A dismissed login or provider editor must retire its ticket and
             // texture immediately, including during the decorative sheet exit.
             let retain_contents = self.guide.is_none()
-                && !self
-                    .bridge
-                    .as_ref()
-                    .is_some_and(|b| b.doubao_scan.active() || b.fish.is_some());
+                && !self.bridge.as_ref().is_some_and(|b| {
+                    b.room_qr.is_some() || b.doubao_scan.active() || b.fish.is_some()
+                });
             let depth = u8::from(self.drawer_page != drawer::Page::Home)
                 + u8::from(self.nested_drawer_editor());
             let pose = self.drawer_motion.frame(
@@ -2266,6 +2276,8 @@ impl eframe::App for App {
                 b.diagnostics.close();
                 b.clear_review = None;
                 b.logout_review = None;
+                b.room_edit = None;
+                b.room_qr = None;
                 b.close_console();
                 b.overlay_pane = Default::default();
             }
@@ -3004,6 +3016,11 @@ mod navigation_tests {
     #[cfg(all(windows, feature = "qa-fixtures"))]
     pub(super) fn click_settings_control(app: &mut App, ctx: &egui::Context, label: &str) {
         let (_, pos) = scene_frame_at(app, ctx, vec![], Some(label));
+        click_scene_at(app, ctx, pos);
+    }
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    pub(super) fn click_scene_at(app: &mut App, ctx: &egui::Context, pos: egui::Pos2) {
         for pressed in [true, false] {
             scene_frame(
                 app,
@@ -3115,6 +3132,8 @@ mod navigation_tests {
             assert!(b.room.is_none() && b.room_cancel.is_none());
             if account && visible {
                 app.drawer = false;
+                // The closing sheet releases its input layer on the following frame.
+                scene_frame(&mut app, &ctx, vec![]);
                 scene_frame(&mut app, &ctx, vec![]);
                 assert!(
                     ctx.read_response(egui::Id::new(chat::SEND_ID)).is_some(),
@@ -3132,26 +3151,39 @@ mod navigation_tests {
                 assert!(Instant::now() < deadline, "settings controls still pending");
             };
             assert_eq!(labels.iter().any(|s| s == "退出这个账号"), account);
-            assert_eq!(
-                labels.iter().any(|s| s == "扫码更换或重新核验账号"),
-                account
-            );
+            assert_eq!(labels.iter().any(|s| s == "换一个账号"), account);
             if account {
-                for label in ["扫码更换或重新核验账号", "返回设置"] {
-                    click_settings_control(&mut app, &ctx, label);
-                    let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-                    if label == "扫码更换或重新核验账号" {
-                        assert!(labels.iter().any(|s| s == "开始哔哩哔哩登录"));
-                        assert!(!labels.iter().any(|s| s == "继续"));
-                        let login = app.bridge.as_ref().unwrap().login.as_ref().unwrap();
-                        assert!(matches!(
-                            login.snapshot().phase,
-                            crate::native_login_trial_host::Phase::Idle
-                        ));
-                    } else {
-                        assert!(labels.iter().any(|s| s == "查看首次引导"));
-                    }
-                }
+                // Keep the ordinary room buttons, replacing only their transport.
+                let (host, _inbox) = crate::native_login_trial_host::NativeLoginTrialHost::saved();
+                app.bridge.as_mut().unwrap().login = Some(host);
+                click_settings_control(&mut app, &ctx, "换一个账号");
+                let labels = scene_frame(&mut app, &ctx, vec![]).0;
+                assert!(app.guide.is_none() && labels.iter().any(|s| s == "直播间"));
+                assert!(matches!(
+                    app.bridge
+                        .as_ref()
+                        .unwrap()
+                        .login
+                        .as_ref()
+                        .unwrap()
+                        .snapshot()
+                        .phase,
+                    crate::native_login_trial_host::Phase::Opening
+                ));
+                click_settings_control(&mut app, &ctx, "取消本次登录");
+                let labels = scene_frame(&mut app, &ctx, vec![]).0;
+                assert!(labels.iter().any(|s| s == "查看首次引导"));
+                assert!(matches!(
+                    app.bridge
+                        .as_ref()
+                        .unwrap()
+                        .login
+                        .as_ref()
+                        .unwrap()
+                        .snapshot()
+                        .phase,
+                    crate::native_login_trial_host::Phase::Idle
+                ));
             }
             if visible {
                 // Simulate clicking a frame rendered before a settings revision change.
@@ -3178,6 +3210,29 @@ mod navigation_tests {
                         break;
                     }
                     assert!(Instant::now() < until);
+                }
+                if visible {
+                    click_settings_control(&mut app, &ctx, "换一个");
+                    scene_frame(&mut app, &ctx, vec![]);
+                    let enter = egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    // Append to the existing number, then commit from the ordinary input.
+                    scene_frame(&mut app, &ctx, vec![egui::Event::Text("8".into())]);
+                    scene_frame(&mut app, &ctx, vec![enter]);
+                    loop {
+                        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+                        if labels.iter().any(|s| s == "请扫码核验本账号的直播间。") {
+                            assert!(labels.iter().any(|s| s == "778"));
+                            assert!(!labels.iter().any(|s| s.starts_with("连接直播间 ")));
+                            break;
+                        }
+                        assert!(Instant::now() < until, "{labels:?}");
+                    }
                 }
                 for label in ["退出这个账号", "取消", "退出这个账号", "确认退出账号"]
                 {

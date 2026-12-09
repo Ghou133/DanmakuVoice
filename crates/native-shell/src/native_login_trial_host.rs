@@ -1213,6 +1213,139 @@ mod tests {
         )
     }
 
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    #[test]
+    fn ordinary_room_scan_dismisses_old_replies_and_retries_expiry() {
+        use crate::bridge::{Bridge, Cleanup};
+        use crate::navigation_tests::{click_settings_control, scene_frame, scene_harness};
+        use danmakuvoice::preview_sounds::AuditionOutput;
+        let ctx = eframe::egui::Context::default();
+        crate::fonts::install(&ctx, true).unwrap();
+        let cleanup = Cleanup::default();
+        let mut app = scene_harness(false);
+        let mut bridge = Bridge::open_with_output(
+            ctx.clone(),
+            cleanup.clone(),
+            false,
+            AuditionOutput::Memory(danmakuvoice_engine::audio::AudioWriter::memory_fixture(
+                24000, 512,
+            )),
+        );
+        let (host, mut inbox) = fixture();
+        let replies = host.shared.clone();
+        bridge.login = Some(host);
+        app.bridge = Some(bridge);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.first_snapshot {
+            scene_frame(&mut app, &ctx, vec![]);
+            assert!(Instant::now() < deadline);
+        }
+        // Use the title bar's ordinary settings button.
+        let pos = eframe::egui::pos2(868., 22.);
+        crate::navigation_tests::click_scene_at(&mut app, &ctx, pos);
+        assert!(app.drawer);
+        click_settings_control(&mut app, &ctx, "还没登录");
+        assert!(inbox.try_recv().is_err());
+        click_settings_control(&mut app, &ctx, "扫码登录");
+        let first = take_login(&mut inbox);
+        let pixels = Arc::new(danmakuvoice::NativeQrPixels::synthetic_placeholder());
+        let expires_at = Instant::now() + Duration::from_secs(30);
+        replies.publish(
+            &first,
+            Phase::Active(NativeBiliQrStatus::WaitingForScan {
+                pixels: pixels.clone(),
+                expires_at,
+            }),
+            &|| {},
+        );
+        assert!(
+            scene_frame(&mut app, &ctx, vec![])
+                .0
+                .iter()
+                .any(|s| s == "请使用哔哩哔哩手机应用扫描二维码。")
+        );
+        replies.publish(
+            &first,
+            Phase::Active(NativeBiliQrStatus::WaitingForConfirmation { pixels, expires_at }),
+            &|| {},
+        );
+        assert!(
+            scene_frame(&mut app, &ctx, vec![])
+                .0
+                .iter()
+                .any(|s| s == "二维码已扫描。请在手机上确认登录。")
+        );
+        click_settings_control(&mut app, &ctx, "换一张");
+        let replacement = take_login(&mut inbox);
+        assert!(replacement != first);
+        click_settings_control(&mut app, &ctx, "取消本次登录");
+        click_settings_control(&mut app, &ctx, "扫码登录");
+        let second = take_login(&mut inbox);
+        replies.publish(
+            &first,
+            Phase::Active(NativeBiliQrStatus::OwnRoomReady { uid: 11, room: 77 }),
+            &|| panic!("retired reply published"),
+        );
+        replies.publish(&second, Phase::Active(NativeBiliQrStatus::Expired), &|| {});
+        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+        assert!(labels.iter().any(|s| s == "本次二维码已过期。"));
+        click_settings_control(&mut app, &ctx, "换一张");
+        let third = take_login(&mut inbox);
+        assert!(third != second);
+        replies.publish(
+            &third,
+            Phase::Active(NativeBiliQrStatus::AccountSavedWithoutRoom {
+                uid: 22,
+                reason: danmakuvoice::NativeBiliRoomFailure::Missing,
+            }),
+            &|| {},
+        );
+        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+        assert!(labels.iter().any(|s| s == "未找到本人房间。"));
+        assert!(app.bridge.as_ref().unwrap().room_cancel.is_none());
+        let back = eframe::egui::pos2(678., 87.);
+        crate::navigation_tests::click_scene_at(&mut app, &ctx, back);
+        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+        assert!(labels.iter().any(|s| s == "扫码登录"), "{labels:?}");
+        assert!(
+            app.bridge
+                .as_ref()
+                .unwrap()
+                .login
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .owner
+                .is_none()
+        );
+        click_settings_control(&mut app, &ctx, "扫码登录");
+        let verified = take_login(&mut inbox);
+        replies.publish(
+            &verified,
+            Phase::Active(NativeBiliQrStatus::OwnRoomReady { uid: 22, room: 88 }),
+            &|| {},
+        );
+        scene_frame(&mut app, &ctx, vec![]);
+        // The readback must agree with this exact attempt before returning.
+        assert!(app.bridge.as_ref().unwrap().room_qr.is_some());
+        let view = app.bridge.as_mut().unwrap().view.as_mut().unwrap();
+        view.onboarding = crate::onboarding::OnboardingView::read(
+            &serde_json::json!({
+                "network_disabled":true, "onboarding_done":true, "account":{"user_id":22},
+                "setup":{"mode":"account","uid":22,"room_id":88}
+            }),
+            None,
+        )
+        .unwrap();
+        scene_frame(&mut app, &ctx, vec![]);
+        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+        assert!(labels.iter().any(|s| s == "连接直播间 88"));
+        let b = app.bridge.as_ref().unwrap();
+        assert!(b.room_qr.is_none() && b.room_cancel.is_none() && b.room.is_none());
+        drop(app);
+        cleanup.finish(Duration::from_secs(3)).unwrap();
+    }
+
     #[test]
     fn leaving_account_settings_retires_the_old_room_receipt() {
         let (host, mut commands) = fixture();
