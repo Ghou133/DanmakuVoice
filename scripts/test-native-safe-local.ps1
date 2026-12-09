@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes','desktop-receive')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +28,7 @@ $matrix = @{
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
     # Desktop controller epoch checks use temporary isolated profiles only.
     'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')
+    'desktop-receive' = @('-p', 'danmakuvoice-desktop-core', '--features', 'native-receive-trial', '--lib', 'app::native_bili_qr::receive_trial::tests::')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
     'desktop-sounds' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::preview_sounds::')
     'engine-sounds' = @('-p', 'danmakuvoice-engine', '--lib', '--', '--test-threads=1',

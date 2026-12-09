@@ -1,12 +1,15 @@
 param(
     [switch]$VerifyOnly,
-    [switch]$NativePreview
+    [switch]$NativePreview,
+    [switch]$NativeReceiveTrial
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$packageName = if ($NativePreview) { 'danmakuvoice-native' } else { 'danmakuvoice' }
-if ($NativePreview -and -not (Test-Path -LiteralPath (Join-Path $sourceRoot 'crates/native-shell/Cargo.toml'))) {
+if ($NativePreview -and $NativeReceiveTrial) { throw 'Choose one native build configuration.' }
+$native = $NativePreview -or $NativeReceiveTrial
+$packageName = if ($native) { 'danmakuvoice-native' } else { 'danmakuvoice' }
+if ($native -and -not (Test-Path -LiteralPath (Join-Path $sourceRoot 'crates/native-shell/Cargo.toml'))) {
     throw 'This source archive does not contain the native preview target.'
 }
 $inventoryPath = Join-Path $sourceRoot 'third-party\Rust\CRATE-ARCHIVES.json'
@@ -189,8 +192,9 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static') -join [char]0x1f
     Push-Location $sourceRoot
     try {
+        $featureArgs = if ($NativeReceiveTrial) { @('--no-default-features', '--features', 'native-receive-trial') } else { @() }
         & $cargoPath --config (Join-Path $scratch 'config.toml') build --offline --locked --release `
-            --target x86_64-pc-windows-msvc -p $packageName
+            --target x86_64-pc-windows-msvc -p $packageName @featureArgs
         if ($LASTEXITCODE -ne 0) { throw "Locked Cargo build failed: $LASTEXITCODE" }
     } finally {
         Pop-Location
@@ -210,7 +214,9 @@ try {
     }
 }
 Write-Host "Built $packageName offline from the verified source ZIP and Cargo.lock."
-if ($NativePreview) {
+if ($NativeReceiveTrial) {
+    Write-Host 'Native receive trial built. Platform sign-in and reception require separate explicit actions.'
+} elseif ($NativePreview) {
     Write-Host 'Native binary is an offline development preview, not an installable/released Store package.'
 }
 Write-Host 'The default binary path is target/x86_64-pc-windows-msvc/release/.'

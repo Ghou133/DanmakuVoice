@@ -90,9 +90,11 @@ pwsh -NoProfile -File scripts/test-native-controller-receive-package.ps1 -Packag
 
 不会发弹幕、播报、启用声卡或 OBS。自动验收只用合成授权、注入接收和离屏控件，不把它当成已完成真实平台验收。不要回传二维码、会话、账号和房间标识；只需反馈停在哪个阶段。
 
+接收试用使用湖面主窗。本人核验房间并主动开始接收后，水面显示最近一条，点击“查看湖底历史”可按每页 64 条查看更早消息，或返回最新页。翻页时，水面仍跟随当前消息。列表获得键盘焦点后可用 Home、End、Page Up 和 Page Down。停止或重新核验房间会撤下旧会话内容。
+
 ## 重建与回退
 
 - 有本地仓库和锁定版本生态缓存时，从干净的预览提交运行 `pwsh -File scripts/build-native-preview.ps1 -OutputDirectory <新的目录>`。脚本仅本地构建，输出同源码提交与二进制哈希；独立 [发行验收](NATIVE-RELEASE-GATES.md) 仍然适用。
-- 如只有配对的本地源码 ZIP，先 `pwsh -File scripts/build-from-source.ps1 -VerifyOnly`，然后用 `-NativePreview` 选择原生目标。未指定 `-NativePreview` 仍编译旧宿主。
+- 如只有配对的本地源码 ZIP，先 `pwsh -File scripts/build-from-source.ps1 -VerifyOnly`，然后用 `-NativePreview` 选择原生目标。`-NativeReceiveTrial` 重建带接收试用入口的配置；省略这两个开关时编译旧宿主。
 - 回退开发预览只需关闭它，原有产品继续运行，绝不在生产配置路径上切换。正式升级计划必须在包身份不变、用户确认、备份可恢复、旧凭据不会被明文写出、数据兼容和真实 Store 签名升级全部确认后才启用。没有获准前不做签名、发布、安装覆盖或远程 PR。
 - 实测和不能外推的边界见 [性能证据](NATIVE-PERFORMANCE.md)；不能把原型的资源数字许诺给未验收的全功能版本。
