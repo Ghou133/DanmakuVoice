@@ -36,6 +36,9 @@ pub struct ReadingsView {
     viewer_voices: ReadingVoices,
 }
 impl ReadingsView {
+    pub fn count(&self) -> usize {
+        self.groups.iter().map(Vec::len).sum::<usize>() + self.viewer_voices.unmatched.len()
+    }
     pub fn read(v: &Value, voices: &crate::voices::VoicePanel) -> Result<Self, String> {
         let mut view = Self {
             revision: v["config_revision"].as_u64().ok_or("缺少配置修订号")?,
@@ -242,7 +245,6 @@ impl ReadingsPane {
         let mut selected = None;
         let mut command = None;
         let mut close = false;
-        ui.heading(t("记住的读法", "Saved readings"));
         ui.add(
             egui::TextEdit::singleline(&mut self.query).hint_text(t("搜索读法", "Search readings")),
         );

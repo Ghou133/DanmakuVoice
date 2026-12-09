@@ -163,6 +163,7 @@ fn ordinary_lake_continuity() {
                     .as_u64()
                     .unwrap(),
             };
+            click_settings_control(&mut app, &ctx, "直播间");
             click_settings_control(&mut app, &ctx, "连接直播间 77");
             assert!(
                 app.bridge.as_ref().unwrap().room_cancel.is_some(),

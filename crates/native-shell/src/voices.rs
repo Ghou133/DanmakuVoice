@@ -169,6 +169,9 @@ pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) 
 }
 
 impl VoicePanel {
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
     pub fn reading_voices(
         &self,
         aliases: &[danmakuvoice::preview_readings::ReadingPair],

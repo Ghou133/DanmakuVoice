@@ -7,6 +7,7 @@ use serde_json::Value;
 pub struct OverlayView {
     pub(crate) settings: OverlaySettings,
     pub(crate) running: bool,
+    pub(crate) obs_connected: bool,
     pub(crate) url: String,
     status: String,
     english_status: Option<&'static str>,
@@ -34,6 +35,7 @@ impl OverlayView {
         Ok(Self {
             settings: serde_json::from_value(overlay["settings"].clone())
                 .map_err(|e| e.to_string())?,
+            obs_connected: obs["state"] == "ok" || obs["connected"] == true,
             running: overlay["running"].as_bool().unwrap_or(false),
             url: overlay["url"].as_str().unwrap_or_default().into(),
             status: overlay["error"].as_str().unwrap_or(status).into(),
