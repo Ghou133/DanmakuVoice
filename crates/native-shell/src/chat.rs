@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub struct ChatView {
     pub scope: NativeChatScope,
     account_id: Option<u64>,
+    room_id: Option<u64>,
     message_limit: usize,
     emoticons: Vec<Pack>,
     warnings: Vec<String>,
@@ -245,7 +246,13 @@ impl Composer {
                 self.sent_text = Some(self.draft.clone());
                 self.sending = true;
                 action = Some(NativeChatAction::SendText(self.draft.trim().to_owned()));
-            } else if field.gained_focus() && !self.metadata_requested && action.is_none() {
+            } else if available
+                && !ime
+                && !self.metadata_requested
+                && (view.account_id != view.scope.uid || view.room_id.is_none())
+                && view.error.is_none()
+                && action.is_none()
+            {
                 action = Some(NativeChatAction::Refresh);
             }
             if action.is_some() && field.has_focus() {
@@ -356,6 +363,36 @@ mod tests {
     fn pack(source: &str, tokens: &[&str]) -> Pack {
         serde_json::from_value(json!({"source":source, "name":"同名包", "pkg_type":1,
             "emoticons":tokens.iter().map(|key|json!({"emoji":key,"emoticon_unique":key,"allowed":true})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    #[test]
+    fn first_visible_frame_reads_missing_metadata_once_without_focus() {
+        let ctx = egui::Context::default();
+        let mut editor = Composer::default();
+        let mut frame = |room, epoch, error, enabled| {
+            let view = ChatView::read(json!({
+                "scope":{"uid":1,"selected_room":2,"account_epoch":0,"chat_epoch":epoch},
+                "room_id":room,"account_id":1,"error":error,
+                "message_limit":20,"emoticons":[],"warnings":[]
+            }))
+            .unwrap()
+            .unwrap();
+            let mut refresh = false;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                refresh |= matches!(
+                    editor.show(ui, &view, false, enabled),
+                    Some(NativeChatAction::Refresh)
+                );
+            });
+            output.textures_delta.clear();
+            refresh
+        };
+        assert!(!frame(None, 0, None, false));
+        assert!(frame(None, 0, None, true));
+        assert!(!frame(None, 0, None, true));
+        assert!(!frame(Some(2), 1, None, true));
+        assert!(!frame(None, 2, Some("fixture failure"), true));
+        assert!(frame(None, 3, None, true));
     }
 
     #[test]
