@@ -3,7 +3,7 @@
 mod doubao_web_login;
 mod resources;
 mod system_page;
-mod updates;
+use danmakuvoice_desktop_core::updates;
 
 use system_page::open_official_page;
 

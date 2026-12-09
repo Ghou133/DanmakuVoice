@@ -79,6 +79,8 @@ fn about_clicks_dispatch_only_channel_destinations_and_report_open_results() {
             let mut requests = Vec::new();
             let info = AboutInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
+                checks: false,
+                store: false,
                 data_dir: "temp-profile".into(),
             };
             let mut render = |events| {
@@ -248,7 +250,17 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
             render(vec![]);
         }
         let home = render(vec![]);
-        let view = click(home.button(env!("CARGO_PKG_VERSION")), &mut render);
+        let general_label = if english { "General" } else { "通用" };
+        let home = click(home.button(env!("CARGO_PKG_VERSION")), &mut render);
+        click(home.button(general_label), &mut render);
+        for _ in 0..30 {
+            render(vec![]);
+        }
+        let general = render(vec![]);
+        let view = click(
+            general.button(if english { "About" } else { "关于" }),
+            &mut render,
+        );
         view.button(&format!(
             "{} {}",
             if english { "Version" } else { "版本" },
@@ -261,10 +273,91 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
             "返回设置"
         });
         assert!(Rect::from_min_size(Pos2::ZERO, size).contains(back));
-        let home = click(back, &mut render);
-        home.button(if english { "Advanced" } else { "高级" });
+        let general = click(back, &mut render);
+        general.button(general_label);
         assert_eq!(ctx.pixels_per_point(), scale.get());
         drop(app);
         cleanup.finish(Duration::from_secs(3)).unwrap();
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn ordinary_version_rows_share_injected_check_results_across_pages() {
+    use danmakuvoice::updates::{UpdateAction, UpdateInfo};
+    let ctx = Context::default();
+    crate::fonts::install(&ctx, true).unwrap();
+    let (mut row, mut requests) = crate::version_row::VersionRow::new();
+    let logo = std::cell::Cell::new(false);
+    let store = std::cell::Cell::new(false);
+    let online = std::cell::Cell::new(false);
+    let mut render = |events| {
+        frame(&ctx, events, |ui| {
+            ui.set_width(340.);
+            row.show(
+                ui,
+                &AboutInfo {
+                    version: "0.3.8".into(),
+                    data_dir: String::new(),
+                    store: store.get(),
+                    checks: online.get(),
+                },
+                true,
+                logo.get(),
+            );
+        })
+    };
+    let pos = render(vec![]).button("0.3.8");
+    click(pos, &mut render);
+    assert!(requests.try_recv().is_err());
+    online.set(true);
+    render(vec![Event::PointerGone]);
+    for _ in 0..30 {
+        render(vec![]);
+    }
+    assert!(render(vec![]).pos("Check for updates").is_none());
+    render(vec![Event::PointerMoved(pos)]);
+    render(vec![]).button("Check for updates");
+    assert!(requests.try_recv().is_err());
+    let release = |status, download: bool| {
+        Ok(UpdateInfo {
+            status,
+            current_version: "0.3.8",
+            latest_version: Some("1.2.3".into()),
+            release_url: String::new(),
+            download_url: download.then(|| "injected asset".to_owned()),
+        })
+    };
+    for (result, hint) in [
+        (Err("injected".into()), "Couldn't check — try again"),
+        (release("up_to_date", false), "You're up to date"),
+        (release("no_release", false), "No stable release available"),
+        (release("available", false), "Check for updates"),
+        (
+            release("available", true),
+            "New version available: 1.2.3 · Download update",
+        ),
+    ] {
+        render(vec![]);
+        let pos = render(vec![]).button("0.3.8");
+        click(pos, &mut render);
+        let (action, reply) = requests.try_recv().unwrap();
+        assert_eq!(action, UpdateAction::Check);
+        let checking = click(pos, &mut render);
+        checking.button("Checking…");
+        assert!(requests.try_recv().is_err());
+        reply.send(result).unwrap();
+        logo.set(!logo.get());
+        let pos = render(vec![]).button("0.3.8");
+        render(vec![Event::PointerMoved(pos)]).button(hint);
+    }
+    let pos = render(vec![]).button("0.3.8");
+    click(pos, &mut render);
+    let (action, reply) = requests.try_recv().unwrap();
+    assert_eq!(action, UpdateAction::Download);
+    reply.send(release("store_managed", false)).unwrap();
+    store.set(true);
+    let view = click(pos, &mut render);
+    view.button("Updated automatically by Microsoft Store");
+    assert!(requests.try_recv().is_err());
 }

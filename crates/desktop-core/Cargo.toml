@@ -25,6 +25,7 @@ native-receive-trial = ["native-login-trial"]
 danmakuvoice-engine = { path = "../engine" }
 qrcode = { version = "=0.14.1", default-features = false }
 png = "0.18"
+semver = "1.0"
 serde_json.workspace = true
 serde.workspace = true
 base64 = "0.22"
