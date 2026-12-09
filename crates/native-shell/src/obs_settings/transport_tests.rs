@@ -559,6 +559,87 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
 }
 
 #[test]
+fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
+    use danmakuvoice::{LanguagePreference, PreviewAction};
+    let mut window = Window::open(1);
+    window.overlay = true;
+    for (language, entry, back, control, save, corner) in [
+        (
+            LanguagePreference::English,
+            "Web overlay",
+            "Back to settings",
+            "Top right",
+            "Save overlay settings",
+            "top_right",
+        ),
+        (
+            LanguagePreference::Chinese,
+            "网页叠加层",
+            "返回设置",
+            "左下",
+            "保存叠加层设置",
+            "bottom_left",
+        ),
+    ] {
+        window.bridge.submit(PreviewAction::Language(language));
+        window.wait();
+        window.click(entry);
+        window.click(control);
+        window.click(save);
+        assert!(window.bridge.pending);
+        let was_english = window.bridge.view.as_ref().unwrap().english;
+        window.bridge.view.as_mut().unwrap().english = !was_english;
+        assert!(
+            window
+                .locate(if was_english {
+                    "返回设置"
+                } else {
+                    "Back to settings"
+                })
+                .is_some()
+        );
+        window.wait();
+        let saved = &window.bridge.view.as_ref().unwrap().overlay;
+        assert!(!saved.running);
+        assert_eq!(serde_json::to_value(saved.settings.corner).unwrap(), corner);
+        let settings = saved.settings.clone();
+        for (state, message, expected) in [
+            (
+                "ready",
+                None,
+                if was_english {
+                    "OBS source synchronized"
+                } else {
+                    "OBS 来源已同步"
+                },
+            ),
+            (
+                "paused",
+                None,
+                if was_english {
+                    "Please sync again"
+                } else {
+                    "请重新同步"
+                },
+            ),
+            ("error", Some("OBS 来源已同步"), "OBS 来源已同步"),
+        ] {
+            window.bridge.view.as_mut().unwrap().overlay =
+                crate::overlay_settings::OverlayView::read(&json!({
+                    "overlay":{"settings":settings},
+                    "obs":{"status":{"overlay_sync":{"state":state,"message":message}}}
+                }))
+                .unwrap();
+            assert!(window.locate(expected).is_some(), "missing {expected}");
+        }
+        window.bridge.overlay_pane.error = Some("fixture: 中文 #17".into());
+        assert!(window.locate("fixture: 中文 #17").is_some());
+        window.click(back);
+    }
+    window.finish();
+}
+
+#[test]
 fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     let mut w = Window::open(1);
     w.overlay = true;
