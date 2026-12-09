@@ -36,6 +36,7 @@ impl View {
         }
         let p = &v["preferences"];
         let voices = crate::voices::VoicePanel::read(&v)?;
+        let onboarding = crate::onboarding::OnboardingView::read(&v, voices.current_name())?;
         let readings = crate::readings::ReadingsView::read(&v, &voices)?;
         Ok(Box::new(Self {
             day: match p["appearance"].as_str() {
@@ -58,7 +59,7 @@ impl View {
             voices,
             #[cfg(feature = "qa-fixtures")]
             demo_preset: crate::voice_edit::Fields::read(&v)?,
-            onboarding: crate::onboarding::OnboardingView::read(&v)?,
+            onboarding,
             history: crate::history::HistoryHead::read(&v)?,
             readings,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,

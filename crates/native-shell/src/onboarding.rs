@@ -79,6 +79,8 @@ pub struct OnboardingView {
     uid: Option<u64>,
     room: Option<u64>,
     owner: Option<u64>,
+    default_voice: Option<(String, String)>,
+    speech_enabled: bool,
     doubao: bool,
     done: bool,
     dismissed: bool,
@@ -86,7 +88,7 @@ pub struct OnboardingView {
 impl OnboardingView {
     /// Only accepts the isolated offline facade. Do not consume uncorrelated
     /// QR snapshot state, its image/message, or any actual credentials.
-    pub fn read(s: &Value) -> Result<Self, String> {
+    pub fn read(s: &Value, default_voice_name: Option<&str>) -> Result<Self, String> {
         if s["network_disabled"].as_bool() != Some(true) {
             return Err("引导预览需要离线环境".into());
         }
@@ -96,6 +98,11 @@ impl OnboardingView {
             owner: s["setup"]["uid"]
                 .as_u64()
                 .filter(|v| *v > 0 && s["setup"]["mode"] == "account"),
+            speech_enabled: s["setup"]["tts_enabled"].as_bool().unwrap_or(false),
+            default_voice: s["rules"]["default_preset_id"]
+                .as_str()
+                .zip(default_voice_name)
+                .map(|(id, name)| (id.to_owned(), name.to_owned())),
             dismissed: s["preferences"]["native_welcome_dismissed"]
                 .as_bool()
                 .unwrap_or(false),
@@ -155,6 +162,7 @@ struct Attempt {
 #[derive(Default)]
 pub struct Guide {
     awaiting_lake: bool,
+    resumed_preset: Option<String>,
     step: Step,
     pending: Option<Attempt>,
     status: Qr,
@@ -172,6 +180,24 @@ pub enum LakeAction {
 }
 
 impl Guide {
+    pub fn resume(view: &OnboardingView) -> Self {
+        let mut guide = Self::default();
+        if let Some(target) = view.target() {
+            guide.room = Some(target);
+            guide.step = Step::Voice;
+            if view.speech_enabled
+                && let Some((id, _)) = &view.default_voice
+            {
+                guide.step = Step::Summary;
+                guide.speech = true;
+                guide.resumed_preset = Some(id.clone());
+            }
+        } else if view.uid.is_some() || view.room.is_some() {
+            guide.step = Step::Room;
+        }
+        guide
+    }
+
     pub fn open_lake(
         &mut self,
         ui: &mut egui::Ui,
@@ -213,6 +239,7 @@ impl Guide {
 
     fn page(&mut self, s: Step) {
         self.retire(Qr::Idle);
+        self.resumed_preset = None;
         self.step = s;
     }
 
@@ -336,7 +363,16 @@ impl Guide {
             self.speech = false;
             self.page(Step::Room);
         }
-        if self.step == Step::Summary && self.speech && !v.doubao {
+        let voice_current = match &self.resumed_preset {
+            Some(id) => {
+                v.speech_enabled
+                    && v.default_voice
+                        .as_ref()
+                        .is_some_and(|(selected, _)| selected == id)
+            }
+            None => v.doubao,
+        };
+        if self.step == Step::Summary && self.speech && !voice_current {
             self.speech = false;
             self.page(Step::Voice);
         }
@@ -459,11 +495,15 @@ impl Guide {
                 if let Some((_, room)) = self.room {
                     ui.label(format!("{}: {room}", t("直播间", "Room")));
                 }
-                ui.label(if self.speech {
-                    t("声音：豆包", "Voice: Doubao")
+                if self.speech {
+                    let name = v
+                        .default_voice
+                        .as_ref()
+                        .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
+                    ui.label(format!("{}{name}", t("声音：", "Voice: ")));
                 } else {
-                    t("暂时只看弹幕", "Just show messages")
-                });
+                    ui.label(t("暂时只看弹幕", "Just show messages"));
+                }
                 ui.add_enabled(false, egui::Button::new(t("进入直播间", "Enter room")));
             }
         }
@@ -530,7 +570,7 @@ mod tests {
     // All identity data in these tests is synthetic; no login/HTTP agent exists.
     pub(super) fn snapshot(uid: Option<u64>, room: Option<u64>, doubao: bool) -> OnboardingView {
         OnboardingView::read(&json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":uid},"setup":{"mode":"account","uid":uid,"room_id":room},
-            "connections":[{"settings":{"provider":"doubao"},"has_credential":doubao}],"qr":{"status":"idle"}})).unwrap()
+            "connections":[{"settings":{"provider":"doubao"},"has_credential":doubao}],"qr":{"status":"idle"}}),None).unwrap()
     }
 
     // Use the previous frame's widget bounds instead of hard-coded OS coordinates.
@@ -602,10 +642,39 @@ mod tests {
     const DOUBAO_VERIFIED: QrEvent = QrEvent::Verified(Verification::Doubao);
 
     #[test]
+    fn resumed_summary_rechecks_default_voice_and_room_before_each_draw() {
+        let data = json!({"network_disabled":true, "onboarding_done":false,
+            "account":{"user_id":11}, "setup":{"mode":"account","uid":11,"room_id":77,"tts_enabled":true},
+            "rules":{"default_preset_id":"local"}});
+        let view = OnboardingView::read(&data, Some("本地音色")).unwrap();
+        for (path, change, step) in [
+            (
+                "/rules/default_preset_id",
+                json!("replacement"),
+                Step::Voice,
+            ),
+            ("/setup/tts_enabled", json!(false), Step::Voice),
+            ("/setup/uid", json!(99), Step::Room),
+            ("/setup/room_id", json!(123), Step::Room),
+        ] {
+            let mut changed = data.clone();
+            *changed.pointer_mut(path).unwrap() = change;
+            let mut guide = Guide::resume(&view);
+            assert_eq!(guide.step, Step::Summary);
+            let ctx = egui::Context::default();
+            let changed = OnboardingView::read(&changed, Some("同名或新音色")).unwrap();
+            ctx.run_ui(Default::default(), |ui| guide.show(ui, &changed, false))
+                .textures_delta
+                .clear();
+            assert_eq!(guide.step, step);
+        }
+    }
+
+    #[test]
     fn room_page_does_not_offer_a_previous_accounts_saved_room() {
         let data = json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":11},
             "setup":{"mode":"account","uid":22,"room_id":77}});
-        let view = OnboardingView::read(&data).unwrap();
+        let view = OnboardingView::read(&data, None).unwrap();
         let mut guide = Guide::default();
         assert!(press(&mut guide, &view, "start", Instant::now()).is_some());
         assert_eq!(guide.step, Step::Room);
@@ -808,11 +877,11 @@ mod tests {
         // compatibility metadata must not satisfy or expire this attempt.
         local["qr"] =
             json!({"provider": "bilibili", "status": "expired", "image_data_url": "not-a-qr"});
-        let v = OnboardingView::read(&local).unwrap();
+        let v = OnboardingView::read(&local, None).unwrap();
         assert!(v.target().is_none());
         assert!(!v.done);
         assert!(!v.doubao);
-        assert!(OnboardingView::read(&json!({"network_disabled":false})).is_err());
+        assert!(OnboardingView::read(&json!({"network_disabled":false}), None).is_err());
         // The native UI entry point handles a click exactly as the running app
         // does, without bypassing it by injecting the Offline response.
         let mut g = Guide::default();

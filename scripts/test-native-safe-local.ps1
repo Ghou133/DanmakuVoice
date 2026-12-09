@@ -52,6 +52,8 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'app::tests::onboarding_preferences_only_change_after_the_corresponding_write'
+    'app::tests::n71c_native_bili_failed_sql_writes_do_not_publish_half_an_account_or_room'
     'native_profile::tests::saved_native_profile_reopens_settings_and_retires_restore_confirmations'
     'native_profile::tests::saved_native_profile_refuses_an_unowned_directory_before_opening_sqlite'
     'app::tests::switching_from_just_chat_to_speech_reuses_the_exact_running_controller'

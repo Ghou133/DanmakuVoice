@@ -804,8 +804,11 @@ impl eframe::App for App {
                     self.fallback.ensure(&ctx, name);
                 }
                 if !self.first_snapshot {
-                    if self.options.local_profile.is_some() && v.onboarding.needs_welcome() {
-                        self.guide = Some(Default::default());
+                    if self.options.local_profile.is_some()
+                        && !self.options.setup
+                        && v.onboarding.needs_welcome()
+                    {
+                        self.guide = Some(onboarding::Guide::resume(&v.onboarding));
                         self.drawer = true;
                         self.options.setup = true;
                     }
@@ -2464,6 +2467,94 @@ mod navigation_tests {
         }
         out.textures_delta.clear();
         (text, orb)
+    }
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    #[tokio::test]
+    async fn saved_room_reopens_at_its_current_onboarding_step() {
+        use danmakuvoice::preview_presets::{DEMO_PRESET_ID, DefaultPresetEdit};
+        use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};
+        let parent = tempfile::tempdir().unwrap();
+        let profile = danmakuvoice::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let initial = profile.ensure_demo_preset().await.unwrap();
+        profile
+            .select_default_preset(DefaultPresetEdit {
+                revision: initial["config_revision"].as_u64().unwrap(),
+                id: DEMO_PRESET_ID.into(),
+            })
+            .await
+            .unwrap();
+        drop(profile);
+        let path = parent.path().join("DanmakuVoice-native-internal");
+        let mut store = DataStore::open(&path).unwrap();
+        let session = BiliSession::from_secret_payload(
+            br#"{"user_id":11,"sessdata":"setup-test-only","bili_jct":"local-only"}"#,
+        )
+        .unwrap();
+        store.save_bili_session(&session).unwrap();
+        let mut settings = store.load_live_settings().unwrap();
+        settings.room_id = Some(77);
+        store.save_live_settings(&settings).unwrap();
+        drop(store);
+        for (owner, speech, replay, heading) in [
+            (22, true, false, "连接直播间"),
+            (11, false, false, "选择声音"),
+            (11, true, false, "准备好了"),
+            (11, true, true, "超绝可爱弹幕姬"),
+        ] {
+            let mut store = DataStore::open(&path).unwrap();
+            let mut prefs = store.load_desktop_preferences().unwrap();
+            prefs.broadcaster_uid = Some(owner);
+            prefs.tts_enabled = speech;
+            store.save_desktop_preferences(&prefs).unwrap();
+            drop(store);
+
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, true).unwrap();
+            let mut app = scene_harness(false);
+            app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
+            app.options.setup = replay;
+            app.drawer = replay;
+            app.guide = replay.then(onboarding::Guide::default);
+            let cleanup = bridge::Cleanup::default();
+            app.bridge = Some(bridge::Bridge::open_saved(
+                ctx.clone(),
+                cleanup.clone(),
+                Some(parent.path().into()),
+            ));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                let has = |needle: &str| labels.iter().any(|label| label == needle);
+                if app.first_snapshot && has(heading) && has("进入湖面，下次直接打开") {
+                    if heading == "准备好了" {
+                        assert!(has("声音：离线测试音色"));
+                        assert!(has("直播间: 77"));
+                    }
+                    if replay {
+                        assert!(has("开始"));
+                    }
+                    if owner != 11 {
+                        assert!(!has("继续"));
+                    }
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {heading}, saw {labels:?}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(app);
+            cleanup.finish(Duration::from_secs(2)).unwrap();
+            assert!(
+                !DataStore::open(&path)
+                    .unwrap()
+                    .load_desktop_preferences()
+                    .unwrap()
+                    .onboarding_done
+            );
+        }
     }
 
     #[test]
