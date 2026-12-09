@@ -17,10 +17,12 @@ fn index(g: Group) -> usize {
 pub struct ReadingsView {
     revision: u64,
     groups: [Vec<Pair>; 3],
+    viewer_voices: std::collections::HashMap<String, String>,
 }
 impl ReadingsView {
-    pub fn read(v: &Value) -> Result<Self, String> {
+    pub fn read(v: &Value, voices: &crate::voices::VoicePanel) -> Result<Self, String> {
         let mut view = Self {
+            viewer_voices: voices.viewer_reading_labels(),
             revision: v["config_revision"].as_u64().ok_or("缺少配置修订号")?,
             ..Self::default()
         };
@@ -251,9 +253,18 @@ impl ReadingsPane {
                             close |= x;
                             continue;
                         }
+                        let voice = if group == Group::Viewer {
+                            v.viewer_voices
+                                .get(&p.from)
+                                .map(String::as_str)
+                                .unwrap_or_default()
+                        } else {
+                            ""
+                        };
                         if !search.is_empty()
-                            && !p.from.to_lowercase().contains(&search)
-                            && !p.to.to_lowercase().contains(&search)
+                            && !format!("{} {} {}", p.from, p.to, voice)
+                                .to_lowercase()
+                                .contains(&search)
                         {
                             continue;
                         }
@@ -269,6 +280,9 @@ impl ReadingsPane {
                                     selected = Some((group, Some(p.clone())));
                                 }
                                 ui.label(&p.to);
+                                if !voice.is_empty() {
+                                    ui.weak(voice);
+                                }
                                 if ui
                                     .add_enabled(
                                         enabled && self.draft.is_none(),
@@ -793,6 +807,50 @@ mod tests {
     }
 
     #[test]
+    fn search_matches_the_viewer_voice_label_and_text_across_columns() {
+        let profile = danmakuvoice::OfflinePreview::open().unwrap();
+        let mut source = profile.snapshot_since(None).unwrap();
+        source["rules"]["user_words"] = json!([{"from":"Alice","to":"爱丽丝"}]);
+        source["rules"]["message_words"] = json!([{"from":"Rust","to":"语言"}]);
+        source["rules"]["emote_words"] = json!([{"from":"[doge]","to":"狗头"}]);
+        source["presets"] = json!([
+            {"id":"a","provider":"gpt_sovits","name":"GPT-SoVITS · Rain","voice_id":"star","connection_id":"c"},
+            {"id":"b","provider":"dots","name":"Snow","voice_id":"moon","connection_id":"d"}]);
+        source["bindings"] = json!([
+            {"id":"uid","binding":{"platform":"bilibili","user_id":44,"user_name":"Alice","preset_id":"b","enabled":true}},
+            {"id":"name","binding":{"platform":"bilibili","user_name":"Alice","preset_id":"a","enabled":true}}]);
+        let voices = crate::voices::VoicePanel::read(&source).unwrap();
+        let view = ReadingsView::read(&source, &voices).unwrap();
+        let ctx = Context::default();
+        let mut pane = ReadingsPane::default();
+        for (query, visible, hidden) in [
+            ("rAiN", "Alice", "Rust"),
+            ("alice 爱丽丝", "Alice", "Rust"),
+            ("rust 语", "Rust", "Alice"),
+            ("DOGE] 狗", "[doge]", "Alice"),
+            ("Snow", "", "Alice"),
+        ] {
+            pane.query = query.into();
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                assert!(pane.show(ui, &view, true, true).is_none());
+            });
+            out.textures_delta.clear();
+            let contains = |label: &str| {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==label))
+            };
+            if !visible.is_empty() {
+                assert!(contains(visible), "query {query:?} should show {visible:?}");
+            }
+            assert!(!contains(hidden), "query {query:?} should hide {hidden:?}");
+            if query == "rAiN" {
+                assert!(contains("Rain"));
+            }
+        }
+    }
+
+    #[test]
     fn response_needs_new_revision_and_the_expected_value() {
         let source = json!({"config_revision":6,"rules":{"user_words":[],"message_words":[{"from":"待改","to":"旧"}],"emote_words":[]}});
         let e = ReadingEdit {
@@ -801,12 +859,24 @@ mod tests {
             original: Some(pair("待改", "旧")),
             replacement: Some(pair("改好", "新")),
         };
-        assert!(!ReadingsView::read(&source).unwrap().acknowledged(&e));
+        assert!(
+            !ReadingsView::read(&source, &Default::default())
+                .unwrap()
+                .acknowledged(&e)
+        );
         let mut changed = source;
         changed["config_revision"] = json!(7);
-        assert!(!ReadingsView::read(&changed).unwrap().acknowledged(&e));
+        assert!(
+            !ReadingsView::read(&changed, &Default::default())
+                .unwrap()
+                .acknowledged(&e)
+        );
         changed["rules"]["message_words"] = json!([{"from":"改好","to":"新"}]);
-        assert!(ReadingsView::read(&changed).unwrap().acknowledged(&e));
+        assert!(
+            ReadingsView::read(&changed, &Default::default())
+                .unwrap()
+                .acknowledged(&e)
+        );
     }
     #[test]
     fn leaving_flushes_completed_input_once_and_waits_for_readback() {

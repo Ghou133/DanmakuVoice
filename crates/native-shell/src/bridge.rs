@@ -35,6 +35,8 @@ impl View {
             return Err("离线隔离校验不通过".into());
         }
         let p = &v["preferences"];
+        let voices = crate::voices::VoicePanel::read(&v)?;
+        let readings = crate::readings::ReadingsView::read(&v, &voices)?;
         Ok(Box::new(Self {
             day: match p["appearance"].as_str() {
                 Some("dark") => Some(false),
@@ -53,12 +55,12 @@ impl View {
                 .as_bool()
                 .or_else(|| v["setup"]["tts_enabled"].as_bool())
                 .ok_or("无播报字段")?,
-            voices: crate::voices::VoicePanel::read(&v)?,
+            voices,
             #[cfg(feature = "qa-fixtures")]
             demo_preset: crate::voice_edit::Fields::read(&v)?,
             onboarding: crate::onboarding::OnboardingView::read(&v)?,
             history: crate::history::HistoryHead::read(&v)?,
-            readings: crate::readings::ReadingsView::read(&v)?,
+            readings,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
             obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
                 .map_err(|_| "无 OBS 设置字段")?,

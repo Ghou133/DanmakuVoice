@@ -91,6 +91,25 @@ pub enum VoiceAction {
 }
 
 impl VoicePanel {
+    pub fn viewer_reading_labels(&self) -> HashMap<String, String> {
+        let names: HashMap<_, _> = self.rows.iter().map(|row| (&row.id, &row.name)).collect();
+        let mut labels = HashMap::new();
+        for record in &self.bindings {
+            let binding = &record.binding;
+            if binding.user_id.is_none()
+                && let Some(name) = &binding.user_name
+            {
+                // The legacy dictionary joins the first exact name record. A UID binding
+                // with the same display name is a separate row.
+                labels.entry(name.clone()).or_insert_with(|| {
+                    names
+                        .get(&binding.preset_id)
+                        .map_or_else(String::new, |label| (*label).clone())
+                });
+            }
+        }
+        labels
+    }
     pub fn fields(&self, id: &str) -> Option<&crate::voice_edit::Fields> {
         self.rows.iter().find(|r| r.id == id)?.fields.as_ref()
     }
