@@ -345,9 +345,11 @@ mod tests {
                         ui,
                         kind,
                         source,
-                        revision,
-                        true,
-                        enabled,
+                        super::super::EditorContext {
+                            revision,
+                            english: true,
+                            enabled,
+                        },
                         &mut Some(kind),
                         |w, r| {
                             if w == Control::Text {

@@ -17,7 +17,7 @@ fn room_identity(ui: &mut Ui, uid: Option<u64>, name: Option<&str>, expired: boo
             .circle_filled(avatar.center(), 32., ui.visuals().faint_bg_color);
         let center = avatar.center();
         let stroke = ui.visuals().weak_text_color();
-        if let Some(initial) = uid.and_then(|_| name).and_then(|n| n.chars().next()) {
+        if let Some(initial) = uid.and(name).and_then(|n| n.chars().next()) {
             ui.painter().text(
                 center,
                 egui::Align2::CENTER_CENTER,
