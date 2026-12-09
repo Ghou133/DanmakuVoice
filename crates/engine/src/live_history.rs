@@ -181,17 +181,26 @@ impl History {
 
 impl LiveHistory {
     pub fn begin_room(&self, room_id: u64) {
-        let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if history.room_id != Some(room_id) {
-            *history = History {
-                room_id: Some(room_id),
-                started_at_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-                ..History::default()
-            };
-        }
+        let retired = {
+            let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            if history.room_id == Some(room_id) {
+                return;
+            }
+            std::mem::replace(
+                &mut *history,
+                History {
+                    room_id: Some(room_id),
+                    started_at_ms: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                    ..History::default()
+                },
+            )
+        };
+        // The new room is visible atomically. Free the old events, index and
+        // metadata on this same thread without excluding new-room readers/writers.
+        drop(retired);
     }
 
     /// Rotate on an observed new broadcast while retaining any packets already

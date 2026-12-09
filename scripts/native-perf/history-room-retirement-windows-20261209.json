@@ -1,0 +1,108 @@
+{
+  "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+  "scenario": "room-retirement",
+  "host_workspace_commit": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "baseline_commit": "d9bd4e1058f7001d765416cf9d54915514803031",
+  "source_sha256": {
+    "baseline": "af5deb180f6b5aed071c5470c08bf9d29c5345861aacc6ab8cebede89608f1e3",
+    "candidate": "2bba03374ade61b73614b39faa3a14fc5b9f77af35407d162b1cef7c88d8c19d"
+  },
+  "workload_sha256": "81e148723ba9c8a72e467adcc6194aab563656efbfe4c4e246db601c008ffb02",
+  "rustc": [
+    "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "binary: rustc",
+    "commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985",
+    "commit-date: 2026-09-01",
+    "host: x86_64-pc-windows-msvc",
+    "release: 1.98.1",
+    "LLVM version: 22.1.8"
+  ],
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "os": [
+    "Windows",
+    "11",
+    "10.0.26300",
+    "AMD64"
+  ],
+  "logical_cpus": 32,
+  "rustflags": "-C target-feature=+crt-static",
+  "profile": "release",
+  "per_process_results": {
+    "baseline": [
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4977100
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4922800
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4965700
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 5017600
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 5283000
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 5644400
+      }
+    ],
+    "candidate": [
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 900
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 300
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 700
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 300
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 300
+      },
+      {
+        "events": 100000,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 300
+      }
+    ]
+  },
+  "median": {
+    "baseline": {
+      "events": 100000.0,
+      "lock_available_while_first_old_message_is_retiring": 0.0,
+      "reader_stats_after_releasing_retirement_ns": 4997350.0
+    },
+    "candidate": {
+      "events": 100000.0,
+      "lock_available_while_first_old_message_is_retiring": 1.0,
+      "reader_stats_after_releasing_retirement_ns": 300.0
+    }
+  }
+}

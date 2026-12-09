@@ -62,3 +62,30 @@ repeated IDs went from 100,726 allocations/reallocations to 726; unique IDs from
 100,032. Median instrumented ingest times, in the same order, were 14.01 → 10.48,
 27.68 → 15.11, 17.45 → 11.69 and 29.08 → 24.16 ms. Host workload was not
 controlled. These measurements are not end-to-end live throughput or memory usage.
+
+
+## Reader availability during a room switch
+
+```powershell
+python scripts/native-perf/run_history.py --baseline-module d9bd4e1 --scenario room-retirement --events 100000 --pairs 6 --output target/history-room-retirement.json
+```
+
+Both test processes load 100,000 synthetic messages and unique viewers in one
+room before switching to an empty room. A temporary test allocator pauses the
+very first retired message's string deallocation. On a separate thread the
+fixture deterministically checks whether the shared archive mutex is already
+available, then releases the deallocator and times a public `stats()` read of the
+new room. A timeout fails the test rather than silently presenting a misleading
+result. The candidate must expose only the new empty room during teardown,
+reject the previous session's cursor, and preserve new-room writes on reconnect.
+The paused interval itself is excluded from the read timing. This measures an
+instrumented, synthetic two-thread contention case, not startup latency,
+total reset work, network throughput or ordinary in-room frame rate.
+
+[Windows x64 Release, six alternating pairs](history-room-retirement-windows-20261209.json):
+all six baseline processes held the archive mutex during retirement of the
+first old message; all six candidate processes had already published the new
+empty room and released it. The median time to read its stats once the test
+released the deallocator was 5.00 ms vs 0.0003 ms. Sub-microsecond values are
+near timer resolution. The deterministic result is lock availability, not the
+timing ratio. The caller completing the room change still frees the archive.

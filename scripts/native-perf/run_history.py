@@ -25,6 +25,7 @@ SCENARIOS = {
     "repeated-viewers": "history_probe.rs",
     "unique-rotation": "history_rotation_probe.rs",
     "viewer-keys": "history_key_probe.rs",
+    "room-retirement": "history_room_retirement_probe.rs",
 }
 
 
@@ -116,7 +117,11 @@ def main():
                 matches = [line.split(PREFIX.encode(), 1)[1] for line in raw.splitlines() if PREFIX.encode() in line]
                 if len(matches) != 1 or b"1 passed" not in raw:
                     raise RuntimeError(f"{tag}: fixture/test did not produce one successful measurement")
-                rows[tag].append(json.loads(matches[0]))
+                result = json.loads(matches[0])
+                if (args.scenario == "room-retirement" and tag == "candidate"
+                        and result["lock_available_while_first_old_message_is_retiring"] != 1):
+                    raise RuntimeError("candidate still locks readers out during retired-room destruction")
+                rows[tag].append(result)
         rustc = command(["rustc", "-Vv"], scratch, env).decode().splitlines()
         cargo_version = command(["cargo", "-V"], scratch, env).decode().strip()
     medians = {tag: {k: statistics.median([r[k] for r in results]) for k, v in results[0].items()
