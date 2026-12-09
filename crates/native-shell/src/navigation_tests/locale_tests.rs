@@ -23,7 +23,11 @@ fn locale_draft_roundtrip() {
                         .id_salt("account-chat")
                         .max_rect(Rect::from_min_size(egui::pos2(85., 626.), vec2(615., 48.))),
                 );
-                assert!(composer.show(&mut lake, &view, english, true).is_none());
+                assert!(
+                    composer
+                        .show(&mut lake, &view, english, true, false, false)
+                        .is_none()
+                );
             },
         );
         output.textures_delta.clear();

@@ -215,6 +215,9 @@ impl GlassBackdrop {
     }
     /// Sheet only (e.g. a non-modal voice popover, no scrim).
     pub fn paint_sheet(&self, p: &Painter, panel: Rect, night: bool) {
+        self.paint_rounded_sheet(p, panel, night, 22);
+    }
+    pub fn paint_rounded_sheet(&self, p: &Painter, panel: Rect, night: bool, radius: u8) {
         if !panel.is_positive() {
             return;
         }
@@ -325,7 +328,7 @@ impl GlassBackdrop {
                     );
                     gl.uniform_3_f32(
                         cache.radius.as_ref(),
-                        22. * info.pixels_per_point,
+                        f32::from(radius) * info.pixels_per_point,
                         sigma,
                         blur_weight,
                     );
@@ -337,12 +340,12 @@ impl GlassBackdrop {
         });
         p.rect_filled(
             panel,
-            22,
+            radius,
             rgb(if night { 0x141322 } else { 0xf0ecf8 }, tint_alpha),
         );
         p.rect_stroke(
             panel,
-            22,
+            radius,
             Stroke::new(
                 1.,
                 if night {

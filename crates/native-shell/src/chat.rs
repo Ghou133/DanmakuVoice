@@ -1,8 +1,10 @@
 use danmakuvoice::{NativeChatAction, NativeChatScope};
-use eframe::egui::{self, Button, Event, Key, TextEdit, Ui};
+use eframe::egui::{self, Event, Key, TextEdit, Ui};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+pub(super) mod picker;
 
 pub(super) const SEND_ID: &str = "lake-compose-send";
 pub(super) const EMOTICONS_ID: &str = "lake-compose-emoticons";
@@ -21,6 +23,10 @@ fn compose_button(
         res.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
         });
+        if id == EMOTICONS_ID {
+            ui.ctx()
+                .accesskit_node_builder(res.id, |n| n.set_expanded(selected));
+        }
         let ink = if selected || res.hovered() {
             ui.visuals().hyperlink_color
         } else {
@@ -48,7 +54,11 @@ fn compose_button(
         if res.has_focus() {
             painter.rect_stroke(rect.expand(1.), 2., stroke, egui::StrokeKind::Outside);
         }
-        res.on_hover_text(label)
+        if id == SEND_ID {
+            res.on_hover_text(label)
+        } else {
+            res
+        }
     })
     .inner
 }
@@ -140,6 +150,7 @@ impl ChatView {
 
 #[derive(Default)]
 pub struct Composer {
+    pub(super) glass: danmaku_native_scene::GlassBackdrop,
     assets: crate::emote_assets::Assets,
     scope: Option<NativeChatScope>,
     draft: String,
@@ -148,6 +159,8 @@ pub struct Composer {
     focus_mention: bool,
     picker: bool,
     pack: usize,
+    reset_scroll: bool,
+    opened_at: Option<f64>,
     selected_pack: Option<SelectedPack>,
     refresh_pack: bool,
     metadata_requested: bool,
@@ -161,30 +174,12 @@ impl Composer {
         self.picker || self.composing
     }
 
-    fn catalog_button<'a>(
-        &mut self,
-        ui: &Ui,
-        url: Option<&str>,
-        label: &'a str,
-        size: f32,
-    ) -> Button<'a> {
-        let visible = ui.is_rect_visible(egui::Rect::from_min_size(
-            ui.next_widget_position(),
-            egui::Vec2::splat(size),
-        ));
-        match url
-            .filter(|_| visible)
-            .and_then(|url| self.assets.catalog_texture(ui.ctx(), url))
-        {
-            Some(id) => Button::new((egui::Image::new((id, egui::Vec2::splat(size))), label)),
-            None => Button::new(label),
-        }
-    }
-
     fn observe(&mut self, scope: NativeChatScope) {
         if self.scope != Some(scope) {
             *self = Self {
                 scope: Some(scope),
+                glass: self.glass.clone(),
+                reset_scroll: true,
                 draft: std::mem::take(&mut self.draft),
                 ..Self::default()
             };
@@ -238,6 +233,8 @@ impl Composer {
         view: &ChatView,
         english: bool,
         enabled: bool,
+        night: bool,
+        motion: bool,
     ) -> Option<NativeChatAction> {
         let tr = |zh, en| if english { en } else { zh };
         self.observe(view.scope);
@@ -319,6 +316,9 @@ impl Composer {
                 {
                     field.request_focus();
                 }
+                if field.gained_focus() {
+                    self.picker = false;
+                }
                 ime |= crate::rule_toggles::ime_state(ui, &field, &mut self.composing);
                 if field.lost_focus() {
                     self.composing = false;
@@ -344,6 +344,7 @@ impl Composer {
                 {
                     self.picker = !self.picker;
                     if self.picker {
+                        self.opened_at = Some(ui.input(|i| i.time));
                         action = Some(NativeChatAction::Refresh);
                     }
                 }
@@ -415,6 +416,7 @@ impl Composer {
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             self.picker = false;
+            ui.memory_mut(|m| m.request_focus(egui::Id::new(EMOTICONS_ID)));
         }
         if self.picker {
             if std::mem::take(&mut self.refresh_pack) {
@@ -425,127 +427,14 @@ impl Composer {
                     .unwrap_or(self.pack)
                     .min(view.emoticons.len().saturating_sub(1));
             }
-            let mut open = true;
-            egui::Window::new(tr("表情包", "Emoticons"))
-                .id("chat-emoticons".into())
-                .open(&mut open)
-                .resizable(true)
-                .default_width(300.)
-                .vscroll(true)
-                .show(ui.ctx(), |ui| {
-                    for warning in view.warnings.iter().chain(view.error.iter()) {
-                        ui.label(warning);
-                    }
-                    if view.emoticons.is_empty() {
-                        ui.label(tr("暂无可发送的表情包", "No emoticons available"));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        let mut tabs = Vec::new();
-                        for (index, pack) in view.emoticons.iter().enumerate() {
-                            let cover = pack.icon.as_deref().or_else(|| {
-                                pack.emoticons.iter().find_map(|item| item.url.as_deref())
-                            });
-                            let tab = ui.add(
-                                self.catalog_button(ui, cover, &pack.name, 24.)
-                                    .selected(self.pack == index),
-                            );
-                            if tab.clicked() {
-                                self.pack = index;
-                                self.selected_pack = Some(SelectedPack::from_pack(pack));
-                                tab.request_focus();
-                            }
-                            tabs.push(tab);
-                        }
-                        if let Some(index) = tabs.iter().position(|tab| tab.has_focus()) {
-                            let tab = &tabs[index];
-                            ui.memory_mut(|memory| {
-                                memory.set_focus_lock_filter(
-                                    tab.id,
-                                    egui::EventFilter {
-                                        horizontal_arrows: true,
-                                        ..Default::default()
-                                    },
-                                )
-                            });
-                            ui.painter().rect_stroke(
-                                tab.rect,
-                                3.,
-                                ui.visuals().selection.stroke,
-                                egui::StrokeKind::Inside,
-                            );
-                            if !ime
-                                && let Some(next) = ui.input_mut(|input| {
-                                    let count = tabs.len();
-                                    [
-                                        (Key::ArrowLeft, (index + count - 1) % count),
-                                        (Key::ArrowRight, (index + 1) % count),
-                                        (Key::Home, 0),
-                                        (Key::End, count - 1),
-                                    ]
-                                    .into_iter()
-                                    .find_map(|(key, next)| {
-                                        input
-                                            .consume_key(egui::Modifiers::NONE, key)
-                                            .then_some(next)
-                                    })
-                                })
-                            {
-                                ui.memory_mut(|memory| {
-                                    memory.move_focus(egui::FocusDirection::None)
-                                });
-                                tabs[next].request_focus();
-                                tabs[next].scroll_to_me(None);
-                                self.pack = next;
-                                self.selected_pack =
-                                    Some(SelectedPack::from_pack(&view.emoticons[next]));
-                            }
-                        }
-                    });
-                    if let Some(pack) = view.emoticons.get(self.pack) {
-                        if self.selected_pack.is_none() {
-                            self.selected_pack = Some(SelectedPack::from_pack(pack));
-                        }
-                        egui::Grid::new("chat-stickers")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                for (index, item) in pack.emoticons.iter().enumerate() {
-                                    let caption = if item.allowed {
-                                        item.emoji.clone()
-                                    } else {
-                                        format!(
-                                            "{} · {}",
-                                            item.emoji,
-                                            item.description
-                                                .as_deref()
-                                                .unwrap_or(tr("受限", "Locked"))
-                                        )
-                                    };
-                                    let tile =
-                                        self.catalog_button(ui, item.url.as_deref(), &caption, 32.);
-                                    let button = ui.add_enabled(
-                                        available
-                                            && !ime
-                                            && item.allowed
-                                            && !item.emoticon_unique.is_empty(),
-                                        tile,
-                                    );
-                                    if button.clicked() {
-                                        self.sending = true;
-                                        action = Some(NativeChatAction::SendEmoticon(
-                                            item.emoticon_unique.clone(),
-                                        ));
-                                    }
-                                    if let Some(reason) = &item.description {
-                                        button.on_disabled_hover_text(reason);
-                                    }
-                                    if index % 3 == 2 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                    }
-                });
-            self.picker = open && !matches!(action, Some(NativeChatAction::SendEmoticon(_)));
+            if let Some(token) =
+                self.show_picker(ui, view, english, available && !ime, night, motion)
+            {
+                self.sending = true;
+                self.picker = false;
+                action = Some(NativeChatAction::SendEmoticon(token));
+                ui.memory_mut(|m| m.request_focus(egui::Id::new(EMOTICONS_ID)));
+            }
         }
         if action.is_some() {
             self.status = None;
@@ -603,7 +492,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(next) = editor.show(ui, view, true, true) {
+                    if let Some(next) = editor.show(ui, view, true, true, false, false) {
                         action = Some(next);
                     }
                 },
@@ -625,14 +514,21 @@ mod tests {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            if frame(&mut editor, &view, vec![]).1 > 0 {
+            let (labels, images, _) = frame(&mut editor, &view, vec![]);
+            assert!(
+                !["First", "Restricted", "Broken image", "members only"]
+                    .iter()
+                    .any(|label| labels.contains_key(*label))
+            );
+            if images > 0 {
                 break;
             }
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
         }
-        let click = |editor: &mut Composer, view: &ChatView, label: &str| {
-            let pos = frame(editor, view, vec![]).0[label];
+        let click = |editor: &mut Composer, view: &ChatView, id: egui::Id| {
+            frame(editor, view, vec![]);
+            let pos = ctx.read_response(id).unwrap().rect.center();
             let pointer = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -642,7 +538,7 @@ mod tests {
             frame(editor, view, vec![Event::PointerMoved(pos), pointer(true)]);
             frame(editor, view, vec![pointer(false)]).2
         };
-        assert!(click(&mut editor, &view, "First").is_none());
+        assert!(click(&mut editor, &view, picker::tab_id(0)).is_none());
         for (key, expected) in [
             (Key::ArrowLeft, 1),
             (Key::ArrowRight, 0),
@@ -662,17 +558,19 @@ mod tests {
             );
             assert_eq!(editor.pack, expected, "{key:?}");
         }
-        assert!(click(&mut editor, &view, "Restricted · members only").is_none());
+        assert!(click(&mut editor, &view, picker::item_id("no")).is_none());
         assert!(
-            matches!(click(&mut editor,&view,"Broken image"),Some(NativeChatAction::SendEmoticon(token)) if token=="123-First")
+            matches!(click(&mut editor,&view,picker::item_id("123-First")),Some(NativeChatAction::SendEmoticon(token)) if token=="123-First")
         );
         editor.picker = true;
         view = room(456);
         assert!(frame(&mut editor, &view, vec![]).2.is_none());
         assert!(!editor.picker && !editor.sending && editor.assets.catalog_fixture.is_none());
         editor.picker = true;
+        editor.assets.catalog_fixture = Some(|_| None);
         frame(&mut editor, &view, vec![]);
-        let Some(NativeChatAction::SendEmoticon(token)) = click(&mut editor, &view, "Broken image")
+        let Some(NativeChatAction::SendEmoticon(token)) =
+            click(&mut editor, &view, picker::item_id("456-First"))
         else {
             panic!("no sticker action after room change")
         };
@@ -725,6 +623,67 @@ mod tests {
     }
 
     #[test]
+    fn tab_reaches_the_last_row_and_enter_sends_only_the_focused_item() {
+        let ctx = egui::Context::default();
+        let view = ChatView::read(json!({
+            "scope":{"uid":42,"selected_room":123,"account_epoch":0,"chat_epoch":0},
+            "account_id":42,"room_id":123,"message_limit":20,"warnings":[],
+            "emoticons":[{"name":"Catalog","source":"live","emoticons":(0..55).map(|i| json!({
+                "emoji":format!("Item {i}"),"emoticon_unique":i.to_string(),"allowed":i!=53
+            })).collect::<Vec<_>>()}]
+        }))
+        .unwrap()
+        .unwrap();
+        let mut composer = Composer::default();
+        composer.observe(view.scope);
+        composer.picker = true;
+        let mut frame = |events| {
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(780., 580.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(next) = composer.show(ui, &view, true, true, false, false) {
+                        action = Some(next);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            action
+        };
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![]);
+        ctx.memory_mut(|m| m.request_focus(picker::item_id("0")));
+        for index in 0..54 {
+            if index != 53 {
+                assert!(frame(vec![press(Key::Tab)]).is_none());
+            }
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(picker::item_id("54")));
+        for _ in 0..30 {
+            frame(vec![]);
+        }
+        let last = ctx.read_response(picker::item_id("54")).unwrap();
+        assert!(last.interact_rect.contains(last.rect.center()));
+        assert!(
+            matches!(frame(vec![press(Key::Enter)]),Some(NativeChatAction::SendEmoticon(token)) if token=="54")
+        );
+    }
+
+    #[test]
     fn first_visible_frame_reads_missing_metadata_once_without_focus() {
         let ctx = egui::Context::default();
         let mut editor = Composer::default();
@@ -739,7 +698,7 @@ mod tests {
             let mut refresh = false;
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 refresh |= matches!(
-                    editor.show(ui, &view, false, enabled),
+                    editor.show(ui, &view, false, enabled, false, false),
                     Some(NativeChatAction::Refresh)
                 );
             });
@@ -786,7 +745,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(next) = editor.show(ui, &view, english, true) {
+                    if let Some(next) = editor.show(ui, &view, english, true, false, false) {
                         assert!(action.replace(next).is_none());
                     }
                 },
