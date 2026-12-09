@@ -122,6 +122,10 @@ enum Command {
         danmakuvoice::NativeChatAction,
     ),
     Logout(danmakuvoice::NativeLogout),
+    RoomNumber {
+        revision: u64,
+        number: u64,
+    },
     Console(
         danmakuvoice::native_console::ConsoleScope,
         danmakuvoice::native_console::ConsoleAction,
@@ -279,6 +283,8 @@ enum Reply {
 pub struct Bridge {
     pub fish: Option<crate::fish_form::Form>,
     pub chat: crate::chat::Composer,
+    pub(super) room_edit: Option<account_settings::RoomNumberEdit>,
+    pub(super) room_qr: Option<crate::native_login_trial_view::NativeLoginTrialView>,
     pub(super) logout_review: Option<danmakuvoice::NativeLogout>,
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
     pub(crate) room_cancel: Option<CancellationToken>,
@@ -889,6 +895,11 @@ impl Bridge {
                                 .and_then(View::read),
                         ));
                     }
+                    Command::RoomNumber { revision, number } => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_room_number(revision, number))
+                            .and_then(View::read),
+                    )),
                     Command::Logout(reviewed) => {
                         let result = runtime.block_on(controller.logout_account(reviewed));
                         // Stopping the receiver can succeed before a SQLite write fails.
@@ -957,6 +968,8 @@ impl Bridge {
             login,
             room_cancel: None,
             room_frames: None,
+            room_edit: None,
+            room_qr: None,
             logout_review: None,
             clear_review: None,
             chat: Default::default(),

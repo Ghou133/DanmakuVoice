@@ -76,6 +76,7 @@ enum QrEvent {
 
 #[derive(Clone, Debug, Default)]
 pub struct OnboardingView {
+    pub(crate) account_name: Option<String>,
     uid: Option<u64>,
     room: Option<u64>,
     owner: Option<u64>,
@@ -93,6 +94,10 @@ impl OnboardingView {
             return Err("引导预览需要离线环境".into());
         }
         Ok(Self {
+            account_name: s["account"]["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
             owner: s["setup"]["uid"]
@@ -124,7 +129,11 @@ impl OnboardingView {
         self.uid
     }
 
-    fn target(&self) -> Option<(u64, u64)> {
+    pub fn room_number(&self) -> Option<u64> {
+        self.room
+    }
+
+    pub(crate) fn target(&self) -> Option<(u64, u64)> {
         self.uid
             .filter(|uid| Some(*uid) == self.owner)
             .zip(self.room)
@@ -176,7 +185,6 @@ struct Attempt {
 #[derive(Default)]
 pub struct Guide {
     account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
-    changing_account: bool,
     awaiting_lake: bool,
     reviewed_preset: Option<(String, bool)>,
     step: Step,
@@ -373,13 +381,6 @@ fn card_heading(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
 impl Guide {
     pub(super) fn step(&self) -> Step {
         self.step
-    }
-
-    pub fn change_account() -> Self {
-        let mut guide = Self::default();
-        guide.changing_account = true;
-        guide.step = Step::Room;
-        guide
     }
 
     pub fn resume(view: &OnboardingView) -> Self {
@@ -598,7 +599,7 @@ impl Guide {
         let t = |zh, en| if english { en } else { zh };
         step_rail(ui, self.step, english);
         if self.step == Step::Room {
-            if !self.changing_account && ui.button(t("返回", "Back")).clicked() {
+            if ui.button(t("返回", "Back")).clicked() {
                 login.dismiss();
                 self.account_view = None;
                 self.page(Step::Welcome);
@@ -606,7 +607,7 @@ impl Guide {
             }
             card_heading(ui, "sign in", t("连接直播间", "Connect a room"));
             let snapshot = login.snapshot();
-            if v.target().is_none() || self.changing_account {
+            if v.target().is_none() {
                 ui.label(t(
                     "用哔哩哔哩 App 扫码，自动找到你的直播间。",
                     "Scan with the Bilibili app to find your live room.",
@@ -615,7 +616,6 @@ impl Guide {
             }
             if let Some(target) = v.target()
                 && (matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
-                    && (!self.changing_account || self.room == Some(target))
                     || matches!(snapshot.phase, crate::native_login_trial_host::Phase::Active(
                         danmakuvoice::NativeBiliQrStatus::OwnRoomReady { uid, room }) if (uid, room) == target))
             {
@@ -628,7 +628,7 @@ impl Guide {
                     return None;
                 }
             }
-            if (v.target().is_none() || self.changing_account)
+            if v.target().is_none()
                 && matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
             {
                 empty_scan(ui, english);

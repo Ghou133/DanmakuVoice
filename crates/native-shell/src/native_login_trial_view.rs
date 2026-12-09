@@ -19,6 +19,7 @@ pub(crate) enum LoginTrialAction {
 #[derive(Default)]
 pub(crate) struct NativeLoginTrialView {
     saved: bool,
+    room_settings: bool,
     owner: Option<AttemptId>,
     suppressed: Option<AttemptId>,
     texture: Option<QrTexture>,
@@ -70,6 +71,13 @@ impl NativeLoginTrialView {
         Self {
             saved: true,
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn room_settings() -> Self {
+        Self {
+            room_settings: true,
+            ..Self::saved()
         }
     }
 
@@ -158,21 +166,51 @@ impl NativeLoginTrialView {
             self.texture = None;
         }
 
-        fixed(
-            ui,
-            if self.saved {
-                t((
-                    "扫码确认后，账号将保存在本机的原生配置中。",
-                    "After confirmation, your account is saved in this native profile.",
-                ))
+        // Reserve the settings card first, then paint any current pixels only
+        // after processing cancellation and rechecking the owner's deadline.
+        let scan_slot = if self.room_settings {
+            ui.add_space(if ui.ctx().content_rect().height() > 600. {
+                30.
             } else {
-                t((
-                    "登录试用仅使用本次独立档案。开始后才会连接哔哩哔哩，不会接入直播弹幕。",
-                    "This trial uses a separate temporary profile. It contacts Bilibili only after you start and does not connect to live chat.",
-                ))
-            },
-        );
-        ui.separator();
+                20.
+            });
+            let side = ui.available_width().min(210.);
+            let slot = ui
+                .vertical_centered(|ui| {
+                    ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover())
+                        .0
+                })
+                .inner;
+            ui.painter().rect_filled(slot, 21., egui::Color32::WHITE);
+            if scan.is_none() {
+                ui.painter().text(
+                    slot.center(),
+                    egui::Align2::CENTER_CENTER,
+                    t(("尚无二维码", "No QR code")),
+                    egui::FontId::proportional(12.),
+                    egui::Color32::DARK_GRAY,
+                );
+            }
+            ui.add_space(16.);
+            Some(slot)
+        } else {
+            fixed(
+                ui,
+                if self.saved {
+                    t((
+                        "扫码确认后，账号将保存在本机的原生配置中。",
+                        "After confirmation, your account is saved in this native profile.",
+                    ))
+                } else {
+                    t((
+                        "登录试用仅使用本次独立档案。开始后才会连接哔哩哔哩，不会接入直播弹幕。",
+                        "This trial uses a separate temporary profile. It contacts Bilibili only after you start and does not connect to live chat.",
+                    ))
+                },
+            );
+            ui.separator();
+            None
+        };
         fixed(ui, egui::RichText::new(t(text.heading)).strong());
         if let Some(note) = text.note {
             fixed(ui, t(note));
@@ -184,14 +222,28 @@ impl NativeLoginTrialView {
             fixed(ui, format!("{}: {room}", t(("本人房间", "Own room"))));
         }
 
-        if text.can_start
+        if self.room_settings && text.cancel == Some(CANCEL) {
+            ui.add_space(12.);
+            fixed(
+                ui,
+                t(("用哔哩哔哩 App 扫一扫", "Scan with the Bilibili app")),
+            );
+            fixed(ui, t(("在手机上确认登录", "Confirm sign-in on your phone")));
+            ui.add_space(12.);
+        }
+        let can_replace = self.room_settings && scan.is_some();
+        let start_label = if self.room_settings {
+            t(("换一张", "Get a new code"))
+        } else {
+            t(("开始哔哩哔哩登录", "Start Bilibili sign-in"))
+        };
+        if (text.can_start || can_replace)
             && ui
-                .push_id("native-login-trial-start", |ui| {
-                    ui.button(t(("开始哔哩哔哩登录", "Start Bilibili sign-in")))
-                })
+                .push_id("native-login-trial-start", |ui| ui.button(start_label))
                 .inner
                 .clicked()
         {
+            self.retire();
             return Some(LoginTrialAction::Begin);
         }
 
@@ -208,7 +260,9 @@ impl NativeLoginTrialView {
         }
 
         if let Some(image) = scan {
-            let warning = match self.paint_scan(ui, image, &clock) {
+            let mut slot_ui =
+                scan_slot.map(|rect| ui.new_child(egui::UiBuilder::new().max_rect(rect)));
+            let warning = match self.paint_scan(slot_ui.as_mut().unwrap_or(ui), image, &clock) {
                 ScanPaint::Drawn => None,
                 ScanPaint::TooSmall => Some((
                     "请扩大窗口以显示完整的二维码。",

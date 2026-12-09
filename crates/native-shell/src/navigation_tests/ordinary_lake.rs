@@ -284,13 +284,23 @@ fn ordinary_lake_continuity() {
                 "{labels:?}"
             );
             assert_eq!(pcm.queued_samples(), 0);
+            click_scene_at(&mut app, &ctx, egui::pos2(881., 20.));
+            click_settings_control(&mut app, &ctx, "直播间");
+            assert!(
+                scene_frame(&mut app, &ctx, vec![])
+                    .0
+                    .iter()
+                    .any(|s| s == "停止接收")
+            );
             next.disconnect.cancel();
             wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
             while app.bridge.as_ref().unwrap().pending {
                 scene_frame(&mut app, &ctx, vec![]);
                 tokio::task::yield_now().await;
             }
-            app.bridge.as_mut().unwrap().stop_room();
+            let labels = scene_frame(&mut app, &ctx, vec![]).0;
+            assert!(labels.iter().any(|s| s == "正在重连"));
+            click_settings_control(&mut app, &ctx, "停止接收");
             while app.bridge.as_ref().unwrap().room.is_some() {
                 scene_frame(&mut app, &ctx, vec![]);
                 tokio::task::yield_now().await;

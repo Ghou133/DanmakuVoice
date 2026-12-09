@@ -42,7 +42,7 @@ impl NativeQrPixels {
     /// Blank render-only placeholder for the isolated login simulator.
     /// Does not encode a URL or a QR symbol and must never be scannable.
     #[cfg(feature = "qa-native-login")]
-    pub(crate) fn synthetic_placeholder() -> Self {
+    pub fn synthetic_placeholder() -> Self {
         const SIDE: usize = 29;
         Self {
             side: SIDE,
