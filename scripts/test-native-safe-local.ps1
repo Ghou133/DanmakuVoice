@@ -39,8 +39,48 @@ $matrix = @{
         'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal')
 }
 $requiredFixtures = @{
-    'desktop-chat' = @('app::chat_send::tests::native_chat_rechecks_room_before_post_and_discards_a_late_acceptance')
-    'engine-chat' = @('chat_send::tests::room_owner_and_current_account_are_reverified_before_write')
+    'desktop-chat' = @(
+        'app::chat_send::tests::account_changes_discard_async_results_and_invalidate'
+        'app::chat_send::tests::busy_identity_mismatch_and_unavailable_emoticons_reject_preflight'
+        'app::chat_send::tests::cached_preflight_accepts_valid_personal_and_live_text_item_ids'
+        'app::chat_send::tests::console_flag_is_not_required_but_login_and_network_still_are'
+        'app::chat_send::tests::console_mode_does_not_reject_a_current_accounts_result'
+        'app::chat_send::tests::native_chat_rechecks_room_before_post_and_discards_a_late_acceptance'
+        'app::chat_send::tests::package_source_warnings_are_visible_only_for_the_current_account'
+        'app::chat_send::tests::partial_personal_read_failure_does_not_suppress_receive_session_retry'
+        'app::chat_send::tests::pre_check_deadline_never_cuts_off_a_started_write'
+        'app::chat_send::tests::refreshed_packages_expose_the_authenticated_owner_and_actual_own_room'
+        'app::chat_send::tests::refreshed_personal_metadata_backfills_same_room_chat_and_stale_account_cannot_change_it'
+        'app::chat_send::tests::send_payloads_require_confirmation_and_explicit_content'
+        'app::chat_send::tests::success_does_not_fabricate_feed_and_failures_remain_visible'
+    )
+    'engine-chat' = @(
+        'chat_send::tests::code_zero_filtering_and_uncertain_messages_never_report_success'
+        'chat_send::tests::emote_send_refreshes_permission_and_posts_exact_platform_token'
+        'chat_send::tests::emoticon_permissions_text_protocol_and_image_sources_are_explicit'
+        'chat_send::tests::expired_personal_or_live_source_invalidates_the_entire_refresh'
+        'chat_send::tests::fresh_length_limit_prevents_send_without_truncating'
+        'chat_send::tests::identity_expiration_and_wbi_failure_never_send_or_fallback'
+        'chat_send::tests::live_text_item_click_sends_original_text_as_a_separate_regular_message'
+        'chat_send::tests::live_text_item_identity_survives_fresh_package_and_item_reordering'
+        'chat_send::tests::locked_or_missing_live_items_never_send_a_write'
+        'chat_send::tests::malformed_personal_identity_markup_and_images_are_rejected_or_filtered'
+        'chat_send::tests::messages_use_platform_utf16_count_and_keep_content'
+        'chat_send::tests::missing_removed_expired_or_too_long_personal_items_never_write_or_fallback'
+        'chat_send::tests::package_cover_filters_preserve_the_named_package_without_a_fake_icon'
+        'chat_send::tests::package_names_types_and_covers_use_the_official_component_fields'
+        'chat_send::tests::partial_personal_or_live_source_failure_is_visible_without_silent_fallback'
+        'chat_send::tests::personal_item_send_rechecks_actual_id_and_sends_original_markup_once'
+        'chat_send::tests::personal_package_and_emote_counts_and_order_are_preserved'
+        'chat_send::tests::personal_packages_use_exact_account_fields_and_keep_original_markup'
+        'chat_send::tests::personal_send_failure_does_not_retry_or_switch_to_an_image_token'
+        'chat_send::tests::plain_send_signs_only_query_preserves_form_and_uses_own_offline_room'
+        'chat_send::tests::platform_package_counts_and_item_order_are_not_fixed_or_truncated'
+        'chat_send::tests::platform_send_failure_is_not_success_and_message_is_redacted'
+        'chat_send::tests::refresh_exposes_current_room_limit_and_platform_packs'
+        'chat_send::tests::room_owner_and_current_account_are_reverified_before_write'
+        'chat_send::tests::started_send_timeout_is_unknown_and_never_reported_as_not_sent'
+    )
     'engine-transport' = @(
         'bilibili::tests::stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection'
         'bilibili::tests::stalled_room_writes_fail_as_reconnectable_stream_errors'
