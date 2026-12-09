@@ -397,7 +397,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         (381., drawer::Page::Obs, "OBS 设置"),
         (485., drawer::Page::Readings, "找一个名字、词或表情"),
         (578., drawer::Page::General, "导出备份"),
-        (624., drawer::Page::Advanced, "播报规则"),
+        (624., drawer::Page::Advanced, "播报哪些消息"),
     ] {
         let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
         for label in ["通用", "高级", "设置", "记住的读法"] {
