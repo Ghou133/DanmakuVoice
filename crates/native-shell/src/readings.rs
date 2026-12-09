@@ -14,15 +14,20 @@ fn index(g: Group) -> usize {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct ReadingVoices {
+    pub named: std::collections::HashMap<String, String>,
+    pub unmatched: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct ReadingsView {
     revision: u64,
     groups: [Vec<Pair>; 3],
-    viewer_voices: std::collections::HashMap<String, String>,
+    viewer_voices: ReadingVoices,
 }
 impl ReadingsView {
     pub fn read(v: &Value, voices: &crate::voices::VoicePanel) -> Result<Self, String> {
         let mut view = Self {
-            viewer_voices: voices.viewer_reading_labels(),
             revision: v["config_revision"].as_u64().ok_or("缺少配置修订号")?,
             ..Self::default()
         };
@@ -37,6 +42,7 @@ impl ReadingsView {
                 });
             }
         }
+        view.viewer_voices = voices.reading_voices(&view.groups[index(Group::Viewer)]);
         Ok(view)
     }
     pub fn viewer_alias(&self, name: &str) -> &str {
@@ -208,7 +214,13 @@ impl ReadingsPane {
                         Group::Emote => t("表情读法", "Emoticons"),
                     };
                     ui.horizontal(|ui| {
-                        ui.strong(format!("{label} · {}", list.len()));
+                        let count = list.len()
+                            + if group == Group::Viewer {
+                                v.viewer_voices.unmatched.len()
+                            } else {
+                                0
+                            };
+                        ui.strong(format!("{label} · {count}"));
                         if ui
                             .add_enabled(enabled && self.draft.is_none(), egui::Button::new("+"))
                             .on_hover_text(t("添加读法", "Add reading"))
@@ -255,6 +267,7 @@ impl ReadingsPane {
                         }
                         let voice = if group == Group::Viewer {
                             v.viewer_voices
+                                .named
                                 .get(&p.from)
                                 .map(String::as_str)
                                 .unwrap_or_default()
@@ -301,6 +314,18 @@ impl ReadingsPane {
                                 }
                             });
                         });
+                    }
+                    if group == Group::Viewer {
+                        for (name, voice) in &v.viewer_voices.unmatched {
+                            if search.is_empty()
+                                || format!("{name} {voice}").to_lowercase().contains(&search)
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(name);
+                                    ui.weak(voice);
+                                });
+                            }
+                        }
                     }
                     // If another change removed the row while editing, retain the
                     // draft and explicitly surface the conflict (no silent overwrite).
@@ -818,7 +843,10 @@ mod tests {
             {"id":"b","provider":"dots","name":"Snow","voice_id":"moon","connection_id":"d"}]);
         source["bindings"] = json!([
             {"id":"uid","binding":{"platform":"bilibili","user_id":44,"user_name":"Alice","preset_id":"b","enabled":true}},
-            {"id":"name","binding":{"platform":"bilibili","user_name":"Alice","preset_id":"a","enabled":true}}]);
+            {"id":"name","binding":{"platform":"bilibili","user_name":"Alice","preset_id":"a","enabled":true}},
+            {"id":"solo","binding":{"platform":"bilibili","user_name":"Bob","preset_id":"a","enabled":true}},
+            {"id":"legacy","binding":{"platform":"bilibili","user_id":88,"legacy_user_name":"Spring","preset_id":"a","enabled":true}},
+            {"id":"unknown","binding":{"platform":"bilibili","user_id":57,"preset_id":"b","enabled":true}}]);
         let voices = crate::voices::VoicePanel::read(&source).unwrap();
         let view = ReadingsView::read(&source, &voices).unwrap();
         let ctx = Context::default();
@@ -828,7 +856,10 @@ mod tests {
             ("alice 爱丽丝", "Alice", "Rust"),
             ("rust 语", "Rust", "Alice"),
             ("DOGE] 狗", "[doge]", "Alice"),
-            ("Snow", "", "Alice"),
+            ("Snow", "Alice · UID 44", "Alice"),
+            ("Bob", "Bob", "Alice"),
+            ("Spring", "Spring · UID 88", "Alice"),
+            ("UID 57", "UID 57", "Alice"),
         ] {
             pane.query = query.into();
             let mut out = ctx.run_ui(RawInput::default(), |ui| {

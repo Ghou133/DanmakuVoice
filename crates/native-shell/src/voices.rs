@@ -91,24 +91,44 @@ pub enum VoiceAction {
 }
 
 impl VoicePanel {
-    pub fn viewer_reading_labels(&self) -> HashMap<String, String> {
+    pub fn reading_voices(
+        &self,
+        aliases: &[danmakuvoice::preview_readings::ReadingPair],
+    ) -> crate::readings::ReadingVoices {
+        let aliases: std::collections::HashSet<_> =
+            aliases.iter().map(|pair| pair.from.as_str()).collect();
         let names: HashMap<_, _> = self.rows.iter().map(|row| (&row.id, &row.name)).collect();
-        let mut labels = HashMap::new();
+        let mut voices = crate::readings::ReadingVoices::default();
         for record in &self.bindings {
             let binding = &record.binding;
+            let voice = names
+                .get(&binding.preset_id)
+                .map_or("", |name| name.as_str());
             if binding.user_id.is_none()
-                && let Some(name) = &binding.user_name
+                && let Some(name) = binding.user_name.as_deref()
+                && aliases.contains(name)
+                && !voices.named.contains_key(name)
             {
-                // The legacy dictionary joins the first exact name record. A UID binding
-                // with the same display name is a separate row.
-                labels.entry(name.clone()).or_insert_with(|| {
-                    names
-                        .get(&binding.preset_id)
-                        .map_or_else(String::new, |label| (*label).clone())
-                });
+                voices.named.insert(name.to_owned(), voice.to_owned());
+                continue;
             }
+            let name = binding
+                .user_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(binding
+                    .legacy_user_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty()));
+            let label = match (name, binding.user_id) {
+                (Some(name), Some(uid)) => format!("{name} · UID {uid}"),
+                (Some(name), None) => name.to_owned(),
+                (None, Some(uid)) => format!("UID {uid}"),
+                (None, None) => continue,
+            };
+            voices.unmatched.push((label, voice.to_owned()));
         }
-        labels
+        voices
     }
     pub fn fields(&self, id: &str) -> Option<&crate::voice_edit::Fields> {
         self.rows.iter().find(|r| r.id == id)?.fields.as_ref()
