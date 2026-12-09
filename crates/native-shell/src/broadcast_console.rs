@@ -100,6 +100,16 @@ impl ConsolePane {
         next: &ConsoleView,
         result: Result<ConsoleOutcome, String>,
     ) {
+        let stale = !scope.same_account_room(next.scope)
+            || scope.room.is_some() && scope.room != next.scope.room;
+        if stale
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.0 == next.scope)
+        {
+            return;
+        }
         if matches!(result, Ok(ConsoleOutcome::Forgotten)) {
             self.clear_face();
             self.revealed = None;
@@ -109,10 +119,7 @@ impl ConsolePane {
             }
             return;
         }
-        if !self.open
-            || !scope.same_account_room(next.scope)
-            || scope.room.is_some() && scope.room != next.scope.room
-        {
+        if !self.open || stale {
             self.close();
             return;
         }
@@ -340,6 +347,7 @@ impl ConsolePane {
                         ui.label(tr("直播标题", "Broadcast title"));
                         let title_field = ui.add(
                             egui::TextEdit::singleline(title)
+                                .char_limit(40)
                                 .id(egui::Id::new((
                                     "broadcast-title",
                                     view.scope.uid,
@@ -371,6 +379,7 @@ impl ConsolePane {
                         if !title_field.has_focus() {
                             self.title_composing = false;
                         }
+                        ui.label(format!("{} / 40", title.chars().count()));
                         egui::ComboBox::new("broadcast-category", tr("分区", "Category"))
                             .selected_text(
                                 view.areas
@@ -445,6 +454,130 @@ impl ConsolePane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    #[test]
+    fn normal_lake_opens_console_and_reads_owner_without_writes() {
+        use crate::bridge::{Bridge, Cleanup};
+        use egui::{Event, Pos2};
+        use serde_json::json;
+        let platform = crate::test_platform::Platform::open(|path, _| match path {
+            "/room/v2/Room/room_id_by_uid" => json!({"code":0,"data":{"room_id":123}}),
+            "/room/v1/Room/get_info" => {
+                json!({"code":0,"data":{"uid":42,"room_id":123,"title":"Fixture title","parent_area_id":2,"area_id":86,"live_status":0}})
+            }
+            "/room/v1/Area/getList" => {
+                json!({"code":0,"data":[{"id":"2","name":"Fixtures","list":[{"id":"86","name":"First","lock_status":"0"}]}]})
+            }
+            other => panic!("unexpected request {other}"),
+        });
+        let port = platform.port;
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().to_owned();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, true).unwrap();
+        let cleanup = Cleanup::default();
+        let mut app = crate::navigation_tests::scene_harness(false);
+        app.bridge = Some(Bridge::open_worker(
+            ctx.clone(),
+            cleanup.clone(),
+            false,
+            danmakuvoice::preview_sounds::AuditionOutput::Memory(
+                danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 32768),
+            ),
+            true,
+            move || {
+                let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;
+                preview.seed_broadcast_fixture(port)?;
+                preview.inject_obs_process(|_| {
+                    Err(danmakuvoice_engine::obs::ObsError::NotInstalled)
+                })?;
+                Ok(preview)
+            },
+        ));
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1040., 740.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.pos + text.galley.size() * 0.5,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (app.first_snapshot, app.drawer, labels)
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (ready, drawer, _) = frame(vec![]);
+            assert!(!drawer);
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let mut position = egui::pos2(881., 20.);
+        for target in ["开播台", "读取本人直播间", "本人直播间 123 · 未开播"] {
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(position),
+                    Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            loop {
+                let (_, _, labels) = frame(vec![]);
+                if let Some((_, pos)) = labels.iter().find(|(label, _)| label == target) {
+                    position = *pos;
+                    break;
+                }
+                assert!(Instant::now() < deadline, "missing {target}: {labels:?}");
+            }
+        }
+        drop(app);
+        cleanup.finish(Duration::from_secs(5)).unwrap();
+        assert!(platform.finish().is_empty());
+    }
+
+    #[test]
+    fn old_room_receipts_leave_the_current_rooms_draft_open() {
+        let mut next = ConsoleView::default();
+        next.scope.uid = Some(42);
+        next.scope.selected = Some(234);
+        next.scope.room = Some(234);
+        let mut old = next.scope;
+        old.selected = Some(123);
+        old.room = Some(123);
+        for receipt in [Ok(ConsoleOutcome::Forgotten), Err("late".into())] {
+            let mut pane = ConsolePane {
+                open: true,
+                draft: Some((next.scope, "new draft".into(), 86)),
+                ..Default::default()
+            };
+            pane.settle(old, &next, receipt);
+            assert!(pane.is_open());
+            assert_eq!(pane.draft.unwrap().1, "new draft");
+        }
+    }
 
     #[test]
     fn c19_console_pending_language_and_outcome_frames() {
@@ -601,6 +734,12 @@ mod tests {
             } else {
                 ("直播标题", "Broadcast title")
             };
+            if labels.contains(&"原题🙂") {
+                assert!(labels.contains(&"3 / 40"));
+            }
+            if labels.contains(&"原题🙂星") {
+                assert!(labels.contains(&"4 / 40"));
+            }
             assert!(
                 labels.contains(&show) && !labels.contains(&hide),
                 "{labels:?}"
@@ -644,6 +783,12 @@ mod tests {
         ctx.memory_mut(|memory| memory.request_focus(id));
         assert!(
             matches!(frame(false, vec![enter(true)]), Some(ConsoleAction::Update {title, area:7}) if title == "原题🙂星")
+        );
+        assert!(frame(false, vec![enter(false)]).is_none());
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        assert!(frame(false, vec![egui::Event::Text("月".repeat(45))]).is_none());
+        assert!(
+            matches!(frame(false, vec![enter(true)]), Some(ConsoleAction::Update {title, ..}) if title.chars().count() == 40)
         );
     }
 }
