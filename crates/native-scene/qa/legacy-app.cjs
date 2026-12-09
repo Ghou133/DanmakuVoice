@@ -5,10 +5,12 @@ const {chromium}=require('playwright');
 (async()=>{
  const dest=process.argv[2];if(!dest)throw Error('Usage: node legacy-app.cjs OUTPUT-DIR');
  const root=path.resolve(__dirname,'../../..'),ui=path.join(root,'crates/desktop/ui');
+ const typeProbe = process.argv[3] === '--typography';
+ const lang = typeProbe ? process.argv[4] : 'zh-CN', dpr = typeProbe ? Number(process.argv[5]) : 2;
  const body='湖面映着一轮月亮。',viewer='预览甲',now=Date.parse('2026-12-08T20:00:03+08:00');
  const e={platform_event_id:'scene-fixture-1',room_id:999,observed_at_ms:now,kind:'danmaku',user_id:501,user_name:viewer,message:body,avatar_url:null};
  const view={config_revision:1,onboarding_done:true,network_disabled:true,app_version:'0.3.8',
-  preferences:{language:'zh-CN',appearance:'dark',scale:1,master_volume:1,tts_enabled:true,broadcast_console:false},
+  preferences:{language:lang,appearance:'dark',scale:1,master_volume:1,tts_enabled:true,broadcast_console:false},
   setup:{room_id:999,tts_enabled:true,mode:'account',uid:42},live_settings:{room_id:999,gift_merge:{enabled:false}},
   live:{running:true,state:'connected',room_id:999,received:1,events:[e],audience:{active:true,live_status:1,loading:false,page:1,has_more:false,users:[]}},
   live_history:{session_id:'visual-fixture',room_id:999,started_at_ms:now-1000,messages:1,unique_viewers:1},
@@ -17,7 +19,7 @@ const {chromium}=require('playwright');
   account:{user_id:42,name:'离线测试'},qr:{status:'idle'},status:{},broadcast:{room:{room_id:999,title:'测试',live_status:1},areas:[],busy:false,has_stream_key:false,face_image:null,last_session:null,session_active:true},
   obs:{settings:{enabled:false},has_password:false,status:{state:'idle'}},overlay:{settings:{enabled:false},running:false,clients:[]},chat_send:{busy:false,emoticons:[]},moderation:{busy:false}};
  const browser=await chromium.launch({channel:'msedge',headless:true,args:['--disable-background-networking','--disable-sync']});
- try{const ctx=await browser.newContext({viewport:{width:1040,height:740},deviceScaleFactor:2,locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block'});
+ try{const ctx=await browser.newContext({viewport:{width:1040,height:740},deviceScaleFactor:dpr,locale:lang,timezoneId:'Asia/Shanghai',serviceWorkers:'block'});
   const list=new Set(await fs.readdir(ui));const fonts=new Set(await fs.readdir(path.join(ui,'fonts')));
   await ctx.route('**/*',async r=>{const u=new URL(r.request().url());
     if(u.origin!=='http://127.0.0.1'||r.request().method()!=='GET')return r.abort();
@@ -36,6 +38,7 @@ const {chromium}=require('playwright');
   await page.evaluate(async()=>{await document.fonts.ready;for(const a of document.getAnimations()){a.pause();
     const target=a.effect?.target;const caption=target instanceof Element && target.closest('#lake-current,#lake-text-reflection');a.currentTime=caption?12000:0;
   }});
+  if (typeProbe) return await require('./typography-reference.cjs')(page, dest);
   const pick=await page.evaluate(()=>{
     const el=document.querySelector('#lake-current .lake-message-text'),ref=document.querySelector('#lake-text-reflection');
     const measure=x=>{const r=x.getBoundingClientRect();return {text:x.textContent,x:r.x,y:r.y,w:r.width,h:r.height,letters:x.querySelectorAll('.lake-letter').length,unread:x.querySelectorAll('.lake-unread').length};};

@@ -498,10 +498,9 @@ pub(super) fn heading(
         title,
         0.,
         egui::TextFormat {
-            font_id: display(22.),
+            font_id: FontId::new(22., egui::FontFamily::Name(crate::fonts::BLACK.into())),
             color: ink,
             extra_letter_spacing: 1.76,
-            coords: egui::epaint::text::VariationCoords::new([("wght", 900.)]),
             ..Default::default()
         },
     );
@@ -532,10 +531,6 @@ pub(super) fn heading(
     }
     ui.add_space(12. - ui.spacing().item_spacing.y);
     action
-}
-
-fn display(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::fonts::DISPLAY.into()))
 }
 
 fn italic(size: f32) -> FontId {
@@ -684,7 +679,13 @@ fn home(ui: &mut Ui, v: &View, english: bool, ink: Color32, height: f32) -> Opti
                 } else {
                     if english { 'D' } else { '超' }
                 };
-                p.text(c, Align2::CENTER_CENTER, initial, display(16.), color);
+                p.text(
+                    c,
+                    Align2::CENTER_CENTER,
+                    initial,
+                    FontId::new(14., egui::FontFamily::Name(crate::fonts::BOLD.into())),
+                    color,
+                );
             }
             Page::Voices | Page::AddVoice => {
                 let mut last = c + vec2(-17., 0.);
@@ -785,3 +786,6 @@ fn home(ui: &mut Ui, v: &View, english: bool, ink: Color32, height: f32) -> Opti
     }
     destination
 }
+
+#[cfg(all(test, windows))]
+mod typography_tests;

@@ -2692,15 +2692,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         title,
         native,
         Box::new(move |cc| {
-            fonts::install(
-                &cc.egui_ctx,
-                receive_mode
-                    || options.setup
-                    || options.local_profile.is_some()
-                    || options.fixture
-                    || options.synthetic_feed
-                    || options.controller_qa(),
-            )?;
+            fonts::install(&cc.egui_ctx, true)?;
             #[cfg(windows)]
             let tray =
                 (options.tray && options.capture.is_none() && !options.smoke && !options.fixture)
