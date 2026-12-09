@@ -1,10 +1,11 @@
-//! The five native event toggles reuse the ordinary rules save path. Callers
+//! The native event switches and monetary thresholds reuse the ordinary rules save path. Callers
 //! can neither supply a full rule set nor select a profile or device.
 use super::OfflinePreview;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuleToggle {
+    Danmaku,
     Gift,
     FreeGift,
     SuperChat,
@@ -13,7 +14,8 @@ pub enum RuleToggle {
 }
 
 impl RuleToggle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Danmaku,
         Self::Gift,
         Self::FreeGift,
         Self::SuperChat,
@@ -23,6 +25,7 @@ impl RuleToggle {
 
     pub const fn key(self) -> &'static str {
         match self {
+            Self::Danmaku => "danmaku_on",
             Self::Gift => "gift_on",
             Self::FreeGift => "free_gift_on",
             Self::SuperChat => "super_chat_on",
@@ -39,10 +42,31 @@ pub struct RuleToggleEdit {
     pub enabled: bool,
 }
 
+/// A single native frame can blur a threshold editor while toggling an event.
+/// Commit both under one revision; neither command may overwrite the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RulePanelEdit {
+    pub revision: u64,
+    pub toggle: Option<(RuleToggle, bool)>,
+    pub gift_minimum: Option<f64>,
+    pub super_chat_minimum: Option<f64>,
+}
+
 impl OfflinePreview {
     /// Save exactly one switch, at the same configuration revision shown to the
     /// caller. Preserve legacy validation, storage and compatibility handling.
     pub async fn edit_rule_toggle(&self, edit: RuleToggleEdit) -> Result<Value, String> {
+        self.edit_event_rules(RulePanelEdit {
+            revision: edit.revision,
+            toggle: Some((edit.toggle, edit.enabled)),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Whitelisted fields only. All proposed values must validate before
+    /// dispatch, so malformed amounts cannot partially commit a switch.
+    pub async fn edit_event_rules(&self, edit: RulePanelEdit) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         let mut snapshot = self.app.snapshot()?;
         if snapshot["network_disabled"].as_bool() != Some(true) {
@@ -51,16 +75,34 @@ impl OfflinePreview {
         if snapshot["config_revision"].as_u64() != Some(edit.revision) {
             return Err("播报规则已更新，请核对当前设置后重试".into());
         }
-        let key = edit.toggle.key();
-        let current = snapshot["rules"]["events"][key]
-            .as_bool()
-            .ok_or("播报开关未就绪")?;
-        if current == edit.enabled {
+        let mut changed = false;
+        let events = &mut snapshot["rules"]["events"];
+        if let Some((toggle, enabled)) = edit.toggle {
+            let key = toggle.key();
+            let current = events[key].as_bool().ok_or("播报开关未就绪")?;
+            if current != enabled {
+                events[key] = Value::Bool(enabled);
+                changed = true;
+            }
+        }
+        for (key, amount) in [
+            ("gift_threshold_yuan", edit.gift_minimum),
+            ("super_chat_threshold_yuan", edit.super_chat_minimum),
+        ] {
+            if let Some(amount) = amount {
+                if !amount.is_finite() || amount < 0.0 {
+                    return Err("播报最低金额必须为有限的非负数".into());
+                }
+                if events[key].as_f64().ok_or("播报金额未就绪")? != amount {
+                    events[key] = json!(amount);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
             return Ok(snapshot);
         }
-
-        let mut rules = snapshot["rules"].take();
-        rules["events"][key] = Value::Bool(edit.enabled);
+        let rules = snapshot["rules"].take();
         self.app
             .dispatch("rules.save", json!({ "rules": rules }))
             .await
@@ -93,7 +135,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_five_toggles_preserve_the_rest_of_legacy_rules_and_write_sqlite() {
+    async fn all_six_toggles_preserve_the_rest_of_legacy_rules_and_write_sqlite() {
         let preview = OfflinePreview::open().unwrap();
         let untouched = OfflinePreview::open().unwrap();
         let other = untouched.snapshot_since(None).unwrap();
@@ -131,6 +173,84 @@ mod tests {
 
         assert_eq!(persisted_rules(&untouched), other["rules"]);
         assert_eq!(untouched.snapshot_since(None).unwrap(), other);
+    }
+
+    #[tokio::test]
+    async fn thresholds_and_event_switch_commit_atomically_without_resetting_hidden_rules() {
+        let preview = OfflinePreview::open().unwrap();
+        let untouched = OfflinePreview::open().unwrap();
+        let initial = preview.snapshot_since(None).unwrap();
+        let other = persisted_rules(&untouched);
+        let mut seed = initial["rules"].clone();
+        seed["events"]["super_chat_threshold_yuan"] = json!(37.25);
+        seed["message_words"] = json!([{"from": "old", "to": "word"}]);
+        let before = preview
+            .app
+            .dispatch("rules.save", json!({"rules":seed}))
+            .await
+            .unwrap();
+        let change = RulePanelEdit {
+            revision: revision(&before),
+            toggle: Some((RuleToggle::Danmaku, false)),
+            gift_minimum: Some(12.3),
+            ..Default::default()
+        };
+        let after = preview.edit_event_rules(change).await.unwrap();
+        let mut expected = before["rules"].clone();
+        expected["events"]["danmaku_on"] = json!(false);
+        expected["events"]["gift_threshold_yuan"] = json!(12.3);
+        assert_eq!(after["rules"], expected);
+        assert_eq!(persisted_rules(&preview), expected);
+        assert_eq!(persisted_rules(&untouched), other);
+        assert_eq!(after["preferences"], before["preferences"]);
+        assert_eq!(after["live"]["running"], false);
+        assert!(
+            preview.edit_event_rules(change).await.is_err(),
+            "stale threshold command must fail"
+        );
+        assert_eq!(
+            preview
+                .edit_event_rules(RulePanelEdit {
+                    revision: revision(&after),
+                    ..change
+                })
+                .await
+                .unwrap(),
+            after,
+            "identical edit must not increase the revision"
+        );
+        let zero = preview
+            .edit_event_rules(RulePanelEdit {
+                revision: revision(&after),
+                super_chat_minimum: Some(0.0),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        expected["events"]["super_chat_threshold_yuan"] = json!(0.0);
+        assert_eq!(zero["rules"], expected);
+        assert_eq!(persisted_rules(&preview), expected);
+    }
+
+    #[tokio::test]
+    async fn invalid_threshold_cannot_partially_apply_other_fields() {
+        let preview = OfflinePreview::open().unwrap();
+        let before = preview.snapshot_since(None).unwrap();
+        for value in [f64::NAN, -0.1, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                preview
+                    .edit_event_rules(RulePanelEdit {
+                        revision: revision(&before),
+                        toggle: Some((RuleToggle::Entry, true)),
+                        gift_minimum: Some(42.0),
+                        super_chat_minimum: Some(value),
+                    })
+                    .await
+                    .is_err()
+            );
+            assert_eq!(preview.snapshot_since(None).unwrap(), before);
+            assert_eq!(persisted_rules(&preview), before["rules"]);
+        }
     }
 
     #[tokio::test]

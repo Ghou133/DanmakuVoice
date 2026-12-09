@@ -88,7 +88,7 @@ enum Command {
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
-    RuleToggle(danmakuvoice::preview_rule_toggles::RuleToggleEdit),
+    RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelEdit),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
@@ -268,7 +268,7 @@ impl Bridge {
                     )),
                     Command::RuleToggle(edit) => send(Reply::View(
                         runtime
-                            .block_on(controller.edit_rule_toggle(edit))
+                            .block_on(controller.edit_event_rules(edit))
                             .and_then(View::read),
                     )),
                     Command::Setting(a) => send(Reply::View(
@@ -384,7 +384,7 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
-    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RuleToggleEdit) {
+    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RulePanelEdit) {
         self.queue_change(Command::RuleToggle(edit));
     }
     pub fn submit(&mut self, a: PreviewAction) {

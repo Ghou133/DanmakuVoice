@@ -1,17 +1,66 @@
 //! Typed, revision-bound controls for the isolated preview only.
-use danmakuvoice::preview_rule_toggles::{RuleToggle, RuleToggleEdit};
+use danmakuvoice::preview_rule_toggles::{RulePanelEdit, RuleToggle};
 use eframe::egui::{Response, Ui};
 
 #[derive(Clone, Debug, Default)]
-pub struct RuleToggles([bool; 5]);
+pub struct RuleToggles {
+    flags: [bool; RuleToggle::ALL.len()],
+    minimum: [f64; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Widget {
+    Toggle(RuleToggle),
+    Amount(usize),
+    Apply(usize),
+    Reload(usize),
+}
+
+#[derive(Clone)]
+struct AmountDraft {
+    text: String,
+    source: f64,
+    revision: u64,
+    composing: bool,
+    sent: Option<f64>,
+}
+
+impl AmountDraft {
+    fn new(source: f64, revision: u64) -> Self {
+        Self {
+            text: source.to_string(),
+            source,
+            revision,
+            composing: false,
+            sent: None,
+        }
+    }
+}
+
+fn parse_amount(text: &str) -> Option<f64> {
+    let value: f64 = text.trim().parse().ok()?;
+    // The old form uses min=0 and step=0.1. Preserve saved legacy values
+    // without rounding; only newly entered values have to match that step.
+    (value.is_finite() && value >= 0.0 && (value.fract() == 0.0 || (value * 10.0).fract() == 0.0))
+        .then_some(value)
+}
 
 impl RuleToggles {
     pub fn read(snapshot: &serde_json::Value) -> Result<Self, String> {
         let mut flags = Self::default();
         for (i, toggle) in RuleToggle::ALL.into_iter().enumerate() {
-            flags.0[i] = snapshot["rules"]["events"][toggle.key()]
+            flags.flags[i] = snapshot["rules"]["events"][toggle.key()]
                 .as_bool()
                 .ok_or("播报规则未就绪")?;
+        }
+        for (i, key) in ["gift_threshold_yuan", "super_chat_threshold_yuan"]
+            .iter()
+            .enumerate()
+        {
+            flags.minimum[i] = snapshot["rules"]["events"][key]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or("播报金额未就绪")?;
         }
         Ok(flags)
     }
@@ -22,7 +71,7 @@ impl RuleToggles {
         revision: u64,
         english: bool,
         enabled: bool,
-    ) -> Option<RuleToggleEdit> {
+    ) -> Option<RulePanelEdit> {
         self.draw(ui, revision, english, enabled, |_, _| {})
     }
 
@@ -32,10 +81,13 @@ impl RuleToggles {
         revision: u64,
         english: bool,
         enabled: bool,
-        mut witness: impl FnMut(RuleToggle, &Response),
-    ) -> Option<RuleToggleEdit> {
+        mut witness: impl FnMut(Widget, &Response),
+    ) -> Option<RulePanelEdit> {
         let tr = |zh, en| if english { en } else { zh };
-        let mut edit = None;
+        let mut edit = RulePanelEdit {
+            revision,
+            ..Default::default()
+        };
         ui.heading(tr("播报事件", "Announcement events"));
         ui.label(tr(
             "仅修改本次离线预览；不会连接直播或发出声音。",
@@ -48,26 +100,148 @@ impl RuleToggles {
         ui.add_enabled_ui(enabled, |ui| {
             for (i, toggle) in RuleToggle::ALL.into_iter().enumerate() {
                 let label = match toggle {
+                    RuleToggle::Danmaku => tr("弹幕", "Chat messages"),
                     RuleToggle::Gift => tr("礼物", "Gifts"),
                     RuleToggle::FreeGift => tr("免费礼物", "Free gifts"),
                     RuleToggle::SuperChat => tr("醒目留言", "Super Chat"),
                     RuleToggle::Guard => tr("上舰", "Membership"),
                     RuleToggle::Entry => tr("进入直播间", "Room entries"),
                 };
-                let mut value = self.0[i];
+                let mut value = self.flags[i];
                 let response = ui.checkbox(&mut value, label);
-                witness(toggle, &response);
-                if enabled && edit.is_none() && response.changed() {
-                    edit = Some(RuleToggleEdit {
+                witness(Widget::Toggle(toggle), &response);
+                if enabled && response.changed() {
+                    edit.toggle = Some((toggle, value));
+                }
+                let minimum = match toggle {
+                    RuleToggle::Gift => Some(0),
+                    RuleToggle::SuperChat => Some(1),
+                    _ => None,
+                };
+                if let Some(idx) = minimum {
+                    let amount = amount_control(
+                        ui,
+                        idx,
+                        self.minimum[idx],
                         revision,
-                        toggle,
-                        enabled: value,
-                    });
+                        english,
+                        enabled,
+                        &mut witness,
+                    );
+                    if idx == 0 {
+                        edit.gift_minimum = amount;
+                    } else {
+                        edit.super_chat_minimum = amount;
+                    }
                 }
             }
         });
-        edit
+        (enabled
+            && (edit.toggle.is_some()
+                || edit.gift_minimum.is_some()
+                || edit.super_chat_minimum.is_some()))
+        .then_some(edit)
     }
+}
+
+fn amount_control(
+    ui: &mut Ui,
+    idx: usize,
+    source: f64,
+    revision: u64,
+    english: bool,
+    enabled: bool,
+    witness: &mut impl FnMut(Widget, &Response),
+) -> Option<f64> {
+    use eframe::egui::{self, Key};
+    let id = ui.make_persistent_id(("event-amount", idx));
+    let mut draft = ui
+        .data(|d| d.get_temp::<AmountDraft>(id))
+        .unwrap_or_else(|| AmountDraft::new(source, revision));
+    if draft.revision != revision
+        && (draft.sent == Some(source)
+            || (!draft.composing && draft.text == draft.source.to_string()))
+    {
+        draft = AmountDraft::new(source, revision);
+    }
+    let stale = revision != draft.revision;
+    let tr = |zh, en| if english { en } else { zh };
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(if idx == 0 {
+            tr("礼物最低金额（元）", "Gift minimum (yuan)")
+        } else {
+            tr("醒目留言最低金额（元）", "Super Chat minimum (yuan)")
+        });
+        let r = ui
+            .add(
+                egui::TextEdit::singleline(&mut draft.text)
+                    .id(id.with("text"))
+                    .desired_width(75.0)
+                    .char_limit(64),
+            )
+            .labelled_by(label.id);
+        witness(Widget::Amount(idx), &r);
+        let focused = ui.input(|i| i.focused);
+        let mut ime_frame = false;
+        if r.has_focus() || r.lost_focus() {
+            ui.input(|i| {
+                for event in &i.events {
+                    if let egui::Event::Ime(event) = event {
+                        ime_frame = true;
+                        match event {
+                            egui::ImeEvent::Preedit { text, .. } => {
+                                draft.composing = !text.is_empty()
+                            }
+                            egui::ImeEvent::Commit(_) => draft.composing = false,
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+        if r.changed() {
+            draft.sent = None;
+        }
+        let value = parse_amount(&draft.text);
+        let dirty = draft.text != draft.source.to_string();
+        let allowed = enabled
+            && focused
+            && !stale
+            && !draft.composing
+            && !ime_frame
+            && value.is_some_and(|v| v != source);
+        let apply = ui.add_enabled(allowed, egui::Button::new(tr("保存", "Save")));
+        witness(Widget::Apply(idx), &apply);
+        let escape = (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape));
+        let reload = ui.add_enabled(
+            enabled && (dirty || stale || draft.composing),
+            egui::Button::new(tr("重读", "Reload")),
+        );
+        witness(Widget::Reload(idx), &reload);
+        if escape || reload.clicked() {
+            draft = AmountDraft::new(source, revision);
+        } else if allowed
+            && !reload.is_pointer_button_down_on()
+            && (apply.clicked() || r.lost_focus())
+        {
+            out = value;
+            draft.sent = value;
+        }
+        if stale {
+            ui.weak(tr(
+                "设置已更新，请重读。",
+                "Settings changed; reload first.",
+            ));
+        } else if dirty && !draft.composing && value.is_none() {
+            ui.weak(tr(
+                "请输入 0 或正数，步长 0.1 元。",
+                "Enter a nonnegative amount in steps of 0.1.",
+            ));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, draft));
+    out
 }
 
 #[cfg(test)]
@@ -76,7 +250,7 @@ mod tests {
     use danmakuvoice::OfflinePreview;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
 
-    fn click(flags: &RuleToggles, revision: u64, enabled: bool) -> Option<RuleToggleEdit> {
+    fn click(flags: &RuleToggles, revision: u64, enabled: bool) -> Option<RulePanelEdit> {
         let ctx = Context::default();
         let mut point = pos2(0., 0.);
         let mut output = None;
@@ -102,7 +276,7 @@ mod tests {
                 },
                 |ui| {
                     let response = flags.draw(ui, revision, true, enabled, |toggle, r| {
-                        if frame == 0 && toggle == RuleToggle::Entry {
+                        if frame == 0 && toggle == Widget::Toggle(RuleToggle::Entry) {
                             point = r.rect.center();
                         }
                     });
@@ -117,6 +291,210 @@ mod tests {
         output
     }
 
+    fn key(key: eframe::egui::Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+    struct Form {
+        ctx: Context,
+        field: Option<eframe::egui::Id>,
+        entry: Option<eframe::egui::Pos2>,
+        reload: Option<eframe::egui::Pos2>,
+    }
+    impl Form {
+        fn new() -> Self {
+            Self {
+                ctx: Context::default(),
+                field: None,
+                reload: None,
+                entry: None,
+            }
+        }
+        fn frame(
+            &mut self,
+            model: &RuleToggles,
+            rev: u64,
+            enabled: bool,
+            events: Vec<Event>,
+        ) -> Option<RulePanelEdit> {
+            let mut result = None;
+            let mut frame = self.ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(640., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let edit = model.draw(ui, rev, true, enabled, |w, r| match w {
+                        Widget::Toggle(RuleToggle::Entry) => self.entry = Some(r.rect.center()),
+                        Widget::Amount(0) => {
+                            self.field = Some(r.id);
+                        }
+                        Widget::Reload(0) => {
+                            self.reload = Some(r.rect.center());
+                        }
+                        _ => {}
+                    });
+                    if edit.is_some() {
+                        result = edit;
+                    }
+                },
+            );
+            frame.textures_delta.clear();
+            result
+        }
+        fn type_amount(&mut self, model: &RuleToggles, rev: u64, text: &str) {
+            assert!(self.frame(model, rev, true, vec![]).is_none());
+            self.ctx
+                .memory_mut(|m| m.request_focus(self.field.unwrap()));
+            assert!(
+                self.frame(
+                    model,
+                    rev,
+                    true,
+                    vec![
+                        key(eframe::egui::Key::A, Modifiers::COMMAND),
+                        Event::Text(text.into())
+                    ]
+                )
+                .is_none()
+            );
+        }
+        fn press_reload(&mut self, model: &RuleToggles, rev: u64) {
+            let pos = self.reload.unwrap();
+            for pressed in [true, false] {
+                assert!(
+                    self.frame(
+                        model,
+                        rev,
+                        true,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE
+                            }
+                        ]
+                    )
+                    .is_none(),
+                    "discard must not submit on either pointer edge"
+                );
+            }
+        }
+    }
+    #[tokio::test]
+    async fn committing_typed_money_passes_through_real_offline_store_only_once() {
+        use eframe::egui::Key;
+        let controller = OfflinePreview::open().unwrap();
+        let before = controller.snapshot_since(None).unwrap();
+        let rev = before["config_revision"].as_u64().unwrap();
+        let model = RuleToggles::read(&before).unwrap();
+        let mut form = Form::new();
+        form.type_amount(&model, rev, "12.3");
+        let edit = form
+            .frame(&model, rev, true, vec![key(Key::Enter, Modifiers::NONE)])
+            .expect("Enter commits completed amount");
+        assert_eq!(
+            edit,
+            RulePanelEdit {
+                revision: rev,
+                gift_minimum: Some(12.3),
+                ..Default::default()
+            }
+        );
+        let after = controller.edit_event_rules(edit).await.unwrap();
+        let mut expected = before["rules"].clone();
+        expected["events"]["gift_threshold_yuan"] = 12.3.into();
+        assert_eq!(after["rules"], expected);
+        assert!(
+            form.frame(
+                &RuleToggles::read(&after).unwrap(),
+                after["config_revision"].as_u64().unwrap(),
+                true,
+                vec![]
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn pointer_blur_and_the_clicked_switch_are_not_lost_to_busy_gate() {
+        let model = RuleToggles {
+            flags: [false; 6],
+            minimum: [5., 30.],
+        };
+        let mut form = Form::new();
+        form.type_amount(&model, 3, "12.3");
+        let mut changes = Vec::new();
+        for pressed in [true, false] {
+            let pos = form.entry.unwrap();
+            if let Some(edit) = form.frame(
+                &model,
+                3,
+                changes.is_empty(),
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            ) {
+                changes.push(edit);
+            }
+        }
+        assert_eq!(
+            changes,
+            vec![RulePanelEdit {
+                revision: 3,
+                toggle: Some((RuleToggle::Entry, true)),
+                gift_minimum: Some(12.3),
+                super_chat_minimum: None
+            }]
+        );
+    }
+    #[test]
+    fn invalid_stale_busy_and_discarded_amounts_are_not_submitted() {
+        use eframe::egui::Key;
+        let model = RuleToggles {
+            flags: [true; 6],
+            minimum: [5., 30.],
+        };
+        for invalid in ["", "-1", "nan", "infinity", "0.05", "1e999"] {
+            assert!(parse_amount(invalid).is_none());
+        }
+        for (text, rev, enabled, key_to_press) in [
+            ("0.05", 3, true, Key::Enter),
+            ("12.3", 4, true, Key::Enter),
+            ("12.3", 3, false, Key::Enter),
+            ("12.3", 3, true, Key::Escape),
+        ] {
+            let mut form = Form::new();
+            form.type_amount(&model, 3, text);
+            assert!(
+                form.frame(
+                    &model,
+                    rev,
+                    enabled,
+                    vec![key(key_to_press, Modifiers::NONE)]
+                )
+                .is_none()
+            );
+        }
+        let mut form = Form::new();
+        form.type_amount(&model, 3, "12.3");
+        form.press_reload(&model, 3);
+        assert!(form.frame(&model, 3, true, vec![]).is_none());
+    }
+
     #[tokio::test]
     async fn entry_widget_writes_only_one_authoritative_rule_and_busy_blocks_it() {
         let controller = OfflinePreview::open().unwrap();
@@ -125,10 +503,9 @@ mod tests {
         let flags = RuleToggles::read(&before).unwrap();
         assert!(click(&flags, revision, false).is_none());
         let edit = click(&flags, revision, true).unwrap();
-        assert_eq!(edit.toggle, RuleToggle::Entry);
+        assert_eq!(edit.toggle, Some((RuleToggle::Entry, true)));
         assert_eq!(edit.revision, revision);
-        assert!(edit.enabled);
-        let after = controller.edit_rule_toggle(edit).await.unwrap();
+        let after = controller.edit_event_rules(edit).await.unwrap();
         let mut expected = before["rules"].clone();
         expected["events"]["entry_on"] = true.into();
         assert_eq!(after["rules"], expected);
