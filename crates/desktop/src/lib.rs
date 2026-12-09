@@ -26,6 +26,7 @@ pub use app::native_bili_qr::{
     NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
+pub use app::preview_bindings;
 pub use app::preview_obs;
 pub use app::preview_presets;
 pub use app::preview_restore;

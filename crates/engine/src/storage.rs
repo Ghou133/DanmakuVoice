@@ -543,7 +543,7 @@ pub struct Asset {
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct BindingRecord {
     pub id: String,
     pub binding: VoiceBinding,

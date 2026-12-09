@@ -51,6 +51,7 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'app::preview_bindings::tests::viewer_card_saves_exact_identity_and_rejects_retired_cards'
     'app::preview_presets::tests::dots_add_saves_reference_and_first_default_atomically'
     'app::preview_presets::tests::empty_profile_local_connections_survive_reopen_and_reject_stale_or_duplicate_adds'
     'app::preview_obs::tests::isolated_obs_settings_match_legacy_validation_and_survive_sqlite_reopen'

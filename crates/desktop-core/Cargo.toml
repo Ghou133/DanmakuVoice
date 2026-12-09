@@ -15,6 +15,7 @@ path = "../desktop/src/lib.rs"
 [features]
 qa-native-login = []
 qa-audio-output = []
+qa-viewer-history = ["danmakuvoice-engine/qa-fixtures"]
 native-login-trial = []
 native-receive-trial = ["native-login-trial"]
 
@@ -40,6 +41,7 @@ windows-core = "0.62"
 windows = { version = "0.62", features = ["ApplicationModel"] }
 
 [dev-dependencies]
+danmakuvoice-engine = { path = "../engine", features = ["qa-fixtures"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 async-trait = "0.1"
 futures-util = "0.3"

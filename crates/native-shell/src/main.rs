@@ -1188,7 +1188,10 @@ impl eframe::App for App {
                             .id_salt("history")
                             .max_rect(danmaku_native_scene::history_list_rect(r)),
                     );
-                    if let Some(req) =
+                    let binding = self.history.binding_control(&mut child, v, !b.pending);
+                    if let Some(edit) = binding {
+                        b.edit_viewer_voice(edit);
+                    } else if let Some(req) =
                         self.history
                             .show(&mut child, &v.history, english, scene.night, !b.pending)
                     {

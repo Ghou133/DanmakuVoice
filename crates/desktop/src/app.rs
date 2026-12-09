@@ -10,6 +10,8 @@ mod chat_send;
 mod moderation;
 #[path = "native_bili_qr.rs"]
 pub mod native_bili_qr;
+#[path = "preview_bindings.rs"]
+pub mod preview_bindings;
 #[path = "preview_obs.rs"]
 pub mod preview_obs;
 #[path = "preview_presets.rs"]

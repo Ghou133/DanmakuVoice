@@ -71,6 +71,7 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
+    bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
     local_connections: [Option<String>; 2],
 }
 
@@ -186,10 +187,62 @@ impl VoicePanel {
                 .and_then(|c| c["id"].as_str())
                 .map(str::to_owned)
         });
+        let bindings = s
+            .get("bindings")
+            .map(|b| serde_json::from_value(b.clone()))
+            .transpose()
+            .map_err(|_| "观众声音绑定格式无效")?
+            .unwrap_or_default();
         Ok(Self {
+            bindings,
             rows,
             local_connections,
         })
+    }
+    pub fn viewer_choice(
+        &self,
+        ui: &mut egui::Ui,
+        uid: Option<u64>,
+        name: &str,
+        english: bool,
+        ready: bool,
+    ) -> Option<Option<String>> {
+        let record = danmakuvoice::preview_bindings::viewer_record(&self.bindings, uid, name);
+        let preset = record
+            .filter(|r| r.binding.enabled)
+            .map(|r| r.binding.preset_id.as_str());
+        let follow = if english {
+            "Follow default"
+        } else {
+            "跟随默认"
+        };
+        let selected = self
+            .rows
+            .iter()
+            .find(|r| Some(r.id.as_str()) == preset)
+            .map_or(follow, |r| r.name.as_str());
+        let mut change = None;
+        ui.add_enabled_ui(ready, |ui| {
+            egui::ComboBox::from_id_salt("viewer-voice")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(preset.is_none(), follow).clicked() && record.is_some() {
+                        change = Some(None);
+                    }
+                    for row in &self.rows {
+                        let active = Some(row.id.as_str()) == preset;
+                        if ui
+                            .push_id(&row.id, |ui| ui.selectable_label(active, &row.name))
+                            .inner
+                            .clicked()
+                            && !active
+                        {
+                            change = Some(Some(row.id.clone()));
+                        }
+                    }
+                });
+        });
+        change
     }
     pub fn current_name(&self) -> Option<&str> {
         self.rows

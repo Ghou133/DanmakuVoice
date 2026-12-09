@@ -96,6 +96,7 @@ enum Command {
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
+    ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
@@ -258,6 +259,7 @@ impl Bridge {
             let initial = || {
                 #[cfg(feature = "qa-fixtures")]
                 if demo_voice {
+                    controller.seed_viewer_fixture()?;
                     return runtime.block_on(controller.ensure_demo_preset());
                 }
                 controller.snapshot_since(None)
@@ -317,6 +319,11 @@ impl Bridge {
                     Command::Obs(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_obs_settings(edit))
+                            .and_then(View::read),
+                    )),
+                    Command::ViewerVoice(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_viewer_voice(edit))
                             .and_then(View::read),
                     )),
                     Command::AddDots(edit) => send(Reply::AddedDots(
@@ -557,6 +564,9 @@ impl Bridge {
         self.queue_change(Command::Obs(edit));
     }
 
+    pub fn edit_viewer_voice(&mut self, edit: danmakuvoice::preview_bindings::ViewerVoiceEdit) {
+        self.queue_change(Command::ViewerVoice(edit));
+    }
     pub fn add_dots_voice(&mut self, edit: danmakuvoice::preview_presets::NewDotsVoice) -> bool {
         if self.pending {
             return false;
@@ -658,59 +668,129 @@ mod tests {
         }
     }
 
+    use eframe::egui::{self, Event, Modifiers, PointerButton};
+    fn click<T>(
+        ctx: &egui::Context,
+        label: &str,
+        mut draw: impl FnMut(&mut egui::Ui) -> Option<T>,
+    ) -> Option<T> {
+        let mut pos = egui::Pos2::ZERO;
+        let mut action = None;
+        for pressed in [None, Some(true), Some(false)] {
+            let events = pressed.map_or_else(Vec::new, |pressed| {
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(305., 270.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(result) = draw(ui) {
+                        action = Some(result);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            if pressed.is_none() {
+                pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("visible control: {label}"));
+            }
+        }
+        action
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn history_viewer_choices_commit_and_remove_the_clicked_viewers_binding() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
+        await_reply(&mut bridge);
+        let mut pane = crate::history::HistoryPane::default();
+        let head = &bridge.view.as_ref().unwrap().history;
+        assert_eq!(head.total(), 3);
+        let mut request = None;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            request = pane.show(ui, head, false, false, true);
+        });
+        output.textures_delta.clear();
+        bridge.submit_history(request.unwrap());
+        await_reply(&mut bridge);
+        pane.accept(bridge.history_reply.take().unwrap());
+        let req = click(&ctx, "绑定样例", |ui| {
+            pane.show(
+                ui,
+                &bridge.view.as_ref().unwrap().history,
+                false,
+                false,
+                true,
+            )
+        })
+        .unwrap();
+        bridge.submit_history(req);
+        await_reply(&mut bridge);
+        pane.accept(bridge.history_reply.take().unwrap());
+        for (open, choice, should_bind) in [
+            ("跟随默认", "离线测试音色", true),
+            ("离线测试音色", "跟随默认", false),
+        ] {
+            let view = bridge.view.as_ref().unwrap();
+            let mut draw = |ui: &mut egui::Ui| {
+                let edit = pane.binding_control(ui, view, true);
+                assert!(pane.show(ui, &view.history, false, false, true).is_none());
+                edit
+            };
+            assert!(click(&ctx, open, &mut draw).is_none());
+            let edit = click(&ctx, choice, draw).unwrap();
+            assert_eq!(edit.sequence, 2);
+            assert_eq!(edit.preset.is_some(), should_bind);
+            bridge.edit_viewer_voice(edit);
+            await_reply(&mut bridge);
+            assert!(bridge.error.is_none(), "{:?}", bridge.error);
+            assert!(bridge.submit_backup());
+            await_reply(&mut bridge);
+            let export = bridge.backup_reply.take().unwrap().unwrap();
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(export.path).unwrap()).unwrap();
+            let bindings = data["bindings"].as_array().unwrap();
+            assert_eq!(bindings.len(), usize::from(should_bind));
+            if should_bind {
+                assert_eq!(bindings[0]["user_id"], u64::MAX);
+            }
+        }
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
     #[test]
     fn dots_voice_buttons_save_the_selected_recording_in_an_empty_profile() {
-        use eframe::egui::{self, Event, Modifiers, PointerButton};
-        fn click<T>(
-            ctx: &egui::Context,
-            label: &str,
-            mut draw: impl FnMut(&mut egui::Ui) -> Option<T>,
-        ) -> Option<T> {
-            let mut pos = egui::Pos2::ZERO;
-            let mut action = None;
-            for pressed in [None, Some(true), Some(false)] {
-                let events = pressed.map_or_else(Vec::new, |pressed| {
-                    vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ]
-                });
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        events,
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(305., 270.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        if let Some(result) = draw(ui) {
-                            action = Some(result);
-                        }
-                    },
-                );
-                output.textures_delta.clear();
-                if pressed.is_none() {
-                    pos = output
-                        .shapes
-                        .iter()
-                        .find_map(|s| match &s.shape {
-                            egui::Shape::Text(t) if t.galley.text() == label => {
-                                Some(t.pos + t.galley.size() * 0.5)
-                            }
-                            _ => None,
-                        })
-                        .expect("visible control");
-                }
-            }
-            action
-        }
         let ctx = egui::Context::default();
         let cleanup = Cleanup::default();
         let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);

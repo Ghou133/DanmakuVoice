@@ -75,6 +75,7 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
+    identity: Option<(Option<u64>, String)>,
     key: String,
     page: Option<HistoryPage>,
     origin_sequence: u64,
@@ -185,7 +186,14 @@ impl HistoryPane {
         }
     }
     fn select_viewer(&mut self, key: String, origin_sequence: u64) {
+        let identity = self
+            .pages
+            .iter()
+            .flat_map(|(_, page)| &page.items)
+            .find(|i| i.sequence == origin_sequence)
+            .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
+            identity,
             key,
             page: None,
             origin_sequence,
@@ -195,6 +203,38 @@ impl HistoryPane {
         self.return_focus = None;
         self.pending = None;
         self.error = None;
+    }
+    pub fn binding_control(
+        &self,
+        ui: &mut egui::Ui,
+        view: &crate::bridge::View,
+        ready: bool,
+    ) -> Option<danmakuvoice::preview_bindings::ViewerVoiceEdit> {
+        let card = self.viewer.as_ref()?;
+        if self.session != view.history.session || self.revision != view.history.revision {
+            return None;
+        }
+        let (uid, name) = card.identity.as_ref()?;
+        let choice = ui
+            .push_id((&self.session, card.origin_sequence), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(if view.english {
+                        "Viewer voice"
+                    } else {
+                        "专属声音"
+                    });
+                    view.voices
+                        .viewer_choice(ui, *uid, name, view.english, ready)
+                })
+                .inner
+            })
+            .inner?;
+        Some(danmakuvoice::preview_bindings::ViewerVoiceEdit {
+            session: self.session.clone(),
+            sequence: card.origin_sequence,
+            revision: view.revision,
+            preset: choice,
+        })
     }
     pub fn show(
         &mut self,

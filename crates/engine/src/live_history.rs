@@ -313,6 +313,40 @@ impl LiveHistory {
         Ok(())
     }
 
+    /// Keep the selected event in the same session until a viewer operation
+    /// finishes. The closure must not re-enter this archive.
+    pub fn with_event<T>(
+        &self,
+        session: &str,
+        sequence: u64,
+        f: impl FnOnce(&LiveEvent) -> T,
+    ) -> Result<T, &'static str> {
+        let history = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if session != history.session_id {
+            return Err(STALE_SESSION);
+        }
+        let event = sequence
+            .checked_sub(1)
+            .and_then(|v| usize::try_from(v).ok())
+            .and_then(|index| history.events.get(index))
+            .ok_or("找不到所选历史消息")?;
+        Ok(f(event))
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    pub fn viewer_binding_fixture() -> Self {
+        let h = Self::default();
+        h.begin_room(77);
+        for (uid, text) in [
+            (None, "匿名样例"),
+            (Some(u64::MAX), "绑定样例"),
+            (Some(1), "同名样例"),
+        ] {
+            h.push(LiveEvent::danmaku(77, uid, "同名", text));
+        }
+        h
+    }
+
     /// Stable sequence cursors are unaffected by messages arriving at the top.
     /// A stale session is rejected instead of returning another room's history.
     pub fn page(
