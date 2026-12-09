@@ -560,13 +560,11 @@ impl AudioOutput {
             return true;
         };
         let current_id = current.id().ok();
-        let current_name = current.description().ok();
-        default_route_changed(
-            self.device_id.as_ref(),
-            &self.device_name,
-            current_id.as_ref(),
-            current_name.as_ref().map(|description| description.name()),
-        )
+        default_route_changed(self.device_id.as_ref(), current_id.as_ref(), || {
+            current
+                .description()
+                .is_ok_and(|d| d.name() != self.device_name)
+        })
     }
 
     pub fn open(selection: &OutputSelection, master_volume: f32) -> Result<Self, AudioError> {
@@ -680,13 +678,14 @@ impl AudioOutput {
 
 fn default_route_changed(
     opened_id: Option<&cpal::DeviceId>,
-    opened_name: &str,
     current_id: Option<&cpal::DeviceId>,
-    current_name: Option<&str>,
+    names_differ: impl FnOnce() -> bool,
 ) -> bool {
     match (opened_id, current_id) {
         (Some(opened), Some(current)) => opened != current,
-        _ => current_name.is_some_and(|name| name != opened_name),
+        // WASAPI opens a property store and reads multiple properties for a
+        // description. Only perform that work when identity cannot decide.
+        _ => names_differ(),
     }
 }
 
@@ -1121,25 +1120,43 @@ mod tests {
 
     #[test]
     fn default_device_change_prefers_identity_and_degrades_to_name() {
-        let host = cpal::default_host().id();
+        let host = cpal::ALL_HOSTS[0]; // Static ID only; no host or hardware probe.
         let opened = cpal::DeviceId::new(host, "first-output");
         let same = cpal::DeviceId::new(host, "first-output");
         let other = cpal::DeviceId::new(host, "second-output");
-        assert!(!default_route_changed(
-            Some(&opened),
-            "Same name",
-            Some(&same),
-            Some("Same name")
-        ));
+        let name_probes = std::cell::Cell::new(0);
+        let compare_names = |current: Option<&str>| {
+            name_probes.set(name_probes.get() + 1);
+            current.is_some_and(|name| name != "Output")
+        };
+        for _ in 0..720 {
+            // One software hour of five-second polls, not a wall-clock benchmark.
+            assert!(!default_route_changed(Some(&opened), Some(&same), || {
+                compare_names(Some("Renamed"))
+            }));
+        }
+        assert!(default_route_changed(Some(&opened), Some(&other), || {
+            compare_names(Some("Output"))
+        }));
+        assert_eq!(
+            name_probes.get(),
+            0,
+            "known endpoint IDs must skip the property store"
+        );
+        assert!(!default_route_changed(None, Some(&same), || compare_names(
+            Some("Output")
+        )));
         assert!(default_route_changed(
             Some(&opened),
-            "Same name",
-            Some(&other),
-            Some("Same name")
+            None,
+            || compare_names(Some("Another"))
         ));
-        assert!(!default_route_changed(None, "Output", None, Some("Output")));
-        assert!(default_route_changed(None, "Output", None, Some("Another")));
-        assert!(!default_route_changed(None, "Output", None, None));
+        assert!(!default_route_changed(None, None, || compare_names(None)));
+        assert_eq!(
+            name_probes.get(),
+            3,
+            "fall back once when either identity is unavailable"
+        );
     }
 
     #[tokio::test]
