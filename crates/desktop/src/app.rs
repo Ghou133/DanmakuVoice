@@ -15,6 +15,7 @@ pub use moderation::{ViewerAction, ViewerTarget};
 pub mod native_bili_qr;
 #[path = "native_doubao.rs"]
 pub mod native_doubao;
+#[path = "native_fish.rs"]
 pub mod native_fish;
 #[path = "native_room.rs"]
 pub mod native_room;
