@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const uiRoot = path.resolve(__dirname, '../crates/desktop/ui');
+const uiRoot = path.resolve(process.env.DV_OBS_TEST_UI || path.join(__dirname, '../crates/desktop/ui'));
 const output = process.env.DV_OBS_TEST_OUTPUT || path.resolve(__dirname, '../dist/lake-redesign-obs-tests');
 const calls = [];
 const errors = [];
@@ -23,6 +23,7 @@ const state = {
 };
 const until = async predicate => { const end = Date.now() + 7000; while (!predicate()) { if (Date.now() > end) throw new Error('Timed out waiting for fixture state'); await new Promise(resolve => setTimeout(resolve, 40)); } };
 let saveFailure = false;
+let deliveredRevision = 0;
 
 (async () => {
   await fs.mkdir(output, { recursive: true });
@@ -47,7 +48,10 @@ let saveFailure = false;
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => { errors.push(error.message); console.error('PAGE:', error.message); });
     await page.exposeFunction('__offlineInvoke', async (command, args) => {
-      if (command === 'snapshot') return structuredClone(state);
+      if (command === 'snapshot') {
+        deliveredRevision = state.config_revision;
+        return structuredClone(state);
+      }
       if (command === 'ui_activity') return true;
       assert.equal(command, 'dispatch'); calls.push(structuredClone(args));
       let result;
@@ -196,6 +200,8 @@ let saveFailure = false;
     await until(() => state.overlay.settings.offset_x === savedX - 2);
 
     state.preferences.appearance = 'light';
+    state.live.running = true;
+    state.live.state = 'running';
     await page.reload();
     await page.locator('[data-action="settings.open"]').click();
     if (!await page.locator('[data-action="settings.tab"][data-id="overlay"]').count()) await page.locator('[data-action="settings.tab"][data-id="home"]').click();
@@ -208,6 +214,8 @@ let saveFailure = false;
       await page.setViewportSize(viewport);
       for (const canvas of [{ width: 1920, height: 1080 }, { width: 1080, height: 1920 }, { width: 3840, height: 1080 }]) {
         state.obs.status.canvas_width = canvas.width; state.obs.status.canvas_height = canvas.height; state.config_revision++;
+        const revision = state.config_revision;
+        await until(() => deliveredRevision >= revision);
         await page.locator('[data-ovp-size]').filter({ hasText: `${canvas.width} × ${canvas.height}` }).waitFor();
         const geometry = await block.evaluate(node => {
           const stage = node.closest('.ovp-stage').getBoundingClientRect();
@@ -217,6 +225,27 @@ let saveFailure = false;
         assert.ok(Math.abs(geometry.translation[0] - state.overlay.settings.offset_x * geometry.width / canvas.width) < .05);
         assert.ok(Math.abs(geometry.translation[1] - state.overlay.settings.offset_y * geometry.height / canvas.height) < .05);
       }
+    }
+    await page.setViewportSize({ width: 1600, height: 900 });
+    state.obs.status.canvas_width = 1920;
+    state.config_revision++;
+    await page.locator('[data-ovp-size]').filter({ hasText: '1920 × 1080' }).waitFor();
+    for (const corner of ['top_left', 'top_right', 'bottom_left', 'bottom_right']) {
+      const stage = await page.locator('.ovp-stage').boundingBox();
+      const prior = await block.boundingBox();
+      const right = corner.endsWith('right'), bottom = corner.startsWith('bottom');
+      await page.mouse.move(prior.x + prior.width / 2, prior.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(stage.x + (right ? stage.width + 100 : -100), stage.y + (bottom ? stage.height + 100 : -100), { steps: 8 });
+      await page.mouse.up();
+      const box = await block.boundingBox();
+      const dx = right ? stage.x + stage.width - box.x - box.width : box.x - stage.x;
+      const dy = bottom ? stage.y + stage.height - box.y - box.height : box.y - stage.y;
+      for (const [gap, margin] of [[dx, 72], [dy, 48]]) {
+        const anchor = margin * stage.width / 1920 * state.overlay.settings.scale;
+        assert.ok(Math.abs(gap - (Math.abs(anchor - 18) <= 12 ? anchor : 18)) < 1, JSON.stringify({ corner, gap, anchor }));
+      }
+      console.log('verified boundary', corner, dx, dy);
     }
     assert.deepEqual(errors, []);
     await fs.writeFile(path.join(output, 'result.json'), JSON.stringify({ result: 'PASS', evidence: 'offline fixture only', checks: ['380/908 connection transition', 'credential save before connection', 'explicit overlay enable/add', 'real-feed content in preview', 'source-pixel drag saved during movement', 'bottom-right snap', 'resize persistence', 'double-click title/subtitle', 'advanced partial save', 'keyboard placement', 'failed-save draft/retry', 'reload persistence', 'dark/light screenshots', 'live OBS canvas size precedence', 'portrait and ultrawide source pixels at compact and large sizes'], actionCounts: calls.reduce((all, call) => ({ ...all, [call.action]: (all[call.action] || 0) + 1 }), {}) }, null, 2));
