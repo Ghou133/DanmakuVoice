@@ -14,6 +14,7 @@ path = "../desktop/src/lib.rs"
 
 [features]
 qa-native-login = []
+qa-broadcast = ["danmakuvoice-engine/qa-fixtures"]
 qa-audio-output = []
 qa-viewer-history = ["danmakuvoice-engine/qa-fixtures"]
 native-login-trial = []

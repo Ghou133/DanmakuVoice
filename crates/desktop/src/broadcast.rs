@@ -6,17 +6,19 @@
 //! OBS through obs-websocket and the stream starts; on end the OBS stream stops
 //! before the room closes. The WebSocket password is DPAPI-protected in the
 //! store; the stream key only travels in memory to the loopback connection.
+#[path = "native_console.rs"]
+pub mod native_console;
 use super::preview_obs::{ObsAction, ObsObservation, ObsPassword};
 use super::{Application, confirmed, display, qr_url_png};
 use danmakuvoice_engine::{
     bilibili::{BiliError, BiliSession},
     broadcast::{
-        BroadcastClient, BroadcastRoom, FaceChallenge, LiveArea, LivehimeDevice, PushCredentials,
-        StartBroadcast,
+        BroadcastClient, BroadcastRoom, FaceChallenge, LiveArea, PushCredentials, StartBroadcast,
     },
     obs::{self, ObsError, ObsPush, ObsSettings},
     obs_process,
 };
+use native_console::ConsoleScope;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -27,6 +29,9 @@ pub(super) struct BroadcastState {
     areas: Vec<LiveArea>,
     credentials: Option<PushCredentials>,
     face_image: Option<Zeroizing<String>>,
+    native_face: Option<native_console::FaceTicket>,
+    native_verified: bool,
+    native_private_scope: Option<ConsoleScope>,
     face_challenge: Option<FaceChallenge>,
     busy: bool,
     epoch: u64,
@@ -40,6 +45,17 @@ impl BroadcastState {
             "face_image":self.face_image.as_deref().map(|s| s.as_str()),
             "face_kind": self.face_challenge.as_ref().map(FaceChallenge::code),
             "face_waits": self.face_challenge.as_ref().is_some_and(FaceChallenge::can_check)})
+    }
+
+    pub(in crate::app) fn discard_stale_private(&mut self, scope: ConsoleScope) {
+        if self.native_private_scope.is_some_and(|old| old != scope) {
+            self.credentials = None;
+            self.face_image = None;
+            self.face_challenge = None;
+            self.native_face = None;
+            self.native_verified = false;
+            self.native_private_scope = None;
+        }
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -58,6 +74,7 @@ type ObsLink = (ObsSettings, Option<Zeroizing<String>>);
 /// cancel their old network work; request numbers reject older probe results.
 #[derive(Default)]
 pub(super) struct ObsActivity {
+    pub(super) process: ObsProcess,
     epoch: u64,
     probe_request: u64,
     cancel: CancellationToken,
@@ -65,6 +82,19 @@ pub(super) struct ObsActivity {
     recovery: ObsRecovery,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ObsProcess(pub(super) fn(&ObsSettings) -> Result<bool, ObsError>);
+impl Default for ObsProcess {
+    fn default() -> Self {
+        Self(|settings| {
+            if obs_process::is_running() {
+                return Ok(false);
+            }
+            obs_process::launch(&obs_process::resolve(settings.executable.as_deref())?)?;
+            Ok(true)
+        })
+    }
+}
 #[derive(Default)]
 struct ObsRecovery {
     in_flight: bool,
@@ -296,6 +326,18 @@ impl Application {
         action: &str,
         payload: &Value,
     ) -> Result<Value, String> {
+        self.broadcast_scoped(action, payload, None).await
+    }
+
+    async fn broadcast_scoped(
+        &self,
+        action: &str,
+        payload: &Value,
+        scope: Option<ConsoleScope>,
+    ) -> Result<Value, String> {
+        if let Some(scope) = scope {
+            scope.check(&*self.lock()?)?;
+        }
         if !matches!(
             action,
             "bili.broadcast.refresh"
@@ -310,6 +352,9 @@ impl Application {
         }
         if action == "bili.broadcast.forget" {
             let mut state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             let room = state.broadcast.room.take();
             let areas = std::mem::take(&mut state.broadcast.areas);
             state.broadcast.invalidate();
@@ -328,6 +373,12 @@ impl Application {
         }
         if action == "bili.broadcast.credentials" {
             let state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+                if state.broadcast.native_private_scope != Some(scope) {
+                    return Err("推流信息已清理".into());
+                }
+            }
             if !state.prefs.broadcast_console {
                 return Err("请先在设置中启用开播台 [DV-B10]".into());
             }
@@ -341,7 +392,9 @@ impl Application {
                 .map(|credentials| json!(credentials))
                 .ok_or_else(|| "当前没有推流信息，请点击开播获取 [DV-B10]".into());
         }
-        self.require_network()?;
+        if scope.is_none() {
+            self.require_network()?;
+        }
         if !self.lock()?.prefs.broadcast_console {
             return Err("请先在设置中启用开播台 [DV-B10]".into());
         }
@@ -349,6 +402,9 @@ impl Application {
             let mut state = self.lock()?;
             if state.broadcast.busy {
                 return Err("开播管理正在处理请求，请稍候 [DV-B10]".into());
+            }
+            if let Some(scope) = scope {
+                scope.check(&state)?;
             }
             let session = state
                 .store
@@ -386,6 +442,9 @@ impl Application {
                 None
             };
             if action == "bili.broadcast.start" {
+                state.broadcast.native_face = None;
+                state.broadcast.native_verified = false;
+                state.broadcast.native_private_scope = None;
                 state.broadcast.credentials = None;
                 state.broadcast.face_image = None;
                 state.broadcast.face_challenge = None;
@@ -401,6 +460,22 @@ impl Application {
             )
         };
         let _guard = BroadcastGuard(self.clone(), epoch);
+        let expected = scope
+            .and_then(|s| s.room)
+            .filter(|_| action != "bili.broadcast.refresh");
+        #[cfg(feature = "qa-broadcast")]
+        let client = match self.lock()?.broadcast_fixture {
+            Some((port, epoch))
+                if scope.is_some_and(|s| s.fixture_owner(epoch)) && session.user_id() == 42 =>
+            {
+                BroadcastClient::loopback_fixture(port, device)
+            }
+            Some(_) => return Err("合成开播会话已变更".into()),
+            None => BroadcastClient::new(device),
+        };
+        #[cfg(not(feature = "qa-broadcast"))]
+        let client = BroadcastClient::new(device);
+        let client = client.map_err(display)?.for_room(expected);
         // End the OBS stream first so OBS does not keep pushing into a closed room.
         // A failure here is reported but never blocks closing the room.
         let obs_stop = if action == "bili.broadcast.stop" {
@@ -437,7 +512,10 @@ impl Application {
                     {
                         Some(Err(OBS_ACTIVITY_CANCELLED.to_owned()))
                     } else {
-                        Some(launch_obs_if_needed(&settings).map_err(|error| error.to_string()))
+                        Some(
+                            launch_obs_if_needed(&settings, state.obs_activity.process)
+                                .map_err(|error| error.to_string()),
+                        )
                     }
                 }
                 _ => None,
@@ -448,10 +526,13 @@ impl Application {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("账号已变更，开播管理请求已取消；请刷新房间状态 [DV-B10]".into()),
-            result = perform(action, payload, &session, device, face) => result,
+            result = perform(action, payload, &session, &client, face) => result,
         };
         let obs_push = {
             let mut state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             if state.broadcast.epoch != epoch || state.bili_user_id != Some(session.user_id()) {
                 return Err("账号已变更，请重新加载自己的直播间 [DV-B10]".into());
             }
@@ -477,6 +558,16 @@ impl Application {
             let authoritative_start = !matches!(&result, Operation::Started(..));
             match result {
                 Operation::Refreshed(room, areas) => {
+                    if state
+                        .broadcast
+                        .room
+                        .as_ref()
+                        .is_some_and(|old| old.room_id != room.room_id)
+                    {
+                        state.broadcast.credentials = None;
+                        state.broadcast.face_image = None;
+                        state.broadcast.face_challenge = None;
+                    }
                     if room.live_status != 1 {
                         state.broadcast.credentials = None;
                     }
@@ -495,6 +586,8 @@ impl Application {
                     state.broadcast.room = Some(room);
                 }
                 Operation::Started(room, result) => {
+                    let area = room.area_id;
+                    state.broadcast.native_private_scope = scope;
                     state.broadcast.room = Some(room);
                     match result {
                         StartBroadcast::Started(credentials) => {
@@ -507,12 +600,28 @@ impl Application {
                             state.broadcast.face_challenge = None;
                         }
                         StartBroadcast::FaceVerification { url, challenge } => {
+                            if let Some(scope) = scope {
+                                state.broadcast.native_face = Some(native_console::FaceTicket {
+                                    id: uuid::Uuid::new_v4(),
+                                    scope,
+                                    area,
+                                    poll: challenge.can_check(),
+                                    pixels: std::sync::Arc::new(
+                                        crate::NativeQrPixels::from_url(&url).map_err(display)?,
+                                    ),
+                                    expires: std::time::Instant::now()
+                                        + std::time::Duration::from_secs(120),
+                                });
+                            }
                             state.broadcast.face_image = Some(Zeroizing::new(qr_url_png(&url)?));
                             state.broadcast.face_challenge = Some(challenge);
                         }
                     }
                 }
                 Operation::Stopped(room) => {
+                    state.broadcast.native_face = None;
+                    state.broadcast.native_verified = false;
+                    state.broadcast.native_private_scope = None;
                     state.broadcast.room = Some(room);
                     state.broadcast.credentials = None;
                     state.broadcast.face_image = None;
@@ -598,6 +707,7 @@ impl Application {
         Ok((state.obs_settings.clone(), password))
     }
 
+    #[cfg(test)]
     fn begin_obs_probe(&self) -> Result<(ObsRequest, ObsLink), String> {
         let mut state = self.lock()?;
         Self::begin_obs_probe_in(&mut state)
@@ -675,7 +785,7 @@ impl Application {
         let attempt = (|| -> Result<Option<(u64, bool)>, String> {
             let mut state = self.lock()?;
             if state.shutdown.is_cancelled()
-                || state.network_disabled
+                || (state.network_disabled && !state.saved_account_qr)
                 || !state.overlay_settings.enabled
                 || state.overlay_server.is_none()
                 || !state.obs_settings.is_local()
@@ -698,7 +808,7 @@ impl Application {
             let app = self.clone();
             tokio::spawn(async move {
                 let _guard = ObsRecoveryGuard(app.clone(), epoch);
-                let result = app.put_obs_overlay_mode(true, refresh, true).await;
+                let result = app.put_obs_overlay_mode(true, refresh, true, None).await;
                 if let Ok(mut state) = app.lock()
                     && state.obs_activity.epoch == epoch
                 {
@@ -775,27 +885,39 @@ impl Application {
     /// WebSocket answers, then report like the connection test.
     pub(super) async fn launch_obs(&self) -> Result<Value, String> {
         self.require_network()?;
-        let (request, (settings, password)) = self.begin_obs_probe()?;
-        if !settings.is_local() {
-            return Err("OBS 设在其他电脑上，弹幕姬只能启动本机的 OBS [DV-X18]".into());
-        }
-        let started = (|| -> Result<bool, ObsError> {
-            if obs_process::is_running() {
-                return Ok(false);
-            }
-            let executable = obs_process::resolve(settings.executable.as_deref())?;
-            // Path detection can take time; check ownership immediately before
-            // launch while holding the same lock used by shutdown.
-            let state = self.lock().map_err(|_| ObsError::Protocol("应用状态"))?;
-            if state.shutdown.is_cancelled()
-                || request.cancel.is_cancelled()
-                || state.obs_activity.epoch != request.epoch
+        self.launch_obs_scoped(None).await.map(|(started, probe)| {
+            let mut value = json!(probe);
+            value["launched"] = json!(started);
+            value
+        })
+    }
+
+    pub(super) async fn launch_obs_scoped(
+        &self,
+        native: Option<(u64, Option<ObsPassword>)>,
+    ) -> Result<(bool, obs::ObsProbe), String> {
+        let (request, settings, password, started) = {
+            let mut state = self.lock()?;
+            let revision = native.as_ref().map(|(rev, _)| *rev);
+            if let Some(rev) = revision
+                && (!state.saved_account_qr
+                    || state.config_revision != rev
+                    || state.config_snapshot.is_none())
             {
-                return Err(ObsError::Protocol(OBS_ACTIVITY_CANCELLED));
+                return Err(OBS_ACTIVITY_CANCELLED.into());
             }
-            obs_process::launch(&executable)?;
-            Ok(true)
-        })();
+            if state.shutdown.is_cancelled() {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
+            if !state.obs_settings.is_local() {
+                return Err("OBS 设在其他电脑上，弹幕姬只能启动本机的 OBS [DV-X18]".into());
+            }
+            let (mut request, (settings, saved)) = Self::begin_obs_probe_in(&mut state)?;
+            request.native_revision = revision;
+            let password = native.and_then(|(_, password)| password).or(saved);
+            let started = (state.obs_activity.process.0)(&settings);
+            (request, settings, password, started)
+        };
         let operation = async {
             match started {
                 Ok(started) => {
@@ -819,13 +941,7 @@ impl Application {
         if result.is_ok() && !request.cancel.is_cancelled() {
             self.schedule_existing_obs_overlay();
         }
-        result
-            .map(|(started, found)| {
-                let mut value = json!(found);
-                value["launched"] = json!(started);
-                value
-            })
-            .map_err(|error| error.to_string())
+        result.map_err(display)
     }
 
     /// Put the overlay into OBS's current scene as a browser source (or
@@ -838,26 +954,46 @@ impl Application {
     /// This cannot add a source or alter scene visibility. Automatic callers
     /// also respect the endpoint most recently saved by another app instance.
     pub(super) async fn sync_existing_obs_overlay(&self, payload: &Value) -> Result<Value, String> {
-        self.put_obs_overlay_mode(true, false, payload["automatic"].as_bool().unwrap_or(false))
-            .await
+        self.require_network()?;
+        self.put_obs_overlay_mode(
+            true,
+            false,
+            payload["automatic"].as_bool().unwrap_or(false),
+            None,
+        )
+        .await
     }
 
     async fn put_obs_overlay(&self, update_only: bool) -> Result<Value, String> {
-        self.put_obs_overlay_mode(update_only, false, false).await
+        self.put_obs_overlay_mode(update_only, false, false, None)
+            .await
     }
 
-    async fn put_obs_overlay_mode(
+    pub(super) async fn put_obs_overlay_mode(
         &self,
         update_only: bool,
         refresh_disconnected: bool,
         automatic: bool,
+        native_revision: Option<u64>,
     ) -> Result<Value, String> {
-        self.require_network()?;
+        if native_revision.is_none() && !automatic {
+            self.require_network()?;
+        }
         let gate = self.lock()?.obs_activity.source_gate.clone();
         let _gate = gate.lock().await;
-        self.require_network()?;
         let (request, (settings, password), url) = {
             let mut state = self.lock()?;
+            if state.shutdown.is_cancelled()
+                || state.network_disabled
+                    && !(state.saved_account_qr && (native_revision.is_some() || automatic))
+            {
+                return Err("离线窗口无法同步 OBS 来源".into());
+            }
+            if native_revision
+                .is_some_and(|rev| state.config_snapshot.is_none() || state.config_revision != rev)
+            {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
             if !state.overlay_settings.enabled || state.overlay_server.is_none() {
                 return Err("请先启用 OBS 叠加层".into());
             }
@@ -869,7 +1005,8 @@ impl Application {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or("缺少叠加层设置")?;
-            let (request, link) = Self::begin_obs_probe_in(&mut state)?;
+            let (mut request, link) = Self::begin_obs_probe_in(&mut state)?;
+            request.native_revision = native_revision;
             state.obs_status["overlay_sync"] = json!({"state":"syncing"});
             (request, link, url)
         };
@@ -884,7 +1021,9 @@ impl Application {
             update_only,
             refresh_disconnected,
             || hub.obs_health().0 == 0,
-            || !automatic || self.lock().is_ok_and(|state| state.owns_overlay_endpoint().unwrap_or(false)),
+            || self.lock().is_ok_and(|state| !request.cancel.is_cancelled()
+                && native_revision.is_none_or(|rev| state.config_snapshot.is_some() && state.config_revision == rev)
+                && (!automatic || state.owns_overlay_endpoint().unwrap_or(false))),
         )) => result.unwrap_or(Err(ObsError::Timeout)),
         };
         // A source conflict is not a failed transport. Remote-address refusal
@@ -906,6 +1045,8 @@ impl Application {
         if state.obs_activity.epoch != request.epoch
             || request.cancel.is_cancelled()
             || state.overlay_server.is_none()
+            || native_revision
+                .is_some_and(|rev| state.config_snapshot.is_none() || state.config_revision != rev)
             || state.overlay_view()["url"] != url
         {
             return Err(OBS_ACTIVITY_CANCELLED.into());
@@ -1019,6 +1160,9 @@ impl Application {
             };
             let cancel = state.obs_activity.cancel.clone();
             let operation = match action {
+                ObsAction::Launch | ObsAction::StorePassword => {
+                    return Err("无效的 OBS 操作".into());
+                }
                 ObsAction::Probe => {
                     let mut ticket = Self::next_obs_probe(&mut state);
                     ticket.native_revision = revision;
@@ -1067,12 +1211,11 @@ fn obs_outcome(result: Result<Value, String>, launched: bool) -> Value {
 
 /// `Ok(true)` when OBS was started now; `Ok(false)` when it was not needed
 /// (switched off, OBS on another computer, or already running).
-fn launch_obs_if_needed(settings: &ObsSettings) -> Result<bool, ObsError> {
-    if !settings.auto_launch || !settings.is_local() || obs_process::is_running() {
+fn launch_obs_if_needed(settings: &ObsSettings, process: ObsProcess) -> Result<bool, ObsError> {
+    if !settings.auto_launch || !settings.is_local() {
         return Ok(false);
     }
-    obs_process::launch(&obs_process::resolve(settings.executable.as_deref())?)?;
-    Ok(true)
+    (process.0)(settings)
 }
 
 /// Installed OBS for display in settings, as a plain path string.
@@ -1084,10 +1227,9 @@ async fn perform(
     action: &str,
     payload: &Value,
     session: &BiliSession,
-    device: LivehimeDevice,
+    client: &BroadcastClient,
     face: Option<(u64, FaceChallenge)>,
 ) -> Result<Operation, BiliError> {
-    let client = BroadcastClient::new(device)?;
     match action {
         "bili.broadcast.refresh" => {
             let room = client.own_room(session).await?;
@@ -2276,6 +2418,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_overlay_add_from_disabled_rejects_late_source_after_endpoint_edit() {
+        use crate::{
+            OfflinePreview,
+            preview_obs::{ObsSettingsEdit, OverlayAction},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let profile =
+            Arc::new(OfflinePreview::open_account_profile(Some(directory.path())).unwrap());
+        assert!(
+            profile
+                .app
+                .sync_existing_obs_overlay(&json!({"automatic":true}))
+                .await
+                .unwrap_err()
+                .contains("离线测试窗口")
+        );
+        let fixture = obs_fixture(None, true).await;
+        // Both the explicit operation and update-only recovery use the same owned peer.
+        let settings = ObsSettings {
+            port: fixture.port,
+            ..Default::default()
+        };
+        let rev = |snap: Value| snap["config_revision"].as_u64().unwrap();
+        let first = rev(profile.snapshot_since(None).unwrap());
+        let ready = rev(profile
+            .edit_obs_settings(ObsSettingsEdit {
+                revision: first,
+                settings: settings.clone(),
+            })
+            .await
+            .unwrap());
+        profile
+            .app
+            .start_overlay(crate::bundled_overlay_assets())
+            .await;
+        let endpoint = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let pending = tokio::spawn({
+            let profile = profile.clone();
+            async move { profile.overlay_action(ready, OverlayAction::Add).await }
+        });
+        tokio::time::timeout(Duration::from_secs(4), fixture.first_version.notified())
+            .await
+            .unwrap();
+        let snapshot = profile.snapshot_since(None).unwrap();
+        assert_eq!(snapshot["overlay"]["running"], true);
+        profile
+            .edit_obs_settings(ObsSettingsEdit {
+                revision: rev(snapshot),
+                settings: ObsSettings {
+                    port: endpoint.local_addr().unwrap().port(),
+                    ..settings
+                },
+            })
+            .await
+            .unwrap();
+        fixture.release_version.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), pending)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            !fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(kind, _)| kind == "CreateInput")
+        );
+    }
+
+    #[tokio::test]
     async fn native_obs_control_discards_late_receipt_after_local_settings_save() {
         use crate::{
             OfflinePreview,
@@ -2548,11 +2766,11 @@ mod tests {
             auto_launch: false,
             ..ObsSettings::default()
         };
-        assert!(!launch_obs_if_needed(&off).unwrap());
+        assert!(!launch_obs_if_needed(&off, ObsProcess::default()).unwrap());
         let remote = ObsSettings {
             host: "obs-pc.lan".into(),
             ..ObsSettings::default()
         };
-        assert!(!launch_obs_if_needed(&remote).unwrap());
+        assert!(!launch_obs_if_needed(&remote, ObsProcess::default()).unwrap());
     }
 }

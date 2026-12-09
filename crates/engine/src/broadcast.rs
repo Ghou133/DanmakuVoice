@@ -230,6 +230,7 @@ fn embedded_user_agent(build: u64) -> String {
 }
 
 pub struct BroadcastClient {
+    expected_room: Option<u64>,
     http: Client,
     base: Url,
     /// `api.bilibili.com`, which hosts the risk-control (gaia-vgate) endpoints.
@@ -244,12 +245,32 @@ pub struct BroadcastClient {
 impl BroadcastClient {
     pub fn new(device: LivehimeDevice) -> Result<Self, BiliError> {
         Ok(Self {
+            expected_room: None,
             http: http_client()?,
             base: Url::parse(API).expect("fixed API URL"),
             risk_base: Url::parse(RISK_API).expect("fixed API URL"),
             device,
             versions: &ANNOUNCED_VERSION,
         })
+    }
+
+    pub fn for_room(mut self, room: Option<u64>) -> Self {
+        self.expected_room = room;
+        self
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    pub fn loopback_fixture(port: u16, device: LivehimeDevice) -> Result<Self, BiliError> {
+        let mut client = Self::new(device)?;
+        client.http = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .map_err(|_| BiliError::Network)?;
+        client.base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("loopback");
+        client.risk_base = client.base.clone();
+        Ok(client)
     }
 
     /// Ask the app-blink API for the current desktop version and remember it.
@@ -378,6 +399,12 @@ impl BroadcastClient {
         let room_id = id(&value["data"]["room_id"])
             .filter(|id| *id > 0)
             .ok_or(BiliError::NoOwnRoom)?;
+        if self
+            .expected_room
+            .is_some_and(|expected| expected != room_id)
+        {
+            return Err(BiliError::Protocol("本人直播间已变化，请刷新开播台"));
+        }
         let value = self
             .get(
                 "/room/v1/Room/get_info",
@@ -944,6 +971,7 @@ mod tests {
             .unwrap();
         (
             BroadcastClient {
+                expected_room: None,
                 http,
                 risk_base: base.clone(),
                 base,

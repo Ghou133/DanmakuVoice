@@ -1,0 +1,313 @@
+use crate::bridge::View;
+use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
+use eframe::egui;
+use serde_json::Value;
+
+#[derive(Default, Clone, Debug)]
+pub struct OverlayView {
+    pub(crate) settings: OverlaySettings,
+    pub(crate) running: bool,
+    pub(crate) url: String,
+    status: String,
+    canvas: [f32; 2],
+}
+
+impl OverlayView {
+    pub fn read(snapshot: &Value) -> Result<Self, String> {
+        let overlay = &snapshot["overlay"];
+        let obs = &snapshot["obs"]["status"];
+        let sync = &obs["overlay_sync"];
+        let status = match sync["state"].as_str() {
+            Some("missing") => "OBS 中没有托管来源，请使用「添加到 OBS」",
+            Some("ready" | "updated") => "OBS 来源已同步",
+            Some("error" | "paused") => sync["message"].as_str().unwrap_or("请重新同步"),
+            _ => "",
+        };
+        Ok(Self {
+            settings: serde_json::from_value(overlay["settings"].clone())
+                .map_err(|e| e.to_string())?,
+            running: overlay["running"].as_bool().unwrap_or(false),
+            url: overlay["url"].as_str().unwrap_or_default().into(),
+            status: overlay["error"].as_str().unwrap_or(status).into(),
+            canvas: [
+                obs["canvas_width"].as_u64().unwrap_or(1920) as f32,
+                obs["canvas_height"].as_u64().unwrap_or(1080) as f32,
+            ],
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct OverlayPane {
+    draft: Option<(u64, OverlaySettings)>,
+    pub error: Option<String>,
+}
+
+impl OverlayPane {
+    pub fn is_open(&self) -> bool {
+        self.draft.is_some()
+    }
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &View,
+        enabled: bool,
+    ) -> (bool, Option<OverlayAction>) {
+        let saved = &view.overlay;
+        let Some((rev, draft)) = &mut self.draft else {
+            if ui.button("网页叠加层").clicked() {
+                self.draft = Some((view.revision, saved.settings.clone()));
+            }
+            return (self.draft.is_some(), None);
+        };
+        if ui.button("返回设置").clicked() {
+            self.draft = None;
+            return (true, None);
+        }
+        if *rev != view.revision {
+            *rev = view.revision;
+            *draft = saved.settings.clone();
+        }
+        let mut action = None;
+        egui::ScrollArea::vertical()
+            .id_salt("overlay controls")
+            .show(ui, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.checkbox(&mut draft.enabled, "启用网页叠加层");
+                    ui.label("主标题");
+                    let heading = ui.text_edit_singleline(&mut draft.title);
+                    ui.label("副标题");
+                    let subheading = ui.text_edit_singleline(&mut draft.tagline);
+                    placement_editor(ui, draft, saved.canvas, heading.id, subheading.id);
+                    ui.label("拖动标题调整位置，拖动右下角缩放，双击标题或副标题编辑");
+                    ui.horizontal_wrapped(|ui| {
+                        for (corner, name) in [
+                            (OverlayCorner::TopLeft, "左上"),
+                            (OverlayCorner::TopRight, "右上"),
+                            (OverlayCorner::BottomLeft, "左下"),
+                            (OverlayCorner::BottomRight, "右下"),
+                        ] {
+                            ui.selectable_value(&mut draft.corner, corner, name);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut draft.offset_x)
+                                .range(-8192..=8192)
+                                .prefix("X "),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut draft.offset_y)
+                                .range(-8192..=8192)
+                                .prefix("Y "),
+                        );
+                    });
+                    ui.add(egui::Slider::new(&mut draft.scale, 0.5..=2.).text("缩放"));
+                    ui.add(egui::Slider::new(&mut draft.vignette, 0.0..=1.).text("暗角"));
+                    ui.add(
+                        egui::Slider::new(&mut draft.history_opacity, 0.3..=1.).text("历史清晰度"),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut draft.show_danmaku, "弹幕");
+                        ui.checkbox(&mut draft.show_gift, "礼物");
+                        ui.checkbox(&mut draft.show_super_chat, "醒目留言");
+                        ui.checkbox(&mut draft.show_guard, "大航海");
+                        ui.checkbox(&mut draft.merge_duplicates, "合并重复");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("昵称");
+                        for (mode, label) in [
+                            (OverlayNames::None, "隐藏"),
+                            (OverlayNames::Special, "仅特殊消息"),
+                            (OverlayNames::All, "全部"),
+                        ] {
+                            ui.selectable_value(&mut draft.names, mode, label);
+                        }
+                    });
+                    if ui
+                        .add_enabled(
+                            *draft != saved.settings || draft.enabled && !saved.running,
+                            egui::Button::new("保存叠加层设置"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(OverlayAction::Save(draft.clone()));
+                    }
+                    if ui
+                        .add_enabled(*draft == saved.settings, egui::Button::new("添加到 OBS"))
+                        .clicked()
+                    {
+                        action = Some(OverlayAction::Add);
+                    }
+                    ui.add_enabled_ui(saved.running, |ui| {
+                        if ui
+                            .add_enabled(
+                                draft.title != saved.settings.title && {
+                                    let mut copy = draft.clone();
+                                    copy.title = saved.settings.title.clone();
+                                    copy == saved.settings
+                                },
+                                egui::Button::new("仅保存主标题"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(OverlayAction::Title(draft.title.clone()));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("打开网页预览").clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(&saved.url));
+                            }
+                            if ui.button("复制来源地址").clicked() {
+                                ui.ctx().copy_text(saved.url.clone());
+                            }
+                            for (label, op) in [
+                                ("预览弹幕", OverlayAction::Sample(false)),
+                                ("预览醒目留言", OverlayAction::Sample(true)),
+                                ("同步已有来源", OverlayAction::Sync),
+                                ("重置来源地址", OverlayAction::ResetToken),
+                            ] {
+                                if ui
+                                    .add_enabled(*draft == saved.settings, egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    action = Some(op);
+                                }
+                            }
+                        });
+                    });
+                    ui.label(&saved.status);
+                    if let Some(error) = &self.error {
+                        ui.label(error);
+                    }
+                })
+            });
+        (true, action)
+    }
+}
+
+/// Drag in source coordinates. The browser artwork uses 72/48 design-pixel margins.
+fn placement_editor(
+    ui: &mut egui::Ui,
+    draft: &mut OverlaySettings,
+    canvas: [f32; 2],
+    heading: egui::Id,
+    subheading: egui::Id,
+) {
+    let canvas = egui::vec2(canvas[0].max(1.), canvas[1].max(1.));
+    let ratio = (ui.available_width() / canvas.x).min(170. / canvas.y);
+    if ratio <= 0. {
+        return;
+    }
+    let (stage, _) = ui.allocate_exact_size(canvas * ratio, egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(stage);
+    painter.rect_filled(stage, 4., egui::Color32::from_gray(31));
+    let design = (canvas.x / 1920.).min(canvas.y / 1080.) * ratio;
+    let margin = egui::vec2(72., 48.) * design * draft.scale;
+    let size = egui::vec2(540., 188.) * design * draft.scale;
+    let left = stage.left_top() + margin;
+    let right = stage.right_bottom() - size - margin;
+    let mut at_right = matches!(
+        draft.corner,
+        OverlayCorner::TopRight | OverlayCorner::BottomRight
+    );
+    let mut at_bottom = matches!(
+        draft.corner,
+        OverlayCorner::BottomLeft | OverlayCorner::BottomRight
+    );
+    let origin = egui::pos2(
+        if at_right { right.x } else { left.x },
+        if at_bottom { right.y } else { left.y },
+    );
+    let block = egui::Rect::from_min_size(
+        origin + egui::vec2(draft.offset_x as f32, draft.offset_y as f32) * ratio,
+        size,
+    );
+    let response = ui.interact(
+        stage.intersect(block),
+        ui.id().with("overlay-block"),
+        egui::Sense::click_and_drag(),
+    );
+    let handle = egui::Rect::from_min_size(block.max - egui::vec2(12., 12.), egui::vec2(12., 12.));
+    let resize = ui
+        .interact(
+            stage.intersect(handle),
+            ui.id().with("overlay-scale"),
+            egui::Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+    painter.rect_filled(block, 3., egui::Color32::from_gray(52));
+    for (at, text) in [
+        (block.min, &draft.title),
+        (block.left_center(), &draft.tagline),
+    ] {
+        painter.with_clip_rect(block.intersect(stage)).text(
+            at,
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional((68. * design * draft.scale).clamp(6., 24.)),
+            egui::Color32::WHITE,
+        );
+    }
+    painter.line_segment(
+        [handle.right_top(), handle.left_bottom()],
+        egui::Stroke::new(2., egui::Color32::LIGHT_GRAY),
+    );
+    if response.double_clicked()
+        && let Some(point) = response.interact_pointer_pos()
+    {
+        ui.memory_mut(|m| {
+            m.request_focus(if point.y < block.center().y {
+                heading
+            } else {
+                subheading
+            })
+        });
+    }
+    if !resize.dragged() && !response.dragged() {
+        return;
+    }
+    let mut pos = block.min;
+    if resize.dragged() {
+        let factor = 1. + resize.drag_delta().dot(size) / size.length_sq();
+        draft.scale = (draft.scale * factor).clamp(0.5, 2.);
+    } else {
+        pos += response.drag_delta();
+    }
+    let margin = egui::vec2(72., 48.) * design * draft.scale;
+    let size = egui::vec2(540., 188.) * design * draft.scale;
+    let left = stage.left_top() + margin;
+    let right = stage.right_bottom() - size - margin;
+    pos.x = pos
+        .x
+        .clamp(stage.left(), (stage.right() - size.x).max(stage.left()));
+    pos.y = pos
+        .y
+        .clamp(stage.top(), (stage.bottom() - size.y).max(stage.top()));
+    if !resize.dragged() {
+        if (pos.x - left.x).abs() <= 12. {
+            pos.x = left.x;
+            at_right = false;
+        } else if (pos.x - right.x).abs() <= 12. {
+            pos.x = right.x;
+            at_right = true;
+        }
+        if (pos.y - left.y).abs() <= 12. {
+            pos.y = left.y;
+        } else if (pos.y - right.y).abs() <= 12. {
+            pos.y = right.y;
+        }
+        at_bottom = pos.y + size.y / 2. > stage.center().y;
+    }
+    draft.corner = match (at_right, at_bottom) {
+        (false, false) => OverlayCorner::TopLeft,
+        (true, false) => OverlayCorner::TopRight,
+        (false, true) => OverlayCorner::BottomLeft,
+        (true, true) => OverlayCorner::BottomRight,
+    };
+    draft.offset_x = ((pos.x - if at_right { right.x } else { left.x }) / ratio)
+        .round()
+        .clamp(-8192., 8192.) as i32;
+    draft.offset_y = ((pos.y - if at_bottom { right.y } else { left.y }) / ratio)
+        .round()
+        .clamp(-8192., 8192.) as i32;
+}

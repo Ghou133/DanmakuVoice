@@ -6,6 +6,7 @@ mod about;
 mod audience;
 mod backup;
 mod bridge;
+mod broadcast_console;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
@@ -39,6 +40,7 @@ mod obs_settings;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
+mod overlay_settings;
 mod pacing;
 mod readings;
 mod reference_edit;
@@ -689,6 +691,9 @@ impl App {
         self.readings = None;
         if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
             login.dismiss();
+        }
+        if let Some(b) = &mut self.bridge {
+            b.close_console();
         }
         self.guide = None;
         self.options.setup = false;
@@ -1734,6 +1739,15 @@ impl eframe::App for App {
                                 && self.guide.is_none()
                                 && self.readings.is_none()
                             {
+                                if !self.obs_pane.is_open()
+                                    && !b.overlay_pane.is_open()
+                                    && b.show_console(ui)
+                                {
+                                    return;
+                                }
+                                if !self.obs_pane.is_open() && b.show_overlay(ui) {
+                                    return;
+                                }
                                 let was_open = self.obs_pane.is_open();
                                 b.show_obs(&mut self.obs_pane, ui, english);
                                 if was_open || self.obs_pane.is_open() {
@@ -1934,6 +1948,8 @@ impl eframe::App for App {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics.close();
                 b.logout_review = None;
+                b.close_console();
+                b.overlay_pane = Default::default();
             }
             self.about = Default::default();
             self.obs_pane = Default::default();

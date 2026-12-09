@@ -20,6 +20,8 @@ pub struct View {
     pub muted: bool,
     pub speech: bool,
     pub revision: u64,
+    pub console: crate::broadcast_console::ConsoleView,
+    pub overlay: crate::overlay_settings::OverlayView,
     pub obs_settings: danmakuvoice::preview_obs::ObsSettings,
     pub voices: crate::voices::VoicePanel,
     #[cfg(feature = "qa-fixtures")]
@@ -65,6 +67,8 @@ impl View {
             history: crate::history::HistoryHead::read(&v)?,
             readings,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
+            console: crate::broadcast_console::ConsoleView::read(&v)?,
+            overlay: crate::overlay_settings::OverlayView::read(&v)?,
             obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
                 .map_err(|_| "无 OBS 设置字段")?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
@@ -97,6 +101,10 @@ fn retain_backup(
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
     Logout(danmakuvoice::NativeLogout),
+    Console(
+        danmakuvoice::native_console::ConsoleScope,
+        danmakuvoice::native_console::ConsoleAction,
+    ),
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
@@ -107,6 +115,7 @@ enum Command {
     SaveModel(Box<ModelVoice>),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
+    Overlay(u64, danmakuvoice::preview_obs::OverlayAction),
     ObsControl(danmakuvoice::preview_obs::ObsControl),
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
@@ -182,6 +191,12 @@ enum Reply {
     },
     RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
+    Console(
+        danmakuvoice::native_console::ConsoleScope,
+        Result<danmakuvoice::native_console::ConsoleOutcome, String>,
+        Result<Box<View>, String>,
+    ),
+    Overlay(Result<Box<View>, String>, Option<String>),
     ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
@@ -229,6 +244,9 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    forget_console: Option<danmakuvoice::native_console::ConsoleScope>,
+    pub console_pane: crate::broadcast_console::ConsolePane,
+    pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: crate::settings::Diagnostics,
     pub restore_reply: Option<RestoreReply>,
@@ -370,7 +388,7 @@ impl Bridge {
         )
     }
 
-    fn open_worker(
+    pub(crate) fn open_worker(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
         demo_voice: bool,
@@ -411,6 +429,11 @@ impl Bridge {
                     send(Reply::View(Err(e)));
                     return;
                 }
+            };
+            let overlay_feed = if account {
+                runtime.block_on(controller.start_native_overlay())
+            } else {
+                None
             };
             let initial = || {
                 #[cfg(feature = "qa-fixtures")]
@@ -460,6 +483,14 @@ impl Bridge {
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
                     )),
+                    Command::Console(scope, action) => {
+                        let result = runtime.block_on(controller.console_action(scope, action));
+                        send(Reply::Console(
+                            scope,
+                            result,
+                            controller.snapshot_since(None).and_then(View::read),
+                        ));
+                    }
                     Command::Diagnostics => {
                         send(Reply::Diagnostics(controller.diagnostics_report()))
                     }
@@ -494,6 +525,12 @@ impl Bridge {
                             ),
                         };
                         send(Reply::Preset { receipt, view });
+                    }
+                    Command::Overlay(revision, action) => {
+                        let result = runtime.block_on(controller.overlay_action(revision, action));
+                        let error = result.as_ref().err().cloned();
+                        let snapshot = result.or_else(|_| controller.snapshot_since(None));
+                        send(Reply::Overlay(snapshot.and_then(View::read), error));
                     }
                     Command::ObsControl(request) => {
                         send(Reply::ObsControl(crate::obs_settings::Receipt {
@@ -671,6 +708,10 @@ impl Bridge {
                     Command::History(h) => send(Reply::History(h.execute(&controller))),
                 };
             }
+            if let Some(task) = overlay_feed {
+                task.abort();
+                let _ = runtime.block_on(task);
+            }
             if let Some(task) = room_task {
                 task.abort();
                 let _ = runtime.block_on(controller.stop_account_room());
@@ -699,6 +740,9 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            forget_console: None,
+            console_pane: Default::default(),
+            overlay_pane: Default::default(),
             obs_reply: None,
             diagnostics: Default::default(),
             restore_reply: None,
@@ -738,7 +782,29 @@ impl Bridge {
             view.history = crate::history::HistoryHead::from_stats(&room.history);
         }
     }
+    pub fn close_console(&mut self) {
+        if self.console_pane.is_open() {
+            self.forget_console = self
+                .view
+                .as_ref()
+                .map(|v| v.console.scope)
+                .filter(|s| s.room.is_some());
+            self.console_pane.close();
+        }
+        self.flush_console_close();
+    }
+    fn flush_console_close(&mut self) {
+        if !self.pending
+            && let Some(scope) = self.forget_console.take()
+        {
+            self.queue_change(Command::Console(
+                scope,
+                danmakuvoice::native_console::ConsoleAction::Forget,
+            ));
+        }
+    }
     pub(crate) fn refresh_account(&mut self) {
+        self.flush_console_close();
         if !self.pending
             && self
                 .account_changed
@@ -792,6 +858,21 @@ impl Bridge {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
                 return None;
+            }
+            Reply::Console(scope, result, view) => {
+                if self
+                    .account_changed
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    self.console_pane.close();
+                } else if let Ok(v) = &view {
+                    self.console_pane.settle(scope, &v.console, result);
+                }
+                view
+            }
+            Reply::Overlay(view, error) => {
+                self.overlay_pane.error = error;
+                view
             }
             Reply::ObsControl(receipt) => {
                 self.obs_reply = Some(receipt);
@@ -1039,6 +1120,35 @@ impl Bridge {
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
+    }
+    pub fn show_console(&mut self, ui: &mut eframe::egui::Ui) -> bool {
+        let Some(view) = &self.view else { return false };
+        if self.login.is_none() {
+            return false;
+        }
+        let was_open = self.console_pane.is_open();
+        let (open, action) = self.console_pane.show(ui, &view.console, !self.pending);
+        if was_open && !self.console_pane.is_open() {
+            self.forget_console = Some(view.console.scope).filter(|s| s.room.is_some());
+            self.flush_console_close();
+            return true;
+        }
+        if let Some(action) = action {
+            self.queue_change(Command::Console(view.console.scope, action));
+        }
+        open
+    }
+
+    pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
+        let Some(view) = &self.view else { return false };
+        if self.login.is_none() {
+            return false;
+        }
+        let (open, action) = self.overlay_pane.show(ui, view, !self.pending);
+        if let Some(action) = action {
+            self.queue_change(Command::Overlay(view.revision, action));
+        }
+        open
     }
     pub fn show_obs(
         &mut self,

@@ -7,11 +7,103 @@ pub use danmakuvoice_engine::obs::{
 };
 use serde_json::Value;
 
+pub use danmakuvoice_engine::storage::{OverlayCorner, OverlayNames, OverlaySettings};
+
+pub enum OverlayAction {
+    Save(OverlaySettings),
+    Title(String),
+    ResetToken,
+    Sample(bool),
+    Add,
+    Sync,
+}
+
+impl OfflinePreview {
+    #[cfg(feature = "qa-broadcast")]
+    pub fn inject_obs_process(
+        &self,
+        operation: fn(&ObsSettings) -> Result<bool, danmakuvoice_engine::obs::ObsError>,
+    ) -> Result<(), String> {
+        self.app.lock()?.obs_activity.process = super::broadcast::ObsProcess(operation);
+        Ok(())
+    }
+
+    pub async fn start_native_overlay(&self) -> Option<tokio::task::JoinHandle<()>> {
+        if self.app.lock().is_ok_and(|s| s.saved_account_qr) {
+            self.app
+                .start_overlay(crate::bundled_overlay_assets())
+                .await;
+            let app = self.app.clone();
+            Some(tokio::spawn(async move { app.run_overlay_feed().await }))
+        } else {
+            None
+        }
+    }
+
+    pub async fn overlay_action(
+        &self,
+        revision: u64,
+        action: OverlayAction,
+    ) -> Result<Value, String> {
+        let serial = self.changes.lock().await;
+        {
+            let state = self.app.lock()?;
+            if !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision
+            {
+                return Err("叠加层设置已变更，请重新打开后重试".into());
+            }
+        }
+        use serde_json::json;
+        let (name, payload) = match action {
+            OverlayAction::Save(settings) => ("overlay.save", json!({"settings":settings})),
+            OverlayAction::Title(title) => ("overlay.title.save", json!({"title":title})),
+            OverlayAction::ResetToken => ("overlay.token.reset", json!({})),
+            OverlayAction::Sample(paid) => (
+                "overlay.test",
+                json!({"kind":if paid {"super_chat"} else {"danmaku"}}),
+            ),
+            OverlayAction::Add | OverlayAction::Sync => {
+                let mut revision = revision;
+                if matches!(action, OverlayAction::Add) {
+                    let mut settings = self.app.lock()?.overlay_settings.clone();
+                    if !settings.enabled {
+                        settings.enabled = true;
+                        let saved = self
+                            .app
+                            .dispatch("overlay.save", json!({"settings":settings}))
+                            .await?;
+                        revision = saved["config_revision"].as_u64().ok_or("缺少配置修订")?;
+                    }
+                }
+                drop(serial);
+                let found = self
+                    .app
+                    .put_obs_overlay_mode(
+                        matches!(action, OverlayAction::Sync),
+                        false,
+                        false,
+                        Some(revision),
+                    )
+                    .await?;
+                let mut snapshot = self.app.snapshot()?;
+                snapshot["result"] = found;
+                return Ok(snapshot);
+            }
+        };
+        self.app.dispatch(name, payload).await
+    }
+}
+
 pub type ObsPassword = zeroize::Zeroizing<String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObsAction {
     Probe,
+    Launch,
+    StorePassword,
     ReadBitrate,
     SaveBitrate(u32),
 }
@@ -19,12 +111,16 @@ pub enum ObsAction {
 #[derive(Debug)]
 pub enum ObsObservation {
     Connection(ObsProbe),
+    Launched(bool, ObsProbe),
+    PasswordStored,
     Bitrate(ObsBitrate),
 }
 
 impl ObsObservation {
     pub(super) fn into_json(self) -> Value {
         match self {
+            Self::PasswordStored => Value::Null,
+            Self::Launched(started, found) => serde_json::json!({"launched":started,"probe":found}),
             Self::Connection(found) => serde_json::json!(found),
             Self::Bitrate(found) => serde_json::json!(found),
         }
@@ -47,6 +143,32 @@ pub struct ObsSettingsEdit {
 
 impl OfflinePreview {
     pub async fn run_obs_control(&self, request: ObsControl) -> Result<ObsObservation, String> {
+        if request.action == ObsAction::Launch {
+            return self
+                .app
+                .launch_obs_scoped(Some((request.revision, request.password)))
+                .await
+                .map(|(started, found)| ObsObservation::Launched(started, found));
+        }
+        if request.action == ObsAction::StorePassword {
+            let _serial = self.changes.lock().await;
+            let mut state = self.app.lock()?;
+            if !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != request.revision
+            {
+                return Err("OBS 设置已变更，请重读后重试".into());
+            }
+            let password = request.password.unwrap_or_default();
+            state
+                .store
+                .save_obs_password(&password)
+                .map_err(super::display)?;
+            state.obs_has_password = !password.is_empty();
+            state.invalidate_obs_activity(true);
+            return Ok(ObsObservation::PasswordStored);
+        }
         self.app
             .obs_control(request.action, Some((request.revision, request.password)))
             .await

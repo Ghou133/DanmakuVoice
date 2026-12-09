@@ -93,6 +93,8 @@ fn serve(listener: TcpListener, exchanges: Vec<Exchange>) -> Vec<(String, Value)
 }
 
 struct Window {
+    console: bool,
+    overlay: bool,
     pane: ObsPane,
     bridge: Bridge,
     context: Context,
@@ -102,15 +104,48 @@ struct Window {
 
 impl Window {
     fn open(port: u16) -> Self {
+        Self::profile(port, None)
+    }
+    fn profile(port: u16, platform: Option<u16>) -> Self {
         let profile = tempfile::tempdir().unwrap();
         let cleanup = Cleanup::default();
         let context = Context::default();
+        #[cfg(feature = "qa-fixtures")]
+        let bridge = {
+            let parent = profile.path().to_owned();
+            Bridge::open_worker(
+                context.clone(),
+                cleanup.clone(),
+                false,
+                danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+                true,
+                move || {
+                    let profile =
+                        danmakuvoice::OfflinePreview::open_account_profile(Some(&parent))?;
+                    if let Some(port) = platform {
+                        profile.seed_broadcast_fixture(port)?;
+                        profile.inject_obs_process(|_| {
+                            Err(danmakuvoice_engine::obs::ObsError::NotInstalled)
+                        })?;
+                    } else {
+                        profile.inject_obs_process(|_| {
+                            LAUNCH_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Ok(true)
+                        })?;
+                    }
+                    Ok(profile)
+                },
+            )
+        };
+        #[cfg(not(feature = "qa-fixtures"))]
         let bridge = Bridge::open_account(
             context.clone(),
             cleanup.clone(),
             Some(profile.path().into()),
         );
         let mut window = Self {
+            console: false,
+            overlay: false,
             pane: ObsPane::default(),
             bridge,
             cleanup,
@@ -123,6 +158,7 @@ impl Window {
             revision: view.revision,
             settings: ObsSettings {
                 port,
+                enabled: platform.is_some(),
                 ..view.obs_settings.clone()
             },
         });
@@ -142,7 +178,15 @@ impl Window {
                 )),
                 ..Default::default()
             },
-            |ui| self.bridge.show_obs(&mut self.pane, ui, true),
+            |ui| {
+                if self.console {
+                    self.bridge.show_console(ui);
+                } else if self.overlay {
+                    self.bridge.show_overlay(ui);
+                } else {
+                    self.bridge.show_obs(&mut self.pane, ui, true);
+                }
+            },
         );
         output.textures_delta.clear();
         output
@@ -159,17 +203,30 @@ impl Window {
         let pos = self
             .locate(label)
             .unwrap_or_else(|| panic!("missing control {label}"));
-        for pressed in [true, false] {
-            self.frame(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
-        }
+        self.click_at(pos);
+    }
+
+    fn pointer(&mut self, pos: egui::Pos2, pressed: bool) -> egui::FullOutput {
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ])
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) -> egui::FullOutput {
+        self.pointer(pos, true);
+        self.pointer(pos, false)
+    }
+
+    fn drag(&mut self, from: egui::Pos2, delta: egui::Vec2) {
+        self.pointer(from, true);
+        self.frame(vec![Event::PointerMoved(from + delta)]);
+        self.pointer(from + delta, false);
     }
 
     fn target(&mut self, old: &str, new: &str) {
@@ -344,3 +401,277 @@ fn late_bitrate_receipt_is_discarded_when_the_saved_view_changes_before_paint() 
     server.join().unwrap();
     window.finish();
 }
+
+#[test]
+fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
+    use std::io::{Read, Write};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let finish = done.clone();
+    let server = thread::spawn(move || {
+        let mut source = Value::Null;
+        let mut created = 0;
+        while !finish.load(Ordering::Acquire) {
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            socket
+                .send(Message::text(r#"{"op":0,"d":{"rpcVersion":1}}"#))
+                .unwrap();
+            socket.read().unwrap();
+            socket.send(Message::text(r#"{"op":2,"d":{}}"#)).unwrap();
+            while let Ok(Message::Text(text)) = socket.read() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let d = &v["d"];
+                let mut code = 100;
+                let data = match d["requestType"].as_str().unwrap() {
+                    "GetVersion" => json!({"obsVersion":"fixture","obsWebSocketVersion":"5"}),
+                    "GetStreamStatus" => json!({"outputActive":false}),
+                    "GetVideoSettings" => json!({"baseWidth":1920,"baseHeight":1080}),
+                    "GetCurrentProgramScene" => json!({"currentProgramSceneName":"fixture"}),
+                    "GetInputSettings" if source.is_null() => {
+                        code = 600;
+                        Value::Null
+                    }
+                    "GetInputSettings" => {
+                        json!({"inputKind":"browser_source","inputSettings":source})
+                    }
+                    "SetInputSettings" => {
+                        assert!(!source.is_null());
+                        assert_eq!(d["requestData"]["overlay"], true);
+                        source = d["requestData"]["inputSettings"].clone();
+                        Value::Null
+                    }
+                    "CreateInput" => {
+                        source = d["requestData"]["inputSettings"].clone();
+                        created += 1;
+                        Value::Null
+                    }
+                    "GetSceneItemId" => json!({"sceneItemId":7}),
+                    "GetSceneItemEnabled" => json!({"sceneItemEnabled":true}),
+                    "GetSourceActive" => json!({"videoActive":false,"videoShowing":false}),
+                    other => panic!("unexpected source mutation or request {other}"),
+                };
+                if socket.send(Message::text(json!({"op":7,"d":{"requestType":d["requestType"],"requestId":d["requestId"],"requestStatus":{"result":code==100,"code":code},"responseData":data}}).to_string())).is_err(){break;}
+            }
+        }
+        created
+    });
+    let mut w = Window::open(port);
+    w.overlay = true;
+    w.click("网页叠加层");
+    let view = || "启用网页叠加层";
+    assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
+    w.click(view());
+    w.click("保存叠加层设置");
+    w.wait();
+    assert!(w.bridge.view.as_ref().unwrap().overlay.running);
+    w.click("今晚的弹幕");
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Text("C26 fixture".into()),
+    ]);
+    w.click("仅保存主标题");
+    w.wait();
+    assert_eq!(
+        w.bridge.view.as_ref().unwrap().overlay.settings.title,
+        "C26 fixture"
+    );
+    let url = w.bridge.view.as_ref().unwrap().overlay.url.clone();
+    let preview = w.locate("打开网页预览").unwrap();
+    let output = w.click_at(preview);
+    assert!(output.platform_output.commands.iter().any(|cmd|
+        matches!(cmd, egui::OutputCommand::OpenUrl(target) if target.url == url && target.new_tab)
+    ));
+    let address = url.strip_prefix("http://").unwrap();
+    let (host, path) = address.split_once('/').unwrap();
+    let mut page = std::net::TcpStream::connect(host).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(
+        page,
+        "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut body = String::new();
+    page.read_to_string(&mut body).unwrap();
+    assert!(body.contains("200 OK") && body.contains("<html"));
+    for button in [
+        "预览弹幕",
+        "预览醒目留言",
+        "同步已有来源",
+        "添加到 OBS",
+        "同步已有来源",
+        "重置来源地址",
+    ] {
+        w.click(button);
+        assert!(w.bridge.pending, "{button}");
+        w.wait();
+        assert!(
+            w.bridge.overlay_pane.error.is_none(),
+            "{:?}",
+            w.bridge.overlay_pane.error
+        );
+    }
+    assert_ne!(w.bridge.view.as_ref().unwrap().overlay.url, url);
+    w.click(view());
+    w.click("保存叠加层设置");
+    w.wait();
+    assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
+    assert!(std::net::TcpStream::connect(host).is_err());
+    w.click("添加到 OBS");
+    w.wait();
+    assert!(w.bridge.view.as_ref().unwrap().overlay.running);
+    assert!(w.bridge.overlay_pane.error.is_none());
+    done.store(true, Ordering::Release);
+    assert_eq!(server.join().unwrap(), 1);
+    w.click("同步已有来源");
+    w.wait();
+    let error = w
+        .bridge
+        .overlay_pane
+        .error
+        .clone()
+        .expect("disconnected source sync failed");
+    assert!(w.locate(&error).is_some(), "sync failure is visible");
+    assert!(
+        w.locate("同步已有来源").is_some(),
+        "manual retry remains available"
+    );
+    w.finish();
+}
+
+#[test]
+fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
+    let mut w = Window::open(1);
+    w.overlay = true;
+    w.click("网页叠加层");
+    fn block(w: &mut Window) -> egui::Rect {
+        w.frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_gray(52) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("painted title block")
+    }
+    let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    let first = block(&mut w);
+    w.drag(first.center(), egui::vec2(35., -38.));
+    let moved = block(&mut w);
+    assert_ne!(moved.min, first.min);
+    w.drag(moved.max - egui::vec2(4., 4.), egui::vec2(22., 7.));
+    let scaled = block(&mut w);
+    assert!(scaled.width() > first.width());
+    // Leave the preceding drag outside egui's multi-click interval.
+    for _ in 0..40 {
+        w.frame(vec![]);
+    }
+    let title = scaled.min + egui::vec2(10., 3.);
+    w.click_at(title);
+    w.click_at(title);
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Text("Placement fixture".into()),
+    ]);
+    for label in ["暗角", "历史清晰度"] {
+        let pos = w.locate(label).unwrap();
+        w.click_at(egui::pos2(43., pos.y));
+    }
+    w.click("保存叠加层设置");
+    assert!(w.bridge.pending);
+    w.wait();
+    let overlay = &w.bridge.view.as_ref().unwrap().overlay;
+    assert!(!overlay.running);
+    assert_eq!(overlay.settings.title, "Placement fixture");
+    assert!(overlay.settings.scale > initial.scale);
+    assert_ne!(overlay.settings.offset_x, initial.offset_x);
+    assert_ne!(overlay.settings.vignette, initial.vignette);
+    assert_ne!(overlay.settings.history_opacity, initial.history_opacity);
+    w.finish();
+}
+
+#[cfg(feature = "qa-fixtures")]
+static LAUNCH_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "qa-fixtures")]
+#[test]
+fn explicit_local_launch_and_password_are_separate_from_read_only_probe() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        serve(
+            listener,
+            vec![
+                Exchange::PasswordProbe,
+                Exchange::PasswordProbe,
+                Exchange::PasswordProbe,
+            ],
+        )
+    });
+    let mut window = Window::open(port);
+    *window.pane.draft.as_mut().unwrap().password = "fixture-password".into();
+    window.run("Save password for OBS link");
+    let before = LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst);
+    window.run("Test connection");
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before
+    );
+    window.run("Launch local OBS");
+    assert!(
+        window
+            .locate("OBS launched and connected · 31.fixture")
+            .is_some()
+    );
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    server.join().unwrap();
+    let v = window.bridge.view.as_ref().unwrap();
+    window.bridge.save_obs(ObsSettingsEdit {
+        revision: v.revision,
+        settings: ObsSettings {
+            host: "fixture.invalid".into(),
+            ..v.obs_settings.clone()
+        },
+    });
+    window.wait();
+    window.click("Launch local OBS");
+    assert!(!window.bridge.pending);
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    window.finish();
+}
+
+#[cfg(feature = "qa-fixtures")]
+mod console_tests;
