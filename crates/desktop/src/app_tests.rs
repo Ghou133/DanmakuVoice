@@ -5946,7 +5946,10 @@ fn isolated_diagnostics_report_projects_only_status_codes() {
 
 #[tokio::test]
 async fn c22_reviewed_profile_clear() {
-    let profile = crate::OfflinePreview::open().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let profile = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    let external = parent.path().join("external-original.wav");
+    std::fs::write(&external, b"external").unwrap();
     let dir = profile.app.data_dir().unwrap();
     let db = rusqlite::Connection::open(dir.join("danmakuvoice.sqlite3")).unwrap();
     db.execute_batch("INSERT INTO protected_secrets VALUES ('c22',x'434D');")
@@ -5977,7 +5980,35 @@ async fn c22_reviewed_profile_clear() {
     assert!(profile.clear_reviewed_profile(rev).await.is_err());
     assert_eq!(count(), 1);
     db.execute_batch("DROP TRIGGER c22_fault").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let managed = dir.join("desktop-paths.json");
+        std::fs::write(&managed, b"{}").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&managed)
+            .unwrap();
+        let error = profile.clear_reviewed_profile(rev).await.unwrap_err();
+        assert!(!error.contains(dir.to_str().unwrap()));
+        assert_eq!(count(), 0);
+        assert!(managed.exists());
+        drop(held);
+    }
+    let rev = profile.snapshot_since(None).unwrap()["config_revision"]
+        .as_u64()
+        .unwrap();
     profile.clear_reviewed_profile(rev).await.unwrap();
     assert_eq!(count(), 0);
     assert_eq!(std::fs::read(dir.join("unknown")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(external).unwrap(), b"external");
+    assert!(!dir.join("desktop-paths.json").exists());
+    drop(db);
+    drop(profile);
+    let reopened = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    assert_eq!(
+        reopened.snapshot_since(None).unwrap()["onboarding_done"],
+        false
+    );
 }

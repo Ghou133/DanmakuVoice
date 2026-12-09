@@ -3585,7 +3585,9 @@ impl Application {
         let _late;
         let mut state = self.lock()?;
         state.store.clear_application_data().map_err(display)?;
-        dobao::DoubaoClient::resume_after_confirmed_login();
+        if native_revision.is_none() {
+            dobao::DoubaoClient::resume_after_confirmed_login();
+        }
         state.invalidate_obs_activity(true);
         state.prefs = state.store.load_desktop_preferences().map_err(display)?;
         state.prefs.authenticated = true;
