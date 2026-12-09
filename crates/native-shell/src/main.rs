@@ -368,6 +368,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     lake_volume: lake_volume::LakeVolume,
     voice_open: bool,
+    picker_motion: voices::PickerMotion,
     audience: audience::Pane,
     editing_preset: Option<String>,
     awaiting_reference: Option<String>,
@@ -1294,23 +1295,36 @@ impl eframe::App for App {
                 egui::pos2(foot_left, foot_bottom - 43.),
                 vec2(foot_width, 43.),
             );
-            let voice_button = Rect::from_min_size(
-                egui::pos2(foot_left - 16., foot_bottom - 98.),
-                vec2(145., 32.),
+            let dock_origin = egui::pos2(foot_left - 16., foot_bottom - 98.);
+            let switch = self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.view.as_ref())
+                .map(|view| voices::dock(ui, dock_origin, view, scene.night));
+            let voice_button = switch.as_ref().map_or(
+                Rect::from_min_size(dock_origin, vec2(145., 32.)),
+                |response| response.rect,
             );
-            let volume_bounds =
-                Rect::from_min_size(egui::pos2(foot_left, foot_bottom - 65.), vec2(85., 12.));
+            let volume_bounds = Rect::from_min_size(
+                egui::pos2(foot_left, foot_bottom - 65.),
+                vec2((voice_button.width() - 60.).max(45.), 12.),
+            );
             let voice_dock = voice_button.union(volume_bounds);
             let dock_active = !settings_modal
-                && !self.voice_open
                 && !self.audience.open()
                 && self.bridge.as_ref().is_some_and(|b| b.view.is_some());
             if dock_active
                 && let Some(b) = &mut self.bridge
                 && let Some(v) = &b.view
-                && let Some(action) =
-                    self.lake_volume
-                        .show(ui, volume_bounds, voice_dock, v, b.pending)
+                && let Some(action) = self.lake_volume.show(
+                    ui,
+                    volume_bounds,
+                    voice_dock,
+                    v,
+                    b.pending,
+                    self.reduced || !active,
+                    scene.night,
+                )
             {
                 b.submit(action);
             }
@@ -1791,21 +1805,8 @@ impl eframe::App for App {
                 self.drawer = true;
                 self.voice_open = false;
             }
-            let mut voice_switch = None;
-            if let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
-                let name = v
-                    .voices
-                    .current_name()
-                    .unwrap_or(tr("还没有声音", "No voices yet"));
-                let switch = ui.put(voice_button, egui::Button::new(name));
-                voice_switch = Some(switch.id);
-                if switch.clicked() {
-                    if self.drawer {
-                        self.leave.request(Nav::Voice, now);
-                    } else {
-                        self.voice_open = !self.voice_open;
-                    }
-                }
+            if !settings_modal && switch.is_some_and(|response| response.clicked()) {
+                self.voice_open = !self.voice_open;
             }
             if let Some(b) = &mut self.bridge
                 && let Some(scope) = &b.viewer_playback
@@ -1888,36 +1889,116 @@ impl eframe::App for App {
             } else {
                 self.drawer_exit = Default::default();
             }
-            if self.voice_open
+            let picker_open = self.voice_open && !settings_open;
+            let amount = self
+                .picker_motion
+                .pose(ui, picker_open, self.reduced || !active);
+            if !settings_open
+                && (picker_open || amount > 0.)
+                && let Some(b) = &mut self.bridge
+                && let Some(v) = &b.view
+            {
+                let feedback =
+                    b.error.is_some() || b.lake_cancel.is_some() || b.lake_result.is_some();
+                let bounds = voices::picker_rect(r, v.voices.count(), feedback);
+                let hidden = 1. - amount;
+                let scale = 1. - hidden * if picker_open { 0.02 } else { 0.03 };
+                let panel = Rect::from_center_size(
+                    bounds.center() + vec2(0., 8. * hidden),
+                    bounds.size() * scale,
+                );
+                if picker_open {
+                    // A newly opened or reopened menu must own the very next outside press.
+                    // Keep the dock available to toggle it closed and operate the waterline.
+                    let above_dock =
+                        Rect::from_min_max(r.min, egui::pos2(r.right(), voice_button.top()));
+                    let outside = ui
+                        .interact(
+                            above_dock,
+                            ui.id().with("picker-outside"),
+                            Sense::click() - Sense::focusable_noninteractive(),
+                        )
+                        .clicked();
+                    let pointer_close = ctx.input(|i| {
+                        i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|p| !panel.contains(p) && !voice_button.contains(p))
+                    });
+                    if outside
+                        || pointer_close
+                        || ctx
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    {
+                        self.voice_open = false;
+                        ctx.memory_mut(|m| m.request_focus(ui.id().with("voice-switch")));
+                        ctx.request_repaint();
+                    }
+                }
+                let mut painter = ui.painter().clone();
+                painter.set_opacity(amount.clamp(0., 1.));
+                self.glass
+                    .paint_rounded_sheet(&painter, panel, scene.night, 20);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("lake-picker")
+                        .max_rect(panel.shrink(16.)),
+                );
+                child.set_clip_rect(panel.shrink(12.).intersect(r));
+                drawer::style(&mut child, scene.night);
+                child.set_opacity(amount.clamp(0., 1.));
+                if !self.voice_open {
+                    child.disable();
+                }
+                if picker_open {
+                    child.interact(
+                        panel,
+                        child.id().with("surface"),
+                        Sense::click() - Sense::focusable_noninteractive(),
+                    );
+                }
+                voices::audition_status(&mut child, b, english);
+                let action = v.voices.picker(
+                    &mut child,
+                    english,
+                    !b.pending && b.lake_cancel.is_none(),
+                    v.speech,
+                    v.revision,
+                    !self.reduced && active && picker_open,
+                );
+                if self.voice_open {
+                    match action {
+                        Some(voices::VoiceAction::Manage) => {
+                            self.drawer_page = drawer::Page::Voices
+                        }
+                        Some(voices::VoiceAction::Add) => self.drawer_page = drawer::Page::AddVoice,
+                        Some(voices::VoiceAction::Audition(target)) => {
+                            b.audition_lake(target, v.revision)
+                        }
+                        Some(voices::VoiceAction::Speech(value)) => {
+                            b.submit(danmakuvoice::PreviewAction::Speech(value))
+                        }
+                        Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
+                        _ => {}
+                    }
+                }
+            }
+            if settings_voice
+                && self.voice_open
                 && !self.drawer
                 && let Some(b) = &mut self.bridge
-                && let Some(view) = &b.view
+                && b.view.is_some()
+                && let Some(surface) = surface.as_mut()
             {
                 let page = self.drawer_page;
-                let from_settings = matches!(page, drawer::Page::Voices | drawer::Page::AddVoice);
-                let panel = if from_settings {
-                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings)
-                } else {
-                    voices::picker_rect(r, voice_button, view.voices.count())
-                };
-                let voice_ui = if let Some(surface) = surface.as_mut().filter(|_| from_settings) {
-                    &mut surface.ui
-                } else {
-                    ui
-                };
-                let content = if from_settings {
-                    voice_ui.max_rect()
-                } else {
-                    self.glass
-                        .paint_sheet(voice_ui.painter(), panel, scene.night);
-                    panel.shrink(16.)
-                };
+                let voice_ui = &mut surface.ui;
+                let content = voice_ui.max_rect();
                 let mut child = voice_ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt(("voices", page))
                         .max_rect(content),
                 );
-                let header_action = if from_settings {
+                let header_action = {
                     let ink = drawer::style(&mut child, scene.night);
                     let can_leave = !self.voice_editor.saving()
                         && !((self.model_form.is_some()
@@ -1930,27 +2011,9 @@ impl eframe::App for App {
                         })
                         .inner
                         .or((can_leave && close_voice).then_some(Nav::CloseDrawer))
-                } else {
-                    drawer::style(&mut child, scene.night);
-                    child
-                        .horizontal(|ui| {
-                            ui.heading(tr("声音", "Voices"));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.button(tr("关闭", "Close"))
-                                    .clicked()
-                                    .then_some(Nav::CloseDrawer)
-                            })
-                            .inner
-                        })
-                        .inner
                 };
-                let mut page_body;
-                let child = if from_settings {
-                    page_body = drawer::page_body(&mut child, pose);
-                    &mut page_body
-                } else {
-                    &mut child
-                };
+                let mut page_body = drawer::page_body(&mut child, pose);
+                let child = &mut page_body;
                 let inventory = !b.doubao_scan.active()
                     && b.fish.is_none()
                     && self.model_form.is_none()
@@ -2127,9 +2190,7 @@ impl eframe::App for App {
                             drawer::Page::AddVoice => {
                                 v.voices.add(child, english, enabled, v.revision)
                             }
-                            _ => v
-                                .voices
-                                .picker(child, english, enabled, v.speech, v.revision),
+                            _ => None,
                         };
                         match action {
                             Some(voices::VoiceAction::Manage) => {
@@ -2228,11 +2289,9 @@ impl eframe::App for App {
                                 b.doubao_scan.retire();
                             }
                             self.voice_open = true;
-                        } else if from_settings {
+                        } else {
                             self.drawer_page = drawer::Page::Home;
                             self.drawer = header_action == Some(Nav::Back);
-                        } else if let Some(id) = voice_switch {
-                            ctx.memory_mut(|memory| memory.request_focus(id));
                         }
                     }
                 });
@@ -2827,6 +2886,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glass: Default::default(),
                 lake_volume: Default::default(),
                 voice_open: false,
+                picker_motion: Default::default(),
                 audience: Default::default(),
                 editing_preset: None,
                 awaiting_reference: None,
@@ -2915,6 +2975,7 @@ mod navigation_tests {
             glass: Default::default(),
             lake_volume: Default::default(),
             voice_open: false,
+            picker_motion: Default::default(),
             audience: Default::default(),
             editing_preset: None,
             awaiting_reference: None,
