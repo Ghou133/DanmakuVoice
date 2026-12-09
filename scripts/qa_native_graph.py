@@ -31,7 +31,7 @@ def cargo(args, root):
     return run.stdout
 
 
-def check(manifest, package, binary, features=(), no_default=False):
+def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=False):
     manifest = Path(manifest).resolve(strict=True)
     if not PACKAGE_NAME.fullmatch(package) or not PACKAGE_NAME.fullmatch(binary):
         raise Inconclusive("invalid workspace package or binary name")
@@ -40,7 +40,10 @@ def check(manifest, package, binary, features=(), no_default=False):
     members = [p for p in meta["packages"] if p["id"] in meta["workspace_members"] and p["name"] == package]
     if len(members) != 1:
         raise Inconclusive("package is not a unique workspace member")
-    targets = [t for t in members[0]["targets"] if "bin" in t["kind"] and t["name"] == binary]
+    if auth_dll and (package, binary) != ("danmakuvoice-doubao-auth-window", "danmakuvoice_doubao_auth_window"):
+        raise Inconclusive("unexpected auth DLL identity")
+    kind = "cdylib" if auth_dll else "bin"
+    targets = [t for t in members[0]["targets"] if kind in t["kind"] and t["name"] == binary]
     if len(targets) != 1:
         raise Inconclusive("named binary target is absent; library-only checks cannot pass")
     args = ["tree", *common, "--package", package, "--target", TARGET,
@@ -67,6 +70,12 @@ def check(manifest, package, binary, features=(), no_default=False):
     if not seen:
         raise Inconclusive("empty dependency tree")
     hits = sorted(f"{name} {ver}" for name, ver in seen if BLOCK.fullmatch(name))
+    if auth_dll:
+        allowed = {"wry", "webview2-com", "webview2-com-sys"}
+        unexpected = [hit for hit in hits if hit.split()[0] not in allowed]
+        return {"scope": "on-demand-auth-dll-windows-normal-graph", "target": TARGET,
+                "dll": binary + ".dll", "dependencies": sorted(f"{name} {ver}" for name, ver in seen),
+                "web_dependencies": hits, "blocked": unexpected, "result": "rejected" if unexpected else "inventoried"}
     return {"schema": 1, "scope": "cargo-windows-normal-dependency-graph", "target": TARGET,
             "package": package, "binary": binary, "default_features": not no_default,
             "features": list(features), "name_version_pairs": len(seen), "blocked": hits,

@@ -54,7 +54,7 @@ def filehash(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def scan(archive, package, version, checksum, declared_file=None):
+def scan(archive, package, version, checksum, declared_file=None, *, payloads=None):
     prefix = f"{package}-{version}/"
     if not re.fullmatch(r"[0-9a-f]{64}", checksum or "") or filehash(archive) != checksum:
         raise ValueError("locked archive digest mismatch")
@@ -73,6 +73,9 @@ def scan(archive, package, version, checksum, declared_file=None):
             if name in seen or any(v in ("", ".", "..") for v in name.split("/")) or "\\" in name or ":" in name:
                 raise ValueError("unexpected archive member name")
             seen.add(name)
+            if payloads is not None and (path.suffix.lower() in {".ttf", ".otf", ".woff", ".woff2", ".ttc"}
+                                         or (package == "webview2-com-sys" and name.startswith("x64/"))):
+                payloads[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
             if name == ".cargo_vcs_info.json":
                 vcs = json.load(tar.extractfile(m)).get("git", {}).get("sha1")
             if ("/" not in name and ROOT_LICENSE.fullmatch(name)) or name == declared_file:
@@ -82,7 +85,7 @@ def scan(archive, package, version, checksum, declared_file=None):
                     raise ValueError("empty license or notice")
                 notices[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
             if package == "epaint_default_fonts" and name in EP_FONTS.values() and m.size > 0:
-                extras[name] = hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
+                extras[name] = (payloads or {}).get(name) or hashlib.file_digest(tar.extractfile(m), "sha256").hexdigest()
             if name in required_notices:
                 # The locked identity is checked before reading; bound the
                 # additional in-memory read even for malformed test archives.
@@ -129,8 +132,8 @@ def request_material(package):
     return "Recover applicable upstream project license and notices at archive_vcs_revision; do not assume another crate's generic text is the project license."
 
 
-def collect(manifest, package, binary, features, no_default):
-    gate = check(manifest, package, binary, features, no_default)
+def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
+    gate = check(manifest, package, binary, features, no_default, auth_dll=auth_dll)
     manifest = Path(manifest).resolve()
     opts = ["--locked", "--offline", "--manifest-path", str(manifest)]
     feat = ["--no-default-features"] if no_default else []
@@ -150,6 +153,8 @@ def collect(manifest, package, binary, features, no_default):
         if not hit:
             raise Inconclusive("unexpected cargo tree format")
         selected.add(hit.groups())
+    if not selected or not any(name == package for name, version in selected):
+        raise Inconclusive("missing inventory root")
     locked = {(p["name"], p["version"], p.get("source")): p for p in tomllib.loads((root/"Cargo.lock").read_text(encoding="utf-8"))["package"]}
     supplements = json.loads((root/"third-party/license-supplements/manifest.json").read_text(encoding="utf-8-sig"))
     sup = {(s["package"],s["version"]):s for s in supplements["entries"]}
@@ -177,7 +182,12 @@ def collect(manifest, package, binary, features, no_default):
                 raise ValueError("standard Cargo archive cache unavailable")
             crate = installed.parents[2]/"cache"/installed.parent.name/(installed.name + ".crate")
             checksum = locked[(name, version, p["source"])]["checksum"]
-            notices, has_license, vcs, reasons, extra_hashes = scan(crate, name, version, checksum, p.get("license_file"))
+            payloads = {} if auth_dll else None
+            notices, has_license, vcs, reasons, extra_hashes = scan(crate, name, version, checksum, p.get("license_file"), payloads=payloads)
+            if payloads:
+                row["archive_payload_sha256"] = payloads
+            if auth_dll and name == "webview2-com-sys":
+                reasons.append("Microsoft WebView2 Loader SDK redistribution materials not verified by the Rust binding license")
             row.update(archive_sha256=checksum, notices=notices,
                        upstream_repository=p.get("repository"), archive_vcs_revision=vcs)
             if name == "epaint_default_fonts":
@@ -201,6 +211,7 @@ def collect(manifest, package, binary, features, no_default):
                     if s["selectedLicense"] not in re.findall(r"[A-Za-z0-9.-]+",p.get("license") or ""):
                         raise ValueError("supplement license differs from crate declaration")
                     row["supplements"] = {}
+                    row["supplement_relation"] = s["sourceRelation"]
                     for f in s["files"]:
                         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",f["path"]) or ".." in f["path"].split("/"):
                             raise ValueError("invalid supplement member")
@@ -217,9 +228,12 @@ def collect(manifest, package, binary, features, no_default):
         blockers.extend(f"{name} {version}: {s}" for s in reasons)
     if filehash(root/"Cargo.lock") != lock_digest:
         raise Inconclusive("Cargo.lock changed during inventory")
-    return {"schema":1, "scope":"local-input-inventory-only", "package":package,"binary":binary,"target":TARGET,
+    identity = {"scope": "on-demand-auth-dll-local-inputs", "dll": binary + ".dll"} if auth_dll else {
+        "scope": "local-input-inventory-only", "binary": binary}
+    return {"schema":1, **identity, "package":package,"target":TARGET,
             "features":list(features),"default_features":not no_default,"dependency_gate":gate,
-            "cargo_lock_sha256":lock_digest, "project_materials":app_materials(root),
+            "cargo_lock_sha256":lock_digest, "project_materials":app_materials(root) if not auth_dll else
+            {name: filehash(root/name) for name in ("LICENSE", "NOTICE.md")},
             "packages":rows, "blockers":blockers, "not_verified":["distribution bundle pairing","offline rebuild from delivered archives","legal review","MSIX"],
             "result":"blocked" if blockers or gate["blocked"] else "inventory-complete"}
 
@@ -227,14 +241,19 @@ def collect(manifest, package, binary, features, no_default):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest-path", default="Cargo.toml")
-    ap.add_argument("--package", default="danmakuvoice-native")
-    ap.add_argument("--bin", default="danmakuvoice-native")
+    ap.add_argument("--package")
+    ap.add_argument("--bin")
+    ap.add_argument("--auth-dll", action="store_true", help="inventory only the separately loaded Doubao auth cdylib")
     ap.add_argument("--features",action="append",default=[])
     ap.add_argument("--no-default-features",action="store_true")
     ap.add_argument("--output",type=Path, help="new report file; never overwrite (default: stdout)")
     args = ap.parse_args()
     try:
-        report = collect(args.manifest_path,args.package,args.bin,args.features,args.no_default_features)
+        if args.auth_dll and (args.package or args.bin):
+            ap.error("--auth-dll selects its own package and cdylib")
+        package = "danmakuvoice-doubao-auth-window" if args.auth_dll else args.package or "danmakuvoice-native"
+        target = "danmakuvoice_doubao_auth_window" if args.auth_dll else args.bin or "danmakuvoice-native"
+        report = collect(args.manifest_path,package,target,args.features,args.no_default_features,auth_dll=args.auth_dll)
         data = json.dumps(report, ensure_ascii=True, indent=2)+"\n"
         if args.output:
             with args.output.open("x",encoding="utf-8",newline="\n") as f:
