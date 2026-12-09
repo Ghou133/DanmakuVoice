@@ -79,6 +79,7 @@ struct ViewerCard {
     page: Option<HistoryPage>,
     origin_sequence: u64,
     focus_back: bool,
+    scroll_initialized: bool,
 }
 
 #[derive(Default)]
@@ -189,6 +190,7 @@ impl HistoryPane {
             page: None,
             origin_sequence,
             focus_back: true,
+            scroll_initialized: false,
         });
         self.return_focus = None;
         self.pending = None;
@@ -233,19 +235,8 @@ impl HistoryPane {
                 }
                 if page.items.is_empty() {
                     ui.weak(tr("今晚还没说过话", "No messages tonight yet"));
-                }
-                for item in &page.items {
-                    let clock = observed_clock(ui, item);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        ui.label(egui::RichText::new(clock).weak().italics().size(13.));
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 0.),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.add(egui::Label::new(event_text(item, english).as_ref()).wrap());
-                            },
-                        );
-                    });
+                } else {
+                    show_viewer_speech(ui, &page.items, english, &mut card.scroll_initialized);
                 }
             } else if self.error.is_none() {
                 ui.weak(tr(
@@ -386,6 +377,92 @@ impl HistoryPane {
             missing.and_then(|upper| self.fetch(Key::Feed(upper)))
         } else {
             None
+        }
+    }
+}
+
+/// Keep navigation above the scrolling speech; the renderer has only three
+/// rows, but each one may wrap to more than a full viewport.
+fn show_viewer_speech(
+    ui: &mut egui::Ui,
+    items: &[HistoryItem],
+    english: bool,
+    initialized: &mut bool,
+) {
+    const SCROLL: &str = "viewer-speech-scroll";
+    let id = ui.make_persistent_id(egui::IdSalt::new(SCROLL));
+    let focus = id.with("keyboard");
+    if !std::mem::replace(initialized, true) {
+        // One retained egui slot, not one per ever-visited identity. Opening
+        // another viewer starts at the newest message; refreshes keep position.
+        egui::scroll_area::State::default().store(ui.ctx(), id);
+    }
+    let has_focus = ui.memory(|m| m.has_focus(focus));
+    let output = egui::ScrollArea::vertical()
+        .id_salt(SCROLL)
+        .min_scrolled_height(1.)
+        .animated(false)
+        .show_viewport(ui, |ui, viewport| {
+            for item in items {
+                let clock = observed_clock(ui, item);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    ui.label(egui::RichText::new(clock).weak().italics().size(13.));
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add(egui::Label::new(event_text(item, english).as_ref()).wrap());
+                        },
+                    );
+                });
+            }
+            let height = ui.min_size().y;
+            if has_focus && height > viewport.height() {
+                let page = (viewport.height() - 24.).max(24.);
+                let delta = ui.input_mut(|i| {
+                    let mut key = |key| i.consume_key(egui::Modifiers::NONE, key);
+                    if key(egui::Key::Home) {
+                        viewport.top()
+                    } else if key(egui::Key::End) {
+                        -height
+                    } else if key(egui::Key::PageUp) {
+                        page
+                    } else if key(egui::Key::PageDown) {
+                        -page
+                    } else {
+                        0.
+                    }
+                });
+                if delta != 0. {
+                    ui.scroll_with_delta(egui::vec2(0., delta));
+                }
+            }
+        });
+    if output.content_size.y > output.inner_rect.height() {
+        let response = ui.interact(
+            output.inner_rect.intersect(ui.clip_rect()),
+            focus,
+            egui::Sense::focusable_noninteractive(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Panel,
+                true,
+                if english {
+                    "Viewer messages. Scroll with Page Up, Page Down, Home or End."
+                } else {
+                    "观众弹幕。可用 Page Up、Page Down、Home 或 End 键滚动。"
+                },
+            )
+        });
+        if response.has_focus() {
+            let ink = ui.visuals().selection.stroke.color;
+            ui.painter().rect_stroke(
+                response.rect,
+                2,
+                egui::Stroke::new(1., ink),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -623,11 +700,24 @@ mod tests {
         english: bool,
         ready: bool,
     ) -> (Vec<String>, Option<HistoryRead>) {
+        viewer_frame_with_events(ctx, pane, head, size, english, ready, Vec::new())
+    }
+
+    fn viewer_frame_with_events(
+        ctx: &egui::Context,
+        pane: &mut HistoryPane,
+        head: &HistoryHead,
+        size: [f32; 2],
+        english: bool,
+        ready: bool,
+        events: Vec<egui::Event>,
+    ) -> (Vec<String>, Option<HistoryRead>) {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
         let mut request = None;
         let mut frame = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(rect),
+                events,
                 ..Default::default()
             },
             |ui| {
@@ -651,6 +741,112 @@ mod tests {
             })
             .collect();
         (labels, request)
+    }
+
+    #[test]
+    fn long_viewer_messages_are_reachable_by_wheel_and_keyboard_without_scrolling_back() {
+        let h = head("minimum-viewport", 3);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        let load = |pane: &mut HistoryPane, uid: u64| {
+            let key = format!("uid:{uid}");
+            pane.select_viewer(key.clone(), 3);
+            let req = pane.fetch(Key::Viewer(key)).unwrap();
+            let mut messages = vec![item(3, uid), item(2, uid), item(1, uid)];
+            messages[0].event.message =
+                format!("First {}", "synthetic very long message ".repeat(65));
+            messages[1].event.message =
+                format!("Second {}", "synthetic packed message ".repeat(85));
+            messages[2].event.message = "Third message".into();
+            pane.accept(response(req, messages, 3, Some(3)));
+        };
+        let ctx = egui::Context::default();
+        let frame = |pane: &mut HistoryPane, events| {
+            let (labels, read) =
+                viewer_frame_with_events(&ctx, pane, &h, [780., 580.], true, true, events);
+            assert!(
+                read.is_none(),
+                "scrolling doesn't dispatch archive requests"
+            );
+            assert!(
+                labels.iter().any(|s| s == "Back to this session"),
+                "Back never scrolls away"
+            );
+            (
+                labels.iter().any(|s| s.starts_with("First ")),
+                labels.iter().any(|s| s == "Third message"),
+            )
+        };
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        load(&mut pane, 2);
+        assert_eq!(frame(&mut pane, vec![]), (true, false));
+        assert_eq!(
+            frame(&mut pane, key(egui::Key::End)),
+            (true, false),
+            "Back focus doesn't scroll the message region"
+        );
+        for _ in 0..4 {
+            frame(
+                &mut pane,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(130., 260.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -700.),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            frame(&mut pane, vec![]),
+            (false, true),
+            "wheel reveals fully wrapped third message"
+        );
+        assert_eq!(
+            frame(&mut pane, vec![]),
+            (false, true),
+            "scroll stays put on repaint"
+        );
+
+        load(&mut pane, 3);
+        assert_eq!(
+            frame(&mut pane, vec![egui::Event::PointerGone]),
+            (true, false),
+            "another viewer starts at their newest message"
+        );
+        frame(&mut pane, key(egui::Key::Tab)); // Back → message region.
+        frame(&mut pane, key(egui::Key::End));
+        assert_eq!(
+            frame(&mut pane, vec![]),
+            (false, true),
+            "keyboard End reaches third message"
+        );
+        frame(&mut pane, key(egui::Key::Home));
+        assert_eq!(
+            frame(&mut pane, vec![]),
+            (true, false),
+            "keyboard Home restores first message"
+        );
+        for _ in 0..8 {
+            frame(&mut pane, key(egui::Key::PageDown));
+        }
+        assert_eq!(frame(&mut pane, vec![]), (false, true));
+        for _ in 0..8 {
+            frame(&mut pane, key(egui::Key::PageUp));
+        }
+        assert_eq!(frame(&mut pane, vec![]), (true, false));
     }
 
     #[test]
