@@ -453,6 +453,64 @@ impl Bridge {
         account: bool,
         open: impl FnOnce() -> Result<P, String> + Send + 'static,
     ) -> Self {
+        Self::worker_with_entry(
+            ctx,
+            cleanup,
+            demo_voice,
+            output,
+            account,
+            open,
+            |runtime, controller, entry, cancel| {
+                runtime.block_on(controller.enter_account_room(entry, cancel))
+            },
+        )
+    }
+
+    #[cfg(all(test, feature = "qa-fixtures"))]
+    pub(crate) fn memory_worker(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        output: AuditionOutput,
+        profile: Arc<OfflinePreview>,
+        scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
+        dials: mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
+    ) -> Self {
+        let mut bridge = Self::worker_with_entry(
+            ctx,
+            cleanup,
+            false,
+            output,
+            false,
+            move || Ok(profile),
+            move |runtime, controller, entry, cancel| {
+                runtime.block_on(controller.enter_memory_room(
+                    entry,
+                    scheduler.clone(),
+                    cancel,
+                    dials.clone(),
+                ))
+            },
+        );
+        bridge.login = Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0);
+        bridge
+    }
+
+    fn worker_with_entry<P: Into<Arc<OfflinePreview>>>(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        demo_voice: bool,
+        output: AuditionOutput,
+        account: bool,
+        open: impl FnOnce() -> Result<P, String> + Send + 'static,
+        enter: impl Fn(
+            &tokio::runtime::Runtime,
+            &OfflinePreview,
+            danmakuvoice::NativeRoomEntry,
+            &CancellationToken,
+        ) -> Result<danmakuvoice::NativeRoomUpdates, String>
+        + Send
+        + 'static,
+    ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
         let (tx, mut rx) = mpsc::channel(1);
@@ -787,9 +845,8 @@ impl Bridge {
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
                     Command::EnterRoom(entry, cancel) => {
-                        let result = runtime
-                            .block_on(controller.enter_account_room(entry, &cancel))
-                            .map(|mut updates| {
+                        let result =
+                            enter(&runtime, &controller, entry, &cancel).map(|mut updates| {
                                 let (tx, rx) = tokio::sync::watch::channel(updates.frame());
                                 let wake = ctx.clone();
                                 let audience = runtime.block_on(updates.audience_feed());

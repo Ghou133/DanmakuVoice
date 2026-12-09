@@ -237,20 +237,14 @@ impl crate::OfflinePreview {
         &self,
         entry: NativeRoomEntry,
         scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
-    ) -> Result<(NativeRoomUpdates, tokio::sync::mpsc::Sender<LiveEvent>), String> {
+        cancel: &CancellationToken,
+        dials: tokio::sync::mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
+    ) -> Result<NativeRoomUpdates, String> {
         self.app.lock()?.scheduler = Some(scheduler);
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let updates = self
-            .enter_account_room_with(
-                entry,
-                &CancellationToken::new(),
-                |live, room, _| async move {
-                    let feed = live.start_offline(room).await.map_err(display)?;
-                    send.send(feed).map_err(|_| "fixture closed".to_owned())
-                },
-            )
-            .await?;
-        Ok((updates, receive.await.map_err(display)?))
+        self.enter_account_room_with(entry, cancel, |live, room, _| async move {
+            live.start_fixture(room, dials).await.map_err(display)
+        })
+        .await
     }
 
     pub(super) async fn enter_account_room_with<F>(

@@ -37,7 +37,7 @@ impl JobExecutor for HeldPcm {
 fn prepare(db: &mut DataStore) {
     db.save_bili_session(
         &BiliSession::from_secret_payload(
-            br#"{"user_id":11,"sessdata":"fixture","bili_jct":"fixture"}"#,
+            br#"{"user_id":42,"sessdata":"fixture","bili_jct":"fixture"}"#,
         )
         .unwrap(),
     )
@@ -45,7 +45,8 @@ fn prepare(db: &mut DataStore) {
     let mut prefs = db.load_desktop_preferences().unwrap();
     prefs.native_welcome_dismissed = true;
     prefs.onboarding_done = true;
-    prefs.broadcaster_uid = Some(11);
+    prefs.tts_enabled = true;
+    prefs.broadcaster_uid = Some(42);
     db.save_desktop_preferences(&prefs).unwrap();
     db.save_connection(&ServiceConnection {
         id: "memory".into(),
@@ -88,6 +89,27 @@ fn read_visible(app: &mut App, ctx: &egui::Context) -> history::HistoryRead {
     request.expect("visible archive must request a page")
 }
 
+async fn wait_room(
+    app: &mut App,
+    ctx: &egui::Context,
+    ready: impl Fn(&danmakuvoice::NativeRoomFrame) -> bool,
+) -> danmakuvoice::NativeRoomFrame {
+    loop {
+        scene_frame(app, ctx, vec![]);
+        assert!(
+            app.bridge.as_ref().unwrap().error.is_none(),
+            "{:?}",
+            app.bridge.as_ref().unwrap().error
+        );
+        if let Some(frame) = &app.bridge.as_ref().unwrap().room
+            && ready(frame)
+        {
+            return frame.clone();
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 #[test]
 fn ordinary_lake_continuity() {
     let parent = tempfile::tempdir().unwrap();
@@ -96,28 +118,20 @@ fn ordinary_lake_continuity() {
     prepare(&mut db);
     set_room(&mut db, 77);
     let profile = Arc::new(OfflinePreview::open_account_profile(Some(parent.path())).unwrap());
+    let platform = test_platform::Platform::open(|path, _| match path {
+        "/x/web-interface/nav" => serde_json::json!({"code":-400}),
+        "/x/emote/user/panel/web" => serde_json::json!({"code":0,"data":{"packages":[]}}),
+        other => panic!("unexpected request {other}"),
+    });
+    profile.inject_chat_fixture(platform.port).unwrap();
     let ctx = egui::Context::default();
     fonts::install(&ctx, true).unwrap();
     let cleanup = bridge::Cleanup::default();
     let pcm = AudioWriter::memory_fixture(24_000, 512);
     let mut app = scene_harness(false);
-    app.bridge = Some(bridge::Bridge::open_worker(
-        ctx.clone(),
-        cleanup.clone(),
-        false,
-        AuditionOutput::Memory(pcm.clone()),
-        false,
-        {
-            let profile = profile.clone();
-            move || Ok(profile)
-        },
-    ));
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !app.first_snapshot {
-        scene_frame(&mut app, &ctx, vec![]);
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    app.drawer = true;
+    app.options.account_profile = true;
+    app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -125,19 +139,40 @@ fn ordinary_lake_continuity() {
     runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(15), async {
             let scheduler = scheduler::spawn(Arc::new(HeldPcm(pcm.clone())));
+            let (dial, mut dials) = tokio::sync::mpsc::unbounded_channel();
+            app.bridge = Some(bridge::Bridge::memory_worker(
+                ctx.clone(),
+                cleanup.clone(),
+                AuditionOutput::Memory(pcm.clone()),
+                profile.clone(),
+                scheduler,
+                dial,
+            ));
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !app.first_snapshot || app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+
             let entry = |room, speech| NativeRoomEntry {
-                uid: 11,
+                uid: 42,
                 room,
                 speech,
                 revision: profile.snapshot_since(None).unwrap()["config_revision"]
                     .as_u64()
                     .unwrap(),
             };
-            let (mut updates, feed) = profile
-                .enter_memory_room(entry(77, true), scheduler.clone())
-                .await
-                .unwrap();
-            feed.send(LiveEvent::danmaku(77, Some(1), "viewer", "speaking"))
+            click_settings_control(&mut app, &ctx, "连接直播间 77");
+            assert!(
+                app.bridge.as_ref().unwrap().room_cancel.is_some(),
+                "entry not queued"
+            );
+            wait_room(&mut app, &ctx, |room| room.running).await;
+            let feed = dials.recv().await.unwrap();
+            println!("initial dial");
+            feed.events
+                .send(LiveEvent::danmaku(77, Some(1), "viewer", "speaking"))
                 .await
                 .unwrap();
             while pcm.queued_samples() == 0 {
@@ -147,19 +182,17 @@ fn ordinary_lake_continuity() {
             pcm.fill_fixture_output(&mut samples);
             assert!(samples.iter().all(|sample| *sample > 0.));
             for number in 2..=129 {
-                feed.send(LiveEvent::danmaku(
-                    77,
-                    Some(1),
-                    "viewer",
-                    &format!("old-{number}"),
-                ))
-                .await
-                .unwrap();
+                feed.events
+                    .send(LiveEvent::danmaku(
+                        77,
+                        Some(1),
+                        "viewer",
+                        &format!("old-{number}"),
+                    ))
+                    .await
+                    .unwrap();
                 if number == 2 {
-                    while updates.frame().history.messages < 2 {
-                        assert!(updates.changed().await);
-                    }
-                    app.bridge.as_mut().unwrap().room = Some(updates.frame());
+                    wait_room(&mut app, &ctx, |room| room.history.messages >= 2).await;
                     assert!(
                         scene_frame(&mut app, &ctx, vec![])
                             .0
@@ -175,11 +208,8 @@ fn ordinary_lake_continuity() {
                     assert_eq!(samples, [0.; 16]);
                 }
             }
-            while updates.frame().history.messages < 129 {
-                assert!(updates.changed().await);
-            }
-            let before = updates.frame();
-            app.bridge.as_mut().unwrap().room = Some(before.clone());
+            let before = wait_room(&mut app, &ctx, |room| room.history.messages == 129).await;
+            println!("archive ready");
             assert!(
                 scene_frame(&mut app, &ctx, vec![])
                     .0
@@ -189,7 +219,17 @@ fn ordinary_lake_continuity() {
             let request = read_visible(&mut app, &ctx);
             let delayed = request.clone().execute(&profile);
             app.history.accept(request.execute(&profile));
-            app.options.deep = true;
+            scene_frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::Key {
+                    key: egui::Key::PageDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
             scene_frame(&mut app, &ctx, vec![]);
             let mut bottom = false;
             for _ in 0..100 {
@@ -217,21 +257,25 @@ fn ordinary_lake_continuity() {
                 bottom && app.options.deep,
                 "oldest history page not reached"
             );
-            profile.stop_account_session(before.session).await.unwrap();
-            let (mut again, next) = profile
-                .enter_memory_room(entry(77, false), scheduler.clone())
+            let interrupted = Instant::now();
+            feed.disconnect.cancel();
+            wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
+            assert!(
+                feed.events
+                    .send(LiveEvent::danmaku(77, None, "late", "retired"))
+                    .await
+                    .is_err()
+            );
+            let next = dials.recv().await.unwrap();
+            assert!(interrupted.elapsed() >= Duration::from_secs(1));
+            println!("redial");
+            next.events
+                .send(LiveEvent::danmaku(77, Some(1), "viewer", "after reconnect"))
                 .await
                 .unwrap();
-            next.send(LiveEvent::danmaku(77, Some(1), "viewer", "after reconnect"))
-                .await
-                .unwrap();
-            while again.frame().history.messages < 130 {
-                assert!(again.changed().await);
-            }
-            let resumed = again.frame();
-            assert_ne!(resumed.session, before.session);
+            let resumed = wait_room(&mut app, &ctx, |room| room.history.messages == 130).await;
+            assert_eq!(resumed.session, before.session);
             assert_eq!(resumed.history.session_id, before.history.session_id);
-            app.bridge.as_mut().unwrap().room = Some(resumed.clone());
             let labels = scene_frame(&mut app, &ctx, vec![]).0;
             assert!(labels.iter().any(|label| label == "speaking"), "{labels:?}");
             assert!(
@@ -239,48 +283,57 @@ fn ordinary_lake_continuity() {
                 "{labels:?}"
             );
             assert_eq!(pcm.queued_samples(), 0);
-            profile.stop_account_session(resumed.session).await.unwrap();
-            set_room(&mut db, 88);
-            let (mut replacement, current) = profile
-                .enter_memory_room(entry(88, false), scheduler)
-                .await
-                .unwrap();
+            next.disconnect.cancel();
+            wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
+            while app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            app.bridge.as_mut().unwrap().stop_room();
+            while app.bridge.as_ref().unwrap().room.is_some() {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
             assert!(
-                next.send(LiveEvent::danmaku(77, None, "late", "retired"))
+                tokio::time::timeout(Duration::from_millis(2300), dials.recv())
                     .await
                     .is_err()
             );
+            set_room(&mut db, 88);
+            app.bridge.as_mut().unwrap().enter_room(entry(88, false));
+            let current = dials.recv().await.unwrap();
             current
+                .events
                 .send(LiveEvent::danmaku(88, None, "viewer", "replacement"))
                 .await
                 .unwrap();
-            while replacement.frame().history.messages == 0 {
-                assert!(replacement.changed().await);
-            }
-            let fresh = replacement.frame();
+            let fresh = wait_room(&mut app, &ctx, |room| room.history.messages == 1).await;
             assert_ne!(fresh.history.session_id, before.history.session_id);
-            assert_eq!(fresh.history.messages, 1);
-            app.bridge.as_mut().unwrap().room = Some(fresh.clone());
-            app.bridge.as_mut().unwrap().refresh_room();
-            let pending = read_visible(&mut app, &ctx);
             app.history.accept(delayed);
-            app.history.accept(pending.execute(&profile));
-            let labels = scene_frame(&mut app, &ctx, vec![]).0;
-            assert!(
-                labels.iter().any(|label| label == "replacement"),
-                "{labels:?}"
-            );
+            let labels = loop {
+                let labels = scene_frame(&mut app, &ctx, vec![]).0;
+                if labels.iter().any(|label| label == "replacement") {
+                    break labels;
+                }
+                tokio::task::yield_now().await;
+            };
             assert!(
                 !labels
                     .iter()
                     .any(|label| label.contains("old-") || label == "retired")
             );
             assert_eq!(pcm.queued_samples(), 0);
-            profile.stop_account_session(fresh.session).await.unwrap();
+            app.bridge.as_mut().unwrap().stop_room();
         })
         .await
         .unwrap();
     });
     drop(app);
-    cleanup.finish(Duration::from_secs(3)).unwrap();
+    runtime.block_on(async {
+        tokio::task::spawn_blocking(move || cleanup.finish(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    assert!(platform.finish().is_empty());
 }
