@@ -39,6 +39,7 @@
 | C27 | 队列与旧命令的兼容边界 | pendingLiveJobs/handleAction | app.rs; scheduler.rs; audio.rs | `queue.stop`、`queue.jump`、`queue.skip`、`queue.clear`、`devices.refresh` | 保留调度语义、设备切换和状态；不是把已从湖面去掉的队列/跳过按钮重新放回。旧后端控制面不等于当前 UI 必须新增入口。 | 0377a4c 验证取消试听后的再次播放。调度器、旧命令和原生入口共 13 项定向检查通过，实际声卡切换待验。 |
 | C28 | 版本/官方地址与系统对话框 | renderAbout/lakeVersionState/handleAction | main.rs; updates.rs; package.rs | `external.open` | 仅允许既有白名单目的地；商店版本由 Store 更新，不下载运行未验证二进制；Windows 原生文件选择、剪贴板、托盘及退出握手不由 engine 替代。 |  fc97332 已合入简中/英文关于页与官方地址白名单；离屏覆盖 Store 和 GitHub 渠道，系统实际打开及其他系统交互另验。 d5215bc 和 a616e17 覆盖注入的文件对话框、剪贴板成功/失败与退出保存；实际系统集成待验。 |
 
+C16/C20 普通入口补证：ff2747b（旧版离线引导完成标记使用临时夹具）和 78301ba（普通空档案）实际进入词典，UIA 选区及草稿在两次窗口切换与最小化还原后均保留。前台 HWND 和实际窗口截图见开发队列的 F01 检查点。C16 的空态说明及三组示例于 8e30793 接入；4cf1bd6 另覆盖异步写入期间的草稿，排版验收仍在进行。
 ## 验收方式
 
 1. 用 `python scripts/native_parity.py` 按上述固定提交抽取 Rust 分派命令并检查分类是否漏项或重复。这个检查不执行动作，只证明表的静态覆盖。辅助壳层 IPC 包括 `snapshot`、`dispatch`、`check_update`、`ui_activity`、`finish_exit`；需验证安全快照的增量修订、异步排序和退出握手，而非照搬 Tauri。
