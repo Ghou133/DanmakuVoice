@@ -24,6 +24,15 @@ mod trial;
 #[cfg(feature = "native-login-trial")]
 pub use trial::NativeLoginTrial;
 
+#[cfg(feature = "native-receive-trial")]
+#[path = "native_receive_trial.rs"]
+mod receive_trial;
+#[cfg(feature = "native-receive-trial")]
+pub use receive_trial::{
+    NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
+    NativeReceiveTrial, NativeReceiveView,
+};
+
 #[derive(Clone)]
 #[must_use = "retain the ticket to observe and cancel this exact QR attempt"]
 pub struct NativeBiliQrAttempt {
@@ -109,6 +118,14 @@ pub(super) struct NativeAttemptState {
     ticket: NativeBiliQrAttempt,
     status: NativeBiliQrStatus,
     room_origin: Option<(Option<u64>, Option<u64>)>,
+}
+
+/// Trusted room and session data for the receive trial's internal controller.
+/// Neither the host nor this module's public status can obtain the session.
+#[cfg(feature = "native-receive-trial")]
+pub(super) struct VerifiedNativeReceiveInputs {
+    pub(super) room: u64,
+    pub(super) session: BiliSession,
 }
 
 enum Advance {
@@ -347,6 +364,43 @@ impl Application {
         }
     }
 
+    /// Resolve inputs for a separate explicit receive action. The authority
+    /// check and session read are under the same lock. Readable stale terminal
+    /// statuses are not permission to start a new network operation.
+    #[cfg(feature = "native-receive-trial")]
+    pub(super) fn verified_native_receive_inputs(
+        &self,
+        ticket: &NativeBiliQrAttempt,
+    ) -> Result<VerifiedNativeReceiveInputs, NativeBiliQrError> {
+        let state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
+        if !state.native_bili_trial_allowed()
+            || state.shutdown.is_cancelled()
+            || state.reconfiguring
+            || state.qr_busy
+        {
+            return Err(NativeBiliQrError::Unavailable);
+        }
+        if ticket.generation != state.qr_generation || state.qr_cancel.is_cancelled() {
+            return Err(NativeBiliQrError::Stale);
+        }
+        let slot = state
+            .matching_native(ticket)
+            .ok_or(NativeBiliQrError::Stale)?;
+        let NativeBiliQrStatus::OwnRoomReady { uid, room } = slot.status else {
+            return Err(NativeBiliQrError::Unavailable);
+        };
+        if uid == 0 || room == 0 || state.bili_user_id != Some(uid) {
+            return Err(NativeBiliQrError::Stale);
+        }
+        let session = state
+            .store
+            .load_bili_session()
+            .map_err(|_| NativeBiliQrError::Failed)?
+            .filter(|session| session.user_id() == uid)
+            .ok_or(NativeBiliQrError::Stale)?;
+        Ok(VerifiedNativeReceiveInputs { room, session })
+    }
+
     /// May be called while advance is awaiting HTTP/room resolution. It
     /// invalidates the controller generation under the same lock as writes.
     /// After account commit it cancels only the lookup, not the saved session.
@@ -579,5 +633,126 @@ impl Application {
             .apply_native_bili_poll(request, &cancel, result, room_timeout, own_room)
             .await;
         self.finish_native_advance(ticket, result)
+    }
+}
+
+#[cfg(all(test, feature = "native-receive-trial"))]
+mod receive_authority_tests {
+    use super::*;
+
+    const FAKE_UID: u64 = 137;
+    const FAKE_ROOM: u64 = 90210;
+
+    fn invented_session(uid: u64) -> BiliSession {
+        let payload = serde_json::json!({
+            "user_id": uid,
+            "sessdata": "synthetic-receive-authority-test",
+            "bili_jct": "synthetic-local-only",
+        });
+        BiliSession::from_secret_payload(&serde_json::to_vec(&payload).unwrap()).unwrap()
+    }
+
+    async fn finish_invented_qr(
+        app: &Application,
+        ticket: &NativeBiliQrAttempt,
+        own_room: Result<u64, BiliError>,
+    ) {
+        let cancel = {
+            let mut state = app.lock().unwrap();
+            state.native_qr_issued(
+                ticket.generation,
+                NativeQrPixels::from_url("synthetic-only://receive-authority-test").unwrap(),
+                Instant::now() + Duration::from_secs(180),
+            );
+            state.native_qr_scanned(ticket.generation, true);
+            assert!(state.qr_poll_ready("bilibili"));
+            state.qr_cancel.clone()
+        };
+        let result = app
+            .apply_native_bili_poll(
+                QrRequest::new(app, ticket.generation),
+                &cancel,
+                Ok(QrPoll::Complete(invented_session(FAKE_UID))),
+                ROOM_TIMEOUT,
+                async move |_| own_room,
+            )
+            .await;
+        app.finish_native_advance(ticket, result).unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_receive_authority_checks_exact_current_ticket_and_saved_uid() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let first = Application::new_native_login_trial(first_dir.path().to_path_buf()).unwrap();
+        let other = Application::new_native_login_trial(other_dir.path().to_path_buf()).unwrap();
+        let ticket = first.start_native_bili_qr().unwrap();
+        let other_ticket = other.start_native_bili_qr().unwrap();
+        assert_eq!(ticket.generation, other_ticket.generation);
+        finish_invented_qr(&first, &ticket, Ok(FAKE_ROOM)).await;
+
+        let inputs = first.verified_native_receive_inputs(&ticket).unwrap();
+        assert_eq!(inputs.room, FAKE_ROOM);
+        assert_eq!(inputs.session.user_id(), FAKE_UID);
+        assert!(matches!(
+            first.verified_native_receive_inputs(&other_ticket),
+            Err(NativeBiliQrError::Stale)
+        ));
+
+        {
+            let mut state = first.lock().unwrap();
+            state
+                .store
+                .save_bili_session(&invented_session(FAKE_UID + 1))
+                .unwrap();
+        }
+        assert!(matches!(
+            first.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Stale)
+        ));
+        {
+            let mut state = first.lock().unwrap();
+            state
+                .store
+                .save_bili_session(&invented_session(FAKE_UID))
+                .unwrap();
+            // Exercise the distinction between read-only terminal projection
+            // and mutation authority even if a stale terminal slot is retained.
+            state.qr_generation = state.qr_generation.wrapping_add(1);
+        }
+        assert!(matches!(
+            first.native_bili_qr_status(&ticket),
+            Some(NativeBiliQrStatus::OwnRoomReady { .. })
+        ));
+        assert!(matches!(
+            first.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Stale)
+        ));
+    }
+
+    #[tokio::test]
+    async fn native_receive_authority_requires_trial_role_and_room_verification() {
+        let trial_dir = tempfile::tempdir().unwrap();
+        let offline_dir = tempfile::tempdir().unwrap();
+        let trial = Application::new_native_login_trial(trial_dir.path().to_path_buf()).unwrap();
+        let offline = Application::new_isolated_preview(offline_dir.path().to_path_buf()).unwrap();
+        let ticket = trial.start_native_bili_qr().unwrap();
+        assert!(matches!(
+            trial.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Unavailable)
+        ));
+        finish_invented_qr(&trial, &ticket, Err(BiliError::NoOwnRoom)).await;
+        assert!(matches!(
+            trial.native_bili_qr_status(&ticket),
+            Some(NativeBiliQrStatus::AccountSavedWithoutRoom { .. })
+        ));
+        assert!(matches!(
+            trial.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Unavailable)
+        ));
+        assert!(matches!(
+            offline.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Unavailable)
+        ));
     }
 }

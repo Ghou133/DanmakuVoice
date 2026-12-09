@@ -12,6 +12,11 @@ pub struct NativeLoginTrial {
 }
 
 impl NativeLoginTrial {
+    #[cfg(feature = "native-receive-trial")]
+    pub(super) fn receive_application(&self) -> &Application {
+        &self.app
+    }
+
     /// Creates local temporary storage; never contacts a platform.
     pub fn open() -> Result<Self, NativeBiliQrError> {
         let profile = tempfile::Builder::new()

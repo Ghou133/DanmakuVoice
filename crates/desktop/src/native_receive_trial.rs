@@ -1,0 +1,244 @@
+//! A separately granted, borrowing, receive-only scope for the native trial.
+//! This feature isn't enabled in the frozen login or simulated receive packages.
+use super::{NativeBiliQrAttempt, NativeLoginTrial};
+use danmakuvoice_engine::{
+    bilibili::{BiliSession, RoomState},
+    live::{LiveController, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS},
+    live_history::{HistoryPage, LiveHistory},
+    model::EventKind,
+};
+use std::{fmt, ops::AsyncFnOnce};
+
+const PAGE_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeReceivePhase {
+    Ready,
+    Connecting,
+    Connected,
+    Reconnecting,
+    RoomUnavailable,
+    SignInExpired,
+    LimitReached,
+    Stopped,
+    Failed,
+}
+
+pub struct NativeReceiveView {
+    pub phase: NativeReceivePhase,
+    pub page: Option<NativeReceivePage>,
+}
+
+/// Plain text only: platform IDs and avatar/emote links never cross this
+/// preview boundary. Display this data as text, never as rich text or a URL.
+pub struct NativeReceivePage {
+    pub messages: u64,
+    pub rows: Vec<NativeReceiveRow>,
+}
+
+pub struct NativeReceiveRow {
+    pub sequence: u64,
+    pub kind: EventKind,
+    pub user_name: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeReceiveError {
+    Unauthorized,
+    AlreadyUsed,
+    Transport,
+}
+
+impl fmt::Display for NativeReceiveError {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        text.write_str(match self {
+            Self::Unauthorized => "仅当前已核验的试用房间可开始接收",
+            Self::AlreadyUsed => "此接收授权已使用，请重新开始",
+            Self::Transport => "接收试用未能完成此操作",
+        })
+    }
+}
+
+impl std::error::Error for NativeReceiveError {}
+
+#[must_use = "stop this exact receive authorization and let its worker finish"]
+pub struct NativeReceiveTrial<'a> {
+    owner: &'a mut NativeLoginTrial,
+    ticket: NativeBiliQrAttempt,
+    transport: Option<LiveController>,
+    archive: LiveHistory,
+    phase: NativeReceivePhase,
+}
+
+impl NativeLoginTrial {
+    /// After explicit receive consent, validate the current, verified QR
+    /// attempt against this one trial's private profile. No network or engine
+    /// worker starts here. The borrow pins the isolated profile and prevents
+    /// a new login or closing it while the receive scope is alive.
+    pub fn authorize_receive(
+        &mut self,
+        ticket: &NativeBiliQrAttempt,
+    ) -> Result<NativeReceiveTrial<'_>, NativeReceiveError> {
+        self.receive_application()
+            .verified_native_receive_inputs(ticket)
+            .map_err(|_| NativeReceiveError::Unauthorized)?;
+        Ok(NativeReceiveTrial {
+            owner: self,
+            ticket: ticket.clone(),
+            transport: None,
+            archive: LiveHistory::default(),
+            phase: NativeReceivePhase::Ready,
+        })
+    }
+}
+
+impl NativeReceiveTrial<'_> {
+    /// Starts this exact, single-use consent. This is the only method that
+    /// can contact the platform; only the user may choose to call it.
+    pub async fn start(&mut self) -> Result<(), NativeReceiveError> {
+        self.start_with(async |transport, room, session| {
+            transport
+                .start_private_receive_trial(room, session)
+                .await
+                .map_err(|_| NativeReceiveError::Transport)
+        })
+        .await
+    }
+
+    // The private test seam substitutes the network dispatch, not scope,
+    // transport construction, memory ownership, or checked cleanup.
+    async fn start_with(
+        &mut self,
+        run: impl AsyncFnOnce(&LiveController, u64, BiliSession) -> Result<(), NativeReceiveError>,
+    ) -> Result<(), NativeReceiveError> {
+        if self.phase != NativeReceivePhase::Ready {
+            return Err(NativeReceiveError::AlreadyUsed);
+        }
+        let inputs = self
+            .owner
+            .receive_application()
+            .verified_native_receive_inputs(&self.ticket)
+            .map_err(|_| NativeReceiveError::Unauthorized)?;
+        self.phase = NativeReceivePhase::Connecting;
+        let Ok(transport) = LiveController::new_private_receive_trial() else {
+            self.phase = NativeReceivePhase::Failed;
+            return Err(NativeReceiveError::Transport);
+        };
+        // Publish the owner before the await: abandoning this future must
+        // leave the same controller available to checked stop.
+        let transport = self
+            .transport
+            .insert(transport.with_history(self.archive.clone()));
+        let result = run(transport, inputs.room, inputs.session).await;
+        if result.is_err() {
+            self.phase = NativeReceivePhase::Failed;
+            // Even failed starts can have installed a receive task.
+            if transport.stop().await.is_ok() {
+                self.transport.take();
+            }
+        }
+        result
+    }
+
+    /// Bounded page of this scope only. Closing/revoking masks it before
+    /// any async cleanup, and a subsequent consent receives a new archive.
+    pub fn view(&self) -> NativeReceiveView {
+        let phase = match (self.phase, self.transport.as_ref()) {
+            (NativeReceivePhase::Connecting, Some(transport)) => {
+                let updates = transport.subscribe();
+                let current = updates.borrow();
+                match &current.room_state {
+                    RoomState::Connecting { .. } => NativeReceivePhase::Connecting,
+                    RoomState::Connected { .. } => NativeReceivePhase::Connected,
+                    RoomState::Reconnecting { .. } => NativeReceivePhase::Reconnecting,
+                    RoomState::RoomNotFound { .. } => NativeReceivePhase::RoomUnavailable,
+                    RoomState::SessionExpired { .. } => NativeReceivePhase::SignInExpired,
+                    // A controller starts with Stopped before transport reports.
+                    RoomState::Stopped if current.room_id.is_none() => {
+                        NativeReceivePhase::Connecting
+                    }
+                    RoomState::Stopped
+                        if self.archive.stats().messages >= PRIVATE_RECEIVE_TRIAL_MAX_EVENTS =>
+                    {
+                        NativeReceivePhase::LimitReached
+                    }
+                    RoomState::Stopped => NativeReceivePhase::Stopped,
+                }
+            }
+            (phase, _) => phase,
+        };
+        let page = match phase {
+            NativeReceivePhase::Connected
+            | NativeReceivePhase::Reconnecting
+            | NativeReceivePhase::LimitReached => {
+                let id = self.archive.stats().session_id;
+                self.archive
+                    .page(&id, None, PAGE_LIMIT, None)
+                    .ok()
+                    .map(project_page)
+            }
+            _ => None,
+        };
+        NativeReceiveView { phase, page }
+    }
+
+    /// Immediately retire display, then retain the handle until joined.
+    /// A canceled stop waiter may call stop again to finish this work.
+    pub async fn stop(&mut self) -> Result<(), NativeReceiveError> {
+        self.phase = NativeReceivePhase::Stopped;
+        if let Some(transport) = self.transport.as_ref() {
+            transport
+                .stop()
+                .await
+                .map_err(|_| NativeReceiveError::Transport)?;
+            self.transport.take();
+        }
+        self.archive = LiveHistory::default();
+        Ok(())
+    }
+}
+
+fn project_page(page: HistoryPage) -> NativeReceivePage {
+    let rows = page
+        .items
+        .into_iter()
+        .map(|row| {
+            let event = row.event;
+            let text = match event.kind {
+                EventKind::Danmaku | EventKind::SuperChat => display_text(&event.message, 500),
+                EventKind::Gift => format!(
+                    "{} ×{}",
+                    display_text(&event.gift_name, 120),
+                    event.quantity
+                ),
+                EventKind::Guard => display_text(&event.guard_name, 120),
+                EventKind::Entry => String::new(),
+            };
+            NativeReceiveRow {
+                sequence: row.sequence,
+                kind: event.kind,
+                user_name: display_text(&event.user_name, 100),
+                text,
+            }
+        })
+        .collect();
+    NativeReceivePage {
+        messages: page.stats.messages,
+        rows,
+    }
+}
+
+fn display_text(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(max)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "native_receive_trial_tests.rs"]
+mod tests;

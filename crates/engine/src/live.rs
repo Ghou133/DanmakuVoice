@@ -38,6 +38,8 @@ use crate::{
 pub const LIVE_EVENT_CHANNEL_CAPACITY: usize = 128;
 /// Raw event limit and the per-class processed result limit.
 pub const LIVE_RECENT_EVENT_LIMIT: usize = 100;
+/// A private authenticated receive trial seals its memory archive at this size.
+pub const PRIVATE_RECEIVE_TRIAL_MAX_EVENTS: u64 = 4096;
 pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
 
 #[cfg(feature = "qa-fixtures")]
@@ -165,6 +167,13 @@ pub enum LiveError {
     Scheduler,
     #[error("仅显示弹幕的会话没有播放组件，请启用语音后重新连接 [DV-V04]")]
     PlaybackUnavailable,
+    #[error("隔离接收试用不支持此启动方式 [DV-V05]")]
+    ReceiveTrialMode,
+}
+
+enum LiveStart {
+    Standard(Option<BiliSession>),
+    PrivateReceiveTrial(BiliSession),
 }
 
 struct Running {
@@ -213,7 +222,8 @@ pub struct LiveController {
     scheduler: Option<SchedulerHandle>,
     tts_enabled: Arc<Mutex<bool>>,
     playback_changes: watch::Sender<u64>,
-    data_dir: PathBuf,
+    // A private receive trial has no profile, not even a placeholder path.
+    data_dir: Option<PathBuf>,
     dobao_device: Option<DoubaoDevice>,
     running: Mutex<Option<Running>>,
     updates: watch::Sender<LiveSnapshot>,
@@ -226,18 +236,24 @@ impl LiveController {
         scheduler: SchedulerHandle,
         dobao_device: Option<DoubaoDevice>,
     ) -> Result<Self, LiveError> {
-        Self::with_playback(data_dir, Some(scheduler), dobao_device)
+        Self::with_playback(Some(data_dir.as_ref()), Some(scheduler), dobao_device)
     }
 
     /// Receive and display events without constructing an audio device,
     /// decoder, speech provider or scheduler. Enabling speech requires a new
     /// controller built with `new` and a real playback scheduler.
     pub fn new_receive_only(data_dir: impl AsRef<Path>) -> Result<Self, LiveError> {
-        Self::with_playback(data_dir, None, None)
+        Self::with_playback(Some(data_dir.as_ref()), None, None)
+    }
+
+    /// Construct an inert, memory-only authenticated receive trial. No profile
+    /// path or playback capability exists. No platform request is made here.
+    pub fn new_private_receive_trial() -> Result<Self, LiveError> {
+        Self::with_playback(None, None, None)
     }
 
     fn with_playback(
-        data_dir: impl AsRef<Path>,
+        data_dir: Option<&Path>,
         scheduler: Option<SchedulerHandle>,
         dobao_device: Option<DoubaoDevice>,
     ) -> Result<Self, LiveError> {
@@ -251,7 +267,7 @@ impl LiveController {
             scheduler,
             tts_enabled,
             playback_changes,
-            data_dir: data_dir.as_ref().to_path_buf(),
+            data_dir: data_dir.map(Path::to_path_buf),
             dobao_device,
             running: Mutex::new(None),
             updates,
@@ -343,10 +359,30 @@ impl LiveController {
     /// network start is still in flight. `None` uses only public room access
     /// and never initiates QR login.
     pub async fn start(&self, room_id: u64, session: Option<BiliSession>) -> Result<(), LiveError> {
+        self.start_with_mode(room_id, LiveStart::Standard(session))
+            .await
+    }
+
+    /// Start only after the caller has obtained consent and verified the room
+    /// on this same session. No anonymous fallback, personal emote lookup,
+    /// optional audience lookup, stored profile, or playback is enabled.
+    pub async fn start_private_receive_trial(
+        &self,
+        room_id: u64,
+        session: BiliSession,
+    ) -> Result<(), LiveError> {
+        self.start_with_mode(room_id, LiveStart::PrivateReceiveTrial(session))
+            .await
+    }
+
+    async fn start_with_mode(&self, room_id: u64, start: LiveStart) -> Result<(), LiveError> {
+        if matches!(&start, LiveStart::PrivateReceiveTrial(_)) != self.data_dir.is_none() {
+            return Err(LiveError::ReceiveTrialMode);
+        }
         let mut running = self.running.lock().await;
         self.check_can_start(&mut running, room_id).await?;
         let mut lookup_error = None;
-        if let Some(session) = session.as_ref() {
+        if let LiveStart::Standard(Some(session)) = &start {
             if !self
                 .emote_catalog
                 .borrow()
@@ -390,7 +426,15 @@ impl LiveController {
         *running = Some(self.spawn_worker(room_id, events_rx, true));
         self.updates
             .send_modify(|state| state.emote_lookup_error = lookup_error);
-        if let Err(error) = self.room.start(room_id, session, events_tx).await {
+        let result = match start {
+            LiveStart::Standard(session) => self.room.start(room_id, session, events_tx).await,
+            LiveStart::PrivateReceiveTrial(session) => {
+                self.room
+                    .start_private_receive_trial(room_id, session, events_tx)
+                    .await
+            }
+        };
+        if let Err(error) = result {
             // Publish ownership before the room start can yield. If the
             // caller drops this future, stop/reap still owns the worker.
             let slot = running
@@ -401,7 +445,9 @@ impl LiveController {
             let _ = (&mut slot.worker).await;
             running.take();
             self.updates.send_replace(LiveSnapshot::default());
-            diagnostics::record(DiagnosticCode::RoomFailed, None);
+            if self.data_dir.is_some() {
+                diagnostics::record(DiagnosticCode::RoomFailed, None);
+            }
             return Err(error.into());
         }
         Ok(())
@@ -430,7 +476,9 @@ impl LiveController {
             state.running = false;
             state.room_state = RoomState::Stopped;
         });
-        diagnostics::record(DiagnosticCode::RoomStopped, None);
+        if self.data_dir.is_some() {
+            diagnostics::record(DiagnosticCode::RoomStopped, None);
+        }
         scheduler_result
     }
 
@@ -448,22 +496,29 @@ impl LiveController {
             ..LiveSnapshot::default()
         });
         let cancel = CancellationToken::new();
-        let worker = tokio::spawn(run_events(
-            events,
-            self.room.subscribe_state(),
-            WorkerContext {
-                history: self.history.clone(),
-                scheduler: self.scheduler.clone(),
-                tts_enabled: self.tts_enabled.clone(),
-                playback_changes: self.playback_changes.subscribe(),
-                data_dir: Some(WorkerStorage::Profile(self.data_dir.clone())),
-                dobao_device: self.dobao_device.clone(),
-                updates: self.updates.clone(),
-                cancel: cancel.clone(),
-                room_driven,
-                emote_catalog: self.emote_catalog.subscribe(),
-            },
-        ));
+        let room_state = self.room.subscribe_state();
+        let context = WorkerContext {
+            history: self.history.clone(),
+            scheduler: self.scheduler.clone(),
+            tts_enabled: self.tts_enabled.clone(),
+            playback_changes: self.playback_changes.subscribe(),
+            data_dir: self.data_dir.clone().map(WorkerStorage::Profile),
+            dobao_device: self.dobao_device.clone(),
+            updates: self.updates.clone(),
+            cancel: cancel.clone(),
+            room_driven,
+            emote_catalog: self.emote_catalog.subscribe(),
+        };
+        let worker = if self.data_dir.is_none() {
+            tokio::spawn(run_events_with_archive_limit(
+                events,
+                room_state,
+                context,
+                Some(PRIVATE_RECEIVE_TRIAL_MAX_EVENTS),
+            ))
+        } else {
+            tokio::spawn(run_events(events, room_state, context))
+        };
         Running { cancel, worker }
     }
 
@@ -635,9 +690,18 @@ fn prepare_event(
 }
 
 async fn run_events(
+    events: mpsc::Receiver<LiveEvent>,
+    room_state: watch::Receiver<RoomState>,
+    context: WorkerContext,
+) {
+    run_events_with_archive_limit(events, room_state, context, None).await;
+}
+
+async fn run_events_with_archive_limit(
     mut events: mpsc::Receiver<LiveEvent>,
     mut room_state: watch::Receiver<RoomState>,
     context: WorkerContext,
+    archive_limit: Option<u64>,
 ) {
     let WorkerContext {
         history,
@@ -657,8 +721,15 @@ async fn run_events(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ticks = 0u8;
     let mut room_ended = false;
+    let mut archive_remaining =
+        archive_limit.map(|limit| limit.saturating_sub(history.stats().messages));
     let mut playback_generation = *playback_changes.borrow_and_update();
     'session: loop {
+        if archive_remaining == Some(0) {
+            // Stop the linked transport before publishing the sealed archive.
+            events.close();
+            break;
+        }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
@@ -747,7 +818,7 @@ async fn run_events(
                                     event_generation, &updates, &cancel).await { break 'session; }
                             }
                         },
-                        Err(failure) => record_failure(&updates, failure),
+                        Err(failure) => record_failure(&updates, failure, true),
                     }
                 }
                 if reconcile_playback_generation(
@@ -773,7 +844,7 @@ async fn run_events(
                     updates.send_modify(|snapshot| {
                         snapshot.received = snapshot.received.saturating_add(1);
                     });
-                    record_failure(&updates, LiveFailure::Rules);
+                    record_failure(&updates, LiveFailure::Rules, data_dir.is_some());
                     continue;
                 }
                 let requested = updates.borrow().room_id.unwrap_or_default();
@@ -783,6 +854,9 @@ async fn run_events(
                     emote_catalog.borrow().enrich(&mut event);
                 }
                 history.push(event.clone());
+                if let Some(remaining) = &mut archive_remaining {
+                    *remaining -= 1;
+                }
                 updates.send_modify(|snapshot| {
                     snapshot.received = snapshot.received.saturating_add(1);
                     push_bounded(&mut snapshot.recent_events, event.clone());
@@ -1053,12 +1127,18 @@ pub(crate) fn event_payload_bytes(event: &LiveEvent) -> usize {
         .saturating_add(event.platform_event_id.as_ref().map_or(0, String::len))
 }
 
-fn record_failure(updates: &watch::Sender<LiveSnapshot>, failure: LiveFailure) {
+fn record_failure(
+    updates: &watch::Sender<LiveSnapshot>,
+    failure: LiveFailure,
+    write_diagnostics: bool,
+) {
     updates.send_modify(|state| {
         state.errors = state.errors.saturating_add(1);
         state.last_failure = Some(failure);
     });
-    log_failure(failure, updates.borrow().errors);
+    if write_diagnostics {
+        log_failure(failure, updates.borrow().errors);
+    }
 }
 
 fn log_failure(failure: LiveFailure, error_count: u64) {
@@ -1632,6 +1712,117 @@ mod tests {
         );
         assert_eq!(job.preview.event.quantity, 1);
         controller.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn private_receive_trial_rejects_other_modes_and_archives_without_a_profile() {
+        let private = LiveController::new_private_receive_trial().unwrap();
+        assert!(private.data_dir.is_none());
+        assert!(private.scheduler.is_none());
+        assert!(matches!(
+            private.start(0, None).await,
+            Err(LiveError::ReceiveTrialMode)
+        ));
+        assert!(matches!(
+            private.set_tts_enabled(true).await,
+            Err(LiveError::PlaybackUnavailable)
+        ));
+
+        let synthetic = || {
+            BiliSession::from_secret_payload(
+                br#"{"user_id":7,"sessdata":"local-fixture","bili_jct":"fixture-only"}"#,
+            )
+            .unwrap()
+        };
+        let profile = tempfile::tempdir().unwrap();
+        let uninitialized = profile.path().join("profile-must-not-exist");
+        let regular = LiveController::new_receive_only(&uninitialized).unwrap();
+        assert!(matches!(
+            regular.start_private_receive_trial(0, synthetic()).await,
+            Err(LiveError::ReceiveTrialMode)
+        ));
+        assert!(matches!(
+            private.start_private_receive_trial(0, synthetic()).await,
+            Err(LiveError::Room(BiliError::InvalidRoom))
+        ));
+        assert_eq!(private.snapshot(), LiveSnapshot::default());
+
+        // Same private controller and worker, but no transport or network.
+        let events = private.start_offline(42).await.unwrap();
+        let message = LiveEvent::danmaku(42, Some(9), "Fixture", "private receive only");
+        events.send(message.clone()).await.unwrap();
+        wait_for_processed(&private, 1).await;
+        let snapshot = private.snapshot();
+        assert_eq!(
+            snapshot.recent_results[0].outcome,
+            LiveEventOutcome::DisplayOnly
+        );
+        assert_eq!(
+            (snapshot.received, snapshot.enqueued, snapshot.errors),
+            (1, 0, 0)
+        );
+        let session = private.history.stats().session_id;
+        let page = private.history.page(&session, None, 1, None).unwrap();
+        assert_eq!(page.items[0].event, message);
+        private.stop().await.unwrap();
+        assert!(!private.snapshot().running);
+        assert_eq!(private.history.stats().session_id, session);
+        assert!(!uninitialized.exists());
+    }
+
+    #[tokio::test]
+    async fn private_receive_trial_seals_the_archive_and_closes_ingress_at_the_cap() {
+        let private = LiveController::new_private_receive_trial().unwrap();
+        let events = private.start_offline(42).await.unwrap();
+        let mut updates = private.subscribe();
+        timeout(Duration::from_secs(5), async {
+            // An oversized packet counts as received but cannot spend an
+            // archive place or append to process-wide diagnostics.
+            events
+                .send(LiveEvent::danmaku(
+                    42,
+                    Some(9),
+                    "Fixture",
+                    &"x".repeat(MAX_LIVE_EVENT_BYTES),
+                ))
+                .await
+                .unwrap();
+            for n in 1..=PRIVATE_RECEIVE_TRIAL_MAX_EVENTS {
+                events
+                    .send(LiveEvent::danmaku(
+                        42,
+                        Some(9),
+                        "Fixture",
+                        &format!("eligible {n}"),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            updates
+                .wait_for(|snapshot| !snapshot.running)
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("private worker must seal and close at the exact archive limit");
+        let sealed = private.snapshot();
+        assert_eq!(sealed.room_state, RoomState::Stopped);
+        assert_eq!(sealed.received, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS + 1);
+        assert_eq!((sealed.enqueued, sealed.errors), (0, 1));
+        assert!(events.is_closed());
+        let stats = private.history.stats();
+        assert_eq!(stats.messages, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS);
+        let head = private
+            .history
+            .page(&stats.session_id, None, 1, None)
+            .unwrap();
+        assert_eq!(head.items[0].sequence, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS);
+        assert_eq!(
+            head.items[0].event.message,
+            format!("eligible {PRIVATE_RECEIVE_TRIAL_MAX_EVENTS}")
+        );
+        private.stop().await.unwrap();
+        assert_eq!(private.history.stats(), stats);
     }
 
     #[tokio::test]

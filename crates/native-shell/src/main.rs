@@ -30,6 +30,8 @@ mod live_fixture_scene;
 mod native_login_trial_host;
 #[cfg(feature = "native-login-trial")]
 mod native_login_trial_view;
+#[cfg(all(test, feature = "native-receive-trial"))]
+mod native_receive_trial_view;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;

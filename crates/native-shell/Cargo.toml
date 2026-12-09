@@ -23,3 +23,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Sh
 [features]
 qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures", "danmakuvoice/qa-native-login"]
 native-login-trial = ["danmakuvoice/native-login-trial"]
+native-receive-trial = ["native-login-trial", "danmakuvoice/native-receive-trial"]

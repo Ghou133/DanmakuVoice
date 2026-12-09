@@ -15,6 +15,7 @@ path = "../desktop/src/lib.rs"
 [features]
 qa-native-login = []
 native-login-trial = []
+native-receive-trial = ["native-login-trial"]
 
 [dependencies]
 danmakuvoice-engine = { path = "../engine" }

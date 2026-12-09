@@ -21,6 +21,11 @@ pub use app::native_bili_qr::{
 };
 #[cfg(feature = "qa-native-login")]
 pub use app::native_bili_qr::{NativeLoginFixture, NativeLoginStage};
+#[cfg(feature = "native-receive-trial")]
+pub use app::native_bili_qr::{
+    NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
+    NativeReceiveTrial, NativeReceiveView,
+};
 pub use app::preview_presets;
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};

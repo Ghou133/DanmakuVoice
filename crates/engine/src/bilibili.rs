@@ -884,7 +884,7 @@ impl BiliRoomClient {
             audience.send_replace(AudienceSnapshot { active: true, ..AudienceSnapshot::default() });
             tokio::spawn(async move {
                 let final_state = tokio::select! {
-                    result = run_room(api.clone(), room_id, session, &events, task_cancel.clone(), state.clone(), &audience) => result,
+                    result = run_room(api.clone(), room_id, session, &events, task_cancel.clone(), state.clone(), Some(&audience)) => result,
                     _ = run_audience(api.http.clone(), room_id, audience.clone(), receiver, task_cancel) => RoomState::Stopped,
                 };
                 audience.send_modify(|snapshot| { snapshot.active = false; snapshot.loading = false; });
@@ -893,6 +893,40 @@ impl BiliRoomClient {
         })
         .await?;
         *request_slot = Some(requests);
+        Ok(())
+    }
+
+    /// Authenticated receive-only transport. Reuse the same discovery,
+    /// verified WSS host policy and frame parser, without audience polling,
+    /// audience metadata retention or a fallback to anonymous reception.
+    pub(crate) async fn start_private_receive_trial(
+        &self,
+        room_id: u64,
+        session: BiliSession,
+        events: mpsc::Sender<LiveEvent>,
+    ) -> Result<(), BiliError> {
+        let api = self.api.clone();
+        let audience = self.audience_tx.clone();
+        // Use the same serialization as start/stop even without a mailbox.
+        let mut request_slot = self.audience_requests.lock().await;
+        self.start_task(room_id, move |cancel, state| {
+            audience.send_replace(AudienceSnapshot::default());
+            tokio::spawn(async move {
+                let terminal = run_room(
+                    api,
+                    room_id,
+                    Some(session),
+                    &events,
+                    cancel,
+                    state.clone(),
+                    None,
+                )
+                .await;
+                state.send_replace(terminal);
+            })
+        })
+        .await?;
+        *request_slot = None;
         Ok(())
     }
 
@@ -962,7 +996,7 @@ async fn run_room(
     events: &mpsc::Sender<LiveEvent>,
     cancel: CancellationToken,
     state: watch::Sender<RoomState>,
-    audience: &watch::Sender<AudienceSnapshot>,
+    audience: Option<&watch::Sender<AudienceSnapshot>>,
 ) -> RoomState {
     let mut failures = 0u32;
     loop {
@@ -984,10 +1018,13 @@ async fn run_room(
             };
         }
         if result == ConnectionEnd::RoomNotFound {
-            diagnostics::record(
-                DiagnosticCode::RoomFailed,
-                Some(ConnectionFailureStage::ResolveRoom.diagnostic_number()),
-            );
+            // Private receive trials never append to process-wide diagnostics.
+            if audience.is_some() {
+                diagnostics::record(
+                    DiagnosticCode::RoomFailed,
+                    Some(ConnectionFailureStage::ResolveRoom.diagnostic_number()),
+                );
+            }
             return RoomState::RoomNotFound {
                 room_id: display_room_id,
             };
@@ -1002,11 +1039,21 @@ async fn run_room(
         }
         let api_code = match result {
             ConnectionEnd::Failed(stage) => {
-                diagnostics::record(DiagnosticCode::RoomFailed, Some(stage.diagnostic_number()));
+                if audience.is_some() {
+                    diagnostics::record(
+                        DiagnosticCode::RoomFailed,
+                        Some(stage.diagnostic_number()),
+                    );
+                }
                 None
             }
             ConnectionEnd::Rejected(stage, code) => {
-                diagnostics::record(DiagnosticCode::RoomFailed, Some(stage.diagnostic_number()));
+                if audience.is_some() {
+                    diagnostics::record(
+                        DiagnosticCode::RoomFailed,
+                        Some(stage.diagnostic_number()),
+                    );
+                }
                 Some(code)
             }
             _ => None,
@@ -1098,7 +1145,7 @@ async fn connect_once(
     events: &mpsc::Sender<LiveEvent>,
     cancel: &CancellationToken,
     state: &watch::Sender<RoomState>,
-    audience: &watch::Sender<AudienceSnapshot>,
+    audience: Option<&watch::Sender<AudienceSnapshot>>,
 ) -> ConnectionEnd {
     let room_id = match resolve_room(api, display_room_id).await {
         Ok(room_id) => room_id,
@@ -1435,7 +1482,7 @@ async fn stream_room<S>(
     events: &mpsc::Sender<LiveEvent>,
     cancel: &CancellationToken,
     initial_packets: Vec<Packet>,
-    audience: &watch::Sender<AudienceSnapshot>,
+    audience: Option<&watch::Sender<AudienceSnapshot>>,
 ) -> ConnectionEnd
 where
     S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -1495,7 +1542,7 @@ fn heartbeat_message() -> Message {
 fn live_events_from_packets(
     packets: Vec<Packet>,
     room_id: u64,
-    audience: &watch::Sender<AudienceSnapshot>,
+    audience: Option<&watch::Sender<AudienceSnapshot>>,
 ) -> Vec<LiveEvent> {
     let mut events = Vec::new();
     for packet in packets {
@@ -1505,7 +1552,9 @@ fn live_events_from_packets(
         let Ok(value) = serde_json::from_slice::<Value>(&packet.body) else {
             continue;
         };
-        if value.get("cmd").and_then(Value::as_str) == Some("WATCHED_CHANGE") {
+        if let Some(audience) = audience
+            && value.get("cmd").and_then(Value::as_str) == Some("WATCHED_CHANGE")
+        {
             audience.send_modify(|snapshot| snapshot.apply_packet(&value));
         }
         if let Some(event) = parse_live_event(room_id, now_ms(), &value) {
@@ -1978,7 +2027,7 @@ mod tests {
                     .unwrap(),
             },
         ];
-        let events = live_events_from_packets(packets, 42, &audience);
+        let events = live_events_from_packets(packets, 42, Some(&audience));
         assert_eq!(audience.borrow().watched_count, Some(123));
         assert_eq!(audience.borrow().rank_count, None);
         assert!(events.is_empty());
@@ -2019,7 +2068,7 @@ mod tests {
                 &events_tx,
                 &stream_cancel,
                 Vec::new(),
-                &audience,
+                Some(&audience),
             )
             .await
         });
@@ -2204,6 +2253,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_receive_trial_stops_on_expired_auth_without_audience_requests() {
+        // WBI keys make this a valid anonymous nav reply. An authenticated
+        // trial must stop here rather than reuse those keys anonymously.
+        let (mut api, server) = api_fixture(vec![
+            json!({"code":0,"data":{"room_id":800}}),
+            json!({"code":-101,"data":{"isLogin":false,"wbi_img":{
+                "img_url":"https://example.invalid/7cd084941338484aae1ad9425b84077c.png",
+                "sub_url":"https://example.invalid/4932caff0ff746eab6f01bf08b70ac45.png"
+            }}}),
+        ])
+        .await;
+        let local_proxy = api.live_base.clone();
+        // Even an accidental ancillary request to a hard-coded non-local
+        // origin is forced back to this ephemeral fixture, never the network.
+        api.http = Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::custom(move |target| {
+                (target.host_str() != Some("127.0.0.1")).then(|| local_proxy.clone())
+            }))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(USER_AGENT_VALUE)
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let mut room = BiliRoomClient::new().unwrap();
+        room.api = api;
+        let mut states = room.subscribe_state();
+        let (events, mut received) = mpsc::channel(1);
+        let session = BiliSession::from_secret_payload(
+            br#"{"user_id":7,"sessdata":"local-fixture","bili_jct":"fixture-only"}"#,
+        )
+        .unwrap();
+        room.start_private_receive_trial(42, session, events)
+            .await
+            .unwrap();
+        assert!(!room.audience_snapshot().active);
+        assert!(room.request_audience(false).await.is_err());
+        let terminal = timeout(
+            Duration::from_secs(5),
+            states.wait_for(|state| matches!(state, RoomState::SessionExpired { .. })),
+        )
+        .await
+        .expect("authenticated reception must not retry anonymously")
+        .unwrap()
+        .clone();
+        assert_eq!(terminal, RoomState::SessionExpired { room_id: 42 });
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                "GET /room/v1/Room/room_init?id=42 HTTP/1.1",
+                "GET /x/web-interface/nav HTTP/1.1",
+            ]
+        );
+        room.stop().await;
+        assert_eq!(*states.borrow(), RoomState::Stopped);
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(!room.audience_snapshot().active);
+    }
+
+    #[tokio::test]
     async fn missing_room_ends_the_session_instead_of_reconnecting() {
         let (api, server) = api_fixture(vec![
             json!({"code":60004,"message":"直播间不存在","data":{}}),
@@ -2219,7 +2331,7 @@ mod tests {
             &events,
             CancellationToken::new(),
             state,
-            &audience,
+            Some(&audience),
         );
         let ended = timeout(Duration::from_secs(5), room)
             .await
@@ -2256,7 +2368,7 @@ mod tests {
                 let cancel = cancel.clone();
                 async move {
                     let (audience, _) = watch::channel(AudienceSnapshot::default());
-                    run_room(api, 42, None, &events, cancel, state, &audience).await
+                    run_room(api, 42, None, &events, cancel, state, Some(&audience)).await
                 }
             });
             let reconnecting = timeout(
@@ -2292,7 +2404,7 @@ mod tests {
             let cancel = cancel.clone();
             async move {
                 let (audience, _) = watch::channel(AudienceSnapshot::default());
-                run_room(api, 42, None, &events, cancel, state, &audience).await
+                run_room(api, 42, None, &events, cancel, state, Some(&audience)).await
             }
         });
         let reconnecting = timeout(
@@ -2322,8 +2434,16 @@ mod tests {
         // separately hosted production audience poller.
         room.start_task(42, move |cancel, state| {
             tokio::spawn(async move {
-                let result =
-                    run_room(api, 42, None, &events, cancel, state.clone(), &audience).await;
+                let result = run_room(
+                    api,
+                    42,
+                    None,
+                    &events,
+                    cancel,
+                    state.clone(),
+                    Some(&audience),
+                )
+                .await;
                 state.send_replace(result);
             })
         })
@@ -2392,7 +2512,7 @@ mod tests {
                 &events,
                 CancellationToken::new(),
                 state,
-                &audience,
+                Some(&audience),
             )
             .await
         });
@@ -2507,7 +2627,15 @@ mod tests {
         let stream_cancel = cancel.clone();
         let task = tokio::spawn(async move {
             let (audience, _) = watch::channel(AudienceSnapshot::default());
-            stream_room(socket, 42, &events_tx, &stream_cancel, pending, &audience).await
+            stream_room(
+                socket,
+                42,
+                &events_tx,
+                &stream_cancel,
+                pending,
+                Some(&audience),
+            )
+            .await
         });
         assert_eq!(events_rx.recv().await.unwrap().message, "before");
         assert_eq!(events_rx.recv().await.unwrap().message, "nested");
