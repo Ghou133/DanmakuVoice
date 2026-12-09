@@ -72,6 +72,7 @@ fn decode(request: Operation, bytes: [u8; PACKET_SIZE], now: Instant) -> Option<
     let view = OnboardingView {
         uid: uid.map(NonZeroU64::get),
         room: room.map(NonZeroU64::get),
+        owner: room.and(uid).map(NonZeroU64::get),
         ..OnboardingView::default()
     };
     match (request, uid, room) {

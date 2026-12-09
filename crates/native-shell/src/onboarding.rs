@@ -78,6 +78,7 @@ enum QrEvent {
 pub struct OnboardingView {
     uid: Option<u64>,
     room: Option<u64>,
+    owner: Option<u64>,
     doubao: bool,
     done: bool,
     dismissed: bool,
@@ -92,6 +93,9 @@ impl OnboardingView {
         Ok(Self {
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
+            owner: s["setup"]["uid"]
+                .as_u64()
+                .filter(|v| *v > 0 && s["setup"]["mode"] == "account"),
             dismissed: s["preferences"]["native_welcome_dismissed"]
                 .as_bool()
                 .unwrap_or(false),
@@ -110,7 +114,9 @@ impl OnboardingView {
     }
 
     fn target(&self) -> Option<(u64, u64)> {
-        self.uid.zip(self.room)
+        self.uid
+            .filter(|uid| Some(*uid) == self.owner)
+            .zip(self.room)
     }
     fn account_scope(&self) -> (Option<u64>, Option<u64>) {
         (self.uid, self.room)
@@ -405,8 +411,8 @@ impl Guide {
                 } else {
                     if self.pending.is_none() && v.uid.is_some() {
                         ui.label(t(
-                            "已登录，但没有找到直播间。",
-                            "Signed in, but a room was not found.",
+                            "已登录，尚未核验当前账号的直播间。",
+                            "Signed in. The room for this account has not been verified.",
                         ));
                     }
                     if self.qr_controls(ui, english, &mut hit) {
@@ -523,7 +529,7 @@ mod tests {
 
     // All identity data in these tests is synthetic; no login/HTTP agent exists.
     pub(super) fn snapshot(uid: Option<u64>, room: Option<u64>, doubao: bool) -> OnboardingView {
-        OnboardingView::read(&json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":uid},"setup":{"room_id":room},
+        OnboardingView::read(&json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":uid},"setup":{"mode":"account","uid":uid,"room_id":room},
             "connections":[{"settings":{"provider":"doubao"},"has_credential":doubao}],"qr":{"status":"idle"}})).unwrap()
     }
 
@@ -594,6 +600,17 @@ mod tests {
     const BILI_VERIFIED: QrEvent = QrEvent::Verified(Verification::Bili { uid: 11, room: 77 });
     const DOUBAO_CONFIRMED: QrEvent = QrEvent::Confirmed(Confirmation::Doubao);
     const DOUBAO_VERIFIED: QrEvent = QrEvent::Verified(Verification::Doubao);
+
+    #[test]
+    fn room_page_does_not_offer_a_previous_accounts_saved_room() {
+        let data = json!({"network_disabled":true,"onboarding_done":false,"account":{"user_id":11},
+            "setup":{"mode":"account","uid":22,"room_id":77}});
+        let view = OnboardingView::read(&data).unwrap();
+        let mut guide = Guide::default();
+        assert!(press(&mut guide, &view, "start", Instant::now()).is_some());
+        assert_eq!(guide.step, Step::Room);
+        assert!(view.target().is_none());
+    }
 
     #[test]
     fn creating_and_cancelling_uses_real_controls_and_rejects_old_replies() {

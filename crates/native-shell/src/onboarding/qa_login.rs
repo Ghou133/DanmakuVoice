@@ -114,6 +114,7 @@ impl SyntheticSignIn {
                 Some(OnboardingView {
                     uid: Some(SYNTHETIC_UID),
                     room: Some(SYNTHETIC_ROOM),
+                    owner: Some(SYNTHETIC_UID),
                     ..OnboardingView::default()
                 }),
             ),
