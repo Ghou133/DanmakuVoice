@@ -12,7 +12,9 @@ pub use history::{
 mod typography;
 pub use typography::{CaptionFormat, format_caption, layout_caption, matched_progress};
 mod transition;
-pub use transition::{ORB_TRANSITION, paint_theme_transition};
+pub use transition::{
+    LakeForeground, ORB_TRANSITION, paint_lake_transition, paint_theme_transition,
+};
 mod caption;
 mod caption_ripple;
 pub use caption::{paint_caption, paint_waiting};
@@ -537,6 +539,10 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
 }
 
 fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
+    orb_mesh(m, l, s, false);
+}
+
+fn orb_mesh(m: &mut Mesh, l: Layout, s: Scene, snapshot: bool) {
     let night = s.night;
     let wrapped = if night && s.wrapped { 0.6 } else { 1. };
     let t = if s.reduced_motion || !s.elapsed_secs.is_finite() {
@@ -609,7 +615,13 @@ fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
             rgb(shade, (alpha * (1. + 0.3 * pulse) * strength).min(1.)),
         );
     }
-    radial(m, c, Vec2::splat(1.), &stops);
+    // CSS outer shadows stop at the border edge of the named snapshot.
+    radial(
+        m,
+        c,
+        Vec2::splat(1.),
+        if snapshot { &stops[2..] } else { &stops },
+    );
     // CSS radial gradients use 'farthest-corner'; an off-centre radial painted
     // inside a separately clipped disk is not a centred sphere gradient.
     let gradient_center = if night {
@@ -629,10 +641,20 @@ fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
     };
     let max_len = (vec2(1., 1.) - gradient_center).length();
     let base = m.vertices.len() as u32;
-    for (j, rad) in [0., 0.22, 0.42, 0.62, 0.75, 0.84, 0.90, 0.94, 0.98, 1.]
-        .into_iter()
-        .enumerate()
-    {
+    const CRATERS: [(f32, f32, f32, f32); 3] = [
+        (0.3, 0.34, 0.09, 0.55),
+        (0.62, 0.6, 0.12, 0.45),
+        (0.7, 0.28, 0.06, 0.35),
+    ];
+    let rings = [0., 0.22, 0.42, 0.62, 0.75, 0.84, 0.90, 0.94, 0.98, 1.];
+    let fine_rings = std::array::from_fn::<_, 36, _>(|i| i as f32 / 35.);
+    let flatten_craters = night && snapshot;
+    let rings = if flatten_craters {
+        &fine_rings[..]
+    } else {
+        &rings[..]
+    };
+    for (j, &rad) in rings.iter().enumerate() {
         for q in circle() {
             let local = *q * rad;
             let k = (local - gradient_center).length() / max_len;
@@ -651,7 +673,19 @@ fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
                     )
                 },
             );
-            m.colored_vertex(c + local * radius, orb_color(col, alpha));
+            let mut color = orb_color(col, alpha);
+            if flatten_craters {
+                // Composite these gradient layers before the snapshot's opacity.
+                for (x, y, size, opacity) in CRATERS {
+                    let center = vec2(2. * x - 1., 2. * y - 1.);
+                    let d = (local - center).length() / (size * 1.7);
+                    if d < 1. {
+                        color =
+                            color.blend(orb_color(0xd6c4ce, opacity * ((1. - d) / 0.12).min(1.)));
+                    }
+                }
+            }
+            m.colored_vertex(c + local * radius, color);
         }
         if j > 0 {
             let prev = base + ((j - 1) * SEG) as u32;
@@ -664,12 +698,8 @@ fn append_orb(m: &mut Mesh, l: Layout, s: Scene) {
             }
         }
     }
-    if night {
-        for (x, y, size, a) in [
-            (0.3, 0.34, 0.09, 0.55),
-            (0.62, 0.6, 0.12, 0.45),
-            (0.7, 0.28, 0.06, 0.35),
-        ] {
+    if night && !snapshot {
+        for (x, y, size, a) in CRATERS {
             let v = l.orb.min + vec2(l.orb.width() * x, l.orb.height() * y);
             radial(
                 m,

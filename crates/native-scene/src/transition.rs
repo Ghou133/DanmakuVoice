@@ -1,6 +1,6 @@
-//! Transient sky reveal only. No retained screen or texture and no work after
+//! Transient lake reveal. No retained framebuffer or texture and no work after
 //! completion. Use paint() for normal frames, and don't wake hidden windows.
-use crate::{Layout, Scene, append_orb, build, build_scenery, circle, paint};
+use crate::{Layout, Scene, build, build_scenery, circle, orb_mesh, paint};
 use egui::epaint::Vertex;
 use egui::{Mesh, Painter, Pos2, Rect, Shape};
 
@@ -33,7 +33,7 @@ fn append_transition_orb(mesh: &mut Mesh, layout: Layout, scene: Scene, down: f3
         return;
     }
     let start = mesh.vertices.len();
-    append_orb(mesh, layout, scene);
+    orb_mesh(mesh, layout, scene, true);
     let center = layout.orb.center();
     for vertex in &mut mesh.vertices[start..] {
         vertex.pos =
@@ -76,7 +76,7 @@ fn covers_window(r: Rect, center: Pos2, rad: f32) -> bool {
 }
 
 fn reveal_mesh(src: &Mesh, center: Pos2, rad: f32) -> Mesh {
-    let mut out = Mesh::default();
+    let mut out = Mesh::with_texture(src.texture_id);
     if rad <= 0. {
         return out;
     }
@@ -147,6 +147,94 @@ fn reveal_mesh(src: &Mesh, center: Pos2, rad: f32) -> Mesh {
     }
     out
 }
+/// Paint commands for the surface at the instant the orb was clicked. Only
+/// the root UI layer participates; child windows keep their own lifetimes.
+pub struct LakeForeground {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    window: Rect,
+    dpi: f32,
+}
+
+impl LakeForeground {
+    pub fn mark(p: &Painter) -> usize {
+        p.ctx()
+            .graphics(|g| g.get(p.layer_id()).map_or(0, |list| list.next_idx().0))
+    }
+
+    pub fn capture(p: &Painter, first: usize, window: Rect) -> Self {
+        let shapes = p.ctx().graphics(|g| {
+            g.get(p.layer_id())
+                .into_iter()
+                .flat_map(|list| list.all_entries().skip(first))
+                .cloned()
+                .collect()
+        });
+        Self {
+            shapes,
+            window,
+            dpi: p.pixels_per_point(),
+        }
+    }
+
+    pub fn matches(&self, p: &Painter, window: Rect) -> bool {
+        self.window == window && self.dpi == p.pixels_per_point()
+    }
+
+    /// Whole shapes keep their original atlas handling. Only shapes on the
+    /// moving edge need tessellation and interpolation of texture coordinates.
+    pub fn clip_destination(&self, p: &Painter, first: usize, origin: Pos2, age: f32) {
+        let radius = reveal_radius(self.window, age);
+        if covers_window(self.window, origin, radius) {
+            return;
+        }
+        let ctx = p.ctx();
+        let changes = ctx.graphics(|g| {
+            g.get(p.layer_id())
+                .into_iter()
+                .flat_map(|list| {
+                    list.all_entries()
+                        .enumerate()
+                        .skip(first)
+                        .filter_map(|(i, entry)| {
+                            let bounds = entry
+                                .clip_rect
+                                .intersect(entry.shape.visual_bounding_rect());
+                            (bounds.is_positive() && !covers_window(bounds, origin, radius))
+                                .then(|| (i, bounds, entry.clone()))
+                        })
+                })
+                .collect::<Vec<_>>()
+        });
+        for (index, bounds, entry) in changes {
+            let clip = entry.clip_rect;
+            let shape = if bounds.distance_to_pos(origin) >= radius {
+                Shape::Noop
+            } else {
+                Shape::Vec(
+                    ctx.tessellate(vec![entry], self.dpi)
+                        .into_iter()
+                        .filter_map(|piece| {
+                            if let egui::epaint::Primitive::Mesh(mesh) = piece.primitive {
+                                Some(Shape::mesh(reveal_mesh(&mesh, origin, radius)))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
+                )
+            };
+            ctx.graphics_mut(|g| {
+                g.entry(p.layer_id())
+                    .set(egui::layers::ShapeIdx(index), clip, shape)
+            });
+        }
+    }
+}
+
+fn reveal_radius(window: Rect, age: f32) -> f32 {
+    window.width().max(window.height()) * 1.6 * bezier(age / 0.95, 0.4, 0., 0.2, 1.)
+}
+
 /// The 950ms root reveal and the orb-centered set/rise (ending at 1220ms) use
 /// the supplied transition age. Reduced motion immediately paints the destination.
 pub fn paint_theme_transition(
@@ -156,6 +244,18 @@ pub fn paint_theme_transition(
     to: Scene,
     origin: Pos2,
     age_secs: f32,
+) -> Layout {
+    paint_lake_transition(p, r, from, to, origin, age_secs, None)
+}
+
+pub fn paint_lake_transition(
+    p: &Painter,
+    r: Rect,
+    from: Scene,
+    to: Scene,
+    origin: Pos2,
+    age_secs: f32,
+    foreground: Option<&LakeForeground>,
 ) -> Layout {
     let layout = Layout::new(r, to.deep);
     // Only the celestial button is a named snapshot in the legacy app.
@@ -168,15 +268,24 @@ pub fn paint_theme_transition(
     if !age_secs.is_finite() || age_secs >= end || to.reduced_motion || from.night == to.night {
         return paint(p, r, to);
     }
-    if age_secs <= 0. || !origin.is_finite() || !r.is_finite() || !r.is_positive() {
+    if (age_secs <= 0. && foreground.is_none())
+        || !origin.is_finite()
+        || !r.is_finite()
+        || !r.is_positive()
+    {
         return paint(p, r, from);
     }
     let p = p.with_clip_rect(r);
     let make = if named_orb { build_scenery } else { build };
-    let radius = r.width().max(r.height()) * 1.6 * bezier(age_secs / 0.95, 0.4, 0., 0.2, 1.);
+    let radius = reveal_radius(r, age_secs);
     let covered = covers_window(r, origin, radius);
     if !named_orb || !covered {
         p.add(Shape::mesh(make(r, Layout::new(r, from.deep), from)));
+        if let Some(source) = foreground {
+            for entry in &source.shapes {
+                p.with_clip_rect(entry.clip_rect).add(entry.shape.clone());
+            }
+        }
     }
     {
         let dst = make(r, layout, to);

@@ -175,3 +175,59 @@ fn named_orb_sets_and_rises_outside_the_root_reveal() {
     };
     assert_eq!(transition(from, reduced, origin, 300.), scene(reduced));
 }
+
+#[test]
+fn orb_reveal_composites_the_old_root_and_clips_textured_destination_content() {
+    use danmaku_native_scene::{LakeForeground, paint_lake_transition};
+    use egui::{Color32, TextureId};
+
+    let ctx = Context::default();
+    let r = Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.));
+    let origin = pos2(790., 206.);
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    let id = TextureId::User(7);
+    let mut saved = None;
+    let input = || RawInput {
+        screen_rect: Some(r),
+        ..Default::default()
+    };
+    let mut initial = ctx.run_ui(input(), |ui| {
+        let p = ui.painter();
+        let start = LakeForeground::mark(p);
+        p.rect_filled(r, 0., Color32::RED);
+        saved = Some(LakeForeground::capture(p, start, r));
+    });
+    initial.textures_delta.clear();
+    let source = saved.unwrap();
+    let mut output = ctx.run_ui(input(), |ui| {
+        let p = ui.painter();
+        let to = Scene::default();
+        let from = Scene { night: true, ..to };
+        paint_lake_transition(p, r, from, to, origin, 0.2375, Some(&source));
+        let start = LakeForeground::mark(p);
+        p.image(id, r, uv, Color32::WHITE);
+        source.clip_destination(p, start, origin, 0.2375);
+    });
+    output.textures_delta.clear();
+    // The fully opaque source UI is below the masked destination scenery.
+    let old = output
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == Color32::RED))
+        .unwrap();
+    assert!(matches!(output.shapes[old + 1].shape, Shape::Mesh(_)));
+    let pieces = ctx.tessellate(output.shapes, output.pixels_per_point);
+    let clipped = pieces
+        .iter()
+        .find_map(|p| match &p.primitive {
+            egui::epaint::Primitive::Mesh(m) if m.texture_id == id => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    assert!(covered(clipped, origin));
+    assert!(!covered(clipped, pos2(78., 620.)));
+    for vertex in &clipped.vertices {
+        assert!((vertex.uv.x - vertex.pos.x / r.width()).abs() < 0.0001);
+        assert!((vertex.uv.y - vertex.pos.y / r.height()).abs() < 0.0001);
+    }
+}

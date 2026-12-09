@@ -366,6 +366,7 @@ struct App {
     last_day: Option<bool>,
     transition: Option<(Instant, egui::Pos2)>,
     click_origin: Option<egui::Pos2>,
+    lake_foreground: Option<danmaku_native_scene::LakeForeground>,
     frame: usize,
     previous_focus: Option<egui::Id>,
     anim_until: Option<Instant>,
@@ -1414,6 +1415,21 @@ impl eframe::App for App {
         }
         let mut scenery = ui.painter().clone();
         scenery.multiply_opacity(depth.scenery);
+        if !active
+            || self.reduced
+            || scene.deep
+            || self.drawer
+            || self.voice_open
+            || self.options.setup
+            || self
+                .lake_foreground
+                .as_ref()
+                .is_some_and(|old| !old.matches(ui.painter(), r))
+            || (self.transition.is_none() && (self.click_origin.is_none() || !active_anim))
+        {
+            self.lake_foreground = None;
+        }
+        let mut reveal = None;
         let l = if let Some(pose) = setup {
             danmaku_native_scene::paint_setup(ui.painter(), r, scene, pose.scene)
         } else if let Some((at, origin)) = self.transition
@@ -1421,7 +1437,9 @@ impl eframe::App for App {
             && !self.reduced
             && at.elapsed() < danmaku_native_scene::ORB_TRANSITION
         {
-            danmaku_native_scene::paint_theme_transition(
+            let age = at.elapsed().as_secs_f32();
+            reveal = Some((origin, age));
+            danmaku_native_scene::paint_lake_transition(
                 ui.painter(),
                 r,
                 Scene {
@@ -1430,12 +1448,15 @@ impl eframe::App for App {
                 },
                 scene,
                 origin,
-                at.elapsed().as_secs_f32(),
+                age,
+                self.lake_foreground.as_ref(),
             )
         } else {
             self.transition = None;
             paint(&scenery, r, scene)
         };
+        let foreground_start = danmaku_native_scene::LakeForeground::mark(ui.painter());
+        let mut capture_foreground = false;
         if let Some(pose) = setup {
             self.show_onboarding(ui, l.orb, pose, scene.night, english, now);
             if self.leave.dest == Some(Nav::CloseDrawer) {
@@ -1543,6 +1564,7 @@ impl eframe::App for App {
                 response.clicked()
             };
             if orb_clicked {
+                capture_foreground = active && !self.reduced && !self.voice_open;
                 self.click_origin = Some(l.orb.center());
                 if let Some(b) = &mut self.bridge {
                     let theme = if self.options.day {
@@ -2948,6 +2970,18 @@ impl eframe::App for App {
         {
             self.aliases.settle(Err("保存请求未送达".into()), 0);
         }
+        if let Some((origin, age)) = reveal
+            && let Some(old) = &self.lake_foreground
+        {
+            old.clip_destination(ui.painter(), foreground_start, origin, age);
+        }
+        if capture_foreground {
+            self.lake_foreground = Some(danmaku_native_scene::LakeForeground::capture(
+                ui.painter(),
+                foreground_start,
+                r,
+            ));
+        }
         if let Some(b) = &mut self.bridge {
             viewer_moderation::show_toast(
                 &mut self.history,
@@ -3473,6 +3507,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 last_day: None,
                 transition: None,
                 click_origin: None,
+                lake_foreground: None,
                 frame: 0,
                 previous_focus: None,
                 anim_until: None,
@@ -3565,6 +3600,7 @@ mod navigation_tests {
             last_day: None,
             transition: None,
             click_origin: None,
+            lake_foreground: None,
             frame: 1,
             previous_focus: None,
             anim_until: None,

@@ -37,6 +37,18 @@ fn reveal(index: usize, age: Option<f32>) -> f32 {
 fn point_between(a: Pos2, b: Pos2, t: f32) -> Pos2 {
     a + (b - a) * t
 }
+// Equal-weight samples of a Gaussian glyph shadow in logical pixels.
+// CSS maps the 30px shadow blur radius to a 15px standard deviation.
+fn glow_offsets() -> &'static [egui::Vec2; 48] {
+    static OFFSETS: std::sync::OnceLock<[egui::Vec2; 48]> = std::sync::OnceLock::new();
+    OFFSETS.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let radius = 15. * (-2. * ((i as f32 + 0.5) / 48.).ln()).sqrt();
+            let (y, x) = (i as f32 * 2.399_963_1).sin_cos();
+            egui::vec2(x, y) * radius
+        })
+    })
+}
 fn horizontal(v: Vertex, w: Vertex, t: f32) -> Vertex {
     Vertex {
         pos: point_between(v.pos, w.pos, t),
@@ -110,7 +122,7 @@ fn paint_lines(
         .map_or(count, |r| (r.clamp(0., 1.) * count as f32).ceil() as usize);
     let height = galley.rows[used - 1].rect().bottom();
     let frequency = crate::caption_ripple::frequency(scene.elapsed_secs);
-    for mirror in [false, true] {
+    for (glow, mirror) in [(true, false), (false, false), (false, true)] {
         // CSS gives the current article a 68px minimum height. Its independent
         // reflection has only the actual line height and bottom padding.
         let block = if waiting && !mirror {
@@ -119,7 +131,8 @@ fn paint_lines(
             height
         };
         // Account for the vertical baseline difference in the bundled text atlas.
-        let top_pos = pos2(layout.caption_left, layout.horizon_y - 19. - block);
+        let padding = if mirror { 18. } else { 19. };
+        let top_pos = pos2(layout.caption_left, layout.horizon_y - padding - block);
         let field_h = (layout.horizon_y - top_pos.y).max(1.);
         // Leave UVs in texels: egui resolves them at end-of-frame, after any
         // other window widgets grew the shared font atlas.
@@ -129,9 +142,14 @@ fn paint_lines(
         shaped.num_indices = 0;
         shaped.mesh_bounds = Rect::NOTHING;
         let mut n = 0usize;
-        for (row, source) in shaped.rows.iter_mut().zip(&galley.rows) {
+        for (row_index, (row, source)) in shaped.rows.iter_mut().zip(&galley.rows).enumerate() {
             let mut mesh = Mesh::with_texture(source.visuals.mesh.texture_id);
-            let shift = source.pos.to_vec2();
+            // The CSS line box retains fractional baselines. Account for the
+            // atlas pixel center and subpixel line advance on multi-line text.
+            let mut shift = source.pos.to_vec2();
+            if !mirror && !waiting {
+                shift.y += (0.5 + row_index as f32 * 0.5) / painter.pixels_per_point();
+            }
             for glyph in &source.glyphs {
                 let cluster = map[n];
                 n += 1;
@@ -196,7 +214,15 @@ fn paint_lines(
                             crate::caption_ripple::offset(vert.pos.to_vec2(), frequency)
                         };
                         vert.pos = pos2(vert.pos.x + offset.x, field_h + (depth - offset.y) * 0.78);
-                        vert.color = rgb(ink, color_alpha * fade * band);
+                        let alpha = color_alpha * fade * band;
+                        vert.color = rgb(
+                            ink,
+                            if scene.reduced_motion {
+                                alpha
+                            } else {
+                                1. - (1. - alpha).sqrt().sqrt()
+                            },
+                        );
                     } else {
                         vert.pos.y += 10. * (1. - entrance);
                         vert.color = rgb(ink, color_alpha);
@@ -224,15 +250,28 @@ fn paint_lines(
                         let next = (y + step.max(0.001)).min(bottom);
                         let f = (y - v[0].pos.y) / height;
                         let g = (next - v[0].pos.y) / height;
-                        glyph_quad(
-                            &mut mesh,
-                            [
-                                transform(horizontal(v[0], v[2], f), alpha),
-                                transform(horizontal(v[1], v[3], f), alpha),
-                                transform(horizontal(v[0], v[2], g), alpha),
-                                transform(horizontal(v[1], v[3], g), alpha),
-                            ],
-                        );
+                        let quad = [
+                            transform(horizontal(v[0], v[2], f), alpha),
+                            transform(horizontal(v[1], v[3], f), alpha),
+                            transform(horizontal(v[0], v[2], g), alpha),
+                            transform(horizontal(v[1], v[3], g), alpha),
+                        ];
+                        if scene.reduced_motion {
+                            glyph_quad(&mut mesh, quad);
+                        } else {
+                            // Four bilinear taps match the .6px spread before scaleY(-.78).
+                            for dx in [-0.6, 0.6] {
+                                for dy in [-0.6, 0.6] {
+                                    glyph_quad(
+                                        &mut mesh,
+                                        quad.map(|mut v| {
+                                            v.pos += egui::vec2(dx, dy * 0.78);
+                                            v
+                                        }),
+                                    );
+                                }
+                            }
+                        }
                         y = next;
                     }
                 } else {
@@ -242,6 +281,33 @@ fn paint_lines(
                         transform(v[2], 1.),
                         transform(v[3], 1.),
                     ];
+                    if glow {
+                        let (tint, opacity) = if scene.night {
+                            (0xffdcec, 0.30)
+                        } else {
+                            (0xfff0f6, 0.45)
+                        };
+                        let taps = glow_offsets();
+                        // Distribute fractional alpha across taps: rounding every
+                        // faint shadow sample up to one makes entering letters flash.
+                        let total = opacity * entrance * 255.;
+                        for (i, &offset) in taps.iter().enumerate() {
+                            let cumulative =
+                                |n: usize| (total * n as f32 / taps.len() as f32).round();
+                            let color = rgb(tint, (cumulative(i + 1) - cumulative(i)) / 255.);
+                            if color.a() != 0 {
+                                glyph_quad(
+                                    &mut mesh,
+                                    quad.map(|mut v| {
+                                        v.pos += offset;
+                                        v.color = color;
+                                        v
+                                    }),
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     let sigma = 10. * (1. - entrance);
                     if sigma < 0.5 / painter.pixels_per_point() {
                         glyph_quad(&mut mesh, quad);
@@ -252,7 +318,7 @@ fn paint_lines(
                         for (y, wy) in KERNEL.iter().enumerate() {
                             for (x, wx) in KERNEL.iter().enumerate() {
                                 let offset = egui::vec2(x as f32 - 2., y as f32 - 2.) * sigma;
-                                let alpha = 1. - (1. - color_alpha).powf(wx * wy);
+                                let alpha = color_alpha * wx * wy;
                                 let color = rgb(ink, alpha);
                                 if color.a() == 0 {
                                     continue;
@@ -286,15 +352,15 @@ fn paint_lines(
         shaped.rect = shaped.mesh_bounds;
         let clip = Rect::from_min_max(
             pos2(
-                layout.caption_left - 5.,
+                layout.caption_left - if glow { 48. } else { 5. },
                 if mirror {
                     layout.horizon_y
                 } else {
-                    top_pos.y - 2.
+                    top_pos.y - if glow { 48. } else { 2. }
                 },
             ),
             pos2(
-                layout.caption_left + layout.caption_width + 5.,
+                layout.caption_left + layout.caption_width + if glow { 48. } else { 5. },
                 if mirror {
                     layout.horizon_y + field_h
                 } else {
