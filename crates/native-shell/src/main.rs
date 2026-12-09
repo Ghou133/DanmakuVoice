@@ -1343,15 +1343,20 @@ impl eframe::App for App {
                 );
             }
             if !scene.deep {
-                let featured = self
-                    .bridge
-                    .as_ref()
-                    .and_then(|b| b.room.as_ref())
-                    .and_then(|room| room.featured());
+                let room = self.bridge.as_ref().and_then(|bridge| bridge.room.as_ref());
+                let featured = room.and_then(|room| room.featured());
+                let caption_progress = room
+                    .filter(|room| !self.options.fixture && room.caption_speaking())
+                    .and_then(|room| {
+                        if active && !self.reduced && !self.drawer && !self.voice_open {
+                            ctx.request_repaint_after(Duration::from_millis(33));
+                        }
+                        room.caption_fraction()
+                    });
                 let incoming = featured.map(|event| history::lake_event_text(event, english));
                 let (spoken, progress) = (
                     incoming.as_deref().unwrap_or("waiting for the first word…"),
-                    None,
+                    caption_progress,
                 );
                 #[cfg(feature = "qa-fixtures")]
                 let (spoken, progress) = if self.options.fixture {
