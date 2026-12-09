@@ -120,6 +120,24 @@ impl Editor {
         !self.drafts.is_empty()
     }
 
+    pub fn action_ready(&mut self, name: &str, revision: u64) -> Result<bool, ()> {
+        if self
+            .preedit
+            .as_ref()
+            .is_some_and(|(current, _)| current == name)
+        {
+            return Err(());
+        }
+        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.name == name) {
+            if draft.error.is_some() || draft.revision != revision {
+                return Err(());
+            }
+            draft.due = 0.;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     pub fn expedite(&mut self) {
         for draft in &mut self.drafts {
             draft.due = 0.;
