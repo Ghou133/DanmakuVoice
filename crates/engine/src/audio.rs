@@ -306,8 +306,14 @@ impl AudioWriter {
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
+    /// Pending output for an active owner. Revoked frames can remain in the
+    /// physical ring until the next activation but are not queued for playback.
     pub fn queued_samples(&self) -> usize {
-        self.shared.samples.len() * self.shared.channels
+        if self.shared.active_job.load(Ordering::Acquire) == 0 {
+            0
+        } else {
+            self.shared.samples.len() * self.shared.channels
+        }
     }
 
     /// Backpressure is on the producer, never the CPAL callback. The caller
@@ -714,13 +720,17 @@ fn fill_from<T: Copy, const N: usize>(
         let end = (offset + channels).min(data.len());
         let frame = loop {
             match queue.pop() {
-                Some(tagged) if tagged.generation == shared.generation.load(Ordering::Acquire) => {
-                    break Some(tagged);
+                Some(tagged) => {
+                    // The owner is cleared *before* the generation rotates.
+                    // Checking the tag alone could keep playing revoked frames
+                    // if the control thread is paused between those stores.
+                    if shared.active_job.load(Ordering::Acquire) == 0 {
+                        break None;
+                    }
+                    if tagged.generation == shared.generation.load(Ordering::Acquire) {
+                        break Some(tagged);
+                    }
                 }
-                // Revocation can also occur while this callback is already
-                // filling the buffer. Stop scanning if no job can supply it.
-                Some(_) if shared.active_job.load(Ordering::Acquire) == 0 => break None,
-                Some(_) => continue,
                 None => {
                     if shared.active_job.load(Ordering::Acquire) != 0 {
                         shared.underruns.fetch_add(1, Ordering::Relaxed);
@@ -910,13 +920,18 @@ mod tests {
                     sample
                 });
                 assert_eq!(data, [0.5, 0.5, 0.0, 0.0]);
-                assert!(writer.queued_samples() >= (FRAMES - 2) * 2);
+                assert!(writer.shared.samples.len() >= FRAMES - 2);
             } else {
                 writer.deactivate_if(11);
                 assert_eq!(writer.render_test_frames(2), [0.0, 0.0]);
-                assert_eq!(writer.queued_samples(), FRAMES * 2);
+                assert_eq!(writer.shared.samples.len(), FRAMES);
             }
             assert_eq!(writer.underruns(), 0);
+            assert_eq!(
+                writer.queued_samples(),
+                0,
+                "revoked frames are not playable"
+            );
             assert_eq!(writer.progress(), OutputProgress::default());
             writer.activate(12);
             assert_eq!(writer.queued_samples(), 0);
@@ -926,6 +941,49 @@ mod tests {
                 .unwrap();
             assert_eq!(writer.render_test_frames(2), [0.25, -0.625]);
         }
+    }
+
+    #[tokio::test]
+    async fn callback_honors_revocation_before_the_generation_increment() {
+        let writer = test_writer(1000, 2, 12);
+        let token = CancellationToken::new();
+        writer.activate_for(37, &token).unwrap();
+        writer
+            .push_interleaved(37, &[0.25, -0.25, 0.5, -0.5, 0.75, -0.75], &token)
+            .await
+            .unwrap();
+        let paused = std::cell::Cell::new(false);
+        let mut data = [1.0; 6];
+        fill(&mut data, &writer.shared, |sample| {
+            if !paused.replace(true) {
+                // Reproduce a control thread paused immediately after the CAS
+                // in deactivate_if. The first frame was already selected.
+                writer
+                    .shared
+                    .active_job
+                    .compare_exchange(37, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .unwrap();
+            }
+            sample
+        });
+        assert_eq!(data, [0.25, -0.25, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(writer.underruns(), 0);
+        assert_eq!(writer.progress(), OutputProgress::default());
+        writer.shared.generation.fetch_add(1, Ordering::AcqRel);
+        writer.activate_for(37, &token).unwrap();
+        writer
+            .push_interleaved(37, &[-0.625, 0.625], &token)
+            .await
+            .unwrap();
+        assert_eq!(writer.render_test_frames(2), [-0.625, 0.625]);
+        assert_eq!(
+            writer.progress(),
+            OutputProgress {
+                job_id: 37,
+                played_ms: 1,
+                queued_ms: 0
+            }
+        );
     }
 
     #[test]
