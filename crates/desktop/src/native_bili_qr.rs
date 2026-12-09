@@ -679,6 +679,132 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn saved_room_keeps_the_speaking_card_until_its_verified_pcm_finishes() {
+        verify_speaking_card(true).await;
+    }
+
+    #[tokio::test]
+    async fn viewing_room_tracks_playback_after_enabling_speech() {
+        verify_speaking_card(false).await;
+    }
+
+    async fn verify_speaking_card(start_with_speech: bool) {
+        use danmakuvoice_engine::{
+            live::announcement::{AnnouncementOutcome, MemoryAnnouncement},
+            scheduler::JobState,
+        };
+        use tokio_util::sync::CancellationToken;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            // The loopback fixture only accepts its fixed room, voice, text and sequence.
+            let room = u64::MAX;
+            let parent = tempfile::tempdir().unwrap();
+            let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+            let ticket = profile.account_qr().start().unwrap();
+            finish_invented_qr(&profile.app, &ticket, Ok(room)).await;
+            let (mut memory, accepted, release) = MemoryAnnouncement::start_paused().await.unwrap();
+            let scheduler = memory.scheduler();
+            let mut queue = scheduler.state();
+            let mut receipts = memory.subscribe();
+            {
+                let mut state = profile.app.lock().unwrap();
+                memory.configure_store(&mut state.store).unwrap();
+                if start_with_speech {
+                    state.scheduler = Some(scheduler.clone());
+                }
+                state.config_snapshot = None;
+            }
+            let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+                .as_u64()
+                .unwrap();
+            let entry = crate::NativeRoomEntry {
+                uid: FAKE_UID,
+                room,
+                revision,
+                speech: start_with_speech,
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut updates = profile
+                .enter_account_room_with(
+                    entry,
+                    &CancellationToken::new(),
+                    |worker, room, _| async move {
+                        tx.send(worker.start_offline(room).await.unwrap()).unwrap();
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            let feed = rx.await.unwrap();
+            if !start_with_speech {
+                profile.app.lock().unwrap().scheduler = Some(scheduler);
+                profile
+                    .apply(crate::PreviewAction::Speech(true))
+                    .await
+                    .unwrap();
+            }
+            let mut first = crate::LiveEvent::danmaku(room, Some(21), "观众", "合成样例 1");
+            first.platform_event_id = Some("synthetic-1".into());
+            feed.send(first.clone()).await.unwrap();
+            accepted.await.unwrap();
+            let job_id = queue.borrow().current.as_ref().unwrap().id;
+
+            let mut second = crate::LiveEvent::danmaku(room, Some(22), "另一位观众", "后到的进场");
+            second.kind = crate::EventKind::Entry;
+            feed.send(second.clone()).await.unwrap();
+            let during = loop {
+                let frame = updates.frame();
+                if frame.latest.as_ref() == Some(&second) {
+                    break frame;
+                }
+                assert!(updates.changed().await);
+            };
+            let page = profile
+                .history_page(&during.history.session_id, None, 64, None)
+                .unwrap();
+            assert!(page.items.iter().any(|i| i.event == first));
+            assert!(page.items.iter().any(|i| i.event == second));
+            assert_eq!(
+                during.featured(),
+                Some(&first),
+                "the lake replaced a speaking message"
+            );
+            release.send(()).unwrap();
+            let receipt = receipts
+                .wait_for(|s| !s.recent.is_empty())
+                .await
+                .unwrap()
+                .recent[0]
+                .clone();
+            assert_eq!(receipt.outcome, AnnouncementOutcome::Played);
+            assert_eq!(
+                (receipt.job_id, receipt.frames, receipt.pcm_verified),
+                (job_id, 480, true)
+            );
+            assert_eq!(receipt.event_id, "synthetic-1");
+            assert_eq!(receipt.text, "测试播报：合成样例 1");
+            let finished = queue
+                .wait_for(|q| q.history.iter().any(|h| h.id == job_id))
+                .await
+                .unwrap();
+            assert!(
+                finished
+                    .history
+                    .iter()
+                    .any(|h| h.id == job_id && h.state == JobState::Played)
+            );
+            drop(finished);
+            assert!(updates.changed().await);
+            assert_eq!(updates.frame().featured(), Some(&second));
+            profile.stop_account_room().await.unwrap();
+            assert!(!updates.frame().running);
+            assert!(profile.app.lock().unwrap().audio.is_none());
+            memory.stop().await.unwrap();
+        })
+        .await
+        .expect("saved room did not finish its isolated announcement");
+    }
+
+    #[tokio::test]
     async fn saved_account_enters_only_the_reviewed_room() {
         let parent = tempfile::tempdir().unwrap();
         let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
