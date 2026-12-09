@@ -2887,6 +2887,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    mod locale_tests;
 
     pub(super) fn scene_harness(deep: bool) -> App {
         App {

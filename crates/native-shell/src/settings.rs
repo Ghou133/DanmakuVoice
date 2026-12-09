@@ -17,6 +17,27 @@ pub fn controls(ui: &mut Ui, state: &View, enabled: bool) -> Option<PreviewActio
     draw(ui, state, enabled, |_, _| {})
 }
 
+pub(super) fn language_choices(
+    ui: &mut Ui,
+    current_english: bool,
+    mut widget: impl FnMut(&'static str, &Response),
+) -> Option<PreviewAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        for (id, english, language, label) in [
+            ("zh", false, Language::Chinese, "简体中文"),
+            ("en", true, Language::English, "English"),
+        ] {
+            let resp = ui.selectable_label(current_english == english, label);
+            widget(id, &resp);
+            if resp.clicked() && current_english != english {
+                action = Some(PreviewAction::Language(language));
+            }
+        }
+    });
+    action
+}
+
 fn draw(
     ui: &mut Ui,
     state: &View,
@@ -42,18 +63,9 @@ fn draw(
         });
         ui.separator();
         ui.strong(tr("界面语言", "Interface language"));
-        ui.horizontal_wrapped(|ui| {
-            for (id, english, language, label) in [
-                ("zh", false, Language::Chinese, "简体中文"),
-                ("en", true, Language::English, "English"),
-            ] {
-                let resp = ui.selectable_label(state.english == english, label);
-                widget(id, &resp);
-                if resp.clicked() && state.english != english {
-                    action = Some(PreviewAction::Language(language));
-                }
-            }
-        });
+        if let Some(language) = language_choices(ui, state.english, &mut widget) {
+            action = Some(language);
+        }
         ui.separator();
         let mut speech = state.speech;
         let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
