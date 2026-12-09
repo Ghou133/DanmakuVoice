@@ -18,6 +18,7 @@ pub struct View {
     pub muted: bool,
     pub speech: bool,
     pub revision: u64,
+    pub overlay: crate::overlay_settings::OverlayView,
     pub obs_settings: danmakuvoice::preview_obs::ObsSettings,
     pub voices: crate::voices::VoicePanel,
     #[cfg(feature = "qa-fixtures")]
@@ -63,6 +64,7 @@ impl View {
             history: crate::history::HistoryHead::read(&v)?,
             readings,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
+            overlay: crate::overlay_settings::OverlayView::read(&v)?,
             obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
                 .map_err(|_| "无 OBS 设置字段")?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
@@ -104,6 +106,7 @@ enum Command {
     SaveModel(Box<ModelVoice>),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
+    Overlay(u64, danmakuvoice::preview_obs::OverlayAction),
     ObsControl(danmakuvoice::preview_obs::ObsControl),
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
@@ -133,6 +136,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    Overlay(Result<Box<View>, String>, Option<String>),
     RoomStarted(Result<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>, String>),
     RoomStopped(Result<Box<View>, String>),
     ObsControl(crate::obs_settings::Receipt),
@@ -180,6 +184,7 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
@@ -363,6 +368,9 @@ impl Bridge {
                     return;
                 }
             };
+            if account {
+                runtime.block_on(controller.start_native_overlay());
+            }
             let initial = || {
                 #[cfg(feature = "qa-fixtures")]
                 if demo_voice {
@@ -445,6 +453,12 @@ impl Bridge {
                             ),
                         };
                         send(Reply::Preset { receipt, view });
+                    }
+                    Command::Overlay(revision, action) => {
+                        let result = runtime.block_on(controller.overlay_action(revision, action));
+                        let error = result.as_ref().err().cloned();
+                        let snapshot = result.or_else(|_| controller.snapshot_since(None));
+                        send(Reply::Overlay(snapshot.and_then(View::read), error));
                     }
                     Command::ObsControl(request) => {
                         send(Reply::ObsControl(crate::obs_settings::Receipt {
@@ -629,6 +643,7 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            overlay_pane: Default::default(),
             obs_reply: None,
             diagnostics: None,
             restore_reply: None,
@@ -688,6 +703,10 @@ impl Bridge {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
                 return None;
+            }
+            Reply::Overlay(view, error) => {
+                self.overlay_pane.error = error;
+                view
             }
             Reply::ObsControl(receipt) => {
                 self.obs_reply = Some(receipt);
@@ -901,6 +920,17 @@ impl Bridge {
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
+    }
+    pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
+        let Some(view) = &self.view else { return false };
+        if self.login.is_none() {
+            return false;
+        }
+        let (open, action) = self.overlay_pane.show(ui, view, !self.pending);
+        if let Some(action) = action {
+            self.queue_change(Command::Overlay(view.revision, action));
+        }
+        open
     }
     pub fn show_obs(
         &mut self,

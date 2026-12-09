@@ -37,6 +37,7 @@ mod obs_settings;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
+mod overlay_settings;
 mod pacing;
 mod readings;
 mod reference_edit;
@@ -1723,6 +1724,9 @@ impl eframe::App for App {
                                 && self.guide.is_none()
                                 && self.readings.is_none()
                             {
+                                if !self.obs_pane.is_open() && b.show_overlay(ui) {
+                                    return;
+                                }
                                 let was_open = self.obs_pane.is_open();
                                 b.show_obs(&mut self.obs_pane, ui, english);
                                 if was_open || self.obs_pane.is_open() {
