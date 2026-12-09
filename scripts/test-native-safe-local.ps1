@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +29,10 @@ $matrix = @{
     # Desktop controller epoch checks use temporary isolated profiles only.
     'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
+    'desktop-sounds' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::preview_sounds::')
+    'engine-sounds' = @('-p', 'danmakuvoice-engine', '--lib', '--', '--test-threads=1',
+        'playback::tests::clip_only_message_plays_without_a_tts_connection',
+        'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal')
 }
 $requiredFixtures = @{
     'engine-transport' = @(
@@ -39,6 +43,10 @@ $requiredFixtures = @{
     'desktop-history' = @(
         'app::history_epoch_tests::retired_controller_archive_handle_survives_same_room_account_epoch_replacement'
         'app::history_epoch_tests::same_archive_requires_current_session_but_same_room_restart_keeps_it'
+    )
+    'engine-sounds' = @(
+        'playback::tests::clip_only_message_plays_without_a_tts_connection'
+        'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal'
     )
 }
 function Get-CleanRevision {
@@ -53,7 +61,7 @@ function Get-CleanRevision {
 $commit = Get-CleanRevision
 $ffmpeg = $null
 $ffmpegHash = $null
-if ($Suite -contains 'engine-ffmpeg') {
+if ($Suite -contains 'engine-ffmpeg' -or $Suite -contains 'engine-sounds') {
     $ffmpeg = Join-Path $root 'crates/desktop/embedded/ffmpeg.exe'
     $ffmpegHash = (Get-FileHash -LiteralPath $ffmpeg -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($ffmpegHash -cne '8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d') {
@@ -120,10 +128,10 @@ try {
                 $_.Matches[0].Groups[1].Value
             })
             $missing = @($expected | Where-Object { $passedFixtures -cnotcontains $_ })
-            if ($name -eq 'engine-transport') {
-                $unexpected = @($passedFixtures | Where-Object { $expected -cnotcontains $_ })
-            } else {
+            if ($name -eq 'desktop-history') {
                 $unexpected = @($passedFixtures | Where-Object { $_ -cnotlike 'app::history_epoch_tests::*' })
+            } else {
+                $unexpected = @($passedFixtures | Where-Object { $expected -cnotcontains $_ })
             }
             $suiteReport['expectedFixtures'] = $expected
             $suiteReport['passedFixtures'] = $passedFixtures

@@ -1710,6 +1710,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal() {
+        let Some(ffmpeg_path) = ffmpeg_for_test() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("fixture.wav");
+        let mut store = DataStore::open(temp.path().join("data")).unwrap();
+        let frames = 480;
+        let write_wav = |pcm: i16| {
+            let mut wave = pcm_wav(frames);
+            for sample in wave[44..].chunks_exact_mut(2) {
+                sample.copy_from_slice(&pcm.to_le_bytes());
+            }
+            std::fs::write(&file, wave).unwrap();
+        };
+        write_wav(4096);
+        let asset = store.import_asset(&file, "水花").unwrap();
+        let mut rules = RuleSet {
+            templates: crate::rules::EventTemplates {
+                danmaku: "{message}".into(),
+                ..Default::default()
+            },
+            sounds: vec![SoundRule {
+                trigger: "水花".into(),
+                asset_id: asset.id.clone(),
+            }],
+            ..Default::default()
+        };
+        store.save_rules(&rules).unwrap();
+        let preview = rules
+            .preview(&LiveEvent::danmaku(1, None, "用户", "水花"), &[], &[])
+            .unwrap();
+        assert!(!preview.needs_tts());
+        let original = PreparedPlayback::from_store(&store, &preview, None).unwrap();
+        write_wav(-8192);
+        store.replace_asset(&asset.id, &file).unwrap();
+        let replaced = PreparedPlayback::from_store(&store, &preview, None).unwrap();
+        rules.sounds.clear();
+        store.save_rules(&rules).unwrap();
+        store.delete_asset(&asset.id).unwrap();
+        assert!(store.asset(&asset.id).unwrap().is_none());
+
+        for (index, (plan, amplitude)) in [(original, 0.125), (replaced, -0.25)]
+            .into_iter()
+            .enumerate()
+        {
+            let writer = test_writer(24_000, 1, 1024);
+            let player = PlaybackExecutor::new(writer.clone(), &ffmpeg_path).unwrap();
+            let job = SpeechJob {
+                id: index as u64 + 1,
+                origin: JobOrigin::Audition,
+                preview: preview.clone(),
+                prepared: Some(plan),
+            };
+            let token = CancellationToken::new();
+            let play = player.execute(job, token.clone());
+            tokio::pin!(play);
+            let mut samples = Vec::new();
+            timeout(Duration::from_secs(5), async {
+                loop {
+                    tokio::select! {
+                        result = &mut play => {
+                            result.unwrap();
+                            break;
+                        }
+                        _ = sleep(Duration::from_millis(5)) => samples.extend(writer.take_test_samples()),
+                    }
+                }
+            }).await.unwrap_or_else(|error| {
+                token.cancel();
+                panic!("managed clip did not finish: {error}");
+            });
+            assert_eq!(samples, vec![amplitude; frames as usize]);
+        }
+    }
+
+    #[tokio::test]
     async fn skip_immediately_mutes_a_live_ffmpeg_stream() {
         let Some(ffmpeg_path) = ffmpeg_for_test() else {
             return;
