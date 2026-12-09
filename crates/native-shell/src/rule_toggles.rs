@@ -99,6 +99,7 @@ impl RuleToggles {
             revision,
             ..Default::default()
         };
+        let mut template_changed = false;
         ui.heading(tr("播报事件", "Announcement events"));
         ui.label(tr(
             "仅修改本次离线预览；不会连接直播或发出声音。",
@@ -154,10 +155,14 @@ impl RuleToggles {
                     let mut kind: RuleTemplate =
                         ui.data(|d| d.get_temp(select_id)).unwrap_or_default();
                     ui.horizontal_wrapped(|ui| {
-                        for (choice, label) in [
-                            (RuleTemplate::Chat, tr("弹幕", "Chat")),
-                            (RuleTemplate::Gift, tr("礼物", "Gift")),
-                        ] {
+                        for choice in RuleTemplate::ALL {
+                            let label = match choice {
+                                RuleTemplate::Chat => tr("弹幕", "Chat"),
+                                RuleTemplate::Gift => tr("礼物", "Gift"),
+                                RuleTemplate::SuperChat => tr("醒目留言", "Super Chat"),
+                                RuleTemplate::Guard => tr("大航海", "Membership"),
+                                RuleTemplate::Entry => tr("观众进场", "Room entry"),
+                            };
                             let response = ui.selectable_value(&mut kind, choice, label);
                             witness(Widget::Select(choice), &response);
                         }
@@ -172,9 +177,9 @@ impl RuleToggles {
                         enabled,
                         |control, r| witness(Widget::Template(kind, control), r),
                     );
-                    match kind {
-                        RuleTemplate::Chat => edit.danmaku_template = value,
-                        RuleTemplate::Gift => edit.gift_template = value,
+                    if let Some(text) = value {
+                        *edit.template_mut(kind) = Some(text);
+                        template_changed = true;
                     }
                 });
             witness(Widget::TemplateHeader, &header.header_response);
@@ -183,9 +188,8 @@ impl RuleToggles {
             && (edit.toggle.is_some()
                 || edit.gift_minimum.is_some()
                 || edit.super_chat_minimum.is_some()
-                || edit.danmaku_template.is_some()
-                || edit.gift_template.is_some()))
-        .then_some(edit)
+                || template_changed))
+            .then_some(edit)
     }
 }
 
@@ -619,6 +623,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reset["rules"], before["rules"]);
+    }
+
+    #[tokio::test]
+    async fn sc_membership_and_entry_selectors_save_and_reset_only_the_selected_template() {
+        use template::Control;
+        let core = OfflinePreview::open().unwrap();
+        let before = core.snapshot_since(None).unwrap();
+        let mut snapshot = before.clone();
+        let mut form = Form::new();
+        form.ctx.global_style_mut(|s| s.animation_time = 0.);
+        let model = RuleToggles::read(&before).unwrap();
+        assert!(
+            form.click_widget(
+                &model,
+                before["config_revision"].as_u64().unwrap(),
+                Widget::TemplateHeader
+            )
+            .is_empty()
+        );
+        for (kind, key_name, text) in [
+            (RuleTemplate::SuperChat, "super_chat", "{price}：{message}"),
+            (RuleTemplate::Guard, "guard", "{user_name}：{guard_name}"),
+            (RuleTemplate::Entry, "entry", "欢迎{user_name}"),
+        ] {
+            let model = RuleToggles::read(&snapshot).unwrap();
+            let rev = snapshot["config_revision"].as_u64().unwrap();
+            assert!(
+                form.click_widget(&model, rev, Widget::Select(kind))
+                    .is_empty()
+            );
+            let field = form
+                .find(&model, rev, Widget::Template(kind, Control::Text))
+                .0;
+            form.ctx.memory_mut(|m| m.request_focus(field));
+            assert!(
+                form.frame(
+                    &model,
+                    rev,
+                    true,
+                    vec![
+                        key(egui::Key::A, Modifiers::COMMAND),
+                        Event::Text(text.into())
+                    ]
+                )
+                .is_none()
+            );
+            let edits = form.click_widget(&model, rev, Widget::Template(kind, Control::Save));
+            assert_eq!(edits.len(), 1);
+            let mut expected = before["rules"].clone();
+            expected["templates"][key_name] = text.into();
+            let saved = core
+                .edit_event_rules(edits.into_iter().next().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(saved["rules"], expected);
+            let resets = form.click_widget(
+                &RuleToggles::read(&saved).unwrap(),
+                saved["config_revision"].as_u64().unwrap(),
+                Widget::Template(kind, Control::Reset),
+            );
+            assert_eq!(resets.len(), 1);
+            snapshot = core
+                .edit_event_rules(resets.into_iter().next().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(snapshot["rules"], before["rules"]);
+        }
     }
 
     #[test]

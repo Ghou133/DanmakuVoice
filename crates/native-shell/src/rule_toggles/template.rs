@@ -56,6 +56,7 @@ pub(super) enum Control {
     Save,
     Reset,
     Reload,
+    KeepDraft,
 }
 
 pub(super) fn editor(
@@ -82,6 +83,9 @@ pub(super) fn editor(
     let label = ui.label(match kind {
         RuleTemplate::Chat => tr("弹幕播报文案", "Chat announcement text"),
         RuleTemplate::Gift => tr("礼物播报文案", "Gift announcement text"),
+        RuleTemplate::SuperChat => tr("醒目留言播报文案", "Super Chat announcement text"),
+        RuleTemplate::Guard => tr("大航海播报文案", "Membership announcement text"),
+        RuleTemplate::Entry => tr("观众进场播报文案", "Room entry announcement text"),
     });
     let field = egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
@@ -145,6 +149,7 @@ pub(super) fn editor(
     }
     let dirty = draft.text != draft.base;
     let mut reload = false;
+    let mut keep = false;
     ui.horizontal_wrapped(|ui| {
         let save = ui.add_enabled(
             writable && dirty && draft.error.is_none(),
@@ -165,6 +170,15 @@ pub(super) fn editor(
             draft.selection = None;
             commit = true;
         }
+        if stale && draft.base == source {
+            let button = ui.add_enabled(
+                enabled && !draft.composing && !ime_frame && ui.input(|i| i.focused),
+                egui::Button::new(tr("保留并继续编辑", "Keep editing draft")),
+            );
+            hovering_tool |= button.contains_pointer();
+            witness(Control::KeepDraft, &button);
+            keep = button.clicked();
+        }
         let b = ui.add_enabled(
             enabled && (dirty || stale || draft.composing),
             egui::Button::new(tr("弃改并重读", "Discard and reload")),
@@ -180,6 +194,10 @@ pub(super) fn editor(
     let mut out = None;
     if reload || escape {
         draft = Draft::new(source, revision);
+    } else if keep {
+        // Another setting changed, not this template. The user acknowledges the new
+        // revision without saving, losing the selection, or discarding an invalid draft.
+        draft.revision = revision;
     } else if writable
         && (commit || (r.lost_focus() && !pointer_used_tool))
         && draft.text != source
@@ -187,11 +205,15 @@ pub(super) fn editor(
     {
         out = Some(draft.text.clone());
     }
-    if stale {
-        ui.weak(tr(
-            "配置已更新；弃改并重读后可继续编辑。",
-            "Settings changed; discard and reload to continue.",
-        ));
+    if stale && !keep {
+        if draft.base == source {
+            ui.weak(tr(
+                "其他设置已更新；可保留当前草稿，或弃改并重读。",
+                "Other settings changed. Keep your draft or discard and reload.",
+            ));
+        } else {
+            ui.weak(tr("这句文案已在别处更改；请先复制要保留的草稿，再弃改并重读。", "This template changed elsewhere. Copy any draft you want to keep before discarding and reloading."));
+        }
     } else if let Some(error) = &draft.error {
         ui.label(tr("文案未保存：", "Template not saved: "));
         ui.small(error);
@@ -214,6 +236,7 @@ mod tests {
         target: Control,
         point: Pos2,
         bounds: Rect,
+        target_enabled: bool,
         draft: Option<Draft>,
     }
     impl Form {
@@ -225,6 +248,7 @@ mod tests {
                 target: Control::Save,
                 point: Pos2::ZERO,
                 bounds: Rect::NOTHING,
+                target_enabled: false,
                 draft: None,
             }
         }
@@ -236,6 +260,7 @@ mod tests {
             events: Vec<Event>,
         ) -> Option<String> {
             let mut answer = None;
+            self.target_enabled = false;
             let mut frame = self.ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(680., 520.))),
@@ -252,6 +277,7 @@ mod tests {
                         if w == self.target {
                             self.point = r.rect.center();
                             self.bounds = r.rect;
+                            self.target_enabled = r.enabled();
                         }
                     });
                     self.draft = ui.data(|d| {
@@ -407,6 +433,38 @@ mod tests {
             assert_eq!(form.draft.as_ref().unwrap().text, source);
         }
     }
+    #[test]
+    fn keeping_a_draft_after_unrelated_changes_is_explicit_and_not_a_write() {
+        let mut form = Form::new();
+        let source = "{message}";
+        let typed = "草稿：{message}";
+        form.type_text(source, 1, typed);
+        assert!(form.click(source, 2, true, Control::Save).is_empty());
+        form.target = Control::KeepDraft;
+        assert!(form.frame(source, 2, false, vec![]).is_none());
+        assert!(
+            !form.target_enabled,
+            "cannot rebind while a write is pending"
+        );
+        assert!(form.click(source, 2, true, Control::KeepDraft).is_empty());
+        assert_eq!(form.draft.as_ref().unwrap().revision, 2);
+        assert_eq!(form.click(source, 2, true, Control::Save), [typed]);
+        let mut form = Form::new();
+        form.type_text(source, 1, typed);
+        let changed = "别人写的：{message}";
+        assert!(form.click(changed, 2, true, Control::Save).is_empty());
+        form.target = Control::KeepDraft;
+        assert!(form.frame(changed, 2, true, vec![]).is_none());
+        assert!(
+            !form.target_enabled,
+            "a conflicting source cannot be overwritten"
+        );
+        assert_eq!(form.draft.as_ref().unwrap().revision, 1);
+        assert_eq!(form.draft.as_ref().unwrap().text, typed);
+        assert!(form.click(changed, 2, true, Control::Reload).is_empty());
+        assert_eq!(form.draft.as_ref().unwrap().text, changed);
+    }
+
     #[test]
     fn insert_tokens_use_character_selection_and_restore_the_cursor() {
         let mut form = Form::new();

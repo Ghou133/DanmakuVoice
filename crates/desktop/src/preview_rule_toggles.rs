@@ -53,6 +53,9 @@ pub struct RulePanelEdit {
     pub super_chat_minimum: Option<f64>,
     pub danmaku_template: Option<String>,
     pub gift_template: Option<String>,
+    pub super_chat_template: Option<String>,
+    pub guard_template: Option<String>,
+    pub entry_template: Option<String>,
 }
 
 /// Native-editable templates are an explicit allowlist, never a free-form JSON path.
@@ -61,14 +64,26 @@ pub enum RuleTemplate {
     #[default]
     Chat,
     Gift,
+    SuperChat,
+    Guard,
+    Entry,
 }
 impl RuleTemplate {
-    pub const ALL: [Self; 2] = [Self::Chat, Self::Gift];
+    pub const ALL: [Self; 5] = [
+        Self::Chat,
+        Self::Gift,
+        Self::SuperChat,
+        Self::Guard,
+        Self::Entry,
+    ];
 
     pub const fn key(self) -> &'static str {
         match self {
             Self::Chat => "danmaku",
             Self::Gift => "gift",
+            Self::SuperChat => "super_chat",
+            Self::Guard => "guard",
+            Self::Entry => "entry",
         }
     }
 
@@ -77,6 +92,21 @@ impl RuleTemplate {
         match self {
             Self::Chat => defaults.danmaku,
             Self::Gift => defaults.gift,
+            Self::SuperChat => defaults.super_chat,
+            Self::Guard => defaults.guard,
+            Self::Entry => defaults.entry,
+        }
+    }
+}
+
+impl RulePanelEdit {
+    pub fn template_mut(&mut self, kind: RuleTemplate) -> &mut Option<String> {
+        match kind {
+            RuleTemplate::Chat => &mut self.danmaku_template,
+            RuleTemplate::Gift => &mut self.gift_template,
+            RuleTemplate::SuperChat => &mut self.super_chat_template,
+            RuleTemplate::Guard => &mut self.guard_template,
+            RuleTemplate::Entry => &mut self.entry_template,
         }
     }
 }
@@ -106,7 +136,7 @@ impl OfflinePreview {
 
     /// Whitelisted fields only. All proposed values must validate before
     /// dispatch, so malformed amounts cannot partially commit a switch.
-    pub async fn edit_event_rules(&self, edit: RulePanelEdit) -> Result<Value, String> {
+    pub async fn edit_event_rules(&self, mut edit: RulePanelEdit) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         let mut snapshot = self.app.snapshot()?;
         if snapshot["network_disabled"].as_bool() != Some(true) {
@@ -139,11 +169,10 @@ impl OfflinePreview {
                 }
             }
         }
-        for (kind, text) in [
-            (RuleTemplate::Chat, edit.danmaku_template),
-            (RuleTemplate::Gift, edit.gift_template),
-        ] {
-            let Some(text) = text else { continue };
+        for kind in RuleTemplate::ALL {
+            let Some(text) = edit.template_mut(kind).take() else {
+                continue;
+            };
             let target = &mut snapshot["rules"]["templates"][kind.key()];
             if text != target.as_str().ok_or("播报模板未就绪")? {
                 // Invalid drafts must not update the database or the dispatch diagnostic stream.
@@ -390,6 +419,77 @@ mod tests {
                 .is_err()
         );
         assert_eq!(preview.snapshot_since(None).unwrap(), after);
+        assert_eq!(persisted_rules(&preview), expected);
+    }
+
+    #[tokio::test]
+    async fn remaining_legacy_templates_use_the_correct_event_and_reject_stale_edits() {
+        use danmakuvoice_engine::{
+            model::{EventKind, LiveEvent},
+            rules::RuleSet,
+        };
+        let preview = OfflinePreview::open().unwrap();
+        let before = preview.snapshot_since(None).unwrap();
+        let mut snapshot = before.clone();
+        let mut expected = before["rules"].clone();
+        for (kind, key, event_kind, text, spoken) in [
+            (
+                RuleTemplate::SuperChat,
+                "super_chat",
+                EventKind::SuperChat,
+                "{user_name}花{price}元说：{message}",
+                "小青花48元说：晚上好",
+            ),
+            (
+                RuleTemplate::Guard,
+                "guard",
+                EventKind::Guard,
+                "{user_name}成为{guard_name}",
+                "小青成为提督",
+            ),
+            (
+                RuleTemplate::Entry,
+                "entry",
+                EventKind::Entry,
+                "欢迎{{{user_name}}}",
+                "欢迎{小青}",
+            ),
+        ] {
+            let old_revision = revision(&snapshot);
+            let mut edit = RulePanelEdit {
+                revision: old_revision,
+                ..Default::default()
+            };
+            // Enabling entries remains separate from touching the entry template.
+            if kind == RuleTemplate::Entry {
+                edit.toggle = Some((RuleToggle::Entry, true));
+                expected["events"]["entry_on"] = true.into();
+            }
+            *edit.template_mut(kind) = Some(text.into());
+            snapshot = preview.edit_event_rules(edit.clone()).await.unwrap();
+            expected["templates"][key] = text.into();
+            assert_eq!(snapshot["rules"], expected);
+            assert_eq!(persisted_rules(&preview), expected);
+            let mut event = LiveEvent::danmaku(1, None, "小青", "晚上好");
+            event.kind = event_kind;
+            event.price_yuan = 48.0;
+            event.guard_name = "提督".into();
+            let rules: RuleSet = serde_json::from_value(persisted_rules(&preview)).unwrap();
+            assert_eq!(rules.preview(&event, &[], &[]).unwrap().final_text, spoken);
+            *edit.template_mut(kind) = Some("stale".into());
+            assert!(preview.edit_event_rules(edit).await.is_err());
+            assert_eq!(preview.snapshot_since(None).unwrap(), snapshot);
+        }
+        // One malformed late field rolls back even earlier valid template changes.
+        let broken = RulePanelEdit {
+            revision: revision(&snapshot),
+            super_chat_template: Some("would replace".into()),
+            guard_template: Some("would replace".into()),
+            entry_template: Some("{bad}".into()),
+            ..Default::default()
+        };
+        assert!(preview.edit_event_rules(broken).await.is_err());
+        assert_eq!(preview.snapshot_since(None).unwrap(), snapshot);
         assert_eq!(persisted_rules(&preview), expected);
     }
 
