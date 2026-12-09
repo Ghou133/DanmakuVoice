@@ -1579,8 +1579,7 @@ impl eframe::App for App {
             }
             if let Some(b) = &mut self.bridge
                 && let Some(scope) = &b.viewer_playback
-            {
-                if !self.options.deep
+                && (!self.options.deep
                     || self.voice_open
                     || self.drawer
                     || self.options.setup
@@ -1588,14 +1587,13 @@ impl eframe::App for App {
                         .as_ref()
                         .and_then(|v| self.history.voice_scope(&v.history))
                         .as_ref()
-                        != Some(scope)
-                {
-                    if let Some(cancel) = &b.lake_cancel {
-                        cancel.cancel();
-                    }
-                    b.viewer_playback = None;
-                    b.lake_result = None;
+                        != Some(scope))
+            {
+                if let Some(cancel) = &b.lake_cancel {
+                    cancel.cancel();
                 }
+                b.viewer_playback = None;
+                b.lake_result = None;
             }
             if !self.voice_open {
                 if let Some(b) = &mut self.bridge {
