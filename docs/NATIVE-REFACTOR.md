@@ -5,7 +5,15 @@
 
 ## 当前开发队列
 
-**当前工单 D01 · 抽屉转场与快速反向操作。** 下一项具体动作：核查 motion 工作树 HEAD、target/motion-proof 的并排连续帧和普通入口；与已合入的全窗引导、声音管理页、读法页协调遮罩、返回和关闭，组合复测。并行工位仍需查证本地提交和当前进程。C19/C21/C22/C28 的 general 工位已从 general-before-legacy / general-before-native 普通窗口证据开始，基线“通用”含备份/恢复、诊断和版本，候选把备份和诊断放入“高级”。该问题列入 general 本地修复，保存路径与配置回读尚待验收。
+**当前工单 F01 · 快速切窗后的实际删除事件。** 下一项具体动作：从 3bd5def-rapid-b 的 rapidreturned.json 对应帧复核选区消失，使用只记录事件种类和长度的 focus-trace 编辑器记录。单次切出/切回与最小化已验。快速切换的不同尝试见下文。若无法在前台连续属于两个临时窗口的条件下提供可重复的删除事件，保留待外部验收；继续领取下方本地工单。
+
+本轮证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/parity-1796845961596`。D01 已合入 dd0e39f：遮罩 35%，开启 300 ms、关闭 220 ms、子页进退 340 ms。旧版与工作树离屏对照共 144 帧，三种 DPI，见 motion/target/motion-proof/commit-review/index.html。组合时 c1fd962 更新字体采样点，3bd5def 修好“进入湖面”停在欢迎页、第一次打开声音设置的不可见帧和减少动效下延迟释放湖面输入。four-integration-1、-2 保留初次编译与七项失败；four-integration-3/result.json 为 289 项主窗和 33 项场景通过、2 项忽略。
+
+F01 普通入口：3bd5def-focus-a 空档案跳过引导、设置→读法→添加观众；前台 HWND 3934880→4721086→3934880，最小化 IsIconic=true，还原后原框的 draft123 和选区 123 均保留，关闭回到湖面。快速试验两侧改用 draftr123 / r123，分别留存 52 张连续帧。旧版 ff2747b-rapid-b 四次请求都观察到目标窗口。候选 3bd5def-rapid-b 第一次未能交给辅助窗，后三次成功；rapidreturned 实测变成 draft，选区为空。两次试验均有部分采样的前台不属于测试窗口。rapid-focus-observed.json / .jpg 保留事件、前台和恢复前后，不对删除原因下结论。trace-rapid-1、-2 卡在辅助窗；-3、-4 普通切换成功，但快速切换时实际未交给辅助窗，未复现删除。系统 IME、实机键鼠及用户的具体切窗动作待外部验收。
+
+C17/C18 的 19f0b61 已接高级页五模板、筛选、音效；rules/target/rules-evidence/RESULTS.md 有 SQLite 回读。C23–26 的 196c5d3 已接编辑控件，obs-parity-evidence/inspection.md 记录宽预览 908 对 380 及开播编辑器位置的缺口。edef611 的字体证据在 crates/native-scene/qa/evidence/typography，20 个样本普通/夹具掩码一致。a19b601 把导出、恢复、诊断、版本放回通用，四组普通窗口见 general-proof-sheet.jpg，备份与还原使用注入文件选择和临时档案。1186e04 修复整合借用错误，95950ed 用旧版实际“播报哪些消息”断言高级入口。general-integrated-3/result.json：291 项主窗及 24 项设置控制器通过，2 项忽略。general-integrated-2 保留旧断言与一次模拟 OBS 握手中断，后者尚无稳定复现。
+
+独立工位：wide-obs、room-flow、deep-panels、voice-forms、tray-flow、emote-surface、sound-queue、ambient、onboard-finish、readings-rows、advanced-reset、console-inline。它们的提交、同名报告及目标目录证据仍需逐个核对。当前组合未冻结。
 
 C10/C15：78120f7 把管理和添加分别接到两个普通入口。从日夜两种尺寸点击可见控件，已存与未存试听、取消/拒绝、内存 PCM、SQLite 不被试听改写均有证据（voice-path-evidence）。初次整合的两个失败均已修正，eb29719 的 native-mixed 为 276 通过、0 失败、2 忽略。C01 的 ca57b6b 把引导移出设置覆盖层；几何与 11 帧见 onboard/target/onboarding-evidence/inspection.json。7739034 的干净独立工作树 fmt 及 17 组隔离回归通过，共 529 通过、5 忽略、0 失败，详见 7739034-safe/result.json。严格 Clippy、整仓和正式离线重建仍排在最终冻结后。
 
@@ -26,8 +34,8 @@ F01 检查点（2026-12-10）：证据根目录为 E:/AITTS/DanmakuVoice-next-ev
 
 | 工单与入口 | 状态 | 已有提交或证据 | 下一项具体动作 |
 | --- | --- | --- | --- |
-| F01 设置切窗 | 草稿和选区已对齐；动画及用户特定现象待验 | 本页 F01 检查点的 legacy-ui-d、focus-i、并排图 | 用连续帧复验快速切换；若需特定 IME/多屏，按相同编辑步骤记录环境和第一次异常 |
-| D01 设置首页/子页导航 | 首页已修，动效存在差异 | cf890b5，drawer/dist/drawer-evidence/comparison-night.png 及 comparison-day.png | 对照进退、返回、关闭与快速反向操作的连续帧 |
+| F01 设置切窗 | 单次切换已对齐；快速切换发现草稿截短 | 本页 F01 检查点的 legacy-ui-d、focus-i、并排图 | 用连续帧复验快速切换；若需特定 IME/多屏，按相同编辑步骤记录环境和第一次异常 |
+| D01 设置首页/子页导航 | 首页和转场已合入；最终普通窗口逐帧待验 | dd0e39f、3bd5def、motion/target/motion-proof/commit-review，drawer/dist/drawer-evidence/comparison-night.png 及 comparison-day.png | 对照进退、返回、关闭与快速反向操作的连续帧 |
 | C01 首次欢迎、引导汇总与重开 | 全窗布局已修；最终动效待验 | ca57b6b、onboard/target/onboarding-evidence； [功能矩阵](native-feature-matrix.md) C01（含分项提交与证据） | 空档案逐步走完中英文引导，逐帧核对欢迎与汇总转场 |
 | C02 B站扫码、换号与房间 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C02（含分项提交与证据） | 从直播间设置逐项比对房间编辑、二维码等待/过期/取消、换号与登出确认 |
 | C03 接收、断开、重连与单独关闭朗读 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C03（含分项提交与证据） | 在普通主窗模拟断线、切房和迟到回复，对照连接中、错误及恢复提示 |
