@@ -37,7 +37,7 @@ $ffmpegHash = $null
 if ($Suite -contains 'engine-ffmpeg') {
     $ffmpeg = Join-Path $root 'crates/desktop/embedded/ffmpeg.exe'
     $ffmpegHash = (Get-FileHash -LiteralPath $ffmpeg -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($ffmpegHash -cne '8fb7ecc11f4f7a441ae7075a81c984289250b166e78def51900bbeb1a96ef4d') {
+    if ($ffmpegHash -cne '8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d') {
         throw 'The bundled FFmpeg fixture does not match the pinned Windows decoder.'
     }
 }
