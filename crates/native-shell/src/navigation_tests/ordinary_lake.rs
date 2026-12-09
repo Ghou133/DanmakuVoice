@@ -48,6 +48,10 @@ fn prepare(db: &mut DataStore) {
     prefs.tts_enabled = true;
     prefs.broadcaster_uid = Some(42);
     db.save_desktop_preferences(&prefs).unwrap();
+    add_memory_voice(db);
+}
+
+pub(super) fn add_memory_voice(db: &mut DataStore) {
     db.save_connection(&ServiceConnection {
         id: "memory".into(),
         name: "fixture".into(),

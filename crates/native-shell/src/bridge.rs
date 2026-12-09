@@ -2440,7 +2440,7 @@ mod tests {
             press(tr("返回", "Back"), &fresh);
             press(tr("开始", "Start"), &fresh);
             press(tr("继续", "Continue"), &ready);
-            press(tr("暂时只看弹幕", "Just show messages"), &ready);
+            press(tr("暂时只看弹幕", "View messages for now"), &ready);
             press(tr("返回", "Back"), &ready);
             let out = ctx.run_ui(Default::default(), |ui| {
                 guide.show_account(ui, &ready, english, &host, 9);
@@ -2450,17 +2450,19 @@ mod tests {
                 nodes
                     .iter()
                     .any(|(_, node)| node.role() == egui::accesskit::Role::Button
-                        && node.label() == Some(tr("暂时只看弹幕", "Just show messages")))
+                        && node.label() == Some(tr("暂时只看弹幕", "View messages for now")))
             );
             assert!(nodes.iter().any(|(_, node)| node.value()
                 == Some(tr(
                     "尚未选择默认声音，仍可接收弹幕。",
                     "No default voice selected. You can still receive chat."
                 ))));
-            click(&ctx, tr("暂时只看弹幕", "Just show messages"), |ui| {
-                guide.show_account(ui, &ready, english, &host, 9)
-            });
-            let entry = click(&ctx, tr("进入直播间", "Enter room"), |ui| {
+            click(
+                &ctx,
+                tr("暂时只看弹幕", "View messages for now"),
+                |ui| guide.show_account(ui, &ready, english, &host, 9),
+            );
+            let entry = click(&ctx, tr("进入直播间", "Enter the room"), |ui| {
                 guide.show_account(ui, &ready, english, &host, 9)
             })
             .unwrap();
@@ -2483,7 +2485,7 @@ mod tests {
             click(&ctx, tr("使用声音：Demo", "Use voice: Demo"), |ui| {
                 guide.show_account(ui, &configured, english, &host, 10)
             });
-            let entry = click(&ctx, tr("进入直播间", "Enter room"), |ui| {
+            let entry = click(&ctx, tr("进入直播间", "Enter the room"), |ui| {
                 guide.show_account(ui, &configured, english, &host, 10)
             })
             .unwrap();
