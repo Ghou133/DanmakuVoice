@@ -5195,3 +5195,7 @@ fn reconnect_code(state: &RoomState) -> Option<i64> {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_history_epoch_tests.rs"]
+mod history_epoch_tests;
