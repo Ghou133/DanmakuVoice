@@ -23,7 +23,12 @@ fn ordinary_readings_typography() {
                 chrome::show(ui, bounds, true, english, &mut false);
                 ui.set_width(330.);
                 let ink = style(ui, true);
-                heading(ui, Page::Readings, true, english, ink);
+                let pose = crate::drawer_motion::Motion::default().frame(
+                    0.,
+                    Some((Page::Readings, 1)),
+                    true,
+                );
+                heading(ui, Page::Readings, true, english, ink, pose);
                 readings::ReadingsPane::default().show(ui, &Default::default(), english, true);
             });
             output.textures_delta.clear();
