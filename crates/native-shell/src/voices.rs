@@ -78,6 +78,7 @@ pub struct VoicePanel {
 }
 
 pub enum VoiceAction {
+    Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
     NewDots(String),
     ScanModels(String),
@@ -475,6 +476,21 @@ impl VoicePanel {
         }
         ui.separator();
         if self.rows.is_empty() {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Play test tone"
+                    } else {
+                        "播放测试音"
+                    }),
+                )
+                .clicked()
+            {
+                action = Some(VoiceAction::Audition(
+                    danmakuvoice::preview_sounds::LakeAudition::Tone,
+                ));
+            }
             ui.label(if english {
                 "No saved voices"
             } else {
@@ -491,6 +507,26 @@ impl VoicePanel {
                 .show(ui, |ui| {
                     for row in &self.rows {
                         ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .push_id(("audition", &row.id), |ui| {
+                                    ui.add_enabled(
+                                        enabled,
+                                        egui::Button::new(if english {
+                                            "Preview"
+                                        } else {
+                                            "试听"
+                                        }),
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = Some(VoiceAction::Audition(
+                                    danmakuvoice::preview_sounds::LakeAudition::Preset(
+                                        row.id.clone(),
+                                    ),
+                                ));
+                            }
                             if row.fields.is_some()
                                 && ui
                                     .push_id(("edit", &row.id), |ui| {

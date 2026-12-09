@@ -1,0 +1,322 @@
+use super::*;
+use danmakuvoice_engine::{
+    audio::AudioWriter,
+    model::{Provider, VoicePreset},
+    storage::{ConnectionSettings, DataStore, ServiceConnection},
+};
+use eframe::egui::{self, Event, Pos2, Shape, pos2, vec2};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+struct Lake {
+    ctx: egui::Context,
+    app: crate::App,
+    pcm: AudioWriter,
+    cleanup: Cleanup,
+}
+
+impl Lake {
+    fn new(parent: PathBuf) -> Self {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, true).unwrap();
+        let pcm = AudioWriter::memory_fixture(24_000, 32_768);
+        let cleanup = Cleanup::default();
+        let mut app = crate::navigation_tests::scene_harness(false);
+        app.options.local_profile = Some(crate::ProfileHome::Directory(parent.clone()));
+        app.bridge = Some(Bridge::open_worker(
+            ctx.clone(),
+            cleanup.clone(),
+            false,
+            AuditionOutput::Memory(pcm.clone()),
+            false,
+            move || OfflinePreview::open_account_profile(Some(&parent)),
+        ));
+        let mut lake = Self {
+            ctx,
+            app,
+            pcm,
+            cleanup,
+        };
+        lake.until(|lake| lake.app.first_snapshot);
+        assert!(!lake.app.drawer);
+        lake
+    }
+    fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
+        let mut out = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.))),
+                events,
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut self.app, ui, &mut eframe::Frame::_new_kittest()),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some((t.galley.text().to_string(), t.pos + t.galley.size() * 0.5))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    fn until(&mut self, mut ready: impl FnMut(&Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.frame(vec![]);
+            if ready(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "timeout: {:?}",
+                self.app.bridge.as_ref().unwrap().lake_result
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn click(&mut self, pos: Pos2) {
+        for pressed in [true, false] {
+            self.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+    }
+    fn button(&mut self, label: &str, last: bool) {
+        let mut labels = self.frame(vec![]);
+        if last {
+            labels.reverse();
+        }
+        let pos = labels
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}: {labels:?}"))
+            .1;
+        self.click(pos);
+    }
+    fn result(&mut self) -> Result<(), String> {
+        self.until(|lake| lake.app.bridge.as_ref().unwrap().lake_result.is_some());
+        self.app
+            .bridge
+            .as_ref()
+            .unwrap()
+            .lake_result
+            .clone()
+            .unwrap()
+    }
+    fn audio(&mut self) -> Vec<f32> {
+        let mut samples = Vec::new();
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            let count = self.pcm.queued_samples();
+            if count > 0 {
+                let start = samples.len();
+                samples.resize(start + count, 0.);
+                self.pcm.fill_fixture_output(&mut samples[start..]);
+            }
+            self.frame(vec![]);
+            if let Some(result) = &self.app.bridge.as_ref().unwrap().lake_result {
+                assert!(result.is_ok(), "{result:?}");
+                return samples;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn finish(self) {
+        drop(self.app);
+        self.cleanup.finish(Duration::from_secs(3)).unwrap();
+    }
+}
+
+fn setup(parent: &std::path::Path) -> PathBuf {
+    let preview = OfflinePreview::open_saved(Some(parent)).unwrap();
+    let path = PathBuf::from(
+        preview.snapshot_since(None).unwrap()["data_dir"]
+            .as_str()
+            .unwrap(),
+    );
+    drop(preview);
+    let mut db = DataStore::open(&path).unwrap();
+    let mut prefs = db.load_desktop_preferences().unwrap();
+    prefs.native_welcome_dismissed = true;
+    prefs.master_volume = 1.;
+    prefs.muted = false;
+    db.save_desktop_preferences(&prefs).unwrap();
+    path
+}
+
+#[test]
+fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = setup(parent.path());
+    let mut lake = Lake::new(parent.path().to_owned());
+    lake.button("100%", false);
+    lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().muted);
+    lake.button("还没有声音", false);
+    lake.button("播放测试音", false);
+    assert!(lake.result().unwrap_err().contains("静音"));
+    lake.button("关闭", true);
+    let pos = pos2(860., 686.);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        phase: egui::TouchPhase::Move,
+        delta: vec2(0., 1.),
+        modifiers: Default::default(),
+    };
+    lake.frame(vec![Event::PointerMoved(pos), wheel.clone(), wheel]);
+    lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().volume == 10);
+    assert!(!lake.app.options.deep);
+    lake.button("还没有声音", false);
+    lake.button("播放测试音", false);
+    assert!(lake.audio().iter().any(|x| x.abs() > 0.001));
+    lake.button("播放测试音", false);
+    lake.until(|l| l.pcm.queued_samples() > 0);
+    lake.button("取消试听", false);
+    assert!(lake.result().unwrap_err().contains("取消"));
+    assert_eq!(lake.pcm.queued_samples(), 0);
+    lake.finish();
+    let prefs = DataStore::open(&path)
+        .unwrap()
+        .load_desktop_preferences()
+        .unwrap();
+    assert!(!prefs.muted);
+    assert!((prefs.master_volume - 0.1).abs() < 0.00001);
+}
+
+// The only endpoint in this temporary profile belongs to this test. Consume
+// one bounded POST, verify the selected voice, and return known mono samples.
+fn provider(listener: TcpListener) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        assert!(first.starts_with("POST /tts/stream "));
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("Content-Length")
+            {
+                length = Some(v.trim().parse::<usize>().unwrap())
+            }
+        }
+        let len = length.unwrap();
+        assert!(len < 8192);
+        let mut data = vec![0; len];
+        reader.read_exact(&mut data).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(body["voice"], "second");
+        let pcm = [1024i16; 480];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + 960u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes()); // PCM format chunk length
+        wav.extend_from_slice(&1u16.to_le_bytes()); // signed PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&24_000u32.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block alignment
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&960u32.to_le_bytes());
+        for sample in pcm {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",wav.len()).unwrap();
+        socket.write_all(&wav).unwrap();
+    })
+}
+
+#[test]
+fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = setup(parent.path());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut db = DataStore::open(&path).unwrap();
+    db.save_connection(&ServiceConnection {
+        id: "loopback".into(),
+        name: "Synthetic".into(),
+        settings: ConnectionSettings::Dots {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            timeout_secs: 5,
+        },
+        has_credential: false,
+    })
+    .unwrap();
+    for id in ["first", "second"] {
+        db.save_preset(&VoicePreset {
+            id: id.into(),
+            name: id.into(),
+            connection_id: "loopback".into(),
+            provider: Provider::Dots,
+            voice_id: id.into(),
+            speed: 1.,
+            volume: 1.,
+            sovits: None,
+        })
+        .unwrap();
+    }
+    let mut rules = db.load_rules().unwrap();
+    rules.default_preset_id = Some("first".into());
+    db.save_rules(&rules).unwrap();
+    drop(db);
+    let server = provider(listener);
+    let mut lake = Lake::new(parent.path().into());
+    lake.button("first", false);
+    // Pick the Preview button on the same row as the nondefault voice.
+    let labels = lake.frame(vec![]);
+    let y = labels.iter().find(|(s, _)| s == "second").unwrap().1.y;
+    let pos = labels
+        .iter()
+        .filter(|(s, _)| s == "试听")
+        .min_by(|a, b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs()))
+        .unwrap()
+        .1;
+    lake.click(pos);
+    let samples = lake.audio();
+    assert!(samples.iter().any(|s| s.abs() > 0.01), "silent PCM");
+    server.join().unwrap();
+    lake.finish();
+    assert_eq!(
+        DataStore::open(&path)
+            .unwrap()
+            .load_rules()
+            .unwrap()
+            .default_preset_id
+            .as_deref(),
+        Some("first")
+    );
+}

@@ -3,9 +3,9 @@ use super::display;
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::rules::SoundRule;
 use danmakuvoice_engine::{
-    audio::AudioOutput,
-    playback::PlaybackExecutor,
-    scheduler::{JobExecutor, JobOrigin, SpeechJob},
+    model::Provider,
+    playback::PreparedPlayback,
+    scheduler::{JobOrigin, JobState, SchedulerHandle},
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,16 @@ pub enum AuditionOutput {
     Memory(danmakuvoice_engine::audio::AudioWriter),
 }
 
+pub enum LakeAudition {
+    Tone,
+    Preset(String),
+}
+
+enum Target {
+    Lake(LakeAudition),
+    Asset(String),
+}
+
 impl OfflinePreview {
     pub async fn audition_asset(
         &self,
@@ -54,56 +64,151 @@ impl OfflinePreview {
         output: &AuditionOutput,
         cancel: CancellationToken,
     ) -> Result<(), String> {
-        let _serialize = self.changes.lock().await;
-        let (job, selection, volume) = {
-            let state = self.app.lock()?;
-            if !state.isolated_preview
-                || !state.network_disabled
-                || state.shutdown.is_cancelled()
-                || state.reconfiguring
-                || state.connecting
-                || state.live.is_some()
-                || state.scheduler.is_some()
-            {
-                return Err("当前状态无法试听音效".into());
-            }
-            if state.config_snapshot.is_none() || state.config_revision != request.revision {
-                return Err("关键词音效设置已更新，请重新选择".into());
-            }
-            let (preview, prepared) = state.prepare_asset_audition(&request.asset_id)?;
-            let job = SpeechJob {
-                id: 1,
-                origin: JobOrigin::Audition,
-                preview,
-                prepared: Some(prepared),
+        self.play_audition(
+            Target::Asset(request.asset_id),
+            request.revision,
+            output,
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn audition_lake(
+        &self,
+        target: LakeAudition,
+        revision: u64,
+        output: &AuditionOutput,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        self.play_audition(Target::Lake(target), revision, output, cancel)
+            .await
+    }
+
+    async fn play_audition(
+        &self,
+        target: Target,
+        revision: u64,
+        output: &AuditionOutput,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let (scheduler, id) = {
+            let _change = self.changes.lock().await;
+            let (scheduler, preview, plan) = {
+                let mut state = self.app.lock()?;
+                if !state.isolated_preview
+                    || !state.network_disabled
+                    || state.shutdown.is_cancelled()
+                    || state.stopping
+                    || state.reconfiguring
+                    || state.connecting
+                    || cancel.is_cancelled()
+                {
+                    return Err("当前状态无法试听 / Preview unavailable".into());
+                }
+                if state.config_snapshot.is_none() || state.config_revision != revision {
+                    return Err("设置已更改，请重试 / Settings changed; retry".into());
+                }
+                let volume = state.prefs.playback_volume();
+                if volume <= 0.0 {
+                    return Err(
+                        "请先取消静音并调高主音量 / Unmute and raise the volume first".into(),
+                    );
+                }
+                let (preview, plan) = match target {
+                    Target::Asset(id) => state.prepare_asset_audition(&id)?,
+                    Target::Lake(LakeAudition::Tone) => PreparedPlayback::output_test(),
+                    Target::Lake(LakeAudition::Preset(id)) => {
+                        if !state.saved_account_qr {
+                            return Err("离线档案无法连接语音服务 / This offline profile cannot contact a voice service".into());
+                        }
+                        let preview = state
+                            .store
+                            .voice_audition_preview(&id, "你好，欢迎来到直播间。")
+                            .map_err(display)?;
+                        let device = if preview
+                            .voice
+                            .as_ref()
+                            .is_some_and(|v| v.provider == Provider::Doubao)
+                        {
+                            Some(state.store.load_or_create_dobao_device().map_err(display)?)
+                        } else {
+                            None
+                        };
+                        let plan =
+                            PreparedPlayback::from_store(&state.store, &preview, device.as_ref())
+                                .map_err(display)?;
+                        (preview, plan)
+                    }
+                };
+                let scheduler = match output {
+                    AuditionOutput::SelectedDevice => state.ensure_audio()?,
+                    #[cfg(feature = "qa-audio-output")]
+                    AuditionOutput::Memory(writer) => {
+                        writer.set_master_volume(volume);
+                        if state.scheduler.is_none() {
+                            let path = crate::embedded_ffmpeg::ensure(self._profile.path())?;
+                            let executor = danmakuvoice_engine::playback::PlaybackExecutor::new(
+                                writer.clone(),
+                                &path,
+                            )
+                            .map_err(display)?;
+                            state.scheduler = Some(danmakuvoice_engine::scheduler::spawn(
+                                std::sync::Arc::new(executor),
+                            ));
+                        }
+                        state.scheduler.clone().ok_or("缺少内存调度器")?
+                    }
+                };
+                (scheduler, preview, plan)
             };
-            (
-                job,
-                state.prefs.output.clone(),
-                state.prefs.playback_volume(),
-            )
+            scheduler.start().await?;
+            let id = scheduler
+                .submit_prepared(preview, JobOrigin::Audition, plan)
+                .await
+                .map_err(|e| format!("无法排入试听队列 / Cannot queue preview: {e:?}"))?;
+            (scheduler, id)
         };
-        if cancel.is_cancelled() {
-            return Err("试听已取消".into());
+        wait_audition(scheduler, id, cancel).await
+    }
+}
+
+async fn wait_audition(
+    scheduler: SchedulerHandle,
+    id: u64,
+    cancel: CancellationToken,
+) -> Result<(), String> {
+    let mut updates = scheduler.state();
+    loop {
+        if let Some(record) = updates
+            .borrow_and_update()
+            .history
+            .iter()
+            .find(|r| r.id == id)
+        {
+            return match record.state {
+                JobState::Played => Ok(()),
+                JobState::Failed => Err(record.detail.clone()),
+                _ => Err("试听已取消 / Preview cancelled".into()),
+            };
         }
-        let ffmpeg = crate::embedded_ffmpeg::ensure(self._profile.path())?;
-        if cancel.is_cancelled() {
-            return Err("试听已取消".into());
+        // A fast-running queue can evict old entries from its bounded history.
+        // Once this ID is absent from all three lists there is no later receipt.
+        {
+            let snapshot = updates.borrow();
+            if snapshot.current.as_ref().is_none_or(|j| j.id != id)
+                && !snapshot.pending.iter().any(|j| j.id == id)
+                && !snapshot.history.iter().any(|j| j.id == id)
+            {
+                return Err("试听回执已过期 / Preview receipt expired".into());
+            }
         }
-        let device;
-        let writer = match output {
-            AuditionOutput::SelectedDevice => {
-                device = AudioOutput::open(&selection, volume).map_err(display)?;
-                device.writer.clone()
+        tokio::select! {
+            _=cancel.cancelled()=> {
+                scheduler.cancel_job(id).await?;
+                return Err("试听已取消 / Preview cancelled".into())
             }
-            #[cfg(feature = "qa-audio-output")]
-            AuditionOutput::Memory(writer) => {
-                writer.set_master_volume(volume);
-                writer.clone()
-            }
-        };
-        let executor = PlaybackExecutor::new(writer, &ffmpeg).map_err(display)?;
-        executor.execute(job, cancel).await.map(|_| ())
+            result=updates.changed()=> { result.map_err(|_|"试听队列已关闭 / Preview queue closed")?; }
+        }
     }
 }
 
