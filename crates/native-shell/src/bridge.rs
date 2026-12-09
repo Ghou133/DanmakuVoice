@@ -100,6 +100,7 @@ enum Command {
     SaveModel(Box<ModelVoice>),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
+    ObsControl(danmakuvoice::preview_obs::ObsControl),
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
     PrepareRestore(u64, PathBuf),
@@ -128,6 +129,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
     SavedModel(Result<Box<View>, String>),
@@ -168,6 +170,7 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
@@ -432,6 +435,12 @@ impl Bridge {
                         };
                         send(Reply::Preset { receipt, view });
                     }
+                    Command::ObsControl(request) => {
+                        send(Reply::ObsControl(crate::obs_settings::Receipt {
+                            revision: request.revision,
+                            result: runtime.block_on(controller.run_obs_control(request)),
+                        }))
+                    }
                     Command::Obs(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_obs_settings(edit))
@@ -565,6 +574,7 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            obs_reply: None,
             diagnostics: None,
             restore_reply: None,
             preset_reply: None,
@@ -598,6 +608,10 @@ impl Bridge {
             Reply::Audition(result) => {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
+                return None;
+            }
+            Reply::ObsControl(receipt) => {
+                self.obs_reply = Some(receipt);
                 return None;
             }
             Reply::Diagnostics(report) => {
@@ -786,6 +800,28 @@ impl Bridge {
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
+    }
+    pub fn show_obs(
+        &mut self,
+        pane: &mut crate::obs_settings::ObsPane,
+        ui: &mut eframe::egui::Ui,
+        english: bool,
+    ) {
+        let Some(view) = &self.view else { return };
+        match pane.panel(
+            ui,
+            view,
+            english,
+            !self.pending,
+            self.login.is_some(),
+            self.obs_reply.take(),
+        ) {
+            Some(crate::obs_settings::PaneAction::Save(edit)) => self.save_obs(edit),
+            Some(crate::obs_settings::PaneAction::Control(request)) => {
+                self.queue_change(Command::ObsControl(request))
+            }
+            None => {}
+        }
     }
     pub fn save_obs(&mut self, edit: danmakuvoice::preview_obs::ObsSettingsEdit) {
         self.queue_change(Command::Obs(edit));
