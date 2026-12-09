@@ -178,7 +178,7 @@ pub struct Guide {
     account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
     changing_account: bool,
     awaiting_lake: bool,
-    resumed_preset: Option<String>,
+    reviewed_preset: Option<(String, bool)>,
     step: Step,
     pending: Option<Attempt>,
     status: Qr,
@@ -213,7 +213,7 @@ impl Guide {
             {
                 guide.step = Step::Summary;
                 guide.speech = true;
-                guide.resumed_preset = Some(id.clone());
+                guide.reviewed_preset = Some((id.clone(), view.speech_enabled));
             }
         } else if view.uid.is_some() || view.room.is_some() {
             guide.step = Step::Room;
@@ -262,7 +262,7 @@ impl Guide {
 
     fn page(&mut self, s: Step) {
         self.retire(Qr::Idle);
-        self.resumed_preset = None;
+        self.reviewed_preset = None;
         self.step = s;
     }
 
@@ -386,9 +386,9 @@ impl Guide {
             self.speech = false;
             self.page(Step::Room);
         }
-        let voice_current = match &self.resumed_preset {
-            Some(id) => {
-                v.speech_enabled
+        let voice_current = match &self.reviewed_preset {
+            Some((id, enabled)) => {
+                v.speech_enabled == *enabled
                     && v.default_voice
                         .as_ref()
                         .is_some_and(|(selected, _)| selected == id)
@@ -424,6 +424,7 @@ impl Guide {
                 self.page(Step::Welcome);
                 return None;
             }
+            ui.weak("01 / 03");
             ui.heading(t("连接直播间", "Connect a room"));
             let snapshot = login.snapshot();
             if let Some(target) = v.target()
@@ -480,7 +481,31 @@ impl Guide {
                 self.page(Step::Room);
             }
         } else {
-            self.show(ui, v, english);
+            if ui.button(t("返回", "Back")).clicked() {
+                self.page(Step::Room);
+                return None;
+            }
+            ui.weak("02 / 03");
+            ui.heading(t("选择声音", "Choose a voice"));
+            if let Some((id, name)) = &v.default_voice {
+                if ui
+                    .button(format!("{}{name}", t("使用声音：", "Use voice: ")))
+                    .clicked()
+                {
+                    self.speech = true;
+                    self.page(Step::Summary);
+                    self.reviewed_preset = Some((id.clone(), v.speech_enabled));
+                }
+            } else {
+                ui.label(t(
+                    "尚未选择默认声音，仍可接收弹幕。",
+                    "No default voice selected. You can still receive chat.",
+                ));
+            }
+            if ui.button(t("暂时只看弹幕", "Just show messages")).clicked() {
+                self.speech = false;
+                self.page(Step::Summary);
+            }
         }
         None
     }
