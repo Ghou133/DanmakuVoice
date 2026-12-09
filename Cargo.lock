@@ -1223,6 +1223,7 @@ dependencies = [
 name = "danmakuvoice-native"
 version = "0.3.8"
 dependencies = [
+ "async-trait",
  "chrono",
  "clipboard-win",
  "danmaku-native-scene",

@@ -215,6 +215,27 @@ impl crate::OfflinePreview {
             .await
     }
 
+    #[cfg(all(feature = "qa-audio-output", feature = "qa-native-login"))]
+    pub async fn enter_memory_room(
+        &self,
+        entry: NativeRoomEntry,
+        scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
+    ) -> Result<(NativeRoomUpdates, tokio::sync::mpsc::Sender<LiveEvent>), String> {
+        self.app.lock()?.scheduler = Some(scheduler);
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let updates = self
+            .enter_account_room_with(
+                entry,
+                &CancellationToken::new(),
+                |live, room, _| async move {
+                    let feed = live.start_offline(room).await.map_err(display)?;
+                    send.send(feed).map_err(|_| "fixture closed".to_owned())
+                },
+            )
+            .await?;
+        Ok((updates, receive.await.map_err(display)?))
+    }
+
     pub(super) async fn enter_account_room_with<F>(
         &self,
         entry: NativeRoomEntry,
