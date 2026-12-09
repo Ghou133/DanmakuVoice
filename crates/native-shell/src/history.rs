@@ -343,6 +343,18 @@ impl HistoryPane {
             }
         }
     }
+    pub(crate) fn open_peek(&mut self, head: &HistoryHead, item: &HistoryItem) -> bool {
+        let Some(key) = viewer_key(item) else {
+            return false;
+        };
+        self.observe(head);
+        self.select_viewer(key, item.sequence);
+        if let Some(card) = &mut self.viewer {
+            card.identity = Some((item.event.user_id, item.event.user_name.clone()));
+        }
+        true
+    }
+
     fn select_viewer(&mut self, key: String, origin_sequence: u64) {
         let identity = self
             .pages
@@ -881,7 +893,7 @@ fn local_hour_minute(ms: u64) -> Option<(u16, u16)> {
 
 /// The old lake's seven CSS swatches and helpers.mjs identityColor: the name is
 /// a fallback for an absent/zero UID. This is paint metadata, never an identity key.
-fn avatar_fallback_color(uid: Option<u64>, name: &str) -> egui::Color32 {
+pub(crate) fn avatar_fallback_color(uid: Option<u64>, name: &str) -> egui::Color32 {
     use egui::Color32;
     const COLORS: [Color32; 7] = [
         Color32::from_rgb(0xf6, 0xb6, 0xcc),
@@ -1051,6 +1063,18 @@ mod tests {
         HistoryItem {
             sequence: n,
             event: LiveEvent::danmaku(77, Some(uid), "Synthetic fixture", "fixture only"),
+        }
+    }
+    #[test]
+    fn lake_peek_opens_uncached_sender_not_same_display_name() {
+        let mut pane = HistoryPane::default();
+        let head = head("memory-session", 7);
+        for (seq, uid) in [(6, 31), (5, 32)] {
+            assert!(pane.open_peek(&head, &item(seq, uid)));
+            let card = pane.viewer.as_ref().unwrap();
+            assert_eq!(card.key, format!("uid:{uid}"));
+            assert_eq!(card.origin_sequence, seq);
+            assert_eq!(card.identity.as_ref().unwrap().0, Some(uid));
         }
     }
     fn response(

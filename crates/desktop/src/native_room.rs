@@ -2,7 +2,7 @@
 use super::*;
 use danmakuvoice_engine::{
     live::LiveSnapshot,
-    live_history::{HistoryStats, LiveHistory},
+    live_history::{HistoryItem, HistoryStats, LiveHistory},
 };
 use tokio::sync::watch;
 
@@ -73,6 +73,7 @@ pub struct NativeRoomFrame {
     pub status: &'static str,
     pub history: HistoryStats,
     pub latest: Option<LiveEvent>,
+    pub recent_history: Vec<HistoryItem>,
     speaking: Option<LiveEvent>,
     clock: Option<(u64, danmakuvoice_engine::audio::AudioProgressReader)>,
 }
@@ -160,10 +161,25 @@ impl NativeRoomUpdates {
         let running = live.running;
         let status = room_state(&live.room_state).0;
         let latest = live.recent_events.last().cloned();
+        let recent_count = live.recent_events.len().min(4);
         drop(live);
         let clock = speaking
             .as_ref()
             .and_then(|(job, _)| reader(self).map(|clock| (*job, clock)));
+        let history = self.history.stats();
+        let recent_history = if recent_count == 0 {
+            Vec::new()
+        } else {
+            self.history
+                .page(
+                    &history.session_id,
+                    history.messages.checked_add(1),
+                    recent_count,
+                    None,
+                )
+                .map(|page| page.items)
+                .unwrap_or_default()
+        };
         NativeRoomFrame {
             session: self.session,
             account_uid: self.uid,
@@ -171,7 +187,8 @@ impl NativeRoomUpdates {
             clock,
             running,
             status,
-            history: self.history.stats(),
+            history,
+            recent_history,
             latest,
         }
     }
