@@ -2,6 +2,7 @@
 //! profile. Separate opt-in trials use fresh profiles, without chat sending,
 //! speech or OBS.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod about;
 mod backup;
 mod bridge;
 mod chrome;
@@ -356,6 +357,7 @@ struct App {
     backup_open: bool,
     rule_toggles_open: bool,
     backup_pane: backup::BackupPane,
+    about: about::AboutPane,
     obs_pane: obs_settings::ObsPane,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
@@ -1701,6 +1703,15 @@ impl eframe::App for App {
                             }
                             return;
                         }
+                        if !self.rule_toggles_open
+                            && !self.backup_open
+                            && self.readings.is_none()
+                            && !self.obs_pane.is_open()
+                            && let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref())
+                            && self.about.show(ui, &v.about, english)
+                        {
+                            return;
+                        }
                         ui.heading(tr("原生窗口验证", "Native preview"));
                         ui.separator();
                         ui.label(&self.controller_status);
@@ -1874,6 +1885,7 @@ impl eframe::App for App {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics = None;
             }
+            self.about = Default::default();
             self.obs_pane = Default::default();
             if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
                 login.dismiss();
@@ -2429,6 +2441,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 backup_open: false,
                 rule_toggles_open: false,
                 backup_pane: Default::default(),
+                about: Default::default(),
                 obs_pane: Default::default(),
                 readings: None,
                 first_snapshot: false,
@@ -2507,6 +2520,7 @@ mod navigation_tests {
             backup_open: false,
             rule_toggles_open: false,
             backup_pane: Default::default(),
+            about: Default::default(),
             obs_pane: Default::default(),
             readings: None,
             first_snapshot: false,

@@ -1,14 +1,13 @@
 //! Checks only this project's public stable GitHub releases. No credentials,
 //! installation paths or account details leave the machine.
+use danmakuvoice_desktop_core::about::UpdateChannel;
 use reqwest::{Client, StatusCode};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-pub const REPOSITORY: &str = "https://github.com/Ghou133/DanmakuVoice";
-pub const RELEASES: &str = "https://github.com/Ghou133/DanmakuVoice/releases/latest";
-pub const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
+pub use danmakuvoice_desktop_core::about::{RELEASES, REPOSITORY, STORE_UPDATES};
 const API: &str = "https://api.github.com/repos/Ghou133/DanmakuVoice/releases/latest";
 const MAX_RESPONSE: usize = 1024 * 1024;
 const CACHE_TIME: Duration = Duration::from_secs(60);
@@ -148,7 +147,7 @@ pub struct UpdateChecker(Mutex<Option<(Instant, Result<UpdateInfo, String>)>>);
 
 impl UpdateChecker {
     pub async fn check(&self, network_disabled: bool) -> Result<UpdateInfo, String> {
-        if danmakuvoice_desktop_core::installed_package_root()?.is_some() {
+        if UpdateChannel::installed()? == UpdateChannel::Store {
             return Ok(UpdateInfo::store_managed());
         }
         if network_disabled {

@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub struct View {
+    pub about: crate::about::AboutInfo,
     pub day: Option<bool>,
     pub english: bool,
     pub volume: u8,
@@ -37,6 +38,7 @@ impl View {
         let onboarding = crate::onboarding::OnboardingView::read(&v, voices.current_name())?;
         let readings = crate::readings::ReadingsView::read(&v, &voices)?;
         Ok(Box::new(Self {
+            about: crate::about::AboutInfo::read(&v)?,
             day: match p["appearance"].as_str() {
                 Some("dark") => Some(false),
                 Some("light") => Some(true),

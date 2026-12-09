@@ -287,6 +287,10 @@ mod tests {
 
     fn view() -> View {
         View {
+            about: crate::about::AboutInfo {
+                version: env!("CARGO_PKG_VERSION").into(),
+                data_dir: String::new(),
+            },
             day: None,
             english: false,
             volume: 0,
