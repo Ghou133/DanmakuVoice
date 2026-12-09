@@ -1854,27 +1854,33 @@ impl eframe::App for App {
                     .is_some_and(|b| b.doubao_scan.active() || b.fish.is_some());
             let depth = u8::from(self.drawer_page != drawer::Page::Home)
                 + u8::from(self.nested_drawer_editor());
+            let wide = self.drawer
+                && self.drawer_page == drawer::Page::Obs
+                && !self.obs_pane.is_open()
+                && self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|b| !b.console_pane.is_open() && b.overlay_pane.wide());
+            let (panel, width_animating) = self.drawer_motion.panel(
+                r,
+                ctx.input(|i| i.time),
+                settings_open.then_some(wide),
+                self.reduced || !active,
+            );
             let pose = self.drawer_motion.frame(
                 ctx.input(|i| i.time),
                 settings_open.then_some((self.drawer_page, depth)),
                 self.reduced || !active,
             );
-            if pose.sheet != u8::from(settings_open) as f32
+            if width_animating
+                || pose.sheet != u8::from(settings_open) as f32
                 || pose.scrim != u8::from(settings_open) as f32
                 || pose.page_alpha < 1. && settings_open
             {
                 ctx.request_repaint();
             }
-            let mut surface = (settings_open || pose.sheet > 0.).then(|| {
-                drawer::Surface::new(
-                    ui,
-                    r,
-                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings),
-                    scene.night,
-                    pose,
-                    &self.glass,
-                )
-            });
+            let mut surface = (settings_open || pose.sheet > 0.)
+                .then(|| drawer::Surface::new(ui, r, panel, scene.night, pose, &self.glass));
             if let Some(surface) = &surface {
                 if !settings_open {
                     self.drawer_exit.show(surface, pose.sheet);

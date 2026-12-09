@@ -307,6 +307,14 @@ impl App {
                             self.readings = Some(Default::default());
                             self.drawer_page = next;
                         }
+                        Page::Obs => {
+                            self.drawer_page = next;
+                            if b.login.is_some()
+                                && v.overlay.preview_on_entry(v.obs_settings.enabled)
+                            {
+                                b.overlay_pane.open(v);
+                            }
+                        }
                         Page::About => {
                             self.about.open();
                             self.drawer_page = next;
