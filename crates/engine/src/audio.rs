@@ -299,6 +299,9 @@ impl AudioWriter {
     pub fn disconnected(&self) -> bool {
         self.shared.disconnected.load(Ordering::Acquire)
     }
+    /// Counts callbacks whose software ring ran empty while a job owned it.
+    /// Includes ordinary waits before the first PCM, gaps between parts, and
+    /// silence padding the last callback; this does not measure audible glitches.
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
@@ -695,7 +698,6 @@ fn fill_from<T: Copy, const N: usize>(
 ) {
     let volume = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
     let channels = shared.channels;
-    let mut empty = false;
     let mut played = 0u64;
     let mut played_generation = 0;
     let mut offset = 0usize;
@@ -708,7 +710,9 @@ fn fill_from<T: Copy, const N: usize>(
                 }
                 Some(_) => continue,
                 None => {
-                    empty = true;
+                    if shared.active_job.load(Ordering::Acquire) != 0 {
+                        shared.underruns.fetch_add(1, Ordering::Relaxed);
+                    }
                     break None;
                 }
             }
@@ -747,9 +751,6 @@ fn fill_from<T: Copy, const N: usize>(
                 .played_generation
                 .store(played_generation, Ordering::Release);
         }
-    }
-    if empty {
-        shared.underruns.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -871,6 +872,23 @@ mod tests {
                 "device queue outlived its only owner"
             );
         }
+    }
+
+    #[test]
+    fn underruns_exclude_idle_and_cancelled_silence() {
+        let writer = test_writer(48_000, 2, 16);
+        for _ in 0..8 {
+            assert_eq!(writer.render_test_frames(16), [0.0; 16]);
+        }
+        assert_eq!(writer.underruns(), 0, "no job requested any audio");
+
+        writer.activate(1);
+        assert_eq!(writer.render_test_frames(16), [0.0; 16]);
+        assert_eq!(writer.underruns(), 1, "active job callback ran short");
+
+        writer.deactivate_if(1);
+        assert_eq!(writer.render_test_frames(16), [0.0; 16]);
+        assert_eq!(writer.underruns(), 1, "stopped output is expected silence");
     }
 
     #[test]

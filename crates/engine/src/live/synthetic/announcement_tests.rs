@@ -558,3 +558,123 @@ async fn stopping_held_live_cue_renders_only_the_replacement() {
     .await
     .expect("whole held live cancellation path exceeded test budget");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_stop_preserves_playing_and_queued_auditions_frame_for_frame() {
+    use crate::{playback::PreparedPlayback, rules::RulePreview};
+
+    timeout(TEST_LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        const TEXT: [&str; 2] = ["audition-one", "audition-two"];
+        let cues = [marker(8192), marker(16384)];
+        let server = tokio::spawn(async move {
+            // Any accidentally started live job would send a health check or
+            // a speech request with different text, not either audition.
+            for (text, cue) in TEXT.into_iter().zip(cues) {
+                let mut socket = accept_speech(&listener, text, VOICES[1]).await;
+                test_http::chunked_start(&mut socket, "audio/wav").await;
+                test_http::chunk(&mut socket, &pcm_wave(cue)).await;
+                test_http::chunked_end(&mut socket).await;
+            }
+        });
+        let writer = test_writer(RATE, 1, FRAMES * 2);
+        let never_spawn = tempfile::NamedTempFile::new().unwrap();
+        let handle = scheduler::spawn(Arc::new(
+            PlaybackExecutor::new(writer.clone(), never_spawn.path()).unwrap(),
+        ));
+        handle.start().await.unwrap();
+        let mut auditions = Vec::new();
+        let mut feed = SyntheticFeed::start_for_announcements(handle.clone(), |store| {
+            settings(store, format!("http://{address}"))?;
+            let preset = store
+                .presets()?
+                .into_iter()
+                .find(|v| v.id == VOICES[1])
+                .unwrap();
+            for text in TEXT {
+                let preview = RulePreview::voice_audition(preset.clone(), text).unwrap();
+                let plan = PreparedPlayback::from_store(store, &preview, None).unwrap();
+                auditions.push((preview, plan));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut state = handle.state();
+        let mut plans = auditions.into_iter();
+        let (preview, plan) = plans.next().unwrap();
+        let playing = handle
+            .submit_prepared(preview, JobOrigin::Audition, plan)
+            .await
+            .unwrap();
+        wait_for_queued(&writer, FRAMES).await;
+        const CONSUMED: usize = FRAMES / 4;
+        let first = cues[0].map(|v| f32::from(v) / 32768.0);
+        assert_eq!(writer.render_test_frames(CONSUMED), first[..CONSUMED]);
+        // Put one live job on each side of the second audition. Wait for the
+        // worker's scheduler admission, not merely the synthetic input send.
+        feed.submit(SyntheticViewer::A, SyntheticKind::Chat)
+            .await
+            .unwrap();
+        let before = state
+            .wait_for(|s| s.pending.len() == 1)
+            .await
+            .unwrap()
+            .pending[0]
+            .id;
+        let (preview, plan) = plans.next().unwrap();
+        let queued = handle
+            .submit_prepared(preview, JobOrigin::Audition, plan)
+            .await
+            .unwrap();
+        feed.submit(SyntheticViewer::B, SyntheticKind::Chat)
+            .await
+            .unwrap();
+        let after = {
+            let ready = state.wait_for(|s| s.pending.len() == 3).await.unwrap();
+            assert_eq!(ready.current.as_ref().unwrap().id, playing);
+            assert_eq!(ready.pending[0].id, before);
+            assert_eq!(ready.pending[1].id, queued);
+            ready.pending[2].id
+        };
+
+        // The exact origin-stop routine used by the live controller.
+        crate::live::stop_live_jobs(Some(&handle)).await.unwrap();
+        {
+            let stopped = state.borrow();
+            assert!(stopped.accepting);
+            assert_eq!(stopped.current.as_ref().map(|j| j.id), Some(playing));
+            assert_eq!(
+                stopped.pending.iter().map(|j| j.id).collect::<Vec<_>>(),
+                [queued]
+            );
+            assert_eq!(
+                stopped
+                    .history
+                    .iter()
+                    .map(|r| (r.id, r.state))
+                    .collect::<Vec<_>>(),
+                [(before, JobState::Stopped), (after, JobState::Stopped)]
+            );
+        }
+        // Check the remaining suffix at its original sample offset, without
+        // giving the executor time to replace a cleared buffer.
+        assert_eq!(writer.progress().job_id, playing);
+        assert_eq!(
+            writer.render_test_frames(FRAMES - CONSUMED),
+            first[CONSUMED..]
+        );
+        wait_for_queued(&writer, FRAMES).await;
+        assert_eq!(writer.progress().job_id, queued);
+        assert_memory_pcm(&writer, cues[1]);
+        server.await.unwrap();
+        let done = finish_records(&handle, 4).await;
+        assert_eq!((done[2].id, done[2].state), (playing, JobState::Played));
+        assert_eq!((done[3].id, done[3].state), (queued, JobState::Played));
+        assert_eq!(writer.render_test_frames(20), [0.0; 20]);
+        feed.stop().await.unwrap();
+        handle.stop_all().await.unwrap();
+    })
+    .await
+    .expect("mixed-origin playback did not finish within test budget");
+}
