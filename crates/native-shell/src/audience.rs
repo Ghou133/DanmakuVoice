@@ -54,14 +54,13 @@ pub struct Pane {
     query: String,
     last_requested: Option<usize>,
     pinned: bool,
+    anchor_hovered: bool,
     error: bool,
 }
 
 impl Pane {
     pub fn clear(&mut self) {
-        if self.session.is_some() {
-            *self = Self::default();
-        }
+        *self = Self::default();
     }
 
     pub fn open(&self) -> bool {
@@ -113,11 +112,15 @@ impl Pane {
             tr("人在看", "watching")
         );
         let button = ui.put(anchor, egui::Button::new(label).frame(false));
+        let hovered = button.hovered();
+        let entered = hovered && !self.anchor_hovered;
+        self.anchor_hovered = hovered;
         if button.clicked() && self.pinned {
             self.clear();
+            self.anchor_hovered = hovered;
             return None;
         }
-        if button.clicked() || button.hovered() {
+        if button.clicked() || entered {
             if !self.open() {
                 self.session = Some(session.to_owned());
             }
@@ -223,6 +226,7 @@ impl Pane {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if !open || escape || (!self.pinned && !hover) {
             self.clear();
+            self.anchor_hovered = hovered;
             if escape || !open {
                 button.request_focus();
             }
@@ -422,6 +426,49 @@ mod tests {
     }
 
     #[test]
+    fn escape_on_anchor_stays_closed_across_update() {
+        let mut screen = Screen {
+            ctx: Default::default(),
+            pane: Default::default(),
+            texts: Vec::new(),
+        };
+        let mut data = sample();
+        screen.frame("A", &data, vec![]);
+        screen.click("99+ 人在看", &data);
+        assert!(screen.pane.open());
+        screen.frame(
+            "A",
+            &data,
+            vec![Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!screen.pane.open());
+        let focus = screen.ctx.memory(|memory| memory.focused());
+        assert!(focus.is_some());
+        data.rank_count_text = Some("101+".into());
+        screen.frame("A", &data, vec![]);
+        assert!(!screen.pane.open());
+        assert_eq!(screen.ctx.memory(|memory| memory.focused()), focus);
+        screen.frame(
+            "A",
+            &data,
+            vec![Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(screen.pane.open());
+    }
+
+    #[test]
     fn native_rank_button_search_paging_failure_and_room_switch() {
         let mut screen = Screen {
             ctx: Default::default(),
@@ -446,7 +493,8 @@ mod tests {
         screen.point("显示上次获取的名单");
         screen.point("主播同名");
         assert_eq!(screen.click("重试", &data), [true]);
-        data.active = false;
+        data = sample();
+        data.users = vec![viewer(77, "主播同名", false)];
         assert_eq!(screen.frame("B", &data, vec![]), None);
         assert!(!screen.pane.open());
         assert!(screen.pane.query.is_empty());
