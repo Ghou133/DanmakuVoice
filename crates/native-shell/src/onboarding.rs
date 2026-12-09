@@ -80,6 +80,7 @@ pub struct OnboardingView {
     uid: Option<u64>,
     room: Option<u64>,
     owner: Option<u64>,
+    verified_watch: bool,
     default_voice: Option<(String, String)>,
     speech_enabled: bool,
     doubao: bool,
@@ -100,6 +101,7 @@ impl OnboardingView {
                 .map(str::to_owned),
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
+            verified_watch: s["setup"]["verified_watch"].as_bool() == Some(true),
             owner: s["setup"]["uid"]
                 .as_u64()
                 .filter(|v| *v > 0 && s["setup"]["mode"] == "account"),
@@ -139,7 +141,9 @@ impl OnboardingView {
             .zip(self.room)
     }
     pub fn reconnect_entry(&self, revision: u64) -> Option<danmakuvoice::NativeRoomEntry> {
-        let (uid, room) = self.target()?;
+        let (uid, room) = self
+            .target()
+            .or_else(|| self.uid.zip(self.room).filter(|_| self.verified_watch))?;
         self.done.then_some(danmakuvoice::NativeRoomEntry {
             uid,
             room,

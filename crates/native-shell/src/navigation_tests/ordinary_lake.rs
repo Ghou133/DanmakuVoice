@@ -339,6 +339,11 @@ fn exercise_lake(check_current_job: bool) {
                     .iter()
                     .any(|s| s == "停止接收")
             );
+            let labels = scene_frame(&mut app, &ctx, vec![]).0;
+            assert!(
+                labels.iter().any(|label| label == "换一个"),
+                "missing active room edit"
+            );
             next.disconnect.cancel();
             wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
             while app.bridge.as_ref().unwrap().pending {
@@ -393,5 +398,217 @@ fn exercise_lake(check_current_job: bool) {
             .unwrap()
             .unwrap();
     });
+    assert!(platform.finish().is_empty());
+}
+
+/// Drives only the Room controls. The lookup service, live feed, audio output,
+/// SQLite failure and delayed reply are supplied by this isolated fixture.
+#[test]
+fn ordinary_receiving_room_edit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let parent = tempfile::tempdir().unwrap();
+    drop(OfflinePreview::open_saved(Some(parent.path())).unwrap());
+    let dir = parent.path().join("DanmakuVoice-native-internal");
+    let mut db = DataStore::open(&dir).unwrap();
+    prepare(&mut db);
+    set_room(&mut db, 77);
+    let sql = rusqlite::Connection::open(dir.join("danmakuvoice.sqlite3")).unwrap();
+    let profile = Arc::new(OfflinePreview::open_account_profile(Some(parent.path())).unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hold = calls.clone();
+    let (release, held) = std::sync::mpsc::channel();
+    let platform = test_platform::Platform::open(move |path, _| match path {
+        "/room/v1/Room/room_init" => {
+            let n = hold.fetch_add(1, Ordering::SeqCst);
+            if n == 2 {
+                held.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            let (room, short) = match n {
+                0 | 1 => (8800, 778),
+                2 => (9900, 7789),
+                3 => (5500, 7785),
+                _ => panic!("unexpected room lookup"),
+            };
+            serde_json::json!({"code":0,"data":{"room_id":room,"short_id":short,"uid":901}})
+        }
+        "/x/web-interface/nav" => serde_json::json!({"code":-400}),
+        "/x/emote/user/panel/web" => serde_json::json!({"code":0,"data":{"packages":[]}}),
+        other => panic!("unexpected request {other}"),
+    });
+    profile.inject_chat_fixture(platform.port).unwrap();
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let cleanup = bridge::Cleanup::default();
+    let pcm = AudioWriter::memory_fixture(24_000, 512);
+    let mut app = scene_harness(false);
+    app.drawer = true;
+    app.options.account_profile = true;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let exercise = async {
+            let (dial, mut dials) = tokio::sync::mpsc::unbounded_channel();
+            app.bridge = Some(bridge::Bridge::memory_worker(
+                ctx.clone(),
+                cleanup.clone(),
+                AuditionOutput::Memory(pcm.clone()),
+                profile.clone(),
+                scheduler::spawn(Arc::new(HeldPcm(pcm.clone()))),
+                dial,
+            ));
+            while !app.first_snapshot || app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            click_settings_control(&mut app, &ctx, "直播间");
+            click_settings_control(&mut app, &ctx, "连接直播间 77");
+            let initial = dials.recv().await.unwrap();
+            initial
+                .events
+                .send(LiveEvent::danmaku(77, None, "fixture", "previous"))
+                .await
+                .unwrap();
+            let original = wait_room(&mut app, &ctx, |r| r.history.messages == 1).await;
+            click_scene_at(&mut app, &ctx, egui::pos2(881., 20.));
+            click_settings_control(&mut app, &ctx, "直播间");
+            let input = |app: &mut App, value: &str| {
+                click_settings_control(app, &ctx, "换一个");
+                scene_frame(app, &ctx, vec![]);
+                scene_frame(app, &ctx, vec![egui::Event::Text(value.into())]);
+            };
+            input(&mut app, "8");
+            scene_frame(
+                &mut app,
+                &ctx,
+                vec![super::depth_keys::press(egui::Key::Escape)],
+            );
+            assert!(app.drawer && app.bridge.as_ref().unwrap().room_edit.is_none());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                profile.current_account_session().unwrap(),
+                Some(original.session)
+            );
+            println!("Esc discarded draft, original session still receiving");
+            sql.execute_batch("CREATE TRIGGER reject_edit BEFORE INSERT ON settings WHEN NEW.key='live' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+            input(&mut app, "8");
+            scene_frame(
+                &mut app,
+                &ctx,
+                vec![super::depth_keys::press(egui::Key::Enter)],
+            );
+            let recovered = dials.recv().await.unwrap();
+            while app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            let labels = scene_frame(&mut app, &ctx, vec![]).0;
+            assert!(
+                labels.iter().any(|s| s == "778") && labels.iter().any(|s| s == "保存直播间号失败"),
+                "{labels:?}"
+            );
+            let old = app.bridge.as_ref().unwrap().room.as_ref().unwrap();
+            assert_eq!(old.history.session_id, original.history.session_id);
+            assert_ne!(old.session, original.session);
+            assert!(initial.events.is_closed());
+            println!(
+                "save failure: old feed closed, room 77 redialed, same archive, draft 778 and error visible"
+            );
+            sql.execute_batch("DROP TRIGGER reject_edit").unwrap();
+            scene_frame(
+                &mut app,
+                &ctx,
+                vec![super::depth_keys::press(egui::Key::Enter)],
+            );
+            let replacement = dials.recv().await.unwrap();
+            replacement
+                .events
+                .send(LiveEvent::danmaku(8800, None, "fixture", "replacement"))
+                .await
+                .unwrap();
+            while app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            let new = wait_room(&mut app, &ctx, |r| {
+                r.history.room_id == Some(8800) && r.history.messages == 1
+            })
+            .await;
+            assert_ne!(new.history.session_id, original.history.session_id);
+            assert!(recovered.events.is_closed());
+            let view = profile.snapshot_since(None).unwrap();
+            assert_eq!(view["setup"]["room_id"], 778);
+            assert_eq!(view["account"]["user_id"], 42);
+            assert!(view["setup"]["uid"].is_null());
+            assert_eq!(view["setup"]["verified_watch"], true);
+            let labels = scene_frame(&mut app, &ctx, vec![]).0;
+            assert!(
+                labels.iter().any(|l| l == "停止接收") && labels.iter().any(|l| l == "778"),
+                "{labels:?}"
+            );
+            println!(
+                "retry Enter: canonical room 8800 receiving, displayed short number 778, account 42, no owner binding"
+            );
+            input(&mut app, "9");
+            scene_frame(
+                &mut app,
+                &ctx,
+                vec![super::depth_keys::press(egui::Key::Enter)],
+            );
+            while calls.load(Ordering::SeqCst) < 3 {
+                tokio::task::yield_now().await;
+            }
+            assert!(replacement.events.is_closed());
+            click_settings_control(&mut app, &ctx, "取消连接");
+            release.send(()).unwrap();
+            while app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            assert!(profile.current_account_session().unwrap().is_none());
+            assert_eq!(db.load_live_settings().unwrap().room_id, Some(778));
+            assert!(app.bridge.as_ref().unwrap().room.is_none());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1200), dials.recv())
+                    .await
+                    .is_err()
+            );
+            println!(
+                "Cancel during verification: late reply discarded, no write or dial, old receiver stopped"
+            );
+            click_settings_control(&mut app, &ctx, "连接直播间 778");
+            let prior = dials.recv().await.unwrap();
+            while app.bridge.as_ref().unwrap().pending || app.drawer {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            click_scene_at(&mut app, &ctx, egui::pos2(881.,20.));
+            click_settings_control(&mut app, &ctx, "直播间");
+            input(&mut app, "5");
+            // The back chevron is beside the Room title in the ordinary drawer.
+            let title = scene_frame_at(&mut app, &ctx, vec![], Some("直播间")).1;
+            click_scene_at(&mut app, &ctx, title - vec2(60., 0.));
+            while app.drawer_page != drawer::Page::Home || app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            let last = dials.recv().await.unwrap();
+            assert!(prior.events.is_closed());
+            assert_eq!(db.load_live_settings().unwrap().room_id, Some(7785));
+            click_settings_control(&mut app, &ctx, "直播间");
+            click_settings_control(&mut app, &ctx, "停止接收");
+            while app.bridge.as_ref().unwrap().pending {
+                scene_frame(&mut app, &ctx, vec![]);
+                tokio::task::yield_now().await;
+            }
+            assert!(last.events.is_closed());
+            println!("Back committed 7785 and returned to settings; Stop closed its receiver");
+
+        };
+        tokio::time::timeout(Duration::from_secs(20), exercise).await.unwrap();
+    });
+    drop(app);
+    cleanup.finish(Duration::from_secs(3)).unwrap();
     assert!(platform.finish().is_empty());
 }

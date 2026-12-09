@@ -683,8 +683,22 @@ impl App {
         let Some(dest) = self.leave.dest else {
             return;
         };
-        if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.room_cancel.as_ref()) {
-            cancel.cancel();
+        if let Some(b) = &mut self.bridge {
+            if dest != Nav::Exit && b.room_edit.is_some() {
+                if self.leave.sent && !b.pending && !b.editing_receipt_pending() {
+                    self.leave = Default::default();
+                    return;
+                }
+                b.commit_room_edit();
+                self.leave.sent = b.editing_receipt_pending();
+                if b.pending {
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+            if let Some(cancel) = &b.room_cancel {
+                cancel.cancel();
+            }
         }
         if dest == Nav::Exit {
             self.drive_exit(ctx);

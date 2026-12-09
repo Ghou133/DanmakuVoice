@@ -1324,7 +1324,7 @@ async fn connect_once(
     ConnectionEnd::Failed(host_failure)
 }
 
-async fn resolve_room(api: &RoomApi, display_id: u64) -> Result<u64, BiliError> {
+async fn room_init(api: &RoomApi, display_id: u64) -> Result<Value, BiliError> {
     let request = api
         .http
         .get(api.live("room/v1/Room/room_init"))
@@ -1337,11 +1337,50 @@ async fn resolve_room(api: &RoomApi, display_id: u64) -> Result<u64, BiliError> 
         return Err(BiliError::RoomNotFound);
     }
     require_api_ok(&value)?;
+    Ok(value)
+}
+
+async fn resolve_room(api: &RoomApi, display_id: u64) -> Result<u64, BiliError> {
+    let value = room_init(api, display_id).await?;
     value
         .pointer("/data/room_id")
         .and_then(Value::as_u64)
         .filter(|id| *id > 0)
         .ok_or(BiliError::Protocol("缺少直播间真实 ID"))
+}
+
+/// Resolve the public identity of an edited number before replacing reception.
+/// The request carries no account credentials.
+pub async fn verified_watch_room(number: u64) -> Result<u64, BiliError> {
+    verify_watch(&RoomApi::new(http_client()?), number).await
+}
+
+#[cfg(feature = "qa-fixtures")]
+pub async fn verified_watch_fixture(port: u16, number: u64) -> Result<u64, BiliError> {
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|_| BiliError::Network)?;
+    let mut api = RoomApi::new(client);
+    api.live_base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("loopback");
+    verify_watch(&api, number).await
+}
+
+async fn verify_watch(api: &RoomApi, number: u64) -> Result<u64, BiliError> {
+    let value = room_init(api, number).await?;
+    let data = &value["data"];
+    let canonical = data["room_id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or(BiliError::InvalidRoom)?;
+    if data["uid"].as_u64().unwrap_or(0) == 0
+        || (canonical != number && data["short_id"].as_u64() != Some(number))
+    {
+        return Err(BiliError::InvalidRoom);
+    }
+    Ok(canonical)
 }
 
 struct DanmuHost {
@@ -2476,6 +2515,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn watched_room_reply_must_identify_the_requested_number_and_anchor() {
+        let (api, requests) = api_fixture(vec![
+            serde_json::json!({"code":0,"data":{"room_id":712,"uid":33}}),
+            serde_json::json!({"code":0,"data":{"room_id":712,"uid":33,"short_id":7}}),
+            serde_json::json!({"code":0,"data":{"room_id":712,"uid":33,"short_id":8}}),
+            serde_json::json!({"code":0,"data":{"room_id":7,"uid":0}}),
+        ])
+        .await;
+        assert_eq!(verify_watch(&api, 712).await.unwrap(), 712);
+        assert_eq!(verify_watch(&api, 7).await.unwrap(), 712);
+        assert!(verify_watch(&api, 7).await.is_err());
+        assert!(verify_watch(&api, 7).await.is_err());
+        let requests = requests.await.unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.starts_with("GET /room/v1/Room/room_init?id="))
+        );
+    }
+
     /// Serves one JSON reply per connection, in order, and returns each
     /// request line. Never contacts Bilibili.
     async fn api_fixture(replies: Vec<Value>) -> (RoomApi, JoinHandle<Vec<String>>) {
@@ -2497,6 +2558,9 @@ mod tests {
                     head.extend_from_slice(&chunk[..size]);
                 }
                 let head = String::from_utf8(head).unwrap();
+                if head.starts_with("GET /room/v1/Room/room_init?") {
+                    assert!(!head.to_ascii_lowercase().contains("cookie:"));
+                }
                 requests.push(head.lines().next().unwrap().to_owned());
                 let body = reply.to_string();
                 let response = format!(
