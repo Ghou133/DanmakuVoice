@@ -190,6 +190,9 @@ fn amount_control(
                     if let egui::Event::Ime(event) = event {
                         ime_frame = true;
                         match event {
+                            // egui ignores standalone CR/LF without removing the preedit.
+                            egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)
+                                if matches!(text.as_str(), "\r" | "\n") => {}
                             egui::ImeEvent::Preedit { text, .. } => {
                                 draft.composing = !text.is_empty()
                             }
@@ -303,6 +306,7 @@ mod tests {
     struct Form {
         ctx: Context,
         field: Option<eframe::egui::Id>,
+        apply: Option<eframe::egui::Pos2>,
         entry: Option<eframe::egui::Pos2>,
         reload: Option<eframe::egui::Pos2>,
     }
@@ -311,6 +315,7 @@ mod tests {
             Self {
                 ctx: Context::default(),
                 field: None,
+                apply: None,
                 reload: None,
                 entry: None,
             }
@@ -332,6 +337,7 @@ mod tests {
                 |ui| {
                     let edit = model.draw(ui, rev, true, enabled, |w, r| match w {
                         Widget::Toggle(RuleToggle::Entry) => self.entry = Some(r.rect.center()),
+                        Widget::Apply(0) => self.apply = Some(r.rect.center()),
                         Widget::Amount(0) => {
                             self.field = Some(r.id);
                         }
@@ -457,9 +463,63 @@ mod tests {
                 revision: 3,
                 toggle: Some((RuleToggle::Entry, true)),
                 gift_minimum: Some(12.3),
-                super_chat_minimum: None
+                ..Default::default()
             }]
         );
+    }
+    #[test]
+    fn newline_ime_commit_must_not_save_a_provisional_amount_on_click_or_blur() {
+        use eframe::egui::ImeEvent;
+        let model = RuleToggles {
+            flags: [false; 6],
+            minimum: [5., 30.],
+        };
+        for newline in ["\r", "\n"] {
+            for click_apply in [true, false] {
+                let mut form = Form::new();
+                form.type_amount(&model, 3, "1");
+                for event in [
+                    ImeEvent::Preedit {
+                        text: "2".into(),
+                        active_range_chars: None,
+                    },
+                    ImeEvent::Commit(newline.into()),
+                ] {
+                    assert!(
+                        form.frame(&model, 3, true, vec![Event::Ime(event)])
+                            .is_none()
+                    );
+                }
+                assert!(form.frame(&model, 3, true, vec![]).is_none());
+                let pos = if click_apply {
+                    form.apply.unwrap()
+                } else {
+                    form.entry.unwrap()
+                };
+                for pressed in [true, false] {
+                    if let Some(edit) = form.frame(
+                        &model,
+                        3,
+                        true,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    ) {
+                        assert!(
+                            edit.gift_minimum.is_none(),
+                            "newline {newline:?}, click_apply={click_apply}, provisional amount {:?}",
+                            edit.gift_minimum
+                        );
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn invalid_stale_busy_and_discarded_amounts_are_not_submitted() {
