@@ -11,23 +11,40 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 
 
 ROOT = Path(__file__).resolve().parents[2]
+LEGACY_MEMBERS = ("crates/desktop", "crates/engine")
 HISTORY = "crates/engine/src/live_history.rs"
 TEST = "live_history::offline_history_perf::synthetic_history"
 PREFIX = "DV_HISTORY_JSON "
+SCENARIOS = {
+    "repeated-viewers": "history_probe.rs",
+    "unique-rotation": "history_rotation_probe.rs",
+}
 
 
 def command(args, cwd, env):
     return subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.PIPE, check=True).stdout
 
 
+def supported_baseline(manifest):
+    workspace = tomllib.loads(manifest.decode("utf-8")).get("workspace", {})
+    members = workspace.get("members", []) if isinstance(workspace, dict) else []
+    return (isinstance(members, list)
+            and all(isinstance(member, str) for member in members)
+            and tuple(sorted(members)) == LEGACY_MEMBERS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", default="ff2747b5bf40dc2666fde36343b77f6155193dc6")
+    parser.add_argument("--baseline", default="ff2747b5bf40dc2666fde36343b77f6155193dc6",
+                        help="local revision with the legacy two-member workspace (default: original main)")
+    parser.add_argument("--scenario", choices=SCENARIOS, default="repeated-viewers",
+                        help="unique-rotation ingests single-message viewers and rotates to a new broadcast")
     parser.add_argument("--events", type=int, default=100_000)
     parser.add_argument("--queries", type=int, default=40)
     parser.add_argument("--pairs", type=int, default=6)
@@ -45,12 +62,18 @@ def main():
         env.pop(key, None)
     env["RUSTFLAGS"] = "-C target-feature=+crt-static" if sys.platform == "win32" else ""
     revision = command(["git", "rev-parse", "--verify", "--end-of-options", args.baseline + "^{commit}"], ROOT, env).decode().strip()
+    try:
+        manifest = command(["git", "show", f"{revision}:Cargo.toml"], ROOT, env)
+        if not supported_baseline(manifest):
+            parser.error("--baseline requires the legacy workspace with only crates/desktop and crates/engine")
+    except (ValueError, subprocess.CalledProcessError):
+        parser.error("--baseline must have a valid local Cargo.toml")
     source = command(["git", "archive", "--format=zip", revision, "--", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", "crates/engine", "crates/desktop/Cargo.toml",
         "crates/desktop/build.rs", "crates/desktop/src/main.rs"], ROOT, env)
     target = ROOT / "target" / "native-history-perf"
     target.mkdir(parents=True, exist_ok=True)
-    probe = Path(__file__).with_name("history_probe.rs").read_bytes()
+    probe = Path(__file__).with_name(SCENARIOS[args.scenario]).read_bytes()
     env["CARGO_TARGET_DIR"] = str(target / "build")
     rows = {"baseline": [], "candidate": []}
     with tempfile.TemporaryDirectory(prefix="run-", dir=target) as temp:
@@ -92,6 +115,7 @@ def main():
                      if isinstance(v, (int, float))} for tag, results in rows.items()}
     report = {
         "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+        "scenario": args.scenario,
         "baseline_commit": revision, "source_sha256": {k: hashlib.sha256(v).hexdigest() for k, v in versions.items()},
         "workload_sha256": hashlib.sha256(probe).hexdigest(), "rustc": rustc, "cargo": cargo_version,
         "os": [platform.system(), platform.release(), platform.version(), platform.machine()],

@@ -1,0 +1,163 @@
+{
+  "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+  "scenario": "unique-rotation",
+  "baseline_commit": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "source_sha256": {
+    "baseline": "80cb66470cab784fb00f54e7fcb9c2726821c1d2609ba6c76f76a0edd84f051d",
+    "candidate": "6f1d4440a633705b665bcb532ad35e6e7df4e52c330a862ee35d348b1907a438"
+  },
+  "workload_sha256": "7ae1aacb0ffd8539f0a4ee619571e986652d59461463911ab424d49e1946b12f",
+  "rustc": [
+    "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "binary: rustc",
+    "commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985",
+    "commit-date: 2026-09-01",
+    "host: x86_64-pc-windows-msvc",
+    "release: 1.98.1",
+    "LLVM version: 22.1.8"
+  ],
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "os": [
+    "Windows",
+    "11",
+    "10.0.26300",
+    "AMD64"
+  ],
+  "logical_cpus": 32,
+  "rustflags": "-C target-feature=+crt-static",
+  "profile": "release",
+  "per_process_results": {
+    "baseline": [
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 46958400,
+        "retained_events": 25000,
+        "rotation_wall_ns": 19854100,
+        "post_rotation_earliest_page_mean_ns": 1435900,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 43489600,
+        "retained_events": 25000,
+        "rotation_wall_ns": 18270600,
+        "post_rotation_earliest_page_mean_ns": 1451574,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 43790300,
+        "retained_events": 25000,
+        "rotation_wall_ns": 18653000,
+        "post_rotation_earliest_page_mean_ns": 1503216,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 45774500,
+        "retained_events": 25000,
+        "rotation_wall_ns": 18914600,
+        "post_rotation_earliest_page_mean_ns": 1428818,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 43461800,
+        "retained_events": 25000,
+        "rotation_wall_ns": 25309600,
+        "post_rotation_earliest_page_mean_ns": 1442994,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 43163800,
+        "retained_events": 25000,
+        "rotation_wall_ns": 18993600,
+        "post_rotation_earliest_page_mean_ns": 1429766,
+        "query_repetitions": 50
+      }
+    ],
+    "candidate": [
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 34126600,
+        "retained_events": 25000,
+        "rotation_wall_ns": 11641100,
+        "post_rotation_earliest_page_mean_ns": 168,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 34233600,
+        "retained_events": 25000,
+        "rotation_wall_ns": 13247300,
+        "post_rotation_earliest_page_mean_ns": 168,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 34544500,
+        "retained_events": 25000,
+        "rotation_wall_ns": 12509300,
+        "post_rotation_earliest_page_mean_ns": 170,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 33788100,
+        "retained_events": 25000,
+        "rotation_wall_ns": 12697900,
+        "post_rotation_earliest_page_mean_ns": 178,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 33279100,
+        "retained_events": 25000,
+        "rotation_wall_ns": 11944800,
+        "post_rotation_earliest_page_mean_ns": 162,
+        "query_repetitions": 50
+      },
+      {
+        "events": 100001,
+        "unique_viewers_before_rotation": 100001,
+        "ingest_including_fixture_ns": 35010300,
+        "retained_events": 25000,
+        "rotation_wall_ns": 12117600,
+        "post_rotation_earliest_page_mean_ns": 162,
+        "query_repetitions": 50
+      }
+    ]
+  },
+  "median": {
+    "baseline": {
+      "events": 100001.0,
+      "unique_viewers_before_rotation": 100001.0,
+      "ingest_including_fixture_ns": 43639950.0,
+      "retained_events": 25000.0,
+      "rotation_wall_ns": 18954100.0,
+      "post_rotation_earliest_page_mean_ns": 1439447.0,
+      "query_repetitions": 50.0
+    },
+    "candidate": {
+      "events": 100001.0,
+      "unique_viewers_before_rotation": 100001.0,
+      "ingest_including_fixture_ns": 34180100.0,
+      "retained_events": 25000.0,
+      "rotation_wall_ns": 12313450.0,
+      "post_rotation_earliest_page_mean_ns": 168.0,
+      "query_repetitions": 50.0
+    }
+  }
+}

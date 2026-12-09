@@ -27,4 +27,14 @@ The candidate keeps a viewer's first event index inline and one increasing list 
 
 The index increased the full fixture process's median private commit by **1.54 MiB**. It neither shrinks the stored event payload nor reduces the lifetime of the archive.
 
+### Adversarial fixture: unique viewers and broadcast rotation
+
+```powershell
+python scripts/native-perf/run_history.py --scenario unique-rotation --events 100001 --queries 40 --pairs 6 --output target/history-unique-rotation.json
+```
+
+The scenario uses one distinct synthetic viewer per event and interleaves newer observations with observations below the cutoff. It checks exact retention, session replacement, old cursor rejection, new sequence ordering and oldest-viewer lookup, and times ingest, rotation and the mean of a warmed post-rotation query batch. Data is in memory; no TCP, SQLite, OBS, UI or device result can be inferred. The baseline must have the original two-member workspace layout; a newer layout is rejected before compilation.
+
+[Windows x64 Release measurements, 2026-12-09](history-unique-rotation-windows-20261209.json): all six alternating pairs agreed on 25,000 retained events from 100,001 synthetic viewers. The median synchronous `begin_broadcast` call was 18.95 ms before and 12.31 ms after, and ingest including fixture construction was 43.64 ms vs 34.18 ms. The median of each process's warmed 50-call page-query means was 1.439 ms vs 168 ns (including assertions), not a per-request percentile. Other host activity was not controlled. The experiment compares only the archive module, identified by its content hashes; it does not measure concurrent lock contention or a whole stream.
+
 For end-to-end startup, process-tree CPU/memory and GPU, use the separate isolated launch and GPU tools. `scripts/measure-native-gpu.ps1 -RootProcessId <PID> -Seconds 20 -OutputJson <new-file>` observes an *already running test instance*. English PDH counters avoid dependence on English display names. Engine utilization is the busiest hardware engine after aggregating same-engine PID shares for stable observed identities. An unavailable rate, disappearing/reused root or no matching instance is unknown, not zero. If a child exists only between snapshots, the sample cannot account for it. It is not a synthetic stressor or a replacement for Windows graphics/long-session/real-account acceptance.
