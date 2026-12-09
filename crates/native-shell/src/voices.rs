@@ -90,6 +90,47 @@ pub enum VoiceAction {
     Default(DefaultPresetEdit),
 }
 
+pub(crate) fn choose_voice<'a>(
+    ui: &mut egui::Ui,
+    preset: Option<&str>,
+    has_binding: bool,
+    choices: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    english: bool,
+    ready: bool,
+) -> Option<Option<String>> {
+    let follow = if english {
+        "Follow default"
+    } else {
+        "跟随默认"
+    };
+    let selected = choices
+        .clone()
+        .find(|(id, _)| Some(*id) == preset)
+        .map_or(follow, |(_, label)| label);
+    let mut change = None;
+    ui.add_enabled_ui(ready, |ui| {
+        egui::ComboBox::from_id_salt("viewer-voice")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(preset.is_none(), follow).clicked() && has_binding {
+                    change = Some(None);
+                }
+                for (id, label) in choices {
+                    let active = Some(id) == preset;
+                    if ui
+                        .push_id(id, |ui| ui.selectable_label(active, label))
+                        .inner
+                        .clicked()
+                        && !active
+                    {
+                        change = Some(Some(id.to_owned()));
+                    }
+                }
+            });
+    });
+    change
+}
+
 impl VoicePanel {
     pub fn reading_voices(
         &self,
@@ -98,18 +139,31 @@ impl VoicePanel {
         let aliases: std::collections::HashSet<_> =
             aliases.iter().map(|pair| pair.from.as_str()).collect();
         let names: HashMap<_, _> = self.rows.iter().map(|row| (&row.id, &row.name)).collect();
-        let mut voices = crate::readings::ReadingVoices::default();
+        let mut voices = crate::readings::ReadingVoices {
+            choices: self
+                .rows
+                .iter()
+                .map(|row| (row.id.clone(), row.name.clone()))
+                .collect(),
+            ..Default::default()
+        };
         for record in &self.bindings {
             let binding = &record.binding;
             let voice = names
                 .get(&binding.preset_id)
                 .map_or("", |name| name.as_str());
+            let voice = crate::readings::BoundVoice {
+                id: record.id.clone(),
+                preset_id: binding.preset_id.clone(),
+                enabled: binding.enabled,
+                label: voice.to_owned(),
+            };
             if binding.user_id.is_none()
                 && let Some(name) = binding.user_name.as_deref()
                 && aliases.contains(name)
                 && !voices.named.contains_key(name)
             {
-                voices.named.insert(name.to_owned(), voice.to_owned());
+                voices.named.insert(name.to_owned(), voice);
                 continue;
             }
             let name = binding
@@ -126,7 +180,7 @@ impl VoicePanel {
                 (None, Some(uid)) => format!("UID {uid}"),
                 (None, None) => continue,
             };
-            voices.unmatched.push((label, voice.to_owned()));
+            voices.unmatched.push((label, voice));
         }
         voices
     }
@@ -270,38 +324,14 @@ impl VoicePanel {
         let preset = record
             .filter(|r| r.binding.enabled)
             .map(|r| r.binding.preset_id.as_str());
-        let follow = if english {
-            "Follow default"
-        } else {
-            "跟随默认"
-        };
-        let selected = self
-            .rows
-            .iter()
-            .find(|r| Some(r.id.as_str()) == preset)
-            .map_or(follow, |r| r.name.as_str());
-        let mut change = None;
-        ui.add_enabled_ui(ready, |ui| {
-            egui::ComboBox::from_id_salt("viewer-voice")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(preset.is_none(), follow).clicked() && record.is_some() {
-                        change = Some(None);
-                    }
-                    for row in &self.rows {
-                        let active = Some(row.id.as_str()) == preset;
-                        if ui
-                            .push_id(&row.id, |ui| ui.selectable_label(active, &row.name))
-                            .inner
-                            .clicked()
-                            && !active
-                        {
-                            change = Some(Some(row.id.clone()));
-                        }
-                    }
-                });
-        });
-        change
+        choose_voice(
+            ui,
+            preset,
+            record.is_some(),
+            self.rows.iter().map(|r| (r.id.as_str(), r.name.as_str())),
+            english,
+            ready,
+        )
     }
     pub fn current_name(&self) -> Option<&str> {
         self.rows

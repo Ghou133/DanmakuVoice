@@ -19,6 +19,19 @@ pub struct ViewerAliasEdit {
     pub alias: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DictionaryTarget {
+    Binding(String),
+    UnboundName(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct DictionaryVoiceEdit {
+    pub revision: u64,
+    pub target: DictionaryTarget,
+    pub preset: Option<String>,
+}
+
 /// Match the legacy drawer even for disabled records (which can be re-enabled).
 pub fn viewer_record<'a>(
     records: &'a [BindingRecord],
@@ -49,6 +62,63 @@ impl OfflinePreview {
         state.live_history =
             danmakuvoice_engine::live_history::LiveHistory::viewer_binding_fixture();
         Ok(())
+    }
+
+    /// Dictionary rows can outlive the session in which a viewer was seen.
+    /// Resolve identity from the saved record, never from its display label.
+    pub async fn edit_dictionary_voice(&self, edit: DictionaryVoiceEdit) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法编辑词典声音".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
+                return Err("词典已更新，请核对后重试".into());
+            }
+            let records = state.store.binding_records().map_err(display)?;
+            match edit.target {
+                DictionaryTarget::Binding(id) => {
+                    let mut binding = records
+                        .into_iter()
+                        .find(|r| r.id == id)
+                        .ok_or("原绑定已移除")?
+                        .binding;
+                    if let Some(preset) = edit.preset {
+                        binding.preset_id = preset;
+                        binding.enabled = true;
+                        state.store.save_binding(&id, &binding).map_err(display)?;
+                    } else {
+                        state.store.delete_binding(&id).map_err(display)?;
+                    }
+                }
+                DictionaryTarget::UnboundName(name) => {
+                    let rules = state.store.load_rules().map_err(display)?;
+                    if !rules.user_words.iter().any(|row| row.from == name)
+                        || viewer_record(&records, None, &name).is_some()
+                    {
+                        return Err("原读法或绑定已变动".into());
+                    }
+                    let preset_id = edit.preset.ok_or("尚未选择声音")?;
+                    state
+                        .store
+                        .save_binding(
+                            &super::Uuid::new_v4().to_string(),
+                            &VoiceBinding {
+                                platform: "bilibili".into(),
+                                user_id: None,
+                                user_name: Some(name),
+                                legacy_user_name: None,
+                                preset_id,
+                                enabled: true,
+                            },
+                        )
+                        .map_err(display)?;
+                }
+            }
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
     }
 
     pub async fn edit_viewer_voice(&self, edit: ViewerVoiceEdit) -> Result<Value, String> {
@@ -162,6 +232,92 @@ mod tests {
     use super::*;
     use crate::preview_presets::DEMO_PRESET_ID;
     use danmakuvoice_engine::{live_history::LiveHistory, storage::DataStore};
+
+    #[tokio::test]
+    async fn dictionary_voice_preserves_same_name_uid_and_readings_across_reopen() {
+        use danmakuvoice_engine::rules::Replacement;
+        let preview = OfflinePreview::open().unwrap();
+        preview.ensure_demo_preset().await.unwrap();
+        {
+            let mut st = preview.app.lock().unwrap();
+            let mut rules = st.store.load_rules().unwrap();
+            rules.user_words.push(Replacement {
+                from: "同名".into(),
+                to: "读音".into(),
+            });
+            st.store.save_rules(&rules).unwrap();
+            st.store
+                .save_binding(
+                    "old-uid",
+                    &VoiceBinding {
+                        platform: "bilibili".into(),
+                        user_id: Some(44),
+                        user_name: None,
+                        legacy_user_name: Some("同名".into()),
+                        preset_id: DEMO_PRESET_ID.into(),
+                        enabled: false,
+                    },
+                )
+                .unwrap();
+            st.config_snapshot = None;
+        }
+        let before = preview.snapshot_since(None).unwrap();
+        let edit = |v: &Value, target, preset: Option<&str>| DictionaryVoiceEdit {
+            revision: v["config_revision"].as_u64().unwrap(),
+            target,
+            preset: preset.map(str::to_owned),
+        };
+        let named = DictionaryTarget::UnboundName("同名".into());
+        let add = edit(&before, named.clone(), Some(DEMO_PRESET_ID));
+        let bound = preview.edit_dictionary_voice(add.clone()).await.unwrap();
+        assert!(
+            preview
+                .edit_dictionary_voice(add)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        assert!(
+            preview
+                .edit_dictionary_voice(edit(&bound, named, Some(DEMO_PRESET_ID)))
+                .await
+                .is_err()
+        );
+        let uid = DictionaryTarget::Binding("old-uid".into());
+        assert!(
+            preview
+                .edit_dictionary_voice(edit(&bound, uid.clone(), Some("missing")))
+                .await
+                .is_err()
+        );
+        let updated = preview
+            .edit_dictionary_voice(edit(&bound, uid.clone(), Some(DEMO_PRESET_ID)))
+            .await
+            .unwrap();
+        let row = updated["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "old-uid")
+            .unwrap();
+        assert_eq!(row["binding"]["enabled"], true);
+        assert_eq!(row["binding"]["legacy_user_name"], "同名");
+        assert_eq!(row["binding"]["user_id"], 44);
+        let cleared = preview
+            .edit_dictionary_voice(edit(&updated, uid, None))
+            .await
+            .unwrap();
+        assert_eq!(cleared["rules"], before["rules"]);
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let store = DataStore::open(_profile.path()).unwrap();
+        let rows = store.binding_records().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].binding.user_name.as_deref(), Some("同名"));
+        assert_eq!(rows[0].binding.user_id, None);
+        assert_eq!(rows[0].binding.preset_id, DEMO_PRESET_ID);
+        assert_eq!(store.load_rules().unwrap().user_words[0].to, "读音");
+    }
 
     #[tokio::test]
     async fn viewer_alias_is_an_ordered_name_rule_and_rejects_stale_drafts() {

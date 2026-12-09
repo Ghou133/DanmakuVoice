@@ -1683,6 +1683,8 @@ impl eframe::App for App {
                                 if let Some(edit) = page.show(ui, &v.readings, english, !b.pending)
                                 {
                                     b.edit_reading(edit);
+                                } else if let Some(edit) = page.voice_edit.take() {
+                                    b.edit_dictionary_voice(edit);
                                 }
                                 if ui
                                     .button(tr("返回预览设置", "Back to preview settings"))

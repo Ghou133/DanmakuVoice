@@ -1,5 +1,6 @@
 //! Native inline editor for the three pronunciation dictionaries. Selection of
-//! per-viewer voices belongs to the separate voice-binding transaction.
+//! per-viewer voices uses a separate revision-checked binding transaction.
+use danmakuvoice::preview_bindings::{DictionaryTarget, DictionaryVoiceEdit};
 use danmakuvoice::preview_readings::{ReadingEdit, ReadingGroup as Group, ReadingPair as Pair};
 use eframe::egui::{self, Ui};
 use serde_json::Value;
@@ -14,9 +15,18 @@ fn index(g: Group) -> usize {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct BoundVoice {
+    pub id: String,
+    pub preset_id: String,
+    pub enabled: bool,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct ReadingVoices {
-    pub named: std::collections::HashMap<String, String>,
-    pub unmatched: Vec<(String, String)>,
+    pub named: std::collections::HashMap<String, BoundVoice>,
+    pub unmatched: Vec<(String, BoundVoice)>,
+    pub choices: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,9 +117,42 @@ pub struct ReadingsPane {
     draft: Option<Draft>,
     draft_generation: u64,
     pending: Option<ReadingEdit>,
+    pub voice_edit: Option<DictionaryVoiceEdit>,
     failed: bool,
 }
 impl ReadingsPane {
+    fn choose_voice(
+        &mut self,
+        ui: &mut Ui,
+        v: &ReadingsView,
+        name: &str,
+        bound: Option<&BoundVoice>,
+        english: bool,
+        enabled: bool,
+    ) {
+        let preset = bound.filter(|b| b.enabled).map(|b| b.preset_id.as_str());
+        if let Some(change) = crate::voices::choose_voice(
+            ui,
+            preset,
+            bound.is_some(),
+            v.viewer_voices
+                .choices
+                .iter()
+                .map(|(id, label)| (id.as_str(), label.as_str())),
+            english,
+            enabled && self.draft.is_none(),
+        ) {
+            self.voice_edit = Some(DictionaryVoiceEdit {
+                revision: v.revision,
+                target: bound.map_or_else(
+                    || DictionaryTarget::UnboundName(name.into()),
+                    |b| DictionaryTarget::Binding(b.id.clone()),
+                ),
+                preset: change,
+            });
+        }
+    }
+
     fn settle(&mut self, v: &ReadingsView) {
         if let Some(last) = self.pending.take() {
             if v.acknowledged(&last) {
@@ -194,6 +237,7 @@ impl ReadingsPane {
         if enabled {
             self.settle(v);
         }
+        self.voice_edit = None;
         let editor_enabled = enabled && self.pending.is_none();
         let mut selected = None;
         let mut command = None;
@@ -269,7 +313,7 @@ impl ReadingsPane {
                             v.viewer_voices
                                 .named
                                 .get(&p.from)
-                                .map(String::as_str)
+                                .map(|b| b.label.as_str())
                                 .unwrap_or_default()
                         } else {
                             ""
@@ -293,8 +337,15 @@ impl ReadingsPane {
                                     selected = Some((group, Some(p.clone())));
                                 }
                                 ui.label(&p.to);
-                                if !voice.is_empty() {
-                                    ui.weak(voice);
+                                if group == Group::Viewer {
+                                    self.choose_voice(
+                                        ui,
+                                        v,
+                                        &p.from,
+                                        v.viewer_voices.named.get(&p.from),
+                                        english,
+                                        enabled,
+                                    );
                                 }
                                 if ui
                                     .add_enabled(
@@ -318,11 +369,22 @@ impl ReadingsPane {
                     if group == Group::Viewer {
                         for (name, voice) in &v.viewer_voices.unmatched {
                             if search.is_empty()
-                                || format!("{name} {voice}").to_lowercase().contains(&search)
+                                || format!("{name} {}", voice.label)
+                                    .to_lowercase()
+                                    .contains(&search)
                             {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(name);
-                                    ui.weak(voice);
+                                ui.push_id(("bound-reading", &voice.id), |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(name);
+                                        self.choose_voice(
+                                            ui,
+                                            v,
+                                            name,
+                                            Some(voice),
+                                            english,
+                                            enabled,
+                                        );
+                                    });
                                 });
                             }
                         }

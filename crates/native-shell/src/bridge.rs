@@ -105,6 +105,7 @@ enum Command {
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
     ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
     ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
+    DictionaryVoice(danmakuvoice::preview_bindings::DictionaryVoiceEdit),
     LoadDotsReference(u64, String),
     ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
@@ -433,6 +434,11 @@ impl Bridge {
                     Command::DefaultPreset(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.select_default_preset(edit))
+                            .and_then(View::read),
+                    )),
+                    Command::DictionaryVoice(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_dictionary_voice(edit))
                             .and_then(View::read),
                     )),
                     Command::Reading(edit) => send(Reply::View(
@@ -827,6 +833,12 @@ impl Bridge {
             }
         });
     }
+    pub fn edit_dictionary_voice(
+        &mut self,
+        edit: danmakuvoice::preview_bindings::DictionaryVoiceEdit,
+    ) {
+        self.queue_change(Command::DictionaryVoice(edit));
+    }
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
     }
@@ -1038,6 +1050,62 @@ mod tests {
             data["rules"]["user_words"],
             serde_json::json!([{"from":"同名","to":"星辰"}])
         );
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn dictionary_picker_saves_a_named_binding_and_restores_default_without_touching_alias() {
+        use danmakuvoice::preview_readings::{ReadingEdit, ReadingGroup, ReadingPair};
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
+        await_reply(&mut bridge);
+        bridge.edit_reading(ReadingEdit {
+            revision: bridge.view.as_ref().unwrap().revision,
+            group: ReadingGroup::Viewer,
+            original: None,
+            replacement: Some(ReadingPair {
+                from: "名字".into(),
+                to: "读音".into(),
+            }),
+        });
+        await_reply(&mut bridge);
+        let mut pane = crate::readings::ReadingsPane::default();
+        for (open, choice, bound) in [
+            ("跟随默认", "离线测试音色", true),
+            ("离线测试音色", "跟随默认", false),
+        ] {
+            let view = bridge.view.as_ref().unwrap();
+            let mut draw = |ui: &mut egui::Ui| {
+                assert!(pane.show(ui, &view.readings, false, true).is_none());
+                pane.voice_edit.take()
+            };
+            assert!(click(&ctx, open, &mut draw).is_none());
+            let edit = click(&ctx, choice, draw).expect("dictionary voice choice");
+            bridge.edit_dictionary_voice(edit.clone());
+            await_reply(&mut bridge);
+            assert!(bridge.error.is_none(), "{:?}", bridge.error);
+            bridge.edit_dictionary_voice(edit);
+            await_reply(&mut bridge);
+            assert!(bridge.error.as_deref().unwrap().contains("已更新"));
+            assert!(bridge.submit_backup());
+            await_reply(&mut bridge);
+            let backup = bridge.backup_reply.take().unwrap().unwrap();
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(backup.path).unwrap()).unwrap();
+            assert_eq!(
+                data["rules"]["user_words"],
+                serde_json::json!([{"from":"名字", "to":"读音"}])
+            );
+            let bindings = data["bindings"].as_array().unwrap();
+            assert_eq!(bindings.len(), usize::from(bound));
+            if bound {
+                assert_eq!(bindings[0]["user_name"], "名字");
+                assert!(bindings[0]["user_id"].is_null());
+            }
+        }
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
