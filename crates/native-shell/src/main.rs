@@ -2405,7 +2405,7 @@ impl eframe::App for App {
                     && self.reference.is_none()
                     && self.dots_form.is_none()
                     && self.editing_preset.is_none();
-                if from_settings && (page == drawer::Page::AddVoice || !inventory) {
+                if page == drawer::Page::AddVoice || !inventory {
                     voices::style_form(child);
                 }
                 if inventory || self.editing_preset.is_some() {
@@ -2690,7 +2690,7 @@ impl eframe::App for App {
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
-                        if from_settings && header_action == Some(Nav::Back) && !inventory {
+                        if header_action == Some(Nav::Back) && !inventory {
                             // Return to the page that opened this form, or to the model list
                             // when the user was editing a selection from that list.
                             if self.model_form.take().is_none() {

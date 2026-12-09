@@ -991,10 +991,11 @@ impl Bridge {
             }
         });
         *cleanup.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
-        Self::connected(tx, login, account_changed, result, stop)
+        Self::connected(version_row, tx, login, account_changed, result, stop)
     }
 
     fn connected(
+        version_row: crate::version_row::VersionRow,
         tx: mpsc::Sender<Command>,
         login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
         account_changed: Arc<std::sync::atomic::AtomicBool>,

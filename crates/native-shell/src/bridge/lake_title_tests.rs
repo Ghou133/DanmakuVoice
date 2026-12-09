@@ -134,6 +134,7 @@ fn ordinary_header_edits_the_lake_and_rejects_obsolete_receipts() {
     let (tx, mut commands) = mpsc::channel(1);
     let result = Arc::new(Mutex::new(None));
     let mut bridge = Bridge::connected(
+        crate::version_row::VersionRow::new().0,
         tx,
         Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0),
         Default::default(),
