@@ -1720,8 +1720,8 @@ mod tests {
         let frames = 480;
         let write_wav = |pcm: i16| {
             let mut wave = pcm_wav(frames);
-            for sample in wave[44..].chunks_exact_mut(2) {
-                sample.copy_from_slice(&pcm.to_le_bytes());
+            for sample in wave[44..].as_chunks_mut::<2>().0 {
+                *sample = pcm.to_le_bytes();
             }
             std::fs::write(&file, wave).unwrap();
         };
