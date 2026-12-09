@@ -9,7 +9,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use thiserror::Error;
@@ -759,6 +759,8 @@ async fn run_events_with_archive_limit(
     let mut pipeline = EventPipeline::new(GiftMergeSettings::default())
         .expect("default gift merge settings are valid");
     let mut ingress_rules = None;
+    // Use the same monotonic clock for event deadlines and the timer that drains them.
+    let event_time = || tokio::time::Instant::now().into_std();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ticks = 0u8;
@@ -867,7 +869,7 @@ async fn run_events_with_archive_limit(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
                     continue;
                 }
-                for event in pipeline.drain_due(Instant::now()) {
+                for event in pipeline.drain_due(event_time()) {
                     if !dispatch_event(event, data_dir, dobao_device.as_ref(),
                         SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                             generation: &playback_changes },
@@ -905,7 +907,7 @@ async fn run_events_with_archive_limit(
                 });
                 if reconcile_playback_generation(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
-                    pipeline.remember_event_id(&event, Instant::now());
+                    pipeline.remember_event_id(&event, event_time());
                     record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
                     continue;
                 }
@@ -913,7 +915,7 @@ async fn run_events_with_archive_limit(
                 let data_dir = match data_dir.as_ref() {
                     Some(data_dir) if *tts_enabled.lock().await => data_dir,
                     _ => {
-                        pipeline.remember_event_id(&event, Instant::now());
+                        pipeline.remember_event_id(&event, event_time());
                         record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
                         continue;
                     }
@@ -925,7 +927,7 @@ async fn run_events_with_archive_limit(
                 };
                 if reconcile_playback_generation(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
-                    pipeline.remember_event_id(&event, Instant::now());
+                    pipeline.remember_event_id(&event, event_time());
                     record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
                     continue;
                 }
@@ -952,7 +954,7 @@ async fn run_events_with_archive_limit(
                 }
                 if reconcile_playback_generation(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
-                    pipeline.remember_event_id(&event, Instant::now());
+                    pipeline.remember_event_id(&event, event_time());
                     record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
                     continue;
                 }
@@ -963,7 +965,7 @@ async fn run_events_with_archive_limit(
                     record_processed(&updates, event, LiveEventOutcome::Filtered);
                     continue;
                 }
-                for ready in pipeline.ingest(event, Instant::now()) {
+                for ready in pipeline.ingest(event, event_time()) {
                     if !dispatch_event(ready, data_dir, dobao_device.as_ref(),
                         SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                             generation: &playback_changes },
@@ -1264,6 +1266,7 @@ fn log_failure(failure: LiveFailure, error_count: u64) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
     use std::{sync::Arc, time::Duration};
 
     use async_trait::async_trait;
@@ -2977,7 +2980,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn gifts_are_filtered_before_merge_and_qualifying_gifts_enqueue_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = configure_store(dir.path());
