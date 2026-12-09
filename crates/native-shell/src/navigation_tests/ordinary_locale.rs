@@ -60,7 +60,8 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
                 let revision = preview.snapshot_since(None).unwrap()["config_revision"]
                     .as_u64()
                     .unwrap();
-                let (mut updates, feed) = preview
+                let (dial_tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
+                let mut updates = preview
                     .enter_memory_room(
                         danmakuvoice::NativeRoomEntry {
                             uid: 42,
@@ -69,18 +70,22 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
                             speech: false,
                         },
                         scheduler,
+                        &danmakuvoice::preview_sounds::CancellationToken::new(),
+                        dial_tx,
                     )
                     .await
                     .unwrap();
+                let feed = dials.recv().await.unwrap();
                 for seq in 1..=96 {
-                    feed.send(danmakuvoice::LiveEvent::danmaku(
-                        77,
-                        Some(1),
-                        "同名",
-                        &format!("event-{seq:03}"),
-                    ))
-                    .await
-                    .unwrap();
+                    feed.events
+                        .send(danmakuvoice::LiveEvent::danmaku(
+                            77,
+                            Some(1),
+                            "同名",
+                            &format!("event-{seq:03}"),
+                        ))
+                        .await
+                        .unwrap();
                 }
                 while updates.frame().history.messages < 96 {
                     assert!(updates.changed().await);
