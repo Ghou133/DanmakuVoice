@@ -41,6 +41,9 @@ pub const LIVE_RECENT_EVENT_LIMIT: usize = 100;
 /// A private authenticated receive trial seals its memory archive at this size.
 pub const PRIVATE_RECEIVE_TRIAL_MAX_EVENTS: u64 = 4096;
 pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
+// This is a bound on retained raw rule text, not on the rules users can save.
+// Oversized dictionaries still use a fresh full decode per ingress read.
+const MAX_CACHED_INGRESS_RULES_BYTES: usize = 256 * 1024;
 
 #[cfg(feature = "qa-fixtures")]
 pub(crate) mod announcement;
@@ -717,6 +720,7 @@ async fn run_events_with_archive_limit(
     } = context;
     let mut pipeline = EventPipeline::new(GiftMergeSettings::default())
         .expect("default gift merge settings are valid");
+    let mut ingress_rules = None;
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ticks = 0u8;
@@ -879,7 +883,7 @@ async fn run_events_with_archive_limit(
                 let ingress = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break 'session,
-                    result = load_ingress_configuration(data_dir) => result,
+                    result = load_ingress_configuration(data_dir, &mut ingress_rules, event.kind == EventKind::Gift) => result,
                 };
                 if reconcile_playback_generation(
                     &mut pipeline, &mut playback_changes, &mut playback_generation) {
@@ -887,7 +891,7 @@ async fn run_events_with_archive_limit(
                     record_processed(&updates, event, LiveEventOutcome::DisplayOnly);
                     continue;
                 }
-                let (merge, rules) = match ingress {
+                let (merge, gift_rules) = match ingress {
                     Ok(config) => config,
                     Err(failure) => {
                         record_processed(&updates, event, LiveEventOutcome::Failed(failure));
@@ -917,7 +921,7 @@ async fn run_events_with_archive_limit(
                 // Legacy behavior filters each raw gift before grouping. A
                 // series of individually cheap gifts cannot cross the price
                 // threshold merely because it was merged.
-                if event.kind == EventKind::Gift && rules.filter_reason(&event).is_some() {
+                if gift_rules.as_ref().is_some_and(|rules| rules.filter_reason(&event).is_some()) {
                     record_processed(&updates, event, LiveEventOutcome::Filtered);
                     continue;
                 }
@@ -994,20 +998,71 @@ async fn load_merge_settings(data_dir: &WorkerStorage) -> Result<GiftMergeSettin
     .map_err(|_| LiveFailure::Worker)?
 }
 
+struct CachedIngressRules {
+    json: Option<Box<str>>,
+    parsed: Arc<RuleSet>,
+}
+
+type IngressConfiguration = (GiftMergeSettings, Option<Arc<RuleSet>>);
+
+fn read_ingress_configuration(
+    store: &DataStore,
+    cached: &mut Option<CachedIngressRules>,
+    is_gift: bool,
+) -> Result<IngressConfiguration, LiveFailure> {
+    let (merge, changed) = store.with_read_snapshot::<_, StorageError>(|store| {
+        let merge = store.load_live_settings()?.gift_merge;
+        let prior_key = cached.as_ref().map(|rules| rules.json.as_deref());
+        let changed = store.load_changed_rules(prior_key, |json, rules| {
+            let key = json
+                .is_none_or(|raw| raw.len() <= MAX_CACHED_INGRESS_RULES_BYTES)
+                .then(|| json.map(Box::from));
+            (key, rules)
+        })?;
+        Ok((merge, changed))
+    })?;
+    // Do not publish to the worker's reusable state until the whole read
+    // snapshot succeeded. A malformed edit must fail here, before deduping
+    // the event or flushing a previous group with new merge settings.
+    if let Some((key, rules)) = changed {
+        if let Some(json) = key {
+            *cached = Some(CachedIngressRules {
+                json,
+                parsed: Arc::new(rules),
+            });
+        } else {
+            *cached = None;
+            return Ok((merge, is_gift.then(|| Arc::new(rules))));
+        }
+    }
+    let gift_rules = if is_gift {
+        cached.as_ref().map(|rules| Arc::clone(&rules.parsed))
+    } else {
+        None
+    };
+    Ok((merge, gift_rules))
+}
+
 async fn load_ingress_configuration(
     data_dir: &WorkerStorage,
-) -> Result<(GiftMergeSettings, RuleSet), LiveFailure> {
+    cache: &mut Option<CachedIngressRules>,
+    is_gift: bool,
+) -> Result<IngressConfiguration, LiveFailure> {
     let directory = data_dir.clone();
-    tokio::task::spawn_blocking(move || {
-        let store = DataStore::open(directory.path())?;
-        store.with_read_snapshot(|store| {
-            let merge = store.load_live_settings()?.gift_merge;
-            let rules = store.load_rules()?;
-            Ok((merge, rules))
-        })
+    // Only the single live worker owns this cache, and its reader is serial.
+    // On cancellation the worker exits and the in-flight operation owns the
+    // cached non-secret rule content until SQLite returns, as with the path.
+    let mut working = cache.take();
+    let (working, result) = tokio::task::spawn_blocking(move || {
+        let result = DataStore::open(directory.path())
+            .map_err(LiveFailure::from)
+            .and_then(|store| read_ingress_configuration(&store, &mut working, is_gift));
+        (working, result)
     })
     .await
-    .map_err(|_| LiveFailure::Worker)?
+    .map_err(|_| LiveFailure::Worker)?;
+    *cache = working;
+    result
 }
 
 struct SpeechGate<'a> {
@@ -2617,6 +2672,224 @@ mod tests {
             assert!(!snapshot.borrow().running);
             assert_eq!(snapshot.borrow().room_state, terminal);
             drop(events_tx);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_ingress_rules_fail_before_dedupe_and_repaired_replay_uses_current_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = configure_store(dir.path());
+        let mut rules = store.load_rules().unwrap();
+        let mut malformed = serde_json::to_value(&rules).unwrap();
+        // Syntactically valid JSON, and gift fields still correct. Checking
+        // only JSON validity or the gift threshold would miss this failure.
+        malformed["message_words"] = serde_json::json!([42]);
+        let (jobs_tx, mut jobs_rx) = mpsc::channel(4);
+        let scheduler = scheduler::spawn(Arc::new(CaptureExecutor {
+            jobs: jobs_tx,
+            wait_for_cancel: false,
+        }));
+        scheduler.start().await.unwrap();
+        let controller = LiveController::new(dir.path(), scheduler, None).unwrap();
+        let events = controller.start_offline(42).await.unwrap();
+        let chat = |id: &str| {
+            let mut event = LiveEvent::danmaku(42, Some(7), "Viewer", "fixture");
+            event.platform_event_id = Some(id.into());
+            event
+        };
+        let known = chat("seen-in-warm-up");
+        let fresh = chat("eligible-after-repair");
+        events.send(known.clone()).await.unwrap();
+        let warm = timeout(Duration::from_secs(3), jobs_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(warm.preview.final_text, "old:fixture");
+        wait_for_processed(&controller, 1).await;
+
+        let writer = rusqlite::Connection::open(dir.path().join("danmakuvoice.sqlite3")).unwrap();
+        writer
+            .execute(
+                "UPDATE settings SET json=?1 WHERE key='rules'",
+                [malformed.to_string()],
+            )
+            .unwrap();
+        events.send(known).await.unwrap();
+        events.send(fresh.clone()).await.unwrap();
+        wait_for_processed(&controller, 3).await;
+        let failed = controller.snapshot();
+        assert_eq!(failed.errors, 2);
+        assert!(
+            failed.recent_results[1..]
+                .iter()
+                .all(|r| { r.outcome == LiveEventOutcome::Failed(LiveFailure::Storage) })
+        );
+        assert!(jobs_rx.try_recv().is_err());
+
+        rules.templates.danmaku = "new:{message}".into();
+        store.save_rules(&rules).unwrap();
+        events.send(fresh).await.unwrap();
+        let repaired = timeout(Duration::from_secs(3), jobs_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.preview.final_text, "new:fixture");
+        wait_for_enqueued(&controller, 2).await;
+        controller.stop().await.unwrap();
+    }
+
+    #[test]
+    fn ingress_reuses_only_exact_rules_from_the_current_wal_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = configure_store(dir.path());
+        let mut writer = DataStore::open(dir.path()).unwrap();
+        let mut cached = None;
+        let (base_merge, first) = read_ingress_configuration(&reader, &mut cached, true).unwrap();
+        let first = first.unwrap();
+        let (_, repeated) = read_ingress_configuration(&reader, &mut cached, true).unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated.unwrap()));
+        assert!(first.filter_reason(&gift("sample", 6.0)).is_none());
+        let mut rules = writer.load_rules().unwrap();
+        rules.events.gift_threshold_yuan = 9.0;
+        let mut settings = writer.load_live_settings().unwrap();
+        settings.gift_merge.enabled = true;
+
+        // Once a merge read pins the transaction, a concurrent, atomic write
+        // of both keys must not mix the old merge epoch and new gift rules.
+        reader
+            .with_read_snapshot::<_, StorageError>(|snapshot| {
+                assert_eq!(snapshot.load_live_settings()?.gift_merge, base_merge);
+                writer.with_savepoint(|writer| {
+                    writer.save_rules(&rules)?;
+                    writer.save_live_settings(&settings)?;
+                    Ok(())
+                })?;
+                let key = cached.as_ref().map(|rules| rules.json.as_deref());
+                assert!(snapshot.load_changed_rules(key, |_, _| ())?.is_none());
+                Ok(())
+            })
+            .unwrap();
+
+        let (merge, changed) = read_ingress_configuration(&reader, &mut cached, true).unwrap();
+        assert_eq!(merge, settings.gift_merge);
+        let changed = changed.unwrap();
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.filter_reason(&gift("sample", 6.0)).is_some());
+        // Changing live settings alone is visible without rebuilding an
+        // unchanged rule object; a non-gift doesn't copy that object out.
+        settings.gift_merge.enabled = false;
+        writer.save_live_settings(&settings).unwrap();
+        let (merge, without_gift_rules) =
+            read_ingress_configuration(&reader, &mut cached, false).unwrap();
+        assert_eq!(merge, settings.gift_merge);
+        assert!(without_gift_rules.is_none());
+        assert!(Arc::ptr_eq(&changed, &cached.as_ref().unwrap().parsed));
+
+        // A row may disappear during an import/reset. Absence is not the
+        // previous populated value and must select the product's defaults.
+        let raw_writer =
+            rusqlite::Connection::open(dir.path().join("danmakuvoice.sqlite3")).unwrap();
+        raw_writer
+            .execute("DELETE FROM settings WHERE key='rules'", [])
+            .unwrap();
+        let (_, default) = read_ingress_configuration(&reader, &mut cached, true).unwrap();
+        let default = default.unwrap();
+        assert_eq!(default.as_ref(), &RuleSet::default());
+        let (_, repeated) = read_ingress_configuration(&reader, &mut cached, true).unwrap();
+        assert!(Arc::ptr_eq(&default, &repeated.unwrap()));
+    }
+
+    #[test]
+    fn oversized_ingress_rules_fall_back_to_full_current_decode_without_retention() {
+        use crate::rules::Replacement;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = configure_store(dir.path());
+        let mut rules = store.load_rules().unwrap();
+        rules.message_words = (0..800)
+            .map(|i| Replacement {
+                from: format!("fixture-{i}"),
+                to: "a".repeat(400),
+            })
+            .collect();
+        assert!(serde_json::to_vec(&rules).unwrap().len() > MAX_CACHED_INGRESS_RULES_BYTES);
+        let mut cached = None;
+        read_ingress_configuration(&store, &mut cached, false).unwrap();
+        assert!(cached.is_some());
+        store.save_rules(&rules).unwrap();
+        let (_, picked) = read_ingress_configuration(&store, &mut cached, true).unwrap();
+        assert!(cached.is_none());
+        assert_eq!(picked.unwrap().as_ref(), &rules);
+        let (_, result) = read_ingress_configuration(&store, &mut cached, false).unwrap();
+        assert!(result.is_none());
+        assert!(cached.is_none());
+    }
+
+    // Exact legacy read vs the new read helper with equally fresh connections
+    // and a pinned fixture on this host. Explicitly opt in; no timing assertion.
+    #[test]
+    #[ignore = "offline SQLite ingress A/B against a temporary synthetic profile"]
+    fn synthetic_ingress_rule_decode_ab() {
+        use crate::rules::Replacement;
+        use std::hint::black_box;
+        const EVENTS: u32 = 500;
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = configure_store(dir.path());
+        let mut rules = writer.load_rules().unwrap();
+        for count in [0, 1000] {
+            rules.message_words = (0..count)
+                .map(|i| Replacement {
+                    from: format!("synthetic-term-{i}"),
+                    to: format!("synthetic replacement for measured sample {i}"),
+                })
+                .collect();
+            let bytes = serde_json::to_vec(&rules).unwrap().len();
+            assert!(bytes <= MAX_CACHED_INGRESS_RULES_BYTES);
+            writer.save_rules(&rules).unwrap();
+            let mut baseline_ns = Vec::new();
+            let mut candidate_ns = Vec::new();
+            for pair in 0..6 {
+                for candidate in if pair % 2 == 0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                } {
+                    let mut cached = None;
+                    let read = |cached: &mut Option<CachedIngressRules>| {
+                        let store = DataStore::open(dir.path()).unwrap();
+                        if candidate {
+                            black_box(read_ingress_configuration(&store, cached, false).unwrap());
+                        } else {
+                            black_box(
+                                store
+                                    .with_read_snapshot::<_, StorageError>(|store| {
+                                        let merge = store.load_live_settings()?.gift_merge;
+                                        let rules = store.load_rules()?;
+                                        Ok((merge, rules))
+                                    })
+                                    .unwrap(),
+                            );
+                        }
+                    };
+                    read(&mut cached);
+                    let start = Instant::now();
+                    for _ in 0..EVENTS {
+                        read(&mut cached);
+                    }
+                    let samples = if candidate {
+                        &mut candidate_ns
+                    } else {
+                        &mut baseline_ns
+                    };
+                    samples.push(start.elapsed().as_nanos() as u64);
+                    assert_eq!(cached.is_some(), candidate);
+                }
+            }
+            println!(
+                "DV_INGRESS_AB {}",
+                serde_json::json!({"events_per_sample": EVENTS, "replacements": count,
+                    "rule_json_bytes": bytes, "baseline_batch_ns": baseline_ns,
+                    "candidate_batch_ns": candidate_ns})
+            );
         }
     }
 

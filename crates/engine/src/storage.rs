@@ -966,6 +966,50 @@ impl DataStore {
         }
     }
 
+    /// Read rules from this connection's current snapshot. The only valid
+    /// reuse key is the exact SQLite text that previously parsed successfully.
+    /// `Some(None)` denotes a previously absent row; `None` means no key.
+    pub(crate) fn load_changed_rules<T>(
+        &self,
+        previous: Option<Option<&str>>,
+        changed: impl FnOnce(Option<&str>, RuleSet) -> T,
+    ) -> Result<Option<T>, StorageError> {
+        use rusqlite::types::ValueRef;
+        let mut statement = self
+            .conn
+            .prepare("SELECT json FROM settings WHERE key='rules'")?;
+        let mut rows = statement.query([])?;
+        let json = match rows.next()? {
+            Some(row) => match row.get_ref(0)? {
+                ValueRef::Text(bytes) => Some(bytes),
+                other => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        0,
+                        "json".into(),
+                        other.data_type(),
+                    )
+                    .into());
+                }
+            },
+            None => None,
+        };
+        if previous.map(|text| text.map(str::as_bytes)) == Some(json) {
+            return Ok(None);
+        }
+        // Match load_rules' full UTF-8/RuleSet validation on every new value,
+        // including unused fields and legacy defaults. Only compare bytes for
+        // a repeat so SQLite's current row does not need a String allocation.
+        let json = json
+            .map(std::str::from_utf8)
+            .transpose()
+            .map_err(|error| rusqlite::Error::Utf8Error(0, error))?;
+        let rules = json
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Some(changed(json, rules)))
+    }
+
     pub fn save_live_settings(&mut self, settings: &LiveSettings) -> Result<(), StorageError> {
         if settings.room_id == Some(0) || !settings.gift_merge.is_valid() {
             return Err(StorageError::InvalidLiveSettings);
