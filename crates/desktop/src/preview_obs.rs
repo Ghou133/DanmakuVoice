@@ -7,6 +7,72 @@ pub use danmakuvoice_engine::obs::{
 };
 use serde_json::Value;
 
+pub use danmakuvoice_engine::storage::{OverlayCorner, OverlayNames, OverlaySettings};
+
+pub enum OverlayAction {
+    Save(OverlaySettings),
+    Title(String),
+    ResetToken,
+    Sample(bool),
+    Add,
+    Sync,
+}
+
+impl OfflinePreview {
+    pub async fn start_native_overlay(&self) {
+        if self.app.lock().is_ok_and(|s| s.saved_account_qr) {
+            self.app
+                .start_overlay(crate::bundled_overlay_assets())
+                .await;
+            let app = self.app.clone();
+            tokio::spawn(async move { app.run_overlay_feed().await });
+        }
+    }
+
+    pub async fn overlay_action(
+        &self,
+        revision: u64,
+        action: OverlayAction,
+    ) -> Result<Value, String> {
+        let _serial = self.changes.lock().await;
+        {
+            let state = self.app.lock()?;
+            if !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision
+            {
+                return Err("叠加层设置已变更，请重新打开后重试".into());
+            }
+        }
+        use serde_json::json;
+        let (name, payload) = match action {
+            OverlayAction::Save(settings) => ("overlay.save", json!({"settings":settings})),
+            OverlayAction::Title(title) => ("overlay.title.save", json!({"title":title})),
+            OverlayAction::ResetToken => ("overlay.token.reset", json!({})),
+            OverlayAction::Sample(paid) => (
+                "overlay.test",
+                json!({"kind":if paid {"super_chat"} else {"danmaku"}}),
+            ),
+            OverlayAction::Add | OverlayAction::Sync => {
+                let found = self
+                    .app
+                    .put_obs_overlay_mode(
+                        matches!(action, OverlayAction::Sync),
+                        false,
+                        false,
+                        Some(revision),
+                    )
+                    .await?;
+                let mut snapshot = self.app.snapshot()?;
+                snapshot["result"] = found;
+                return Ok(snapshot);
+            }
+        };
+        self.app.dispatch(name, payload).await
+    }
+}
+
 pub type ObsPassword = zeroize::Zeroizing<String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

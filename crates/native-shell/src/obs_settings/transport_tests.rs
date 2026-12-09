@@ -93,6 +93,7 @@ fn serve(listener: TcpListener, exchanges: Vec<Exchange>) -> Vec<(String, Value)
 }
 
 struct Window {
+    overlay: bool,
     pane: ObsPane,
     bridge: Bridge,
     context: Context,
@@ -111,6 +112,7 @@ impl Window {
             Some(profile.path().into()),
         );
         let mut window = Self {
+            overlay: false,
             pane: ObsPane::default(),
             bridge,
             cleanup,
@@ -142,7 +144,13 @@ impl Window {
                 )),
                 ..Default::default()
             },
-            |ui| self.bridge.show_obs(&mut self.pane, ui, true),
+            |ui| {
+                if self.overlay {
+                    self.bridge.show_overlay(ui);
+                } else {
+                    self.bridge.show_obs(&mut self.pane, ui, true);
+                }
+            },
         );
         output.textures_delta.clear();
         output
@@ -343,4 +351,136 @@ fn late_bitrate_receipt_is_discarded_when_the_saved_view_changes_before_paint() 
     assert_eq!(window.bridge.view.as_ref().unwrap().obs_settings.port, port);
     server.join().unwrap();
     window.finish();
+}
+
+#[test]
+fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
+    use std::io::{Read, Write};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let finish = done.clone();
+    let server = thread::spawn(move || {
+        let mut source = Value::Null;
+        let mut created = 0;
+        while !finish.load(Ordering::Acquire) {
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            socket
+                .send(Message::text(r#"{"op":0,"d":{"rpcVersion":1}}"#))
+                .unwrap();
+            socket.read().unwrap();
+            socket.send(Message::text(r#"{"op":2,"d":{}}"#)).unwrap();
+            while let Ok(Message::Text(text)) = socket.read() {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let d = &v["d"];
+                let mut code = 100;
+                let data = match d["requestType"].as_str().unwrap() {
+                    "GetVersion" => json!({"obsVersion":"fixture","obsWebSocketVersion":"5"}),
+                    "GetStreamStatus" => json!({"outputActive":false}),
+                    "GetVideoSettings" => json!({"baseWidth":1920,"baseHeight":1080}),
+                    "GetCurrentProgramScene" => json!({"currentProgramSceneName":"fixture"}),
+                    "GetInputSettings" if source.is_null() => {
+                        code = 600;
+                        Value::Null
+                    }
+                    "GetInputSettings" => {
+                        json!({"inputKind":"browser_source","inputSettings":source})
+                    }
+                    "SetInputSettings" => {
+                        assert!(!source.is_null());
+                        assert_eq!(d["requestData"]["overlay"], true);
+                        source = d["requestData"]["inputSettings"].clone();
+                        Value::Null
+                    }
+                    "CreateInput" => {
+                        source = d["requestData"]["inputSettings"].clone();
+                        created += 1;
+                        Value::Null
+                    }
+                    "GetSourceActive" => json!({"videoActive":false,"videoShowing":false}),
+                    other => panic!("unexpected source mutation or request {other}"),
+                };
+                if socket.send(Message::text(json!({"op":7,"d":{"requestType":d["requestType"],"requestId":d["requestId"],"requestStatus":{"result":code==100,"code":code},"responseData":data}}).to_string())).is_err(){break;}
+            }
+        }
+        created
+    });
+    let mut w = Window::open(port);
+    w.overlay = true;
+    w.click("网页叠加层");
+    let view = || "启用网页叠加层";
+    assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
+    w.click(view());
+    w.click("保存叠加层设置");
+    w.wait();
+    assert!(w.bridge.view.as_ref().unwrap().overlay.running);
+    w.click("今晚的弹幕");
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Text("C26 fixture".into()),
+    ]);
+    w.click("仅保存主标题");
+    w.wait();
+    assert_eq!(
+        w.bridge.view.as_ref().unwrap().overlay.settings.title,
+        "C26 fixture"
+    );
+    let url = w.bridge.view.as_ref().unwrap().overlay.url.clone();
+    let address = url.strip_prefix("http://").unwrap();
+    let (host, path) = address.split_once('/').unwrap();
+    let mut page = std::net::TcpStream::connect(host).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(
+        page,
+        "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut body = String::new();
+    page.read_to_string(&mut body).unwrap();
+    assert!(body.contains("200 OK") && body.contains("<html"));
+    for button in [
+        "预览弹幕",
+        "预览醒目留言",
+        "同步已有来源",
+        "添加到 OBS",
+        "同步已有来源",
+        "重置来源地址",
+    ] {
+        w.click(button);
+        assert!(w.bridge.pending, "{button}");
+        w.wait();
+        assert!(
+            w.bridge.overlay_pane.error.is_none(),
+            "{:?}",
+            w.bridge.overlay_pane.error
+        );
+    }
+    assert_ne!(w.bridge.view.as_ref().unwrap().overlay.url, url);
+    w.click(view());
+    w.click("保存叠加层设置");
+    w.wait();
+    assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
+    assert!(std::net::TcpStream::connect(host).is_err());
+    done.store(true, Ordering::Release);
+    assert_eq!(server.join().unwrap(), 1);
+    w.finish();
 }

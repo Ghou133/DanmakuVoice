@@ -675,7 +675,7 @@ impl Application {
         let attempt = (|| -> Result<Option<(u64, bool)>, String> {
             let mut state = self.lock()?;
             if state.shutdown.is_cancelled()
-                || state.network_disabled
+                || (state.network_disabled && !state.saved_account_qr)
                 || !state.overlay_settings.enabled
                 || state.overlay_server.is_none()
                 || !state.obs_settings.is_local()
@@ -698,7 +698,7 @@ impl Application {
             let app = self.clone();
             tokio::spawn(async move {
                 let _guard = ObsRecoveryGuard(app.clone(), epoch);
-                let result = app.put_obs_overlay_mode(true, refresh, true).await;
+                let result = app.put_obs_overlay_mode(true, refresh, true, None).await;
                 if let Ok(mut state) = app.lock()
                     && state.obs_activity.epoch == epoch
                 {
@@ -838,26 +838,45 @@ impl Application {
     /// This cannot add a source or alter scene visibility. Automatic callers
     /// also respect the endpoint most recently saved by another app instance.
     pub(super) async fn sync_existing_obs_overlay(&self, payload: &Value) -> Result<Value, String> {
-        self.put_obs_overlay_mode(true, false, payload["automatic"].as_bool().unwrap_or(false))
-            .await
+        self.put_obs_overlay_mode(
+            true,
+            false,
+            payload["automatic"].as_bool().unwrap_or(false),
+            None,
+        )
+        .await
     }
 
     async fn put_obs_overlay(&self, update_only: bool) -> Result<Value, String> {
-        self.put_obs_overlay_mode(update_only, false, false).await
+        self.put_obs_overlay_mode(update_only, false, false, None)
+            .await
     }
 
-    async fn put_obs_overlay_mode(
+    pub(super) async fn put_obs_overlay_mode(
         &self,
         update_only: bool,
         refresh_disconnected: bool,
         automatic: bool,
+        native_revision: Option<u64>,
     ) -> Result<Value, String> {
-        self.require_network()?;
+        if native_revision.is_none() && !automatic {
+            self.require_network()?;
+        }
         let gate = self.lock()?.obs_activity.source_gate.clone();
         let _gate = gate.lock().await;
-        self.require_network()?;
         let (request, (settings, password), url) = {
             let mut state = self.lock()?;
+            if state.shutdown.is_cancelled()
+                || state.network_disabled
+                    && !(state.saved_account_qr && (native_revision.is_some() || automatic))
+            {
+                return Err("离线窗口无法同步 OBS 来源".into());
+            }
+            if native_revision
+                .is_some_and(|rev| state.config_snapshot.is_none() || state.config_revision != rev)
+            {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
             if !state.overlay_settings.enabled || state.overlay_server.is_none() {
                 return Err("请先启用 OBS 叠加层".into());
             }
@@ -869,7 +888,8 @@ impl Application {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or("缺少叠加层设置")?;
-            let (request, link) = Self::begin_obs_probe_in(&mut state)?;
+            let (mut request, link) = Self::begin_obs_probe_in(&mut state)?;
+            request.native_revision = native_revision;
             state.obs_status["overlay_sync"] = json!({"state":"syncing"});
             (request, link, url)
         };
@@ -884,7 +904,9 @@ impl Application {
             update_only,
             refresh_disconnected,
             || hub.obs_health().0 == 0,
-            || !automatic || self.lock().is_ok_and(|state| state.owns_overlay_endpoint().unwrap_or(false)),
+            || self.lock().is_ok_and(|state| !request.cancel.is_cancelled()
+                && native_revision.is_none_or(|rev| state.config_snapshot.is_some() && state.config_revision == rev)
+                && (!automatic || state.owns_overlay_endpoint().unwrap_or(false))),
         )) => result.unwrap_or(Err(ObsError::Timeout)),
         };
         // A source conflict is not a failed transport. Remote-address refusal
@@ -906,6 +928,8 @@ impl Application {
         if state.obs_activity.epoch != request.epoch
             || request.cancel.is_cancelled()
             || state.overlay_server.is_none()
+            || native_revision
+                .is_some_and(|rev| state.config_snapshot.is_none() || state.config_revision != rev)
             || state.overlay_view()["url"] != url
         {
             return Err(OBS_ACTIVITY_CANCELLED.into());
