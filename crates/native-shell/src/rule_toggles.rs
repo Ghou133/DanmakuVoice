@@ -21,10 +21,10 @@ impl From<RulePanelAction> for RulePaneAction {
         Self::Edit(value)
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Section {
-    #[default]
     Events,
+    Templates,
     Group,
     Sample,
     Sounds,
@@ -46,8 +46,7 @@ enum Widget {
     Amount(usize),
     Apply(usize),
     Reload(usize),
-    TemplateHeader,
-    Select(RuleTemplate),
+    Header(Section),
     Template(RuleTemplate, template::Control),
 }
 
@@ -78,6 +77,48 @@ fn parse_amount(text: &str) -> Option<f64> {
     // without rounding; only newly entered values have to match that step.
     (value.is_finite() && value >= 0.0 && (value.fract() == 0.0 || (value * 10.0).fract() == 0.0))
         .then_some(value)
+}
+
+fn section_header(ui: &mut Ui, title: &str, detail: &str, expanded: bool) -> Response {
+    let (row, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), expanded, title)
+    });
+    let ink = ui.visuals().text_color();
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(row, 4., ink.gamma_multiply(0.08));
+    }
+    let painter = ui
+        .painter()
+        .with_clip_rect(row.shrink2(egui::vec2(0., 1.)).intersect(ui.clip_rect()));
+    let title_rect = painter.text(
+        row.left_center(),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(14.),
+        ink,
+    );
+    let muted = ui.visuals().weak_text_color();
+    let detail_rect = egui::Rect::from_min_max(row.min, row.max - egui::vec2(20., 0.));
+    painter
+        .with_clip_rect(detail_rect.intersect(ui.clip_rect()))
+        .text(
+            title_rect.right_center() + egui::vec2(10., 0.),
+            egui::Align2::LEFT_CENTER,
+            detail,
+            egui::FontId::proportional(12.),
+            muted,
+        );
+    let center = row.right_center() - egui::vec2(8., 0.);
+    let dy = if expanded { -2. } else { 2. };
+    for dx in [-4., 4.] {
+        painter.line_segment(
+            [center + egui::vec2(dx, -dy), center + egui::vec2(0., dy)],
+            egui::Stroke::new(1., muted),
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl RuleToggles {
@@ -115,44 +156,144 @@ impl RuleToggles {
         revision: u64,
         english: bool,
         enabled: bool,
-    ) -> Option<RulePaneAction> {
+        sound_status: impl FnMut(&mut Ui),
+    ) -> (Option<RulePaneAction>, bool) {
+        self.sections(ui, revision, english, enabled, sound_status, |_, _| {})
+    }
+
+    fn sections(
+        &self,
+        ui: &mut Ui,
+        revision: u64,
+        english: bool,
+        enabled: bool,
+        mut sound_status: impl FnMut(&mut Ui),
+        mut witness: impl FnMut(Widget, &Response),
+    ) -> (Option<RulePaneAction>, bool) {
         let id = ui.make_persistent_id("rules-section");
-        let mut section = ui.data(|d| d.get_temp::<Section>(id)).unwrap_or_default();
-        ui.horizontal_wrapped(|ui| {
-            for (s, zh, en) in [
-                (Section::Events, "播报规则", "Announcement rules"),
-                (Section::Group, "礼物合并", "Gift grouping"),
-                (Section::Sample, "规则预览", "Rule preview"),
-                (Section::Sounds, "关键词音效", "Keyword sounds"),
-            ] {
-                ui.selectable_value(&mut section, s, if english { en } else { zh });
+        let mut open: Option<Section> = ui.data(|d| d.get_temp(id)).flatten();
+        let mut action = None;
+        for (section, zh, en) in [
+            (Section::Events, "播报哪些消息", "Messages to announce"),
+            (Section::Templates, "播报模板", "Announcement templates"),
+            (Section::Sounds, "关键词音效", "Keyword sounds"),
+            (
+                Section::Group,
+                "合并连续赠送的礼物",
+                "Group consecutive gifts",
+            ),
+            (Section::Sample, "规则预览", "Rule preview"),
+        ] {
+            let title = if english { en } else { zh };
+            let expanded = open == Some(section);
+            let detail = match section {
+                Section::Templates => RuleTemplate::ALL.len().to_string(),
+                Section::Sounds => self.sounds.summary(),
+                _ => String::new(),
+            };
+            let header = ui
+                .push_id(section, |ui| section_header(ui, title, &detail, expanded))
+                .inner;
+            witness(Widget::Header(section), &header);
+            if header.clicked() {
+                open = (!expanded).then_some(section);
             }
-        });
-        ui.data_mut(|d| d.insert_temp(id, section));
-        match section {
-            Section::Group => {
-                gift_group::draw(ui, &self.gift_group, revision, english, enabled, |_, _| {})
-                    .map(RulePanelAction::GiftGroup)
-                    .map(RulePaneAction::Edit)
+            if open == Some(section) {
+                let edit = ui
+                    .push_id(("body", section), |ui| match section {
+                        Section::Events => self
+                            .draw(ui, revision, english, enabled, &mut witness)
+                            .map(RulePanelAction::Events)
+                            .map(RulePaneAction::Edit),
+                        Section::Templates => self
+                            .draw_templates(ui, revision, english, enabled, &mut witness)
+                            .map(RulePanelAction::Events)
+                            .map(RulePaneAction::Edit),
+                        Section::Group => gift_group::draw(
+                            ui,
+                            &self.gift_group,
+                            revision,
+                            english,
+                            enabled,
+                            |_, _| {},
+                        )
+                        .map(RulePanelAction::GiftGroup)
+                        .map(RulePaneAction::Edit),
+                        Section::Sample => sample::draw(
+                            ui,
+                            self.sample.as_deref(),
+                            revision,
+                            english,
+                            enabled,
+                            |_, _| {},
+                        )
+                        .map(RulePaneAction::Sample),
+                        Section::Sounds => {
+                            sound_status(ui);
+                            self.sounds
+                                .show(ui, revision, english, enabled)
+                                .map(RulePaneAction::Sound)
+                        }
+                    })
+                    .inner;
+                if edit.is_some() {
+                    action = edit;
+                }
             }
-            Section::Events => self
-                .draw(ui, revision, english, enabled, |_, _| {})
-                .map(RulePanelAction::Events)
-                .map(RulePaneAction::Edit),
-            Section::Sample => sample::draw(
-                ui,
-                self.sample.as_deref(),
-                revision,
-                english,
-                enabled,
-                |_, _| {},
-            )
-            .map(RulePaneAction::Sample),
-            Section::Sounds => self
-                .sounds
-                .show(ui, revision, english, enabled)
-                .map(RulePaneAction::Sound),
+            ui.painter().hline(
+                header.rect.x_range(),
+                ui.next_widget_position().y,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
         }
+        ui.data_mut(|d| d.insert_temp(id, open));
+        (action, open == Some(Section::Sounds))
+    }
+
+    fn draw_templates(
+        &self,
+        ui: &mut Ui,
+        revision: u64,
+        english: bool,
+        enabled: bool,
+        witness: &mut impl FnMut(Widget, &Response),
+    ) -> Option<RulePanelEdit> {
+        let id = ui.make_persistent_id("active-template");
+        let mut selected: Option<RuleTemplate> = ui.data(|d| d.get_temp(id)).flatten();
+        let mut edit = RulePanelEdit {
+            revision,
+            ..Default::default()
+        };
+        let mut changed = false;
+        for kind in RuleTemplate::ALL {
+            let row = ui
+                .push_id(kind.key(), |ui| {
+                    ui.set_min_height(86.);
+                    let value = template::editor(
+                        ui,
+                        kind,
+                        &self.templates[kind as usize],
+                        revision,
+                        english,
+                        enabled,
+                        &mut selected,
+                        |control, r| witness(Widget::Template(kind, control), r),
+                    );
+                    if let Some(value) = value {
+                        *edit.template_mut(kind) = Some(value);
+                        changed = true;
+                    }
+                })
+                .response
+                .rect;
+            ui.painter().hline(
+                row.x_range(),
+                row.bottom(),
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
+        }
+        ui.data_mut(|d| d.insert_temp(id, selected));
+        changed.then_some(edit)
     }
 
     fn draw(
@@ -168,97 +309,104 @@ impl RuleToggles {
             revision,
             ..Default::default()
         };
-        let mut template_changed = false;
-        ui.heading(tr("播报事件", "Announcement events"));
-        ui.label(tr(
-            "仅修改本次离线预览；不会连接直播或发出声音。",
-            "Changes only this offline preview. It will not connect to a stream or play audio.",
-        ));
-        ui.weak(tr(
-            "免费礼物须同时开启礼物播报。",
-            "Free gifts also require gift announcements to be enabled.",
-        ));
         ui.add_enabled_ui(enabled, |ui| {
             for (i, toggle) in RuleToggle::ALL.into_iter().enumerate() {
-                let label = match toggle {
-                    RuleToggle::Danmaku => tr("弹幕", "Chat messages"),
-                    RuleToggle::Gift => tr("礼物", "Gifts"),
-                    RuleToggle::FreeGift => tr("免费礼物", "Free gifts"),
-                    RuleToggle::SuperChat => tr("醒目留言", "Super Chat"),
-                    RuleToggle::Guard => tr("上舰", "Membership"),
-                    RuleToggle::Entry => tr("进入直播间", "Room entries"),
-                };
-                let mut value = self.flags[i];
-                let response = ui.checkbox(&mut value, label);
-                witness(Widget::Toggle(toggle), &response);
-                if enabled && response.changed() {
-                    edit.toggle = Some((toggle, value));
-                }
-                let minimum = match toggle {
-                    RuleToggle::Gift => Some(0),
-                    RuleToggle::SuperChat => Some(1),
-                    _ => None,
-                };
-                if let Some(idx) = minimum {
-                    let amount = amount_control(
-                        ui,
-                        idx,
-                        self.minimum[idx],
-                        revision,
-                        english,
-                        enabled,
-                        &mut witness,
+                ui.push_id(toggle.key(), |ui| {
+                    let label = match toggle {
+                        RuleToggle::Danmaku => tr("弹幕", "Chat messages"),
+                        RuleToggle::Gift => tr("礼物", "Gifts"),
+                        RuleToggle::FreeGift => tr("免费礼物也读", "Include free gifts"),
+                        RuleToggle::SuperChat => tr("醒目留言", "Super Chat"),
+                        RuleToggle::Guard => tr("大航海", "Membership"),
+                        RuleToggle::Entry => tr("观众进场", "Room entries"),
+                    };
+                    let (row, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 50.),
+                        egui::Sense::click(),
                     );
-                    if idx == 0 {
-                        edit.gift_minimum = amount;
-                    } else {
-                        edit.super_chat_minimum = amount;
-                    }
-                }
-            }
-            let header = egui::CollapsingHeader::new(tr("播报文案", "Announcement templates"))
-                .id_salt("chat-template")
-                .show(ui, |ui| {
-                    // Only one text editor at once: the tools stay reachable on short windows.
-                    let select_id = ui.make_persistent_id("rule-template-selector");
-                    let mut kind: RuleTemplate =
-                        ui.data(|d| d.get_temp(select_id)).unwrap_or_default();
-                    ui.horizontal_wrapped(|ui| {
-                        for choice in RuleTemplate::ALL {
-                            let label = match choice {
-                                RuleTemplate::Chat => tr("弹幕", "Chat"),
-                                RuleTemplate::Gift => tr("礼物", "Gift"),
-                                RuleTemplate::SuperChat => tr("醒目留言", "Super Chat"),
-                                RuleTemplate::Guard => tr("大航海", "Membership"),
-                                RuleTemplate::Entry => tr("观众进场", "Room entry"),
-                            };
-                            let response = ui.selectable_value(&mut kind, choice, label);
-                            witness(Widget::Select(choice), &response);
-                        }
+                    let on = self.flags[i];
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Checkbox,
+                            ui.is_enabled(),
+                            on,
+                            label,
+                        )
                     });
-                    ui.data_mut(|d| d.insert_temp(select_id, kind));
-                    let value = template::editor(
-                        ui,
-                        kind,
-                        &self.templates[kind as usize],
-                        revision,
-                        english,
-                        enabled,
-                        |control, r| witness(Widget::Template(kind, control), r),
+                    let ink = ui.visuals().text_color();
+                    if response.has_focus() || response.hovered() {
+                        ui.painter().rect_filled(row, 4., ink.gamma_multiply(0.08));
+                    }
+                    let indent = if toggle == RuleToggle::FreeGift {
+                        16.
+                    } else {
+                        0.
+                    };
+                    let left = row.left_center() + egui::vec2(indent, 0.);
+                    ui.painter().text(
+                        left,
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(14.),
+                        ink,
                     );
-                    if let Some(text) = value {
-                        *edit.template_mut(kind) = Some(text);
-                        template_changed = true;
+                    let track = egui::Rect::from_center_size(
+                        row.right_center() - egui::vec2(15., 0.),
+                        egui::vec2(30., 16.),
+                    );
+                    let fill = if on {
+                        if ui.visuals().dark_mode {
+                            egui::Color32::from_rgb(195, 158, 218)
+                        } else {
+                            egui::Color32::from_rgb(116, 83, 156)
+                        }
+                    } else {
+                        ink.gamma_multiply(0.18)
+                    };
+                    ui.painter().rect_filled(track, 8., fill);
+                    ui.painter().circle_filled(
+                        track.center() + egui::vec2(if on { 7. } else { -7. }, 0.),
+                        5.5,
+                        if on {
+                            egui::Color32::WHITE
+                        } else {
+                            ink.gamma_multiply(0.65)
+                        },
+                    );
+                    witness(Widget::Toggle(toggle), &response);
+                    if response.clicked() && enabled {
+                        edit.toggle = Some((toggle, !on));
+                    }
+                    let minimum = match toggle {
+                        RuleToggle::Gift => Some(0),
+                        RuleToggle::SuperChat => Some(1),
+                        _ => None,
+                    };
+                    if let Some(idx) = minimum {
+                        let amount = amount_control(
+                            ui,
+                            idx,
+                            row,
+                            self.minimum[idx],
+                            revision,
+                            english,
+                            enabled,
+                            &mut witness,
+                        );
+                        if idx == 0 {
+                            edit.gift_minimum = amount;
+                        } else {
+                            edit.super_chat_minimum = amount;
+                        }
                     }
                 });
-            witness(Widget::TemplateHeader, &header.header_response);
+            }
         });
         (enabled
             && (edit.toggle.is_some()
                 || edit.gift_minimum.is_some()
-                || edit.super_chat_minimum.is_some()
-                || template_changed))
-            .then_some(edit)
+                || edit.super_chat_minimum.is_some()))
+        .then_some(edit)
     }
 }
 
@@ -287,6 +435,7 @@ pub(crate) fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
 fn amount_control(
     ui: &mut Ui,
     idx: usize,
+    row: egui::Rect,
     source: f64,
     revision: u64,
     english: bool,
@@ -307,63 +456,81 @@ fn amount_control(
     let stale = revision != draft.revision;
     let tr = |zh, en| if english { en } else { zh };
     let mut out = None;
-    ui.horizontal_wrapped(|ui| {
-        let label = ui.label(if idx == 0 {
-            tr("礼物最低金额（元）", "Gift minimum (yuan)")
-        } else {
-            tr("醒目留言最低金额（元）", "Super Chat minimum (yuan)")
+    let field_rect = egui::Rect::from_center_size(
+        row.right_center() - egui::vec2(66., 0.),
+        egui::vec2(52., 24.),
+    );
+    let caption = tr("至少 ¥", "Min ¥");
+    ui.painter().text(
+        field_rect.left_center() - egui::vec2(5., 0.),
+        egui::Align2::RIGHT_CENTER,
+        caption,
+        egui::FontId::proportional(12.),
+        ui.visuals().weak_text_color(),
+    );
+    let label = if idx == 0 {
+        tr("礼物最低金额（元）", "Gift minimum (yuan)")
+    } else {
+        tr("醒目留言最低金额（元）", "Super Chat minimum (yuan)")
+    };
+    let r = ui
+        .place(
+            field_rect,
+            egui::TextEdit::singleline(&mut draft.text)
+                .id(id.with("text"))
+                .desired_width(52.)
+                .char_limit(64),
+        )
+        .on_hover_text(label);
+    r.ctx
+        .accesskit_node_builder(r.id, |node| node.set_label(label));
+    witness(Widget::Amount(idx), &r);
+    let focused = ui.input(|i| i.focused);
+    let ime_frame = ime_state(ui, &r, &mut draft.composing);
+    if r.changed() {
+        draft.sent = None;
+    }
+    let value = parse_amount(&draft.text);
+    let dirty = draft.text != draft.source.to_string();
+    let allowed = enabled
+        && focused
+        && !stale
+        && !draft.composing
+        && !ime_frame
+        && value.is_some_and(|v| v != source);
+    if dirty || stale || draft.composing {
+        ui.horizontal_wrapped(|ui| {
+            let apply = ui.add_enabled(allowed, egui::Button::new(tr("保存", "Save")));
+            witness(Widget::Apply(idx), &apply);
+            let escape =
+                (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape));
+            let reload = ui.add_enabled(
+                enabled && (dirty || stale || draft.composing),
+                egui::Button::new(tr("重读", "Reload")),
+            );
+            witness(Widget::Reload(idx), &reload);
+            if escape || reload.clicked() {
+                draft = AmountDraft::new(source, revision);
+            } else if allowed
+                && !reload.is_pointer_button_down_on()
+                && (apply.clicked() || r.lost_focus())
+            {
+                out = value;
+                draft.sent = value;
+            }
+            if stale {
+                ui.weak(tr(
+                    "设置已更新，请重读。",
+                    "Settings changed; reload first.",
+                ));
+            } else if dirty && !draft.composing && value.is_none() {
+                ui.weak(tr(
+                    "请输入 0 或正数，步长 0.1 元。",
+                    "Enter a nonnegative amount in steps of 0.1.",
+                ));
+            }
         });
-        let r = ui
-            .add(
-                egui::TextEdit::singleline(&mut draft.text)
-                    .id(id.with("text"))
-                    .desired_width(75.0)
-                    .char_limit(64),
-            )
-            .labelled_by(label.id);
-        witness(Widget::Amount(idx), &r);
-        let focused = ui.input(|i| i.focused);
-        let ime_frame = ime_state(ui, &r, &mut draft.composing);
-        if r.changed() {
-            draft.sent = None;
-        }
-        let value = parse_amount(&draft.text);
-        let dirty = draft.text != draft.source.to_string();
-        let allowed = enabled
-            && focused
-            && !stale
-            && !draft.composing
-            && !ime_frame
-            && value.is_some_and(|v| v != source);
-        let apply = ui.add_enabled(allowed, egui::Button::new(tr("保存", "Save")));
-        witness(Widget::Apply(idx), &apply);
-        let escape = (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape));
-        let reload = ui.add_enabled(
-            enabled && (dirty || stale || draft.composing),
-            egui::Button::new(tr("重读", "Reload")),
-        );
-        witness(Widget::Reload(idx), &reload);
-        if escape || reload.clicked() {
-            draft = AmountDraft::new(source, revision);
-        } else if allowed
-            && !reload.is_pointer_button_down_on()
-            && (apply.clicked() || r.lost_focus())
-        {
-            out = value;
-            draft.sent = value;
-        }
-        if stale {
-            ui.weak(tr(
-                "设置已更新，请重读。",
-                "Settings changed; reload first.",
-            ));
-        } else if dirty && !draft.composing && value.is_none() {
-            ui.weak(tr(
-                "请输入 0 或正数，步长 0.1 元。",
-                "Enter a nonnegative amount in steps of 0.1.",
-            ));
-        }
-    });
+    }
     ui.data_mut(|d| d.insert_temp(id, draft));
     out
 }
@@ -455,27 +622,34 @@ mod tests {
             let mut result = None;
             let mut frame = self.ctx.run_ui(
                 RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(640., 600.))),
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(330., 1400.))),
                     events,
                     ..Default::default()
                 },
                 |ui| {
-                    let edit = model.draw(ui, rev, true, enabled, |w, r| match w {
-                        w if self.watch == Some(w) => {
-                            self.found = Some((r.id, r.interact_rect.center(), r.enabled()))
-                        }
-                        Widget::Toggle(RuleToggle::Entry) => self.entry = Some(r.rect.center()),
-                        Widget::Apply(0) => self.apply = Some(r.rect.center()),
-                        Widget::Amount(0) => {
-                            self.field = Some(r.id);
-                        }
-                        Widget::Reload(0) => {
-                            self.reload = Some(r.rect.center());
-                        }
-                        _ => {}
-                    });
-                    if edit.is_some() {
-                        result = edit;
+                    let (action, _) = model.sections(
+                        ui,
+                        rev,
+                        true,
+                        enabled,
+                        |_| {},
+                        |w, r| match w {
+                            w if self.watch == Some(w) => {
+                                self.found = Some((r.id, r.interact_rect.center(), r.enabled()))
+                            }
+                            Widget::Toggle(RuleToggle::Entry) => self.entry = Some(r.rect.center()),
+                            Widget::Apply(0) => self.apply = Some(r.rect.center()),
+                            Widget::Amount(0) => {
+                                self.field = Some(r.id);
+                            }
+                            Widget::Reload(0) => {
+                                self.reload = Some(r.rect.center());
+                            }
+                            _ => {}
+                        },
+                    );
+                    if let Some(RulePaneAction::Edit(RulePanelAction::Events(edit))) = action {
+                        result = Some(edit);
                     }
                 },
             );
@@ -516,6 +690,10 @@ mod tests {
                 .collect()
         }
         fn type_amount(&mut self, model: &RuleToggles, rev: u64, text: &str) {
+            assert!(
+                self.click_widget(model, rev, Widget::Header(Section::Events))
+                    .is_empty()
+            );
             assert!(self.frame(model, rev, true, vec![]).is_none());
             self.ctx
                 .memory_mut(|m| m.request_focus(self.field.unwrap()));
@@ -602,7 +780,11 @@ mod tests {
         let mut form = Form::new();
         form.ctx.global_style_mut(|s| s.animation_time = 0.);
         assert!(
-            form.click_widget(&model, rev, Widget::TemplateHeader)
+            form.click_widget(&model, rev, Widget::Header(Section::Templates))
+                .is_empty()
+        );
+        assert!(
+            form.click_widget(&model, rev, Widget::Template(chat, template::Control::Text))
                 .is_empty()
         );
         let chat_id = form
@@ -621,8 +803,14 @@ mod tests {
             )
             .is_none()
         );
+        for section in [Section::Sounds, Section::Templates] {
+            assert!(
+                form.click_widget(&model, rev, Widget::Header(section))
+                    .is_empty()
+            );
+        }
         assert!(
-            form.click_widget(&model, rev, Widget::Select(gift))
+            form.click_widget(&model, rev, Widget::Template(gift, template::Control::Text))
                 .is_empty()
         );
         let gift_id = form
@@ -662,7 +850,7 @@ mod tests {
         let model = RuleToggles::read(&after).unwrap();
         let rev = after["config_revision"].as_u64().unwrap();
         assert!(
-            form.click_widget(&model, rev, Widget::Select(chat))
+            form.click_widget(&model, rev, Widget::Template(chat, template::Control::Text))
                 .is_empty()
         );
         assert!(
@@ -675,7 +863,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            form.click_widget(&model, rev, Widget::Select(gift))
+            form.click_widget(&model, rev, Widget::Template(gift, template::Control::Text))
                 .is_empty()
         );
         let reset = form.click_widget(&model, rev, Widget::Template(gift, Control::Reset));
@@ -707,7 +895,7 @@ mod tests {
             form.click_widget(
                 &model,
                 before["config_revision"].as_u64().unwrap(),
-                Widget::TemplateHeader
+                Widget::Header(Section::Templates)
             )
             .is_empty()
         );
@@ -719,7 +907,7 @@ mod tests {
             let model = RuleToggles::read(&snapshot).unwrap();
             let rev = snapshot["config_revision"].as_u64().unwrap();
             assert!(
-                form.click_widget(&model, rev, Widget::Select(kind))
+                form.click_widget(&model, rev, Widget::Template(kind, template::Control::Text))
                     .is_empty()
             );
             let field = form
@@ -758,6 +946,72 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(snapshot["rules"], before["rules"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn first_click_edits_each_template_and_all_five_survive_reopen() {
+        let parent = tempfile::tempdir().unwrap();
+        let controller = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let mut snapshot = controller.snapshot_since(None).unwrap();
+        let mut expected = snapshot["rules"].clone();
+        let mut form = Form::new();
+        let revision = |s: &serde_json::Value| s["config_revision"].as_u64().unwrap();
+        assert!(
+            form.click_widget(
+                &RuleToggles::read(&snapshot).unwrap(),
+                revision(&snapshot),
+                Widget::Header(Section::Templates)
+            )
+            .is_empty()
+        );
+        for kind in RuleTemplate::ALL {
+            let model = RuleToggles::read(&snapshot).unwrap();
+            let rev = revision(&snapshot);
+            assert!(
+                form.click_widget(&model, rev, Widget::Template(kind, template::Control::Text))
+                    .is_empty()
+            );
+            let value = format!("{} {{user_name}}", kind.key());
+            assert!(
+                form.frame(
+                    &model,
+                    rev,
+                    true,
+                    vec![
+                        key(egui::Key::A, Modifiers::COMMAND),
+                        Event::Text(value.clone())
+                    ]
+                )
+                .is_none()
+            );
+            let changes =
+                form.click_widget(&model, rev, Widget::Template(kind, template::Control::Save));
+            assert_eq!(changes.len(), 1, "first click must focus {kind:?}");
+            expected["templates"][kind.key()] = value.into();
+            snapshot = controller
+                .edit_event_rules(changes.into_iter().next().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(snapshot["rules"], expected);
+        }
+        drop(controller);
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        assert_eq!(reopened.snapshot_since(None).unwrap()["rules"], expected);
+    }
+
+    #[test]
+    fn inline_amount_focus_does_not_toggle_its_event() {
+        let mut form = Form::new();
+        let model = RuleToggles::default();
+        assert!(
+            form.click_widget(&model, 1, Widget::Header(Section::Events))
+                .is_empty()
+        );
+        for idx in [0, 1] {
+            assert!(form.click_widget(&model, 1, Widget::Amount(idx)).is_empty());
+            let field = form.find(&model, 1, Widget::Amount(idx)).0;
+            assert!(form.ctx.memory(|m| m.has_focus(field)));
         }
     }
 

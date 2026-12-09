@@ -18,8 +18,10 @@ pub(super) fn draw(
     mut witness: impl FnMut(Control, &Response),
 ) -> Option<RuleSampleRequest> {
     let tr = |zh, en| if english { en } else { zh };
-    ui.heading(tr("用样例检查播报", "Check a sample announcement"));
-    ui.label(tr("只使用本次离线预览中已保存的规则，不含编辑中的草稿。不会发声、发送弹幕或加入直播队列。","Uses saved rules from this offline preview, not unsaved drafts. No audio, messages or live queue entries are produced."));
+    ui.label(tr(
+        "选择样例，查看已保存规则的播报结果。预览不会发声。",
+        "Choose a sample to preview the saved rules without playing audio.",
+    ));
     let id = ui.make_persistent_id("rule-sample-kind");
     let mut kind = ui
         .data(|d| d.get_temp::<RuleTemplate>(id))

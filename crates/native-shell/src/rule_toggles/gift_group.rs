@@ -80,7 +80,6 @@ pub(super) fn draw(
     }
     let stale = d.revision != revision;
     let mut out = None;
-    ui.heading(tr("礼物合并", "Gift grouping"));
     ui.weak(tr(
         "同一观众连续赠送相同礼物时，等候一段时间后合并播报。",
         "Combine matching gifts from the same viewer after a quiet interval.",

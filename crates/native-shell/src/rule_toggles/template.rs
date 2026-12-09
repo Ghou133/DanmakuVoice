@@ -7,6 +7,43 @@ use std::ops::Range;
 
 const MAX_DRAFT_CHARS: usize = MAX_TEMPLATE_BYTES + 1;
 
+const TOKENS: [(&str, &str, &str); 6] = [
+    ("{user_name}", "名字", "Name"),
+    ("{message}", "内容", "Message"),
+    ("{gift_name}", "礼物", "Gift"),
+    ("{gift_num}", "数量", "Quantity"),
+    ("{price}", "金额", "Price"),
+    ("{guard_name}", "舰长", "Member tier"),
+];
+
+fn preview_text(ui: &Ui, text: &str, english: bool) -> egui::text::LayoutJob {
+    let plain = egui::TextFormat {
+        font_id: egui::FontId::proportional(15.),
+        color: ui.visuals().text_color(),
+        ..Default::default()
+    };
+    let chip = egui::TextFormat {
+        background: plain.color.gamma_multiply(0.14),
+        font_id: egui::FontId::proportional(13.),
+        ..plain.clone()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_rows = 2;
+    let mut start = 0;
+    for (at, _) in text.match_indices('{') {
+        if let Some(&(token, zh, en)) = TOKENS
+            .iter()
+            .find(|(token, _, _)| text[at..].starts_with(token))
+        {
+            job.append(&text[start..at], 0., plain.clone());
+            job.append(if english { en } else { zh }, 2., chip.clone());
+            start = at + token.len();
+        }
+    }
+    job.append(&text[start..], 0., plain);
+    job
+}
+
 #[derive(Clone)]
 struct Draft {
     text: String,
@@ -66,6 +103,7 @@ pub(super) fn editor(
     revision: u64,
     english: bool,
     enabled: bool,
+    active: &mut Option<RuleTemplate>,
     mut witness: impl FnMut(Control, &Response),
 ) -> Option<String> {
     let tr = |zh, en| if english { en } else { zh };
@@ -80,25 +118,54 @@ pub(super) fn editor(
         draft = Draft::new(source, revision);
     }
     let stale = draft.revision != revision;
-    let label = ui.label(match kind {
-        RuleTemplate::Chat => tr("弹幕播报文案", "Chat announcement text"),
-        RuleTemplate::Gift => tr("礼物播报文案", "Gift announcement text"),
-        RuleTemplate::SuperChat => tr("醒目留言播报文案", "Super Chat announcement text"),
-        RuleTemplate::Guard => tr("大航海播报文案", "Membership announcement text"),
-        RuleTemplate::Entry => tr("观众进场播报文案", "Room entry announcement text"),
+    ui.add_space(8.);
+    let label = ui.weak(match kind {
+        RuleTemplate::Chat => tr("弹幕", "Chat announcement text"),
+        RuleTemplate::Gift => tr("礼物", "Gift announcement text"),
+        RuleTemplate::SuperChat => tr("醒目留言", "Super Chat announcement text"),
+        RuleTemplate::Guard => tr("大航海", "Membership announcement text"),
+        RuleTemplate::Entry => tr("观众进场", "Room entry announcement text"),
     });
-    let field = egui::ScrollArea::vertical()
-        .id_salt(id.with("scroll"))
-        .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 8.0)
-        .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut draft.text)
-                .id(id.with("text"))
-                // Retain one over-limit character so an oversized paste is refused
-                // rather than silently saved as an acceptable, truncated template.
-                .char_limit(MAX_DRAFT_CHARS)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .show(ui)
+    let field_id = id.with("text");
+    if *active != Some(kind) && draft.text == draft.base && !draft.composing {
+        let preview = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.add_sized(
+                    [ui.available_width(), 36.],
+                    egui::Button::new(preview_text(ui, &draft.text, english))
+                        .right_text("")
+                        .frame_when_inactive(false),
+                )
+            })
+            .inner
+            .labelled_by(label.id);
+        witness(Control::Text, &preview);
+        if preview.clicked() {
+            *active = Some(kind);
+            ui.memory_mut(|m| m.request_focus(field_id));
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(id, draft));
+        return None;
+    }
+    let field = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 8.0)
+                .show(ui, |ui| {
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .id(field_id)
+                        // Retain one over-limit character so an oversized paste is refused
+                        // rather than silently saved as an acceptable, truncated template.
+                        .frame(egui::Frame::NONE.inner_margin(3.))
+                        .font(egui::FontId::proportional(15.))
+                        .char_limit(MAX_DRAFT_CHARS)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .show(ui)
+                })
+                .inner
         })
         .inner;
     let r = field.response.response.labelled_by(label.id);
@@ -114,26 +181,25 @@ pub(super) fn editor(
         draft.error = check_rule_template(&draft.text).err();
     }
     let writable = enabled && ui.input(|i| i.focused) && !stale && !draft.composing && !ime_frame;
+    if r.has_focus() {
+        *active = Some(kind);
+    }
+    let show_tools = *active == Some(kind);
     let mut insert = None;
     let mut hovering_tool = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.weak(tr("插入", "Insert"));
-        for (token, zh, en) in [
-            ("{user_name}", "名字", "Name"),
-            ("{message}", "内容", "Message"),
-            ("{gift_name}", "礼物", "Gift"),
-            ("{gift_num}", "数量", "Quantity"),
-            ("{price}", "金额", "Price"),
-            ("{guard_name}", "舰长", "Member tier"),
-        ] {
-            let b = ui.add_enabled(writable, egui::Button::new(tr(zh, en)));
-            hovering_tool |= b.contains_pointer();
-            witness(Control::Token(token), &b);
-            if b.clicked() {
-                insert = Some(token);
+    if show_tools {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(tr("插入", "Insert"));
+            for (token, zh, en) in TOKENS {
+                let b = ui.add_enabled(writable, egui::Button::new(tr(zh, en)));
+                hovering_tool |= b.contains_pointer();
+                witness(Control::Token(token), &b);
+                if b.clicked() {
+                    insert = Some(token);
+                }
             }
-        }
-    });
+        });
+    }
     let mut commit = false;
     if let Some(token) = insert
         && let Some(cursor) = draft.insert_token(token)
@@ -150,43 +216,45 @@ pub(super) fn editor(
     let dirty = draft.text != draft.base;
     let mut reload = false;
     let mut keep = false;
-    ui.horizontal_wrapped(|ui| {
-        let save = ui.add_enabled(
-            writable && dirty && draft.error.is_none(),
-            egui::Button::new(tr("保存文案", "Save text")),
-        );
-        hovering_tool |= save.contains_pointer();
-        witness(Control::Save, &save);
-        commit |= save.clicked();
-        let reset = ui.add_enabled(
-            writable,
-            egui::Button::new(tr("恢复这句", "Reset this template")),
-        );
-        hovering_tool |= reset.contains_pointer();
-        witness(Control::Reset, &reset);
-        if reset.clicked() {
-            draft.text = kind.default_text();
-            draft.error = None;
-            draft.selection = None;
-            commit = true;
-        }
-        if stale && draft.base == source {
-            let button = ui.add_enabled(
-                enabled && !draft.composing && !ime_frame && ui.input(|i| i.focused),
-                egui::Button::new(tr("保留并继续编辑", "Keep editing draft")),
+    if show_tools {
+        ui.horizontal_wrapped(|ui| {
+            let save = ui.add_enabled(
+                writable && dirty && draft.error.is_none(),
+                egui::Button::new(tr("保存文案", "Save text")),
             );
-            hovering_tool |= button.contains_pointer();
-            witness(Control::KeepDraft, &button);
-            keep = button.clicked();
-        }
-        let b = ui.add_enabled(
-            enabled && (dirty || stale || draft.composing),
-            egui::Button::new(tr("弃改并重读", "Discard and reload")),
-        );
-        hovering_tool |= b.contains_pointer();
-        witness(Control::Reload, &b);
-        reload = b.clicked();
-    });
+            hovering_tool |= save.contains_pointer();
+            witness(Control::Save, &save);
+            commit |= save.clicked();
+            let reset = ui.add_enabled(
+                writable,
+                egui::Button::new(tr("恢复这句", "Reset this template")),
+            );
+            hovering_tool |= reset.contains_pointer();
+            witness(Control::Reset, &reset);
+            if reset.clicked() {
+                draft.text = kind.default_text();
+                draft.error = None;
+                draft.selection = None;
+                commit = true;
+            }
+            if stale && draft.base == source {
+                let button = ui.add_enabled(
+                    enabled && !draft.composing && !ime_frame && ui.input(|i| i.focused),
+                    egui::Button::new(tr("保留并继续编辑", "Keep editing draft")),
+                );
+                hovering_tool |= button.contains_pointer();
+                witness(Control::KeepDraft, &button);
+                keep = button.clicked();
+            }
+            let b = ui.add_enabled(
+                enabled && (dirty || stale || draft.composing),
+                egui::Button::new(tr("弃改并重读", "Discard and reload")),
+            );
+            hovering_tool |= b.contains_pointer();
+            witness(Control::Reload, &b);
+            reload = b.clicked();
+        });
+    }
     let escape =
         (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
     let pointer_used_tool =
@@ -205,7 +273,7 @@ pub(super) fn editor(
     {
         out = Some(draft.text.clone());
     }
-    if stale && !keep {
+    if stale && !keep && !reload && !escape {
         if draft.base == source {
             ui.weak(tr(
                 "其他设置已更新；可保留当前草稿，或弃改并重读。",
@@ -270,16 +338,25 @@ mod tests {
                 |ui| {
                     ui.set_max_width(300.0);
                     let kind = self.kind;
-                    let edit = editor(ui, kind, source, revision, true, enabled, |w, r| {
-                        if w == Control::Text {
-                            self.field = Some(r.id);
-                        }
-                        if w == self.target {
-                            self.point = r.rect.center();
-                            self.bounds = r.rect;
-                            self.target_enabled = r.enabled();
-                        }
-                    });
+                    let edit = editor(
+                        ui,
+                        kind,
+                        source,
+                        revision,
+                        true,
+                        enabled,
+                        &mut Some(kind),
+                        |w, r| {
+                            if w == Control::Text {
+                                self.field = Some(r.id);
+                            }
+                            if w == self.target {
+                                self.point = r.rect.center();
+                                self.bounds = r.rect;
+                                self.target_enabled = r.enabled();
+                            }
+                        },
+                    );
                     self.draft = ui.data(|d| {
                         d.get_temp::<Draft>(
                             ui.make_persistent_id(("rule-template-draft", kind.key())),

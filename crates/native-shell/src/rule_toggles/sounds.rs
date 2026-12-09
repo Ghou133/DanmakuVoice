@@ -40,6 +40,14 @@ enum FormControl {
 }
 
 impl SoundSettings {
+    pub(super) fn summary(&self) -> String {
+        match self.rules.as_slice() {
+            [] => String::new(),
+            [one] => one.trigger.chars().take(12).collect(),
+            many => many.len().to_string(),
+        }
+    }
+
     pub(super) fn read(snapshot: &Value) -> Result<Self, String> {
         let rules = serde_json::from_value(snapshot["rules"]["sounds"].clone())
             .map_err(|_| "关键词音效规则未就绪")?;
@@ -83,6 +91,7 @@ impl SoundSettings {
         let mut confirm = ui
             .data(|d| d.get_temp::<(u64, String)>(confirm_id))
             .filter(|(rev, _)| *rev == revision);
+        let receipt = draft_id.with("saved");
         if let Some(d) = &draft
             && d.submitted
             && d.revision != revision
@@ -92,6 +101,10 @@ impl SoundSettings {
                 .is_some_and(|r| r.trigger == d.trigger.trim() && r.asset_id == d.asset)
         {
             draft = None;
+            ui.data_mut(|data| data.insert_temp(receipt, revision));
+        }
+        if draft.is_none() && ui.data(|data| data.get_temp::<u64>(receipt)) == Some(revision) {
+            ui.weak(tr("关键词规则已保存。", "Keyword rule saved."));
         }
 
         let mut action = None;
@@ -106,12 +119,120 @@ impl SoundSettings {
                     })
                 })
         };
+        if self.assets.is_empty() {
+            ui.weak(tr(
+                "先选择音频，再添加触发它的关键词。",
+                "Choose an audio file, then add its keyword.",
+            ));
+        }
+        let mut editor = |ui: &mut Ui, d: &mut Draft| {
+            let mut intent_out = None;
+            let current = d.revision == revision;
+            let label = ui.label(tr("关键词", "Keyword"));
+            let text = ui
+                .horizontal_wrapped(|ui| {
+                    let width = ((ui.available_width() - 48.) / 2.).clamp(40., 180.);
+                    let text = ui
+                        .add_enabled(
+                            enabled && current,
+                            egui::TextEdit::singleline(&mut d.trigger).desired_width(width),
+                        )
+                        .labelled_by(label.id);
+                    ui.weak("→");
+                    let selected = self.assets.iter().find(|a| a.id == d.asset);
+                    ui.add_enabled_ui(enabled && current, |ui| {
+                        egui::ComboBox::from_id_salt("keyword-sound-choice")
+                            .width(width)
+                            .truncate()
+                            .selected_text(
+                                selected.map_or(tr("选择音效", "Choose sound"), |a| &a.name),
+                            )
+                            .show_ui(ui, |ui| {
+                                for asset in &self.assets {
+                                    ui.push_id(&asset.id, |ui| {
+                                        if ui
+                                            .selectable_value(
+                                                &mut d.asset,
+                                                asset.id.clone(),
+                                                &asset.name,
+                                            )
+                                            .changed()
+                                        {
+                                            d.submitted = false;
+                                        }
+                                    });
+                                }
+                            });
+                    });
+                    text
+                })
+                .inner;
+            if text.changed() {
+                d.submitted = false;
+            }
+            let ime_frame = super::ime_state(ui, &text, &mut d.composing);
+            witness(FormControl::Keyword, &text);
+            if current && !d.composing && d.trigger.trim().is_empty() {
+                ui.weak(tr(
+                    "填写关键词后即可保存。",
+                    "Enter a keyword to save this rule.",
+                ));
+            }
+            let discard = ui
+                .horizontal_wrapped(|ui| {
+                    if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
+                        && let Some(intent) =
+                            audition(ui, asset, enabled && current && !d.composing && !ime_frame)
+                    {
+                        intent_out = Some(intent);
+                    }
+                    let save = ui.add_enabled(
+                        enabled
+                            && current
+                            && !d.composing
+                            && !ime_frame
+                            && !d.trigger.trim().is_empty()
+                            && self.assets.iter().any(|a| a.id == d.asset),
+                        egui::Button::new(tr("保存规则", "Save rule")),
+                    );
+                    witness(FormControl::Save, &save);
+                    if save.clicked() {
+                        d.submitted = true;
+                        intent_out = Some(edit(SoundChange::SaveRule {
+                            row: d.row,
+                            rule: SoundRule {
+                                trigger: d.trigger.clone(),
+                                asset_id: d.asset.clone(),
+                            },
+                        }));
+                    }
+                    ui.button(tr("放弃编辑", "Discard edit")).clicked()
+                })
+                .inner;
+            if !current {
+                ui.label(tr(
+                    "设置已更新，请放弃旧草稿后重试。",
+                    "Settings changed. Discard this draft and reopen the rule.",
+                ));
+            }
+            (intent_out, discard)
+        };
+        let mut discard = false;
         for (index, rule) in self.rules.iter().enumerate() {
             ui.push_id(index, |ui| {
+                if let Some(d) = draft.as_mut().filter(|d| d.row == Some(index)) {
+                    let (intent, cancel) = editor(ui, d);
+                    if intent.is_some() {
+                        action = intent;
+                    }
+                    discard |= cancel;
+                    return;
+                }
+                ui.add_space(4.);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(&rule.trigger);
+                    ui.strong(&rule.trigger);
                     if let Some(asset) = self.assets.iter().find(|a| a.id == rule.asset_id) {
-                        ui.weak(&asset.name);
+                        ui.weak(format!("→ {}", asset.name));
                         if let Some(intent) = audition(ui, asset, browse) {
                             action = Some(intent);
                         }
@@ -154,63 +275,15 @@ impl SoundSettings {
                 submitted: false,
             });
         }
-        let mut discard = false;
-        if let Some(d) = &mut draft {
-            let current = d.revision == revision;
-            let label = ui.label(tr("关键词", "Keyword"));
-            let text = ui
-                .add_enabled(
-                    enabled && current,
-                    egui::TextEdit::singleline(&mut d.trigger),
-                )
-                .labelled_by(label.id);
-            let ime_frame = super::ime_state(ui, &text, &mut d.composing);
-            witness(FormControl::Keyword, &text);
-            let selected = self.assets.iter().find(|a| a.id == d.asset);
-            ui.add_enabled_ui(enabled && current, |ui| {
-                egui::ComboBox::from_id_salt("keyword-sound-choice")
-                    .selected_text(selected.map_or(tr("选择音效", "Choose sound"), |a| &a.name))
-                    .show_ui(ui, |ui| {
-                        for asset in &self.assets {
-                            ui.push_id(&asset.id, |ui| {
-                                ui.selectable_value(&mut d.asset, asset.id.clone(), &asset.name);
-                            });
-                        }
-                    });
-            });
-            if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
-                && let Some(intent) =
-                    audition(ui, asset, enabled && current && !d.composing && !ime_frame)
-            {
-                action = Some(intent);
+        if let Some(d) = draft
+            .as_mut()
+            .filter(|d| d.row.is_none_or(|row| row >= self.rules.len()))
+        {
+            let (intent, cancel) = ui.push_id("new-sound", |ui| editor(ui, d)).inner;
+            if intent.is_some() {
+                action = intent;
             }
-            let save = ui.add_enabled(
-                enabled
-                    && current
-                    && !d.composing
-                    && !ime_frame
-                    && !d.trigger.trim().is_empty()
-                    && self.assets.iter().any(|a| a.id == d.asset),
-                egui::Button::new(tr("保存规则", "Save rule")),
-            );
-            witness(FormControl::Save, &save);
-            if save.clicked() {
-                d.submitted = true;
-                action = Some(edit(SoundChange::SaveRule {
-                    row: d.row,
-                    rule: SoundRule {
-                        trigger: d.trigger.clone(),
-                        asset_id: d.asset.clone(),
-                    },
-                }));
-            }
-            discard = ui.button(tr("放弃编辑", "Discard edit")).clicked();
-            if !current {
-                ui.label(tr(
-                    "设置已更新，请放弃旧草稿后重试。",
-                    "Settings changed. Discard this draft and reopen the rule.",
-                ));
-            }
+            discard |= cancel;
         }
         if discard {
             draft = None;
@@ -218,18 +291,6 @@ impl SoundSettings {
 
         ui.separator();
         ui.strong(tr("用过的音效", "Sound library"));
-        if ui
-            .add_enabled(
-                browse,
-                egui::Button::new(tr("从电脑选择音频", "Choose audio file")),
-            )
-            .clicked()
-        {
-            action = Some(Action::ChooseFile {
-                revision,
-                replace: None,
-            });
-        }
         for asset in &self.assets {
             ui.push_id(&asset.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -273,6 +334,18 @@ impl SoundSettings {
                         }
                     }
                 });
+            });
+        }
+        if ui
+            .add_enabled(
+                browse,
+                egui::Button::new(tr("从电脑选择音频", "Choose audio file")),
+            )
+            .clicked()
+        {
+            action = Some(Action::ChooseFile {
+                revision,
+                replace: None,
             });
         }
         ui.data_mut(|d| {
