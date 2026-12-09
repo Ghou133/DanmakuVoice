@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 普通预览 ae053aa
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/dots-voice-1796817812676`。从该干净提交构建的 x64 GUI EXE SHA-256 为 `41c89ec8437d47fba3213924152905653c1f5da4ad8c76bc846e731a4fbe91c6`，嵌入素材、普通依赖图与 PE 导入检查通过。许可扫描仍有 15 项材料缺口（248 包）。
+
+源码 ZIP 核对 383 个 Git 文件、677 个锁定归档、3 份 FFmpeg 材料，SHA-256 为 `13f40005d4e0e2548aec5206e0257efbc947ca066bdb4580219bcab4959ff2a8`。从空 Cargo 缓存离线重建的 EXE SHA-256 为 `7f202f3b9f9e031af5410e49386b9e260e9297074ce1e22976e7f481c3d72de0`。两份 EXE 用 `--offline-engine --smoke` 从空档案读到修订 1，退出 0，临时目录零残留。
+
 ## 普通预览 dcfa705
 
 在 `E:/AITTS/DanmakuVoice-next-evidence/local-connection-1796817321288` 查阅本次报告。普通 EXE SHA-256 为 `7ed26f3fc5a6b2ef3ff8d37e354c4aa46fed1c70aa39389a5d7dd14883157884`。PE 为 Windows x64 GUI，导入表核对通过；217 项普通依赖图与嵌入素材核验通过。248 包的许可扫描仍报告 15 项缺口。
