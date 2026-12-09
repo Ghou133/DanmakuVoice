@@ -1780,9 +1780,10 @@ impl eframe::App for App {
                             b.begin_doubao(revision, false)
                         }
                         Some(voices::VoiceAction::Fish) => {
-                            let mut form = fish_form::Form::default();
-                            form.revision = v.revision;
-                            b.fish = Some(form);
+                            b.fish = Some(fish_form::Form {
+                                revision: v.revision,
+                                ..Default::default()
+                            });
                         }
                         Some(voices::VoiceAction::WebDoubao(revision)) => {
                             b.begin_doubao(revision, true)

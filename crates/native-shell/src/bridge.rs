@@ -1834,11 +1834,12 @@ mod tests {
             )),
             Some(crate::voices::VoiceAction::Fish)
         ));
-        let mut form = crate::fish_form::Form::default();
-        form.revision = view.revision;
-        form.model = model.into();
-        form.name = "My draft".into();
-        bridge.fish = Some(form);
+        bridge.fish = Some(crate::fish_form::Form {
+            revision: view.revision,
+            model: model.into(),
+            name: "My draft".into(),
+            ..Default::default()
+        });
         let submit = |bridge: &mut Bridge, label: &str| {
             let view = bridge.view.as_ref().unwrap();
             let form = bridge.fish.as_mut().unwrap();

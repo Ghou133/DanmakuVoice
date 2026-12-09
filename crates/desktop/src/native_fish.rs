@@ -7,32 +7,6 @@ pub enum Request {
     Save(String, String, String),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn c12_fish_offline_profile_denies_before_http() {
-        let preview = OfflinePreview::open().unwrap();
-        let rev = preview.snapshot_since(None).unwrap()["config_revision"]
-            .as_u64()
-            .unwrap();
-        assert!(
-            preview
-                .fish_request(
-                    rev,
-                    Request::Verify(String::from("offline-synthetic-fixture").into())
-                )
-                .await
-                .unwrap_err()
-                .contains("不允许")
-        );
-        assert_eq!(
-            preview.snapshot_since(None).unwrap()["connections"],
-            json!([])
-        );
-    }
-}
-
 pub(super) fn check(state: &Controller, revision: u64) -> Result<(), String> {
     if !state.saved_account_qr
         || !state.isolated_preview
@@ -113,5 +87,31 @@ impl OfflinePreview {
             }
         }
         Ok((self.app.snapshot()?, title))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn c12_fish_offline_profile_denies_before_http() {
+        let preview = OfflinePreview::open().unwrap();
+        let rev = preview.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            preview
+                .fish_request(
+                    rev,
+                    Request::Verify(String::from("offline-synthetic-fixture").into())
+                )
+                .await
+                .unwrap_err()
+                .contains("不允许")
+        );
+        assert_eq!(
+            preview.snapshot_since(None).unwrap()["connections"],
+            json!([])
+        );
     }
 }
