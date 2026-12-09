@@ -861,6 +861,11 @@ impl BiliRoomClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_requests_for_test(&self) -> impl Drop + '_ {
+        self.audience_requests.lock().await
+    }
+
     /// One call starts one long-running room connection. Duplicate starts
     /// fail, including during discovery and reconnect backoff.
     pub async fn start(
@@ -917,15 +922,18 @@ impl BiliRoomClient {
     pub async fn stop(&self) {
         let mut requests = self.audience_requests.lock().await;
         let mut running = self.running.lock().await;
-        if let Some(mut slot) = running.take() {
+        if let Some(slot) = running.as_mut() {
+            // Join in place. Dropping a caller's stop future can release
+            // these locks, but must not detach a still-publishing room task.
             slot.cancel.cancel();
             if timeout(Duration::from_secs(5), &mut slot.task)
                 .await
                 .is_err()
             {
                 slot.task.abort();
-                let _ = slot.task.await;
+                let _ = (&mut slot.task).await;
             }
+            running.take();
         }
         self.state_tx.send_replace(RoomState::Stopped);
         requests.take();
@@ -967,6 +975,7 @@ async fn run_room(
         let started = Instant::now();
         let result = tokio::select! {
             _ = cancel.cancelled() => return RoomState::Stopped,
+            _ = events.closed() => return RoomState::Stopped,
             result = connect_once(&api, display_room_id, session.as_ref(), events, &cancel, &state, audience) => result,
         };
         if result == ConnectionEnd::SessionExpired {
@@ -2145,6 +2154,21 @@ mod tests {
         server.await.unwrap();
     }
 
+    fn loopback_api_for_test(base: Url) -> RoomApi {
+        assert_eq!(base.host_str(), Some("127.0.0.1"));
+        RoomApi {
+            http: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(USER_AGENT_VALUE)
+                .timeout(Duration::from_secs(12))
+                .build()
+                .unwrap(),
+            live_base: base.clone(),
+            account_base: base,
+        }
+    }
+
     /// Serves one JSON reply per connection, in order, and returns each
     /// request line. Never contacts Bilibili.
     async fn api_fixture(replies: Vec<Value>) -> (RoomApi, JoinHandle<Vec<String>>) {
@@ -2176,12 +2200,7 @@ mod tests {
             }
             requests
         });
-        let api = RoomApi {
-            http: http_client().unwrap(),
-            live_base: base.clone(),
-            account_base: base,
-        };
-        (api, task)
+        (loopback_api_for_test(base), task)
     }
 
     #[tokio::test]
@@ -2290,6 +2309,106 @@ mod tests {
         ));
         cancel.cancel();
         assert_eq!(room.await.unwrap(), RoomState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn explicit_stop_retires_real_room_loop_before_reconnect_timer() {
+        let (api, server) = api_fixture(vec![json!({"code":-352,"message":"fixture"})]).await;
+        let room = BiliRoomClient::new().unwrap();
+        let mut states = room.subscribe_state();
+        let audience = room.audience_tx.clone();
+        let (events, _receiver) = mpsc::channel(1);
+        // Exercise the real discovery/backoff loop without starting the
+        // separately hosted production audience poller.
+        room.start_task(42, move |cancel, state| {
+            tokio::spawn(async move {
+                let result =
+                    run_room(api, 42, None, &events, cancel, state.clone(), &audience).await;
+                state.send_replace(result);
+            })
+        })
+        .await
+        .unwrap();
+        let seen = timeout(
+            Duration::from_secs(3),
+            states.wait_for(|state| matches!(state, RoomState::Reconnecting { .. })),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert_eq!(
+            seen,
+            RoomState::Reconnecting {
+                room_id: 42,
+                attempt: 1,
+                delay: Duration::from_secs(1),
+                api_code: Some(-352),
+            }
+        );
+        // Freeze only after loopback I/O made progress. An unhandled cancel
+        // would have to advance the idle clock to retry or to the stop timeout.
+        tokio::time::pause();
+        let before = tokio::time::Instant::now();
+        room.stop().await;
+        assert!(
+            before.elapsed() < Duration::from_secs(1),
+            "stop waited for the retry timer"
+        );
+        assert_eq!(*states.borrow_and_update(), RoomState::Stopped);
+        assert!(room.running.lock().await.is_none());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!states.has_changed().unwrap(), "retired room retried");
+        assert_eq!(
+            server.await.unwrap(),
+            ["GET /room/v1/Room/room_init?id=42 HTTP/1.1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_receiver_ends_an_in_flight_room_discovery_without_retry() {
+        use tokio::sync::oneshot;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let (request_seen, request_arrived) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::tts::test_http::read_request(&mut socket).await;
+            assert!(request.starts_with(b"GET /room/v1/Room/room_init?id=42 "));
+            request_seen.send(()).unwrap();
+            // Deliberately never reply during the assertion below.
+            let _ = held.await;
+        });
+        let api = loopback_api_for_test(base);
+        let (events, receiver) = mpsc::channel(1);
+        let (state, states) = watch::channel(RoomState::Stopped);
+        let (audience, _) = watch::channel(AudienceSnapshot::default());
+        let mut room = tokio::spawn(async move {
+            run_room(
+                api,
+                42,
+                None,
+                &events,
+                CancellationToken::new(),
+                state,
+                &audience,
+            )
+            .await
+        });
+        timeout(Duration::from_secs(3), request_arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*states.borrow(), RoomState::Connecting { room_id: 42 });
+        drop(receiver);
+        let ended = timeout(Duration::from_secs(1), &mut room)
+            .await
+            .expect("closed event receiver left discovery waiting for HTTP")
+            .unwrap();
+        assert_eq!(ended, RoomState::Stopped);
+        release.send(()).unwrap();
+        server.await.unwrap();
     }
 
     #[test]
@@ -3117,6 +3236,94 @@ mod tests {
         .unwrap();
         room.stop().await;
     }
+    #[tokio::test]
+    async fn dropped_stop_keeps_cancelled_room_owned_until_explicit_join() {
+        use tokio::sync::oneshot;
+
+        let room = BiliRoomClient::new().unwrap();
+        let mut state = room.subscribe_state();
+        let audience = room.audience_tx.clone();
+        let (requests, mut old_requests) = mpsc::channel(1);
+        *room.audience_requests.lock().await = Some(requests);
+        let (cancel_observed, saw_cancel) = oneshot::channel();
+        let (release_old, hold_old) = oneshot::channel();
+        let (cleanup_observed, mut saw_cleanup) = oneshot::channel();
+        room.start_task(7, move |cancel, state| {
+            state.send_replace(RoomState::Connecting { room_id: 7 });
+            audience.send_modify(|s| {
+                s.active = true;
+                s.loading = true;
+            });
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                cancel_observed.send(()).unwrap();
+                // A cancellation-aware task can still be finishing and must
+                // remain owned by stop even if its waiter goes away.
+                hold_old.await.unwrap();
+                state.send_replace(RoomState::RoomNotFound { room_id: 7 });
+                audience.send_modify(|s| {
+                    s.active = false;
+                    s.loading = false;
+                });
+                cleanup_observed.send(()).unwrap();
+            })
+        })
+        .await
+        .unwrap();
+
+        let mut interrupted = Box::pin(room.stop());
+        assert!(futures_util::poll!(&mut interrupted).is_pending());
+        timeout(Duration::from_secs(2), saw_cancel)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(interrupted);
+
+        let rejected = room
+            .start_task(7, |_, _| {
+                panic!("a cancelled, unjoined task must reject restart")
+            })
+            .await;
+        assert!(matches!(rejected, Err(BiliError::AlreadyRunning)));
+        assert_eq!(*state.borrow(), RoomState::Connecting { room_id: 7 });
+
+        let mut finish = Box::pin(room.stop());
+        assert!(
+            futures_util::poll!(&mut finish).is_pending(),
+            "second stop must own the old join"
+        );
+        release_old.send(()).unwrap();
+        timeout(Duration::from_secs(2), finish).await.unwrap();
+        assert_eq!(saw_cleanup.try_recv(), Ok(()));
+        assert!(matches!(
+            old_requests.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert_eq!(*state.borrow_and_update(), RoomState::Stopped);
+        assert!(!room.audience_snapshot().active);
+        assert!(room.running.lock().await.is_none());
+
+        let audience = room.audience_tx.clone();
+        room.start_task(7, move |cancel, state| {
+            state.send_replace(RoomState::Connected { room_id: 7 });
+            audience.send_modify(|s| s.active = true);
+            tokio::spawn(async move { cancel.cancelled().await })
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *state.borrow_and_update(),
+            RoomState::Connected { room_id: 7 }
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            !state.has_changed().unwrap(),
+            "retired room overwrote the new phase"
+        );
+        assert!(room.audience_snapshot().active);
+        room.stop().await;
+    }
+
     #[test]
     fn standalone_emote_filter_uses_protocol_type_without_guessing_text() {
         use crate::received_emotes::ReceivedEmoteCatalog;

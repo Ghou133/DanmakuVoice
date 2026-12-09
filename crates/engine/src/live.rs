@@ -42,6 +42,9 @@ pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
 
 #[cfg(feature = "qa-fixtures")]
 pub(crate) mod announcement;
+#[cfg(test)]
+#[path = "live/receive_lifecycle_tests.rs"]
+mod receive_lifecycle_tests;
 #[cfg(any(test, feature = "qa-fixtures"))]
 pub mod synthetic;
 
@@ -382,18 +385,23 @@ impl LiveController {
             return Err(LiveError::Scheduler);
         }
         let (events_tx, events_rx) = mpsc::channel(LIVE_EVENT_CHANNEL_CAPACITY);
-        let slot = self.spawn_worker(room_id, events_rx, true);
+        *running = Some(self.spawn_worker(room_id, events_rx, true));
         self.updates
             .send_modify(|state| state.emote_lookup_error = lookup_error);
         if let Err(error) = self.room.start(room_id, session, events_tx).await {
+            // Publish ownership before the room start can yield. If the
+            // caller drops this future, stop/reap still owns the worker.
+            let slot = running
+                .as_mut()
+                .expect("worker installed before room start");
             slot.cancel.cancel();
-            let _ = slot.worker.await;
             let _ = stop_live_jobs(self.scheduler.as_ref()).await;
+            let _ = (&mut slot.worker).await;
+            running.take();
             self.updates.send_replace(LiveSnapshot::default());
             diagnostics::record(DiagnosticCode::RoomFailed, None);
             return Err(error.into());
         }
-        *running = Some(slot);
         Ok(())
     }
 
@@ -401,7 +409,7 @@ impl LiveController {
     /// Repeated stops are harmless.
     pub async fn stop(&self) -> Result<(), LiveError> {
         let mut running = self.running.lock().await;
-        let Some(slot) = running.take() else {
+        let Some(slot) = running.as_mut() else {
             return Ok(());
         };
         slot.cancel.cancel();
@@ -412,7 +420,10 @@ impl LiveController {
             stop_live_jobs(self.scheduler.as_ref()).await
         };
         self.room.stop().await;
-        let _ = slot.worker.await;
+        let _ = (&mut slot.worker).await;
+        // A caller can abandon the stop future at any await above. Retain
+        // the join handle in the slot until we actually observed completion.
+        running.take();
         self.updates.send_modify(|state| {
             state.running = false;
             state.room_state = RoomState::Stopped;
@@ -455,14 +466,13 @@ impl LiveController {
     }
 
     async fn reap_finished(&self, running: &mut Option<Running>) {
-        if running
-            .as_ref()
-            .is_some_and(|slot| slot.worker.is_finished())
+        if let Some(slot) = running.as_mut()
+            && slot.worker.is_finished()
         {
-            let slot = running.take().expect("finished slot exists");
-            let _ = slot.worker.await;
             let _ = stop_live_jobs(self.scheduler.as_ref()).await;
             self.room.stop().await;
+            let _ = (&mut slot.worker).await;
+            running.take();
         }
     }
 
