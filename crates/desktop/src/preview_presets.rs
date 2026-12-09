@@ -106,7 +106,49 @@ fn is_demo(preset: &VoicePreset) -> bool {
         && preset.sovits.is_none()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalServiceAction {
+    Check,
+    Start,
+    Stop,
+}
+
 impl OfflinePreview {
+    pub async fn close_native_services(&self) {
+        self.app.close_owned_local_services().reap().await;
+    }
+    pub async fn control_local_service(
+        &self,
+        revision: u64,
+        kind: LocalServiceKind,
+        connection: &str,
+        action: LocalServiceAction,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        let endpoint = {
+            let state = self.app.lock()?;
+            if !state.saved_account_qr || state.shutdown.is_cancelled() {
+                return Err("请从普通窗口检查或启停本地服务".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("服务设置已变化，请重新打开声音面板".into());
+            }
+            let endpoint = state.local_service_endpoint(kind, Some(connection))?;
+            super::Endpoint::parse(kind, &endpoint)?;
+            endpoint
+        };
+        match action {
+            LocalServiceAction::Check => {
+                self.app
+                    .check_local_endpoint(kind, Some(connection), endpoint)
+                    .await?
+            }
+            LocalServiceAction::Start => self.app.launch_local_service(kind, endpoint)?,
+            LocalServiceAction::Stop => self.app.stop_service_at(kind, Some(&endpoint)).await?,
+        }
+        self.app.snapshot()
+    }
+
     pub async fn save_local_directory(
         &self,
         revision: u64,

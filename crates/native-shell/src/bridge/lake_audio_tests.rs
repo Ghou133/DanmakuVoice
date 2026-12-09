@@ -424,3 +424,6 @@ fn ordinary_doubao_scan_click_reaches_confirmed_sqlite_after_retry() {
             .any(|p| p.id == preferred && p.provider == Provider::Doubao)
     );
 }
+
+#[cfg(windows)]
+mod local_service_tests;

@@ -75,6 +75,7 @@ pub struct VoicePanel {
     doubao_resume: bool,
     doubao_sign_in: bool,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
+    service_status: [(String, bool, bool); 2],
     local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
 }
@@ -89,6 +90,12 @@ pub enum VoiceAction {
     Reference(String),
     ModelReference(String),
     Speech(bool),
+    Service(
+        u64,
+        LocalServiceKind,
+        String,
+        danmakuvoice::preview_presets::LocalServiceAction,
+    ),
     ChooseDirectory(u64, LocalServiceKind),
     ClearDirectory(u64, LocalServiceKind),
     AddConnection(u64, LocalServiceKind),
@@ -294,9 +301,17 @@ impl VoicePanel {
             });
         }
         let local_connections = ["dots", "gpt_sovits"].map(|provider| {
-            conns
-                .iter()
-                .find(|conn| conn["settings"]["provider"].as_str() == Some(provider))
+            let preferred = s["rules"]["preferred_presets"][provider].as_str();
+            let candidates = || presets.iter().filter(|p| p["provider"] == provider);
+            let chosen = candidates()
+                .find(|p| preferred == p["id"].as_str())
+                .or_else(|| candidates().find(|p| selected == p["id"].as_str()))
+                .or_else(|| candidates().next())
+                .and_then(|p| p["connection_id"].as_str())
+                .and_then(|id| index.get(id).copied())
+                .filter(|c| c["settings"]["provider"] == provider);
+            chosen
+                .or_else(|| conns.iter().find(|c| c["settings"]["provider"] == provider))
                 .and_then(|c| c["id"].as_str())
                 .map(str::to_owned)
         });
@@ -317,6 +332,14 @@ impl VoicePanel {
                     .iter()
                     .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true),
             rows,
+            service_status: ["dots", "gpt_sovits"].map(|key| {
+                let slot = &s["local_services"][key];
+                (
+                    slot["message"].as_str().unwrap_or_default().to_owned(),
+                    slot["owned"] == true,
+                    matches!(slot["state"].as_str(), Some("starting" | "checking")),
+                )
+            }),
             local_directories: ["dots", "gpt_sovits"].map(|key| {
                 s["local_services"][key]["directory"]
                     .as_str()
@@ -345,6 +368,9 @@ impl VoicePanel {
             english,
             ready,
         )
+    }
+    pub fn service_starting(&self) -> bool {
+        self.service_status.iter().any(|(_, _, starting)| *starting)
     }
     pub fn current_name(&self) -> Option<&str> {
         self.rows
@@ -479,9 +505,29 @@ impl VoicePanel {
         .into_iter()
         .zip(self.local_connections.iter().zip(&self.local_directories))
         {
-            if connection.is_none() {
+            let Some(id) = connection else {
                 continue;
-            }
+            };
+            let (message, owned, starting) =
+                &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
+            ui.horizontal_wrapped(|ui| {
+                use danmakuvoice::preview_presets::LocalServiceAction::*;
+                ui.label(label);
+                for (op, zh, en, available) in [
+                    (Check, "检查", "Check", true),
+                    (Start, "启动", "Start", !owned && !starting),
+                    (Stop, "停止", "Stop", *owned),
+                ] {
+                    let button = ui.add_enabled(
+                        enabled && available,
+                        egui::Button::new(if english { en } else { zh }),
+                    );
+                    if button.clicked() {
+                        action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
+                    }
+                }
+                ui.weak(message);
+            });
             ui.horizontal_wrapped(|ui| {
                 let button = ui.add_enabled(
                     enabled,
