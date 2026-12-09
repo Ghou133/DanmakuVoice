@@ -266,10 +266,13 @@ impl Drop for Slot {
         }
     }
 }
+#[cfg(test)]
+type CatalogImageFixture = fn(&reqwest::Url) -> Option<Vec<u8>>;
+
 #[derive(Default)]
 pub(crate) struct Assets {
     #[cfg(test)]
-    pub(crate) catalog_fixture: Option<fn(&reqwest::Url) -> Option<Vec<u8>>>,
+    pub(crate) catalog_fixture: Option<CatalogImageFixture>,
     pub motion_allowed: bool,
     pub(crate) archive: String,
     session: Option<NativeRoomSession>,
