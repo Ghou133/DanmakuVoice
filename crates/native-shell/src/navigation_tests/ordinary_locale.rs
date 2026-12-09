@@ -395,7 +395,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         (173., drawer::Page::Room, "查看首次引导"),
         (277., drawer::Page::Voices, "播报弹幕"),
         (381., drawer::Page::Obs, "OBS 设置"),
-        (485., drawer::Page::Readings, "搜索读法"),
+        (485., drawer::Page::Readings, "找一个名字、词或表情"),
         (578., drawer::Page::General, "界面语言"),
         (624., drawer::Page::Advanced, "配置备份"),
     ] {
@@ -419,6 +419,113 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
     }
     click_at(&mut app, 989., 89.);
     assert!(!app.drawer);
+    drop(app);
+    cleanup.finish(Duration::from_secs(3)).unwrap();
+}
+#[test]
+fn moving_readings_keeps_keyboard_focus_and_waits_for_pending_close() {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let preview = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    let cleanup = bridge::Cleanup::default();
+    let mut app = scene_harness(false);
+    app.bridge = Some(bridge::Bridge::open_worker(
+        ctx.clone(),
+        cleanup.clone(),
+        false,
+        AuditionOutput::Memory(AudioWriter::memory_fixture(24000, 512)),
+        false,
+        move || Ok(preview),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.first_snapshot {
+        scene_frame(&mut app, &ctx, vec![]);
+        assert!(Instant::now() < deadline);
+    }
+    app.drawer = true;
+    app.reduced = false;
+    let run = |app: &mut App, time, events| {
+        let input = egui::RawInput {
+            time: Some(time),
+            events,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out
+    };
+    let click = |app: &mut App, time, x, y| {
+        let pos = egui::pos2(x, y);
+        for pressed in [true, false] {
+            let _ = run(
+                app,
+                time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    };
+    let _ = run(&mut app, 1., vec![]);
+    let _ = run(&mut app, 1.3, vec![]);
+    click(&mut app, 1.4, 960., 485.);
+    assert_eq!(app.drawer_page, drawer::Page::Readings);
+    let _ = run(&mut app, 1.4, vec![]);
+    let _ = run(&mut app, 1.45, vec![]);
+    let out = run(&mut app, 1.45, vec![]);
+    let position = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "找一个名字、词或表情" => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("animated readings search");
+    click(&mut app, 1.45, position.x, position.y);
+    let focus = ctx.memory(|m| m.focused()).expect("readings search focus");
+    let _ = run(
+        &mut app,
+        1.75,
+        vec![egui::Event::Text("motion draft".into())],
+    );
+    let out = run(&mut app, 1.76, vec![]);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(focus));
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="motion draft"))
+    );
+    app.bridge.as_mut().unwrap().pending = true;
+    click(&mut app, 2., 200., 250.);
+    assert!(app.drawer && app.readings.is_some());
+    assert_eq!(app.leave.dest, Some(Nav::CloseDrawer));
+    app.bridge.as_mut().unwrap().pending = false;
+    let _ = run(&mut app, 2.1, vec![]);
+    assert!(!app.drawer && app.readings.is_none());
+    let _ = run(&mut app, 2.1, vec![]);
+    let out = run(&mut app, 2.21, vec![]);
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="motion draft"))
+    );
+    let out = run(&mut app, 2.34, vec![]);
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="motion draft"))
+    );
     drop(app);
     cleanup.finish(Duration::from_secs(3)).unwrap();
 }

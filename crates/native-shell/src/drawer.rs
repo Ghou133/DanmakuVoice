@@ -1,3 +1,4 @@
+use super::drawer_motion::Pose;
 use super::{App, Nav, backup, onboarding, settings, sound_file};
 use crate::bridge::View;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -31,53 +32,171 @@ impl Page {
     }
 }
 
+// Register one input layer over the client area. The live editor is drawn once
+// on this same layer, even while its position and opacity are changing.
+pub(super) struct Surface {
+    pub ui: Ui,
+    pub panel: Rect,
+    pub outside: bool,
+    first: usize,
+}
+
+impl Surface {
+    pub fn new(
+        parent: &Ui,
+        window: Rect,
+        panel: Rect,
+        night: bool,
+        pose: Pose,
+        glass: &danmaku_native_scene::GlassBackdrop,
+    ) -> Self {
+        let veil = Rect::from_min_max(window.min + vec2(0., 40.), window.max);
+        let panel = panel.translate(vec2(24. * (1. - pose.sheet), 0.));
+        egui::Area::new("settings-surface".into())
+            .order(egui::Order::Middle)
+            .movable(false)
+            .constrain(false)
+            .fade_in(false)
+            .fixed_pos(veil.min)
+            .default_size(veil.size())
+            .show(parent.ctx(), |ui| {
+                ui.set_min_size(veil.size());
+                ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+                let p = ui.painter();
+                p.rect_filled(
+                    veil,
+                    0.,
+                    Color32::from_rgba_unmultiplied(4, 4, 10, (89.25 * pose.scrim).round() as u8),
+                );
+                let mut sheet = p.with_clip_rect(veil);
+                sheet.set_opacity(pose.sheet);
+                glass.paint_sheet(&sheet, panel, night);
+                let pointer_only = Sense::click() - Sense::focusable_noninteractive();
+                let outside = ui
+                    .interact(veil, ui.id().with("scrim"), pointer_only)
+                    .clicked();
+                ui.interact(panel, ui.id().with("sheet"), pointer_only);
+                let first = ui
+                    .ctx()
+                    .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0));
+                let mut content = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings-drawer")
+                        .max_rect(panel.shrink2(vec2(25., 21.))),
+                );
+                content.set_clip_rect(veil.intersect(panel.shrink2(vec2(25., 21.))));
+
+                Self {
+                    ui: content,
+                    panel,
+                    outside,
+                    first,
+                }
+            })
+            .inner
+    }
+    // Capture outgoing content at full intensity before applying this frame's
+    // opacity. A close during entry starts its own CSS keyframe at opacity 1.
+    pub fn fade_contents(&self, alpha: f32) {
+        if alpha >= 1. {
+            return;
+        }
+        self.ui.ctx().graphics_mut(|graphics| {
+            if let Some(list) = graphics.get_mut(self.ui.layer_id()) {
+                for i in self.first..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |entry| {
+                        egui::epaint::shape_transform::adjust_colors(
+                            &mut entry.shape,
+                            move |color| {
+                                if *color != Color32::PLACEHOLDER {
+                                    *color = color.gamma_multiply(alpha);
+                                }
+                            },
+                        );
+                    });
+                }
+            }
+        });
+    }
+}
+
+// Retain paint only after a close request. Never run the dismissed editor again.
+#[derive(Default)]
+pub(super) struct ExitPaint {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    origin: Pos2,
+}
+
+impl ExitPaint {
+    pub fn remember(&mut self, surface: &Surface) {
+        self.origin = surface.panel.min;
+        self.shapes = surface.ui.ctx().graphics(|g| {
+            g.get(surface.ui.layer_id())
+                .into_iter()
+                .flat_map(|list| list.all_entries().skip(surface.first))
+                .cloned()
+                .collect()
+        });
+    }
+
+    pub fn show(&self, surface: &Surface, alpha: f32) {
+        let delta = surface.panel.min - self.origin;
+        for item in &self.shapes {
+            let mut p = surface
+                .ui
+                .painter()
+                .with_clip_rect(item.clip_rect.translate(delta));
+            p.set_opacity(alpha);
+            let mut shape = item.shape.clone();
+            shape.translate(delta);
+            p.add(shape);
+        }
+    }
+}
+
 impl App {
+    pub(super) fn nested_drawer_editor(&self) -> bool {
+        self.guide.is_some()
+            || self.rule_toggles_open
+            || self.backup_open
+            || self.obs_pane.is_open()
+            || self.bridge.as_ref().is_some_and(|b| {
+                b.console_pane.is_open()
+                    || b.overlay_pane.is_open()
+                    || b.clear_review.is_some()
+                    || b.logout_review.is_some()
+            })
+            || self.editing_preset.is_some()
+            || self.dots_form.is_some()
+            || self.reference.is_some()
+            || self.model_form.is_some()
+    }
     pub(super) fn show_drawer(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut Ui,
         frame: &mut eframe::Frame,
-        panel: Rect,
         english: bool,
         night: bool,
         now: Instant,
+        pose: Pose,
     ) {
-        let origin = panel.min + vec2(25., 21.);
-        let size = panel.size() - vec2(50., 40.);
-        egui::Area::new("settings-drawer".into())
-            .order(egui::Order::Middle)
-            .movable(false)
-            .fade_in(false)
-            .fixed_pos(origin)
-            .default_size(size)
-            .show(ctx, |ui| {
-                ui.set_width(size.x);
-                ui.set_height(size.y);
-                ui.set_clip_rect(Rect::from_min_size(origin, size));
-                let ink = style(ui, night);
-                // Nested editors own their own save, discard and back controls.
-                let nested = self.guide.is_some()
-                    || self.rule_toggles_open
-                    || self.backup_open
-                    || self.obs_pane.is_open()
-                    || self.bridge.as_ref().is_some_and(|b| {
-                        b.console_pane.is_open()
-                            || b.overlay_pane.is_open()
-                            || b.clear_review.is_some()
-                            || b.logout_review.is_some()
-                    });
-                let back =
-                    self.drawer_page != Page::Home && self.drawer_page != Page::About && !nested;
-                if let Some(action) = heading(ui, self.drawer_page, back, english, ink) {
-                    self.leave.request(action, now);
-                }
-                let height = (origin.y + size.y - ui.next_widget_position().y).max(1.);
-                egui::ScrollArea::vertical()
-                    .id_salt(("settings-page", self.drawer_page))
-                    .max_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.drawer_contents(ui, frame, english, ink, height, now);
-                    });
+        let bottom = ui.max_rect().bottom();
+        let ink = style(ui, night);
+        // Nested editors own their own save, discard and back controls.
+        let back = self.drawer_page != Page::Home
+            && self.drawer_page != Page::About
+            && !self.nested_drawer_editor();
+        if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose) {
+            self.leave.request(action, now);
+        }
+        let height = (bottom - ui.next_widget_position().y).max(1.);
+        let mut body = page_body(ui, pose);
+        egui::ScrollArea::vertical()
+            .id_salt(("settings-page", self.drawer_page))
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(&mut body, |ui| {
+                self.drawer_contents(ui, frame, english, ink, height, now);
             });
     }
 
@@ -400,12 +519,22 @@ pub(super) fn style(ui: &mut Ui, night: bool) -> Color32 {
     ink
 }
 
+pub(super) fn page_body(ui: &mut Ui, pose: Pose) -> Ui {
+    let rect = ui
+        .available_rect_before_wrap()
+        .translate(vec2(pose.page_x, 0.));
+    let mut body = ui.new_child(egui::UiBuilder::new().id_salt("page-body").max_rect(rect));
+    body.multiply_opacity(pose.page_alpha);
+    body
+}
+
 pub(super) fn heading(
     ui: &mut Ui,
     page: Page,
     back: bool,
     english: bool,
     ink: Color32,
+    pose: Pose,
 ) -> Option<Nav> {
     let mut action = None;
     let (title, subtitle) = page.labels(english);
@@ -430,10 +559,14 @@ pub(super) fn heading(
         },
     );
     let galley = ui.painter().layout_job(job);
-    let title_rect = Align2::LEFT_CENTER.anchor_size(left, galley.size());
-    ui.painter().galley(title_rect.min, galley, ink);
+    let mut title_painter = ui.painter().clone();
+    if pose.page_x != 0. {
+        title_painter.multiply_opacity(pose.page_alpha);
+    }
+    let title_rect = Align2::LEFT_CENTER.anchor_size(left + vec2(pose.page_x, 0.), galley.size());
+    title_painter.galley(title_rect.min, galley, ink);
     if !english || !title.eq_ignore_ascii_case(subtitle) {
-        ui.painter().text(
+        title_painter.text(
             title_rect.right_center() + vec2(12., 2.),
             Align2::LEFT_CENTER,
             subtitle,
