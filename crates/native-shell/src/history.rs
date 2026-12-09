@@ -556,7 +556,12 @@ impl HistoryPane {
             if std::mem::take(&mut card.focus_back) {
                 back.request_focus();
             }
-            if back.clicked() {
+            let escape = ui.is_enabled()
+                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if back.clicked() || escape {
                 self.return_focus = Some(card.origin_sequence);
                 self.close_viewer();
                 return None;
