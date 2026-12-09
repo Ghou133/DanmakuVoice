@@ -4,6 +4,15 @@ use danmakuvoice_engine::{audio::AudioWriter, storage::DataStore};
 
 #[test]
 fn ordinary_drawer_persists_language_without_replacing_draft() {
+    exercise_drawer(false);
+}
+
+#[test]
+fn opening_settings_releases_selected_history_viewer() {
+    exercise_drawer(true);
+}
+
+fn exercise_drawer(with_viewer: bool) {
     for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
         assert_eq!(std::env::var(key).as_deref(), Ok("http://127.0.0.1:1"));
     }
@@ -42,6 +51,7 @@ fn ordinary_drawer_persists_language_without_replacing_draft() {
         move || {
             let preview = OfflinePreview::open_account_profile(Some(&home))?;
             preview.seed_chat_fixture(port)?;
+            preview.seed_viewer_fixture()?;
             Ok(preview)
         },
     ));
@@ -60,6 +70,25 @@ fn ordinary_drawer_persists_language_without_replacing_draft() {
     click_settings_control(&mut app, &ctx, "说点什么…");
     scene_frame(&mut app, &ctx, vec![egui::Event::Text("湖🙂岸".into())]);
     assert_eq!(app.bridge.as_ref().unwrap().chat.draft(), "湖🙂岸");
+    if with_viewer {
+        scene_frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(24., 570.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: vec2(0., -6.),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        ready(&mut app, "绑定样例");
+        click_settings_control(&mut app, &ctx, "绑定样例");
+        let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
+        assert_eq!(app.history.alias_target(head), Some((2, "同名")));
+    }
     let gear = egui::pos2(880., 20.);
     for pressed in [true, false] {
         scene_frame(
@@ -77,6 +106,7 @@ fn ordinary_drawer_persists_language_without_replacing_draft() {
         );
     }
     assert!(app.drawer);
+    let retained_viewer = app.history.viewer_open();
     ready(&mut app, "界面语言");
     click_settings_control(&mut app, &ctx, "English");
     ready(&mut app, "Interface language");
@@ -88,5 +118,9 @@ fn ordinary_drawer_persists_language_without_replacing_draft() {
     assert_eq!(
         store.load_desktop_preferences().unwrap().language,
         LanguagePreference::English
+    );
+    assert!(
+        !retained_viewer,
+        "opening settings must release the previous viewer identity"
     );
 }
