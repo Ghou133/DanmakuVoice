@@ -26,6 +26,7 @@ impl LakeVolume {
         let response = ui.interact(bounds, ui.id().with("lake-volume"), Sense::click());
         let hovered = ui.rect_contains_pointer(wheel_bounds);
         let mut next = value;
+        let focused = response.has_focus();
         ui.input(|i| {
             for event in &i.events {
                 match event {
@@ -34,7 +35,7 @@ impl LakeVolume {
                     }
                     egui::Event::Key {
                         key, pressed: true, ..
-                    } if response.has_focus() => match key {
+                    } if focused => match key {
                         Key::Home => next = 0,
                         Key::End => next = 100,
                         Key::ArrowLeft | Key::ArrowDown => next = step(next, false),
