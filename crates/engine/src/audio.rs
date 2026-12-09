@@ -194,7 +194,36 @@ pub struct AudioWriter {
     pub channels: u16,
 }
 
+/// Samples the callback position without keeping the output queue alive.
+#[derive(Clone, Debug)]
+pub struct AudioProgressReader {
+    shared: std::sync::Weak<Shared>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+impl AudioProgressReader {
+    pub fn fraction_for(&self, job_id: u64) -> Option<f32> {
+        let writer = AudioWriter {
+            shared: self.shared.upgrade()?,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        };
+        let progress = writer.progress();
+        (progress.job_id == job_id && progress.queued_ms > 0)
+            .then(|| (progress.played_ms as f64 / progress.queued_ms as f64).clamp(0.0, 1.0) as f32)
+    }
+}
+
 impl AudioWriter {
+    pub fn progress_reader(&self) -> AudioProgressReader {
+        AudioProgressReader {
+            shared: Arc::downgrade(&self.shared),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        }
+    }
+
     pub(crate) fn activate_for(
         &self,
         job_id: u64,
@@ -841,6 +870,28 @@ impl AudioWriter {
     pub fn fill_fixture_output(&self, target: &mut [f32]) {
         fill(target, &self.shared, |sample| sample);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn caption_progress_tracks_only_the_active_writer_job() {
+    let writer = test_writer(1000, 1, 128);
+    let reader = writer.progress_reader();
+    writer.activate(17);
+    assert_eq!(reader.fraction_for(17), None);
+    writer
+        .push_interleaved(17, &[0.25; 90], &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(writer.render_test_frames(30), vec![0.25; 30]);
+    assert_eq!(reader.fraction_for(18), None);
+    assert_eq!(reader.fraction_for(17), Some(0.5));
+    assert_eq!(writer.render_test_frames(30), vec![0.25; 30]);
+    assert_eq!(reader.fraction_for(17), Some(1.0));
+    writer.cancel_active();
+    assert_eq!(reader.fraction_for(17), None);
+    drop(writer);
+    assert_eq!(reader.fraction_for(17), None);
 }
 
 #[cfg(test)]

@@ -909,6 +909,21 @@ mod receive_authority_tests {
                 Some(&first),
                 "the lake replaced a speaking message"
             );
+            // Exercise the normal room projection with a callback-sized memory sink.
+            let writer = danmakuvoice_engine::audio::AudioWriter::memory_fixture(1000, 128);
+            writer.activate(job_id);
+            let speaking = updates.frame_with_output(|_| Some(writer.progress_reader()));
+            assert_eq!(speaking.featured(), Some(&first));
+            assert!(speaking.caption_speaking());
+            assert_eq!(speaking.caption_fraction(), None);
+            writer
+                .push_interleaved(job_id, &[0.25; 90], &CancellationToken::new())
+                .await
+                .unwrap();
+            writer.fill_fixture_output(&mut [0.; 30]);
+            assert_eq!(speaking.caption_fraction(), Some(0.5));
+            writer.cancel_active();
+            assert_eq!(speaking.caption_fraction(), None);
             release.send(()).unwrap();
             let receipt = receipts
                 .wait_for(|s| !s.recent.is_empty())

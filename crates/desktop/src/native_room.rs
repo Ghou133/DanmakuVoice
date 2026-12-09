@@ -74,9 +74,19 @@ pub struct NativeRoomFrame {
     pub history: HistoryStats,
     pub latest: Option<LiveEvent>,
     speaking: Option<LiveEvent>,
+    clock: Option<(u64, danmakuvoice_engine::audio::AudioProgressReader)>,
 }
 
 impl NativeRoomFrame {
+    pub fn caption_speaking(&self) -> bool {
+        self.running && self.speaking.is_some() && self.clock.is_some()
+    }
+
+    pub fn caption_fraction(&self) -> Option<f32> {
+        let (job, reader) = self.clock.as_ref()?;
+        reader.fraction_for(*job)
+    }
+
     pub fn featured(&self) -> Option<&LiveEvent> {
         self.speaking.as_ref().or(self.latest.as_ref())
     }
@@ -88,6 +98,7 @@ pub struct NativeRoomUpdates {
     rx: watch::Receiver<LiveSnapshot>,
     history: LiveHistory,
     source: std::sync::Weak<LiveController>,
+    app: std::sync::Weak<Mutex<Controller>>,
     queue: Option<watch::Receiver<QueueSnapshot>>,
 }
 
@@ -109,7 +120,32 @@ impl NativeRoomUpdates {
         self.rx.changed().await.is_ok()
     }
 
+    fn output_reader(&self) -> Option<danmakuvoice_engine::audio::AudioProgressReader> {
+        let app = self.app.upgrade()?;
+        let state = app.lock().ok()?;
+        let source = self.source.upgrade()?;
+        if state.live_generation != self.session.generation
+            || state.stopping
+            || state.live_receive_only
+            || state.shutdown.is_cancelled()
+            || !state
+                .live
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(live, &source))
+        {
+            return None;
+        }
+        Some(state.audio.as_ref()?.writer.progress_reader())
+    }
+
     pub fn frame(&mut self) -> NativeRoomFrame {
+        self.frame_with_output(Self::output_reader)
+    }
+
+    pub(super) fn frame_with_output(
+        &mut self,
+        reader: impl FnOnce(&Self) -> Option<danmakuvoice_engine::audio::AudioProgressReader>,
+    ) -> NativeRoomFrame {
         if self.queue.is_none() {
             self.queue = self.source.upgrade().and_then(|live| live.playback_state());
         }
@@ -119,16 +155,24 @@ impl NativeRoomUpdates {
             let job = snapshot.current.as_ref()?;
             let event = &job.preview.event;
             (live.running && job.origin == JobOrigin::Live && live.room_id == Some(event.room_id))
-                .then(|| event.clone())
+                .then(|| (job.id, event.clone()))
         });
+        let running = live.running;
+        let status = room_state(&live.room_state).0;
+        let latest = live.recent_events.last().cloned();
+        drop(live);
+        let clock = speaking
+            .as_ref()
+            .and_then(|(job, _)| reader(self).map(|clock| (*job, clock)));
         NativeRoomFrame {
             session: self.session,
             account_uid: self.uid,
-            speaking,
-            running: live.running,
-            status: room_state(&live.room_state).0,
+            speaking: speaking.map(|(_, event)| event),
+            clock,
+            running,
+            status,
             history: self.history.stats(),
-            latest: live.recent_events.last().cloned(),
+            latest,
         }
     }
 }
@@ -250,6 +294,7 @@ impl crate::OfflinePreview {
                 rx,
                 history: state.live_history.clone(),
                 source,
+                app: Arc::downgrade(&app.0),
                 queue: None,
             })
         }
