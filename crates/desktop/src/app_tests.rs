@@ -5809,6 +5809,38 @@ async fn doubao_resume_command_succeeds_and_snapshot_exposes_pause_reason() {
 }
 
 #[test]
+fn retired_doubao_web_attempt_cannot_replace_cancelled_or_newer_feedback() {
+    let (_dir, app) = isolated(false);
+    let before = app.snapshot().unwrap()["connections"].clone();
+    let (first, _, _) = app.begin_doubao_web_login(None).unwrap();
+    assert!(app.cancel_doubao_web_login(Some(first)));
+    app.fail_doubao_web_login(first, "late failure".into());
+    assert_eq!(
+        app.snapshot().unwrap()["doubao_web_login"]["status"],
+        "cancelled"
+    );
+    let (retry, _, _) = app.begin_doubao_web_login(None).unwrap();
+    assert!(!app.cancel_doubao_web_login(Some(first)));
+    app.fail_doubao_web_login(first, "old failure".into());
+    assert_eq!(
+        app.snapshot().unwrap()["doubao_web_login"]["status"],
+        "waiting"
+    );
+    app.fail_doubao_web_login(retry, "fixture window unavailable".into());
+    assert_eq!(
+        app.snapshot().unwrap()["doubao_web_login"]["status"],
+        "failed"
+    );
+    let (next, _, _) = app.begin_doubao_web_login(None).unwrap();
+    app.stop_owned_local_services();
+    assert!(
+        !app.complete_doubao_web_login(next, b"sessionid=synthetic")
+            .unwrap()
+    );
+    assert_eq!(app.snapshot().unwrap()["connections"], before);
+}
+
+#[test]
 fn doubao_web_login_lifecycle_saves_cookie_and_updates_snapshot() {
     let (_directory, app) = isolated(false);
     let initial = app.snapshot().unwrap();

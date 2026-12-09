@@ -3196,6 +3196,8 @@ impl Application {
     pub fn fail_doubao_web_login(&self, generation: u64, message: String) {
         if let Ok(mut state) = self.lock()
             && state.doubao_web_generation == generation
+            && state.doubao_web_login.active
+            && !state.shutdown.is_cancelled()
         {
             state.doubao_web_cancel.cancel();
             state.doubao_web_connection = None;
