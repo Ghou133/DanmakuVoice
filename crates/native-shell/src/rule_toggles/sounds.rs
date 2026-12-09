@@ -297,6 +297,17 @@ mod tests {
     #[cfg(feature = "qa-fixtures")]
     #[test]
     fn native_audition_click_decodes_selected_asset_to_memory_and_rejects_stale_actions() {
+        audition_fixture(false);
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn keyword_editor_pointer_decodes_bound_asset_to_memory() {
+        audition_fixture(true);
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    fn audition_fixture(editor: bool) {
         use crate::{
             bridge::{Bridge, Cleanup},
             rule_toggles::RulePaneAction,
@@ -348,6 +359,20 @@ mod tests {
         for sample in &pcm {
             wave.extend(sample.to_le_bytes());
         }
+        if editor {
+            let decoy = temp.path().join("silence.wav");
+            let mut silent = wave.clone();
+            silent[44..].fill(0);
+            std::fs::write(&decoy, silent).unwrap();
+            bridge.edit_rule_toggle(
+                RulePaneAction::Sound(Action::ChooseFile {
+                    revision: bridge.view.as_ref().unwrap().revision,
+                    replace: None,
+                }),
+                || Ok(Some(decoy)),
+            );
+            assert!(wait(&mut bridge).is_empty());
+        }
         std::fs::write(&path, wave).unwrap();
         let before = bridge.view.as_ref().unwrap().revision;
         bridge.edit_rule_toggle(
@@ -360,52 +385,104 @@ mod tests {
         assert!(wait(&mut bridge).is_empty());
         let view = bridge.view.as_ref().unwrap();
         let revision = view.revision;
-        let model = view.rule_toggles.sounds.clone();
-        assert_eq!(model.assets.len(), 1);
-        let asset_id = model.assets[0].id.clone();
-
-        let mut pos = egui::Pos2::ZERO;
-        for pressed in [None, Some(true), Some(false)] {
-            let events = pressed.map_or_else(Vec::new, |pressed| {
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: PointerButton::Primary,
-                        modifiers: Modifiers::NONE,
+        let assets = &view.rule_toggles.sounds.assets;
+        assert_eq!(assets.len(), 1 + usize::from(editor));
+        let asset_id = assets
+            .iter()
+            .find(|asset| asset.name.contains("fixture"))
+            .unwrap()
+            .id
+            .clone();
+        if editor {
+            bridge.edit_rule_toggle(
+                RulePaneAction::Sound(Action::Edit(SoundEdit {
+                    revision,
+                    change: SoundChange::SaveRule {
+                        row: None,
+                        rule: SoundRule {
+                            trigger: "splash".into(),
+                            asset_id: asset_id.clone(),
+                        },
                     },
-                ]
-            });
-            let mut action = None;
-            let mut frame = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    action = model.show(ui, revision, true, true);
-                },
+                })),
+                || panic!("unexpected picker"),
             );
-            if pressed.is_none() {
-                pos = frame
-                    .shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(t) if t.galley.text() == "Play sound" => {
-                            Some(t.pos + t.galley.size() * 0.5)
-                        }
-                        _ => None,
-                    })
-                    .expect("painted library preview control");
-            }
-            frame.textures_delta.clear();
-            if pressed == Some(false) {
-                bridge.edit_rule_toggle(RulePaneAction::Sound(action.expect("click")), || {
-                    panic!("audition reopened picker")
+            assert!(wait(&mut bridge).is_empty());
+        }
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let model = view.rule_toggles.sounds.clone();
+
+        let buttons: &[&str] = if editor {
+            &["Edit", "Play sound"]
+        } else {
+            &["Play sound"]
+        };
+        for &button in buttons {
+            let mut pos = egui::Pos2::ZERO;
+            for pressed in [None, Some(true), Some(false)] {
+                let events = pressed.map_or_else(Vec::new, |pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
                 });
-            } else {
-                assert!(action.is_none());
+                let mut action = None;
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = model.show(ui, revision, true, true);
+                    },
+                );
+                if pressed.is_none() {
+                    let labels: Vec<_> = frame
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Text(t) => {
+                                Some((t.galley.text(), t.pos + t.galley.size() * 0.5))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let candidates = if editor && button == "Play sound" {
+                        let start = labels
+                            .iter()
+                            .position(|(label, _)| *label == "Keyword")
+                            .unwrap();
+                        let end = labels
+                            .iter()
+                            .position(|(label, _)| *label == "Save rule")
+                            .unwrap();
+                        &labels[start..end]
+                    } else {
+                        &labels[..]
+                    };
+                    pos = candidates
+                        .iter()
+                        .find(|(label, _)| *label == button)
+                        .unwrap()
+                        .1;
+                }
+                frame.textures_delta.clear();
+                if pressed == Some(false) && button == "Play sound" {
+                    assert!(
+                        matches!(&action, Some(Action::Audition(req)) if req.asset_id == asset_id && req.revision == revision)
+                    );
+                    bridge.edit_rule_toggle(RulePaneAction::Sound(action.expect("click")), || {
+                        panic!("audition reopened picker")
+                    });
+                } else {
+                    assert!(action.is_none());
+                }
             }
         }
         let samples = wait(&mut bridge);
@@ -417,6 +494,11 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        if editor {
+            drop(bridge);
+            cleanup.finish(Duration::from_secs(4)).unwrap();
+            return;
+        }
         for (rev, id) in [
             (before, asset_id.clone()),
             (revision, "removed-id".to_owned()),
