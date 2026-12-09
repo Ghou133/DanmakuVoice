@@ -3439,11 +3439,7 @@ mod navigation_tests {
 }
 
 fn history_count(n: u64, english: bool) -> String {
-    if english {
-        format!("{n} {} in the lake", if n == 1 { "word" } else { "words" })
-    } else {
-        format!("{n} 句沉在湖里")
-    }
+    format!("{n} {}", history::count_label(n, english, false))
 }
 #[cfg(test)]
 mod history_count_tests {
@@ -3451,8 +3447,8 @@ mod history_count_tests {
     #[test]
     fn surface_uses_the_current_count_in_either_language() {
         assert_eq!(history_count(0, false), "0 句沉在湖里");
-        assert_eq!(history_count(1, true), "1 word in the lake");
-        assert_eq!(history_count(113, true), "113 words in the lake");
+        assert_eq!(history_count(1, true), "1 message rests in the lake");
+        assert_eq!(history_count(113, true), "113 messages rest in the lake");
         #[cfg(feature = "qa-fixtures")]
         assert_eq!(
             history_count(super::fixture::count(), false),

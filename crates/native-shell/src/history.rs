@@ -94,6 +94,15 @@ pub(crate) fn stats_rect(window: egui::Rect) -> egui::Rect {
     )
 }
 
+pub(crate) fn count_label(messages: u64, english: bool, expanded: bool) -> &'static str {
+    match (english, messages, expanded) {
+        (true, 1, _) => "message rests in the lake",
+        (true, _, _) => "messages rest in the lake",
+        (false, _, true) => "句弹幕沉在湖里",
+        (false, _, false) => "句沉在湖里",
+    }
+}
+
 fn duration_line(elapsed_ms: u64, english: bool) -> String {
     let hours = elapsed_ms / 3_600_000;
     let minutes = elapsed_ms / 60_000 % 60;
@@ -145,13 +154,7 @@ impl HistoryHead {
                 ))
                 .color(ink),
         );
-        let label = if !english {
-            "句弹幕沉在湖里"
-        } else if self.total == 1 {
-            "message rests in the lake"
-        } else {
-            "messages rest in the lake"
-        };
+        let label = count_label(self.total, english, true);
         pane.label(egui::RichText::new(label).size(15.).color(secondary));
         pane.add_space(6.);
         if let Some(start) = self.platform_since_ms.or(self.since_ms)
