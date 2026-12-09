@@ -2223,6 +2223,86 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_onboarding_reaches_receive_without_a_voice_in_both_languages() {
+        use crate::native_login_trial_host::{NativeLoginTrialHost, Phase};
+        use crate::onboarding::Guide;
+        for english in [false, true] {
+            let tr = |zh, en| if english { en } else { zh };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let (host, _worker) = NativeLoginTrialHost::saved();
+            let snapshot =
+                |uid: Option<u64>, room: Option<u64>| {
+                    crate::onboarding::OnboardingView::read(&serde_json::json!({
+                    "network_disabled":true, "onboarding_done":false,"account":{"user_id":uid},
+                    "setup":{"mode":"account","uid":uid,"room_id":room}
+                }), None).unwrap()
+                };
+            let fresh = snapshot(None, None);
+            let ready = snapshot(Some(11), Some(77));
+            let mut guide = Guide::resume(&fresh);
+            let mut press = |label, view: &_| {
+                click(&ctx, label, |ui| {
+                    guide.show_account(ui, view, english, &host, 9)
+                })
+            };
+            press(tr("开始", "Start"), &fresh);
+            press(tr("返回", "Back"), &fresh);
+            press(tr("开始", "Start"), &fresh);
+            press(tr("继续", "Continue"), &ready);
+            press(tr("暂时只看弹幕", "Just show messages"), &ready);
+            press(tr("返回", "Back"), &ready);
+            let out = ctx.run_ui(Default::default(), |ui| {
+                guide.show_account(ui, &ready, english, &host, 9);
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some(tr("暂时只看弹幕", "Just show messages")))
+            );
+            assert!(nodes.iter().any(|(_, node)| node.value()
+                == Some(tr(
+                    "尚未选择默认声音，仍可接收弹幕。",
+                    "No default voice selected. You can still receive chat."
+                ))));
+            click(&ctx, tr("暂时只看弹幕", "Just show messages"), |ui| {
+                guide.show_account(ui, &ready, english, &host, 9)
+            });
+            let entry = click(&ctx, tr("进入直播间", "Enter room"), |ui| {
+                guide.show_account(ui, &ready, english, &host, 9)
+            })
+            .unwrap();
+            assert_eq!(
+                (entry.uid, entry.room, entry.revision, entry.speech),
+                (11, 77, 9, false)
+            );
+            let configured = crate::onboarding::OnboardingView::read(
+                &serde_json::json!({
+                    "network_disabled":true,"onboarding_done":false,"account":{"user_id":11},
+                    "setup":{"mode":"account","uid":11,"room_id":77,"tts_enabled":false},
+                    "rules":{"default_preset_id":"fixture"}
+                }),
+                Some("Demo"),
+            )
+            .unwrap();
+            click(&ctx, tr("返回", "Back"), |ui| {
+                guide.show_account(ui, &configured, english, &host, 10)
+            });
+            click(&ctx, tr("使用声音：Demo", "Use voice: Demo"), |ui| {
+                guide.show_account(ui, &configured, english, &host, 10)
+            });
+            let entry = click(&ctx, tr("进入直播间", "Enter room"), |ui| {
+                guide.show_account(ui, &configured, english, &host, 10)
+            })
+            .unwrap();
+            assert!(entry.speech);
+            assert!(matches!(host.snapshot().phase, Phase::Idle));
+        }
+    }
+
+    #[test]
     fn saved_account_guide_requests_login_only_on_the_explicit_button() {
         use crate::native_login_trial_host::{NativeLoginTrialHost, Phase};
         let parent = tempfile::tempdir().unwrap();
