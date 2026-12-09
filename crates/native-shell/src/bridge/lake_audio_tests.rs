@@ -23,6 +23,13 @@ impl Lake {
         Self::profile(parent, false)
     }
     fn profile(parent: PathBuf, viewers: bool) -> Self {
+        Self::with_output(parent, viewers, AuditionOutput::Memory)
+    }
+    fn with_output(
+        parent: PathBuf,
+        viewers: bool,
+        output: impl FnOnce(AudioWriter) -> AuditionOutput,
+    ) -> Self {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, true).unwrap();
         let pcm = AudioWriter::memory_fixture(24_000, 32_768);
@@ -33,7 +40,7 @@ impl Lake {
             ctx.clone(),
             cleanup.clone(),
             false,
-            AuditionOutput::Memory(pcm.clone()),
+            output(pcm.clone()),
             false,
             move || {
                 let preview = OfflinePreview::open_account_profile(Some(&parent))?;
@@ -165,6 +172,8 @@ fn setup(parent: &std::path::Path) -> PathBuf {
     db.save_desktop_preferences(&prefs).unwrap();
     path
 }
+
+mod catalog_tests;
 
 #[test]
 fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
