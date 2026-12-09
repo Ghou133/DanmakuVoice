@@ -36,6 +36,7 @@ mod lake_volume;
 mod live_fixture;
 #[cfg(feature = "qa-fixtures")]
 mod live_fixture_scene;
+mod motion;
 mod native_login_trial_host;
 mod native_login_trial_view;
 #[cfg(feature = "native-receive-trial")]
@@ -379,6 +380,7 @@ struct App {
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
     reduced: bool,
+    motion: motion::Preference,
     drawer: bool,
     draft: String,
     bridge: Option<bridge::Bridge>,
@@ -719,6 +721,13 @@ impl App {
 }
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let active =
+            ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
+        self.reduced = self.motion.refresh(active, motion::read);
+        if self.reduced {
+            self.transition = None;
+            self.click_origin = None;
+        }
         if let Some(guide) = &mut self.guide
             && ctx.input(|i| i.viewport().minimized.unwrap_or(false))
         {
@@ -2048,7 +2057,10 @@ impl eframe::App for App {
                         if let Some(b) = &mut self.bridge {
                             settings::diagnostics(ui, b, english);
                         }
-                        ui.checkbox(&mut self.reduced, "减少动态效果");
+                        ui.checkbox(
+                            &mut self.motion.simulate,
+                            "模拟减少动态效果（仍遵循系统设置）",
+                        );
                         if ui.button("播放水波动画（两秒）").clicked() {
                             self.anim_until = Some(now + Duration::from_secs(2));
                         }
@@ -2598,6 +2610,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "未连接业务引擎（仅画面）"
             }
             .into();
+            let mut motion = motion::Preference::attach(cc)?;
+            let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {
                 #[cfg(feature = "native-receive-trial")]
                 receive_trial,
@@ -2638,7 +2652,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 obs_pane: Default::default(),
                 readings: None,
                 first_snapshot: false,
-                reduced: false,
+                reduced,
+                motion,
                 drawer,
                 draft: String::new(),
                 bridge,
@@ -2720,6 +2735,7 @@ mod navigation_tests {
             readings: None,
             first_snapshot: false,
             reduced: true,
+            motion: motion::Preference::simulated(),
             drawer: false,
             draft: String::new(),
             bridge: None,
@@ -3060,6 +3076,29 @@ mod navigation_tests {
                     .unwrap()
                     .onboarding_done
             );
+        }
+    }
+
+    #[test]
+    fn interactive_day_and_night_keep_readable_content_under_system_reduction() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, true).unwrap();
+        let mut app = scene_harness(false);
+        app.motion = Default::default();
+        app.reduced = app.motion.refresh(true, || Some(0));
+        assert!(app.reduced);
+        app.anim_until = Some(Instant::now() + Duration::from_secs(2));
+        for (day, title) in [(false, "evening"), (true, "afternoon")] {
+            app.options.day = day;
+            let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert!(labels.iter().any(|label| label.contains(title)));
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| label.contains("waiting for the first word"))
+            );
+            assert!(app.transition.is_none());
+            assert!(pacing::next_frame(true, false, app.reduced, true).is_none());
         }
     }
 
