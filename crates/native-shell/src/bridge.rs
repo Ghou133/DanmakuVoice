@@ -87,6 +87,7 @@ enum Command {
     Backup,
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
+    DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
     RuleSample(danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest),
@@ -259,6 +260,11 @@ impl Bridge {
                         };
                         send(Reply::Preset { receipt, view });
                     }
+                    Command::DefaultPreset(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.select_default_preset(edit))
+                            .and_then(View::read),
+                    )),
                     Command::Reading(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_reading(edit))
@@ -398,6 +404,12 @@ impl Bridge {
     }
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
+    }
+    pub fn select_default_preset(
+        &mut self,
+        edit: danmakuvoice::preview_presets::DefaultPresetEdit,
+    ) {
+        self.queue_change(Command::DefaultPreset(edit));
     }
     pub fn edit_rule_toggle(&mut self, edit: impl Into<crate::rule_toggles::RulePaneAction>) {
         self.queue_change(match edit.into() {

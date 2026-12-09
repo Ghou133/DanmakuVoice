@@ -18,6 +18,12 @@ pub struct PresetEdit {
     pub volume: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultPresetEdit {
+    pub revision: u64,
+    pub id: String,
+}
+
 fn is_demo(preset: &VoicePreset) -> bool {
     preset.id == DEMO_PRESET_ID
         && preset.connection_id == DEMO_CONNECTION_ID
@@ -27,6 +33,20 @@ fn is_demo(preset: &VoicePreset) -> bool {
 }
 
 impl OfflinePreview {
+    pub async fn select_default_preset(&self, edit: DefaultPresetEdit) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
+                return Err("声音设置已更新，请核对当前选择后重试".into());
+            }
+            // Reuse the ordinary selection rules without scheduling service startup.
+            state.set_default_preset(Some(&edit.id))?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
     /// Seed a temporary QA profile, never the old desktop profile. The
     /// deliberately unreachable endpoint is neither dialed nor set as default.
     pub async fn ensure_demo_preset(&self) -> Result<Value, String> {
@@ -108,6 +128,48 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn native_default_selection_updates_the_legacy_fields_and_rejects_old_revisions() {
+        let preview = OfflinePreview::open().unwrap();
+        let initial = preview.snapshot_since(None).unwrap();
+        let select = |snapshot: &Value, id: &str| DefaultPresetEdit {
+            revision: snapshot["config_revision"].as_u64().unwrap(),
+            id: id.into(),
+        };
+        assert!(
+            preview
+                .select_default_preset(select(&initial, DEMO_PRESET_ID))
+                .await
+                .is_err()
+        );
+        let seeded = preview.ensure_demo_preset().await.unwrap();
+        let after = preview
+            .select_default_preset(select(&seeded, DEMO_PRESET_ID))
+            .await
+            .unwrap();
+        let mut expected = seeded["rules"].clone();
+        expected["default_preset_id"] = DEMO_PRESET_ID.into();
+        expected["preferred_presets"] = serde_json::json!({"gpt_sovits": DEMO_PRESET_ID});
+        assert_eq!(after["rules"], expected);
+        assert_eq!(after["queue"], seeded["queue"]);
+        assert_eq!(after["local_services"], seeded["local_services"]);
+        assert_eq!(after["presets"], seeded["presets"]);
+        assert!(
+            preview
+                .select_default_preset(select(&seeded, DEMO_PRESET_ID))
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let reopened = DataStore::open(_profile.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.load_rules().unwrap()).unwrap(),
+            expected
+        );
+    }
 
     fn edit(snapshot: &Value, name: &str, speed: f32, volume: f32) -> PresetEdit {
         PresetEdit {

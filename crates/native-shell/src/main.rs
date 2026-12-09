@@ -1186,8 +1186,15 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(a) = v.voices.ui(&mut child, v.english, !b.pending, v.speech) {
-                    b.submit(a);
+                match v
+                    .voices
+                    .ui(&mut child, v.english, !b.pending, v.speech, v.revision)
+                {
+                    Some(voices::VoiceAction::Speech(value)) => {
+                        b.submit(danmakuvoice::PreviewAction::Speech(value))
+                    }
+                    Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
+                    None => {}
                 }
                 if child.button(tr("关闭", "Close")).clicked() {
                     self.voice_open = false;

@@ -1768,47 +1768,7 @@ impl Application {
                     .map_err(display)?;
             }
             "presets.default" => {
-                let id = payload.get("id").and_then(Value::as_str);
-                let presets = state.store.presets().map_err(display)?;
-                let selected = id
-                    .map(|id| {
-                        presets
-                            .iter()
-                            .find(|preset| preset.id == id)
-                            .ok_or("声音预设不存在")
-                    })
-                    .transpose()?;
-                let mut rules = state.store.load_rules().map_err(display)?;
-                if let Some(preset) = selected
-                    && rules.default_preset_id.as_deref() != Some(preset.id.as_str())
-                    && matches!(preset.provider, Provider::Doubao | Provider::FishAudio)
-                {
-                    let connected =
-                        state
-                            .store
-                            .connections()
-                            .map_err(display)?
-                            .into_iter()
-                            .any(|connection| {
-                                connection.id == preset.connection_id && connection.has_credential
-                            });
-                    if !connected {
-                        return Err(match preset.provider {
-                            Provider::Doubao => "请先扫码连接豆包，再设为首选声音",
-                            Provider::FishAudio => "请先连接 Fish Audio 账号，再设为首选声音",
-                            _ => unreachable!(),
-                        }
-                        .into());
-                    }
-                }
-                rules.default_preset_id = id.map(str::to_owned);
-                rules.default_preset_explicitly_cleared = id.is_none();
-                if let Some(preset) = selected {
-                    rules
-                        .preferred_presets
-                        .insert(preset.provider, preset.id.clone());
-                }
-                state.store.save_rules(&rules).map_err(display)?;
+                state.set_default_preset(payload.get("id").and_then(Value::as_str))?;
             }
             "bindings.save" => {
                 let binding: VoiceBinding = parse(&payload["binding"])?;
@@ -2024,6 +1984,49 @@ impl Application {
 }
 
 impl Controller {
+    fn set_default_preset(&mut self, id: Option<&str>) -> Result<(), String> {
+        let presets = self.store.presets().map_err(display)?;
+        let selected = id
+            .map(|id| {
+                presets
+                    .iter()
+                    .find(|preset| preset.id == id)
+                    .ok_or("声音预设不存在")
+            })
+            .transpose()?;
+        let mut rules = self.store.load_rules().map_err(display)?;
+        if let Some(preset) = selected
+            && rules.default_preset_id.as_deref() != Some(preset.id.as_str())
+            && matches!(preset.provider, Provider::Doubao | Provider::FishAudio)
+        {
+            let connected =
+                self.store
+                    .connections()
+                    .map_err(display)?
+                    .into_iter()
+                    .any(|connection| {
+                        connection.id == preset.connection_id && connection.has_credential
+                    });
+            if !connected {
+                return Err(match preset.provider {
+                    Provider::Doubao => "请先扫码连接豆包，再设为首选声音",
+                    Provider::FishAudio => "请先连接 Fish Audio 账号，再设为首选声音",
+                    _ => unreachable!(),
+                }
+                .into());
+            }
+        }
+        rules.default_preset_id = id.map(str::to_owned);
+        rules.default_preset_explicitly_cleared = id.is_none();
+        if let Some(preset) = selected {
+            rules
+                .preferred_presets
+                .insert(preset.provider, preset.id.clone());
+        }
+        self.store.save_rules(&rules).map_err(display)?;
+        Ok(())
+    }
+
     fn local_service_endpoint(
         &self,
         kind: Kind,

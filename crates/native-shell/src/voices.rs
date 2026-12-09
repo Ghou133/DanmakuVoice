@@ -1,6 +1,5 @@
-//! Safe, read-only projection of the actual controller voice inventory. No
-//! provider clients, API keys, local paths or endpoints are retained by the view.
-use danmakuvoice::PreviewAction;
+//! Controller voice inventory and offline default selection.
+use danmakuvoice::preview_presets::DefaultPresetEdit;
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -61,6 +60,7 @@ impl Status {
 }
 #[derive(Clone, Debug)]
 struct Row {
+    id: String,
     name: String,
     service: Service,
     status: Status,
@@ -70,6 +70,11 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
+}
+
+pub enum VoiceAction {
+    Speech(bool),
+    Default(DefaultPresetEdit),
 }
 
 impl VoicePanel {
@@ -158,6 +163,7 @@ impl VoicePanel {
                 _ => Status::Configured,
             };
             rows.push(Row {
+                id: id.to_owned(),
                 name: name.to_owned(),
                 service,
                 status,
@@ -172,14 +178,26 @@ impl VoicePanel {
             .find(|r| r.selected)
             .map(|r| r.name.as_str())
     }
-    /// No fabricated preview or clickable provider actions in the offline shell.
     pub fn ui(
         &self,
         ui: &mut egui::Ui,
         english: bool,
         enabled: bool,
         speech: bool,
-    ) -> Option<PreviewAction> {
+        revision: u64,
+    ) -> Option<VoiceAction> {
+        self.draw(ui, english, enabled, speech, revision, |_, _| {})
+    }
+
+    fn draw(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        speech: bool,
+        revision: u64,
+        mut witness: impl FnMut(&str, &egui::Response),
+    ) -> Option<VoiceAction> {
         let mut value = speech;
         let changed = ui
             .add_enabled(
@@ -194,6 +212,7 @@ impl VoicePanel {
                 ),
             )
             .changed();
+        let mut action = changed.then_some(VoiceAction::Speech(value));
         ui.separator();
         if self.rows.is_empty() {
             ui.label(if english {
@@ -209,8 +228,26 @@ impl VoicePanel {
                         ui.horizontal_wrapped(|ui| {
                             if row.selected {
                                 ui.strong(if english { "Default" } else { "默认" });
+                                ui.label(&row.name);
+                            } else {
+                                let choice = ui
+                                    .push_id(&row.id, |ui| {
+                                        ui.add_enabled(enabled, egui::Button::new(&row.name))
+                                    })
+                                    .inner
+                                    .on_hover_text(if english {
+                                        "Set as default"
+                                    } else {
+                                        "设为默认"
+                                    });
+                                witness(&row.id, &choice);
+                                if choice.clicked() {
+                                    action = Some(VoiceAction::Default(DefaultPresetEdit {
+                                        revision,
+                                        id: row.id.clone(),
+                                    }));
+                                }
                             }
-                            ui.label(&row.name);
                             ui.weak(row.service.label(english));
                         });
                         ui.weak(row.status.text(english));
@@ -223,7 +260,7 @@ impl VoicePanel {
         } else {
             "离线预览不试听，也不启动语音服务。"
         });
-        changed.then_some(PreviewAction::Speech(value))
+        action
     }
 }
 
@@ -231,6 +268,72 @@ impl VoicePanel {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn offline_voice_click_uses_the_displayed_revision_and_waits_for_confirmation() {
+        let snapshot = |selected: Option<&str>| {
+            json!({
+                "presets": [
+                    {"id":"a","name":"Same name","provider":"dots","connection_id":"p"},
+                    {"id":"b","name":"Same name","provider":"dots","connection_id":"p"}
+                ],
+                "connections": [{"id":"p"}],
+                "rules": {"default_preset_id":selected}
+            })
+        };
+        let view = VoicePanel::read(&snapshot(Some("a"))).unwrap();
+        let ctx = egui::Context::default();
+        let mut point = egui::Pos2::ZERO;
+        let mut frame = |view: &VoicePanel, enabled, pressed: Option<bool>| {
+            let events = pressed
+                .map(|pressed| {
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(380.0, 420.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = view.draw(ui, true, enabled, true, 43, |id, button| {
+                        if id == "b" {
+                            point = button.rect.center();
+                        }
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            action
+        };
+        assert!(frame(&view, false, None).is_none());
+        assert!(frame(&view, false, Some(true)).is_none());
+        assert!(frame(&view, false, Some(false)).is_none());
+        assert!(frame(&view, true, None).is_none());
+        assert!(frame(&view, true, Some(true)).is_none());
+        assert!(matches!(
+            frame(&view, true, Some(false)),
+            Some(VoiceAction::Default(edit)) if edit == (DefaultPresetEdit { revision: 43, id: "b".into() })
+        ));
+        assert!(view.rows[0].selected);
+        assert!(!view.rows[1].selected);
+        let confirmed = VoicePanel::read(&snapshot(Some("b"))).unwrap();
+        assert!(confirmed.rows[1].selected);
+        assert!(frame(&confirmed, true, None).is_none());
+    }
     #[test]
     fn empty_is_empty_and_missing_is_not_empty() {
         let v = VoicePanel::read(&json!({"presets":[],"connections":[]})).unwrap();
