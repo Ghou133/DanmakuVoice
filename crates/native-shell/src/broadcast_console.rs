@@ -340,6 +340,7 @@ impl ConsolePane {
                         ui.label(tr("直播标题", "Broadcast title"));
                         let title_field = ui.add(
                             egui::TextEdit::singleline(title)
+                                .char_limit(40)
                                 .id(egui::Id::new((
                                     "broadcast-title",
                                     view.scope.uid,
@@ -371,6 +372,7 @@ impl ConsolePane {
                         if !title_field.has_focus() {
                             self.title_composing = false;
                         }
+                        ui.label(format!("{} / 40", title.chars().count()));
                         egui::ComboBox::new("broadcast-category", tr("分区", "Category"))
                             .selected_text(
                                 view.areas
@@ -601,6 +603,12 @@ mod tests {
             } else {
                 ("直播标题", "Broadcast title")
             };
+            if labels.contains(&"原题🙂") {
+                assert!(labels.contains(&"3 / 40"));
+            }
+            if labels.contains(&"原题🙂星") {
+                assert!(labels.contains(&"4 / 40"));
+            }
             assert!(
                 labels.contains(&show) && !labels.contains(&hide),
                 "{labels:?}"
@@ -644,6 +652,12 @@ mod tests {
         ctx.memory_mut(|memory| memory.request_focus(id));
         assert!(
             matches!(frame(false, vec![enter(true)]), Some(ConsoleAction::Update {title, area:7}) if title == "原题🙂星")
+        );
+        assert!(frame(false, vec![enter(false)]).is_none());
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        assert!(frame(false, vec![egui::Event::Text("月".repeat(45))]).is_none());
+        assert!(
+            matches!(frame(false, vec![enter(true)]), Some(ConsoleAction::Update {title, ..}) if title.chars().count() == 40)
         );
     }
 }
