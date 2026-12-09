@@ -326,7 +326,7 @@ impl Bridge {
         )
     }
 
-    fn open_worker(
+    pub(crate) fn open_worker(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
         demo_voice: bool,
