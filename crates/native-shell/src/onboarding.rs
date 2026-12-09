@@ -144,8 +144,8 @@ impl OnboardingView {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
-enum Step {
+#[derive(Clone, Copy, Default, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Step {
     #[default]
     Welcome,
     Room,
@@ -209,21 +209,36 @@ fn guide_text(ui: &egui::Ui, text: &str, face: &'static str, size: f32) -> egui:
     text
 }
 
-fn welcome(ui: &mut egui::Ui, english: bool) {
+pub(super) fn welcome(ui: &mut egui::Ui, english: bool) {
     let t = |zh, en| if english { en } else { zh };
     ui.label(guide_text(ui, "welcome", crate::fonts::ITALIC, 22.).weak());
-    ui.heading(guide_text(
-        ui,
-        t("超绝可爱弹幕姬", "DanmakuVoice"),
-        crate::fonts::BOLD,
-        32.,
-    ));
     ui.add_space(6.);
-    ui.label(t(
-        "把直播间的弹幕，用你喜欢的声音读出来。",
-        "Give your live chat a voice you love.",
-    ));
-    ui.add_space(16.);
+    let size = (ui.ctx().content_rect().width() * 0.044).clamp(28., 46.);
+    let size = if ui.available_width() < 320. {
+        28.
+    } else {
+        size
+    };
+    ui.heading(
+        guide_text(
+            ui,
+            t("超绝可爱弹幕姬", "DanmakuVoice"),
+            crate::fonts::BOLD,
+            size,
+        )
+        .variation("wght", 900.)
+        .extra_letter_spacing(size * 0.06),
+    );
+    ui.add_space(6.);
+    ui.label(
+        egui::RichText::new(t(
+            "把直播间的弹幕，用你喜欢的声音读出来。",
+            "Give your live chat a voice you love.",
+        ))
+        .size(15.)
+        .weak(),
+    );
+    ui.add_space(30.);
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
@@ -235,10 +250,14 @@ fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response 
         (paper, ink)
     };
     ui.add(
-        egui::Button::new(egui::RichText::new(label).color(text).strong())
-            .fill(fill)
-            .corner_radius(21)
-            .min_size(egui::vec2(width, 42.)),
+        egui::Button::new((
+            egui::Atom::grow(),
+            egui::RichText::new(label).color(text).strong(),
+            egui::Atom::grow(),
+        ))
+        .fill(fill)
+        .corner_radius(21)
+        .min_size(egui::vec2(width, 42.)),
     )
 }
 
@@ -255,6 +274,13 @@ fn start_button(ui: &mut egui::Ui, english: bool) -> egui::Response {
     .inner
 }
 
+// Embedded account views also host this guide. Leave their primary controls
+// reachable when there is little vertical space for the full-window spacing.
+fn card_gap(ui: &mut egui::Ui, points: f32) {
+    let scale = ((ui.ctx().content_rect().height() - 340.) / 240.).clamp(0., 1.);
+    ui.add_space(points * scale);
+}
+
 fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
     let current = match step {
         Step::Room => 0,
@@ -267,44 +293,88 @@ fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
     } else {
         ["连接直播间", "语音播报", "完成"]
     };
-    ui.horizontal_wrapped(|ui| {
+    ui.columns(3, |cols| {
         for (i, label) in labels.iter().enumerate() {
-            if i < current {
-                // The bundled UI fonts do not all contain the checkmark glyph.
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(11., 14.), egui::Sense::hover());
-                let mid = rect.center();
-                let stroke = egui::Stroke::new(1.5, ui.visuals().text_color());
-                ui.painter().line_segment(
-                    [mid + egui::vec2(-4., 0.), mid + egui::vec2(-1., 3.)],
-                    stroke,
-                );
-                ui.painter().line_segment(
-                    [mid + egui::vec2(-1., 3.), mid + egui::vec2(4., -4.)],
-                    stroke,
-                );
-                ui.label(egui::RichText::new(*label).size(11.).weak());
-            } else {
-                let text = egui::RichText::new(format!("{}  {label}", i + 1)).size(11.);
-                ui.label(if i == current {
-                    text.strong()
+            cols[i].horizontal(|ui| {
+                if i < current {
+                    // The bundled UI fonts do not all contain the checkmark glyph.
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(11., 14.), egui::Sense::hover());
+                    let mid = rect.center();
+                    let stroke = egui::Stroke::new(1.5, ui.visuals().text_color());
+                    ui.painter().line_segment(
+                        [mid + egui::vec2(-4., 0.), mid + egui::vec2(-1., 3.)],
+                        stroke,
+                    );
+                    ui.painter().line_segment(
+                        [mid + egui::vec2(-1., 3.), mid + egui::vec2(4., -4.)],
+                        stroke,
+                    );
+                    ui.label(egui::RichText::new(*label).size(11.).weak());
                 } else {
-                    text.weak()
-                });
-            }
+                    let text = egui::RichText::new(format!("{}  {label}", i + 1)).size(11.);
+                    ui.label(if i == current {
+                        text.strong()
+                    } else {
+                        text.weak()
+                    });
+                }
+            });
         }
     });
+    card_gap(ui, 14.);
     ui.separator();
-    ui.add_space(6.);
+    card_gap(ui, 18.);
+}
+
+// Reserve the same scan area as an issued challenge, without painting synthetic
+// QR pixels or starting a request before the explicit sign-in action.
+fn empty_scan(ui: &mut egui::Ui, english: bool) {
+    let height = ui.ctx().content_rect().height();
+    if height < 420. {
+        return;
+    }
+    let compact = height <= 620.;
+    ui.add_space(if compact { 4. } else { 54. });
+    ui.vertical_centered(|ui| {
+        let side = ui.available_width().min(if compact { 144. } else { 184. });
+        let (rect, response) =
+            ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+        let label = if english {
+            "No QR code yet"
+        } else {
+            "尚未生成二维码"
+        };
+        ui.painter()
+            .rect_filled(rect, 12, egui::Color32::from_gray(250));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(12.),
+            egui::Color32::from_rgb(77, 68, 88),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    });
+    ui.add_space(12.);
 }
 
 fn card_heading(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
     ui.add_space(8.);
     ui.label(guide_text(ui, eyebrow, crate::fonts::ITALIC, 18.).weak());
-    ui.heading(guide_text(ui, title, crate::fonts::BOLD, 25.));
+    ui.heading(
+        guide_text(ui, title, crate::fonts::BOLD, 26.)
+            .variation("wght", 700.)
+            .extra_letter_spacing(2.),
+    );
     ui.add_space(6.);
 }
 
 impl Guide {
+    pub(super) fn step(&self) -> Step {
+        self.step
+    }
+
     pub fn change_account() -> Self {
         let mut guide = Self::default();
         guide.changing_account = true;
@@ -558,6 +628,11 @@ impl Guide {
                     return None;
                 }
             }
+            if (v.target().is_none() || self.changing_account)
+                && matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
+            {
+                empty_scan(ui, english);
+            }
             let view = self
                 .account_view
                 .get_or_insert_with(|| Box::new(NativeLoginTrialView::saved()));
@@ -606,7 +681,7 @@ impl Guide {
                 "其他语音服务可以稍后在设置中添加。",
                 "You can add other speech services later in settings.",
             ));
-            ui.add_space(16.);
+            card_gap(ui, 40.);
             ui.strong(t("选择声音", "Choose a voice"));
             if let Some((id, name)) = &v.default_voice {
                 if ui
@@ -626,10 +701,18 @@ impl Guide {
                     "No default voice selected. You can still receive chat.",
                 ));
             }
+            card_gap(ui, 12.);
+            ui.separator();
             if ui
                 .add(
-                    egui::Button::new(t("暂时只看弹幕", "Just show messages"))
-                        .min_size(egui::vec2(ui.available_width(), 42.)),
+                    egui::Button::new(guide_text(
+                        ui,
+                        t("暂时只看弹幕", "Just show messages"),
+                        crate::fonts::BOLD,
+                        19.,
+                    ))
+                    .frame(false)
+                    .min_size(egui::vec2(ui.available_width(), 42.)),
                 )
                 .clicked()
             {
@@ -651,21 +734,43 @@ impl Guide {
             "接下来，就让弹幕落在湖面上。",
             "Let your chat settle onto the lake.",
         ));
-        ui.add_space(16.);
-        if let Some((_, room)) = self.room {
-            ui.label(format!("{}: {room}", t("直播间", "Room")));
-        }
-        ui.add_space(4.);
-        if self.speech {
-            let name = v
-                .default_voice
-                .as_ref()
-                .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
-            ui.label(format!("{}{name}", t("声音：", "Voice: ")));
-        } else {
-            ui.label(t("暂时只看弹幕", "Just show messages"));
-        }
-        ui.add_space(12.);
+        card_gap(
+            ui,
+            if ui.ctx().content_rect().height() <= 620. {
+                24.
+            } else {
+                74.
+            },
+        );
+        ui.columns(2, |columns| {
+            if let Some((_, room)) = self.room {
+                let ui = &mut columns[0];
+                ui.weak(t("连接", "Connection"));
+                card_gap(ui, 8.);
+                ui.label(guide_text(
+                    ui,
+                    &format!("{}: {room}", t("直播间", "Room")),
+                    crate::fonts::DISPLAY,
+                    20.,
+                ));
+            }
+            let voice = if self.speech {
+                let name = v
+                    .default_voice
+                    .as_ref()
+                    .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
+                format!("{}{name}", t("声音：", "Voice: "))
+            } else {
+                t("暂时只看弹幕", "Just show messages").to_owned()
+            };
+            let ui = &mut columns[1];
+            ui.weak(t("播报", "Speech"));
+            card_gap(ui, 8.);
+            ui.label(guide_text(ui, &voice, crate::fonts::DISPLAY, 20.));
+        });
+        card_gap(ui, 12.);
+        ui.separator();
+        card_gap(ui, 51.);
     }
 
     /// The normal native entry point never dispatches a login request. Tests
@@ -739,6 +844,9 @@ impl Guide {
                             "已登录，尚未核验当前账号的直播间。",
                             "Signed in. The room for this account has not been verified.",
                         ));
+                    }
+                    if matches!(self.status, Qr::Idle | Qr::Offline) {
+                        empty_scan(ui, english);
                     }
                     if self.qr_controls(ui, english, &mut hit) {
                         return Some(self.begin(Provider::Bili, v, now));

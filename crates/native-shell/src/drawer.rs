@@ -57,8 +57,7 @@ impl App {
                 ui.set_clip_rect(Rect::from_min_size(origin, size));
                 let ink = style(ui, night);
                 // Nested editors own their own save, discard and back controls.
-                let nested = self.guide.is_some()
-                    || self.rule_toggles_open
+                let nested = self.rule_toggles_open
                     || self.backup_open
                     || self.obs_pane.is_open()
                     || self.bridge.as_ref().is_some_and(|b| {
@@ -154,47 +153,6 @@ impl App {
             }
             return;
         }
-        if let Some(g) = &mut self.guide
-            && let Some(b) = &mut self.bridge
-            && let Some(v) = &b.view
-        {
-            if let Some(login) = &b.login {
-                if let Some(entry) = g.show_account(ui, &v.onboarding, english, login, v.revision) {
-                    b.enter_room(entry);
-                    return;
-                }
-            } else {
-                g.show(ui, &v.onboarding, english);
-            }
-            if self.options.setup {
-                if let Some(error) = &b.error {
-                    ui.label(error);
-                }
-                match g.open_lake(
-                    ui,
-                    &v.onboarding,
-                    self.options.local_profile.is_some(),
-                    b.pending,
-                    english,
-                ) {
-                    Some(onboarding::LakeAction::SaveLanding) => {
-                        b.submit(danmakuvoice::PreviewAction::DismissNativeWelcome)
-                    }
-                    Some(onboarding::LakeAction::Enter) => {
-                        self.options.setup = false;
-                        self.leave.request(Nav::CloseDrawer, now);
-                    }
-                    None => {}
-                }
-            } else if ui.button(tr("返回设置", "Back to settings")).clicked() {
-                if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
-                    login.dismiss();
-                }
-                self.guide = None;
-            }
-            return;
-        }
-
         let Some(b) = &mut self.bridge else {
             ui.label(tr("设置暂不可用", "Settings unavailable"));
             return;
