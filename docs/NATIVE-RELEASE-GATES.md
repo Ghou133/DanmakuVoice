@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## dots.tts 参考录音内部构建 20c9546
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/dots-reference-1796819641246`。普通 `preview/DanmakuVoice-native-preview.exe` 的 SHA-256 为 `38bc81f14fa01186a3dc7ea07ef975567494187df3baa892a6ac2bedcda07826`。x64 Windows GUI PE、导入表、依赖图和嵌入素材已核对。此次只构建普通版。
+
+`DanmakuVoice-native-20c9546-source.zip` 的 SHA-256 为 `bad402becb7fb6833ecb0f51360e2d56748966771bb582375ffd827867b48400`，核过 386 个 Git 文件、677 个锁定依赖归档及 3 份 FFmpeg 材料。离线重建 EXE 的 SHA-256 为 `93f62bfbae810f5704d68c9b077b8dc68b03443e79b1528b54b2a683828430f2`。两份 EXE 各自在独立 TEMP 运行 `--offline-engine --smoke`，取得修订 1、退出 0、零残留。许可扫描 248 包，仍有 15 项材料缺口。
+
 ## 观众卡读音内部试用 c4cc3ea
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/viewer-alias-1796819047568`。普通 x64 GUI 位于 `preview/`，SHA-256 为 `2bb341da79919016d701e1ee81f0ac802fbc43bafa997f7b30adab3b2a9a7200`。同提交 QA 版位于 `voice-qa/`，SHA-256 为 `082137a97fa16642a0c454ca40c1c89222a9084e568e7fae4e34a7050b2cb72a`。用参数 `--offline-engine --voice-editor-fixture` 打开 QA 版，关闭设置后从湖底的合成消息进入观众卡即可编辑读音。两配置的 PE、嵌入资产和依赖图检查通过，各有 15 项许可材料缺口。
