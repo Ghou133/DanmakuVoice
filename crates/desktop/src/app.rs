@@ -1132,17 +1132,42 @@ impl Application {
         limit: usize,
         viewer: Option<&str>,
     ) -> Result<danmakuvoice_engine::live_history::HistoryPage, String> {
+        self.history_page_impl(session, before, limit, viewer, |_| {})
+    }
+
+    fn history_page_impl(
+        &self,
+        session: &str,
+        before: Option<u64>,
+        limit: usize,
+        viewer: Option<&str>,
+        after_shaping: impl FnOnce(&danmakuvoice_engine::live_history::HistoryPage),
+    ) -> Result<danmakuvoice_engine::live_history::HistoryPage, String> {
+        let selected = {
+            let state = self.lock()?;
+            if before == Some(0) {
+                return Err("历史游标无效".into());
+            }
+            if viewer.is_some_and(|value| value.len() > 300) {
+                return Err("观众标识过长".into());
+            }
+            state.live_history.clone()
+        };
+        // Event cloning and catalog enrichment need the selected archive,
+        // not exclusive access to the controller's settings and commands.
+        let page = selected
+            .page(session, before, limit, viewer)
+            .map_err(str::to_owned)?;
+        after_shaping(&page);
+        // Account changes replace the entire archive; room or broadcast
+        // changes can rotate its session in place. Validate both again after
+        // enrichment, while the controller still owns the checked archive.
         let state = self.lock()?;
-        if before == Some(0) {
-            return Err("历史游标无效".into());
-        }
-        if viewer.is_some_and(|value| value.len() > 300) {
-            return Err("观众标识过长".into());
-        }
         state
             .live_history
-            .page(session, before, limit, viewer)
-            .map_err(str::to_owned)
+            .confirm_current_session(&selected, &page.stats.session_id)
+            .map_err(str::to_owned)?;
+        Ok(page)
     }
 
     pub async fn dispatch(&self, action: &str, payload: Value) -> Result<Value, String> {

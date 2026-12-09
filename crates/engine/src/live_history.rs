@@ -13,6 +13,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const STALE_SESSION: &str = "直播间历史已切换，请重新打开水下历史";
+
 #[derive(Clone, Default)]
 pub struct LiveHistory(Arc<Mutex<History>>);
 
@@ -293,6 +295,24 @@ impl LiveHistory {
             .count() as u64
     }
 
+    /// Confirm a shaped page from `selected` still belongs to this owner and
+    /// current session. Call while holding the owner's lock if it can replace
+    /// `self` (e.g. when the user switches accounts).
+    pub fn confirm_current_session(
+        &self,
+        selected: &Self,
+        session_id: &str,
+    ) -> Result<(), &'static str> {
+        if !Arc::ptr_eq(&self.0, &selected.0) {
+            return Err(STALE_SESSION);
+        }
+        let current = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if current.session_id != session_id {
+            return Err(STALE_SESSION);
+        }
+        Ok(())
+    }
+
     /// Stable sequence cursors are unaffected by messages arriving at the top.
     /// A stale session is rejected instead of returning another room's history.
     pub fn page(
@@ -304,7 +324,7 @@ impl LiveHistory {
     ) -> Result<HistoryPage, &'static str> {
         let history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         if session_id != history.session_id {
-            return Err("直播间历史已切换，请重新打开水下历史");
+            return Err(STALE_SESSION);
         }
         let end = before
             .and_then(|value| usize::try_from(value.saturating_sub(1)).ok())
@@ -378,6 +398,47 @@ mod tests {
         event.platform_event_id = Some(format!("event-{index}"));
         event.observed_at_ms = index;
         event
+    }
+
+    #[test]
+    fn confirming_a_page_requires_both_identity_and_current_session() {
+        let owner = LiveHistory::default();
+        owner.begin_room(7);
+        owner.push(event(1));
+        let selected = owner.clone();
+        let id = owner.stats().session_id;
+        assert_eq!(owner.confirm_current_session(&selected, &id), Ok(()));
+
+        // Simulate exact equality of the cursor's wire value in a distinct
+        // archive. A session check by itself must not authorize this handoff.
+        let detached = LiveHistory::default();
+        detached.begin_room(7);
+        detached.0.lock().unwrap().session_id.clone_from(&id);
+        detached.push(event(999));
+        assert_eq!(
+            detached.page(&id, None, 1, None).unwrap().items[0].event,
+            event(999)
+        );
+        assert_eq!(
+            owner.confirm_current_session(&detached, &id),
+            Err(STALE_SESSION)
+        );
+
+        // Reusing the same handle and the same room number cannot revive the
+        // cursor after a room changes away and back or a broadcast rotates.
+        owner.begin_room(8);
+        owner.begin_room(7);
+        assert_eq!(
+            owner.confirm_current_session(&selected, &id),
+            Err(STALE_SESSION)
+        );
+        let later = owner.stats().session_id;
+        assert_eq!(owner.confirm_current_session(&selected, &later), Ok(()));
+        owner.begin_broadcast(u64::MAX);
+        assert_eq!(
+            owner.confirm_current_session(&selected, &later),
+            Err(STALE_SESSION)
+        );
     }
 
     #[test]

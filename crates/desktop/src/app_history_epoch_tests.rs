@@ -1,51 +1,66 @@
-//! History ownership checks for a prospective split capture/read path. The
-//! real controller still holds its state lock; only the fixture clones and
-//! pauses an old archive handle outside that lock. No account is configured.
+//! History ownership checks in the real split capture/read path. Pause only
+//! after the page is shaped and before the controller revalidates its owner.
+//! No account is configured and the profile is temporary.
 
 use super::Application;
-use danmakuvoice_engine::live_history::{HistoryPage, LiveHistory};
+use danmakuvoice_engine::live_history::{HistoryPage, HistoryStats, LiveHistory};
 use std::{sync::mpsc, thread, time::Duration};
 
 const ROOM_A: u64 = u64::MAX - 1;
 const ROOM_B: u64 = u64::MAX - 2;
 const VIEWS: [Option<&str>; 2] = [None, Some("uid:1501")];
 const WAIT: Duration = Duration::from_secs(5);
+const STALE: &str = "直播间历史已切换，请重新打开水下历史";
 
 struct ReadAfterTransition {
-    detached: [Result<HistoryPage, &'static str>; 2],
-    controller: [Result<HistoryPage, String>; 2],
+    shaped: HistoryStats,
+    detached: Result<HistoryPage, &'static str>,
+    controller: Result<HistoryPage, String>,
 }
 
-/// The rendezvous puts the transition deterministically between capturing the
-/// old handle and shaping any response. A timeout or dropped peer fails rather
-/// than treating an unobserved race as evidence that a policy was upheld.
-fn pause_after_capture(
+/// Put the transition after actual page shaping and before the final query
+/// result can escape. The fixture also probes a separate captured handle as
+/// the negative control for returning a page without validating its owner.
+fn pause_after_shaping(
     app: &Application,
-    old_session: String,
+    old_session: &str,
+    viewer: Option<&'static str>,
     transition: impl FnOnce(),
 ) -> ReadAfterTransition {
-    let (captured, capture_ack) = mpsc::sync_channel(0);
+    let (shaped, shape_ack) = mpsc::sync_channel(0);
     let (resume, resumed) = mpsc::sync_channel(1);
-    let app = app.clone();
+    let reader_app = app.clone();
+    let old_session = old_session.to_owned();
     let reader = thread::spawn(move || {
-        let detached = app.lock().unwrap().live_history.clone();
-        captured.send(()).unwrap();
-        resumed
-            .recv_timeout(WAIT)
-            .expect("the transition must complete");
-        ReadAfterTransition {
-            detached: VIEWS.map(|viewer| detached.page(&old_session, None, 3, viewer)),
-            controller: VIEWS.map(|viewer| app.history_page(&old_session, None, 3, viewer)),
-        }
+        let detached = reader_app.lock().unwrap().live_history.clone();
+        let controller = reader_app.history_page_impl(&old_session, None, 3, viewer, |page| {
+            assert_eq!(page.viewer_messages, viewer.map(|_| 0));
+            shaped.send(page.stats.clone()).unwrap();
+            resumed
+                .recv_timeout(WAIT)
+                .expect("the transition must complete");
+        });
+        (detached.page(&old_session, None, 3, viewer), controller)
     });
-    capture_ack
+    let shaped = shape_ack
         .recv_timeout(WAIT)
-        .expect("archive handle was not captured");
+        .expect("history page was not shaped");
+    // Do not block on a regression that holds the state mutex at the probe.
+    drop(
+        app.0
+            .try_lock()
+            .expect("page shaping must release the controller lock"),
+    );
     transition();
     resume
         .send(())
         .expect("reader stopped before transition completed");
-    reader.join().expect("history reader panicked")
+    let (detached, controller) = reader.join().expect("history reader panicked");
+    ReadAfterTransition {
+        shaped,
+        detached,
+        controller,
+    }
 }
 
 fn probe_current(app: &Application, session: &str, room: u64, started_at: u64) {
@@ -64,32 +79,32 @@ async fn retired_controller_archive_handle_survives_same_room_account_epoch_repl
     let dir = tempfile::tempdir().unwrap();
     // Omit host startup jobs and the process-wide diagnostics sink.
     let app = Application::new_isolated_preview(dir.path().to_owned()).unwrap();
-    let before = {
-        let state = app.lock().unwrap();
-        state.live_history.begin_room(ROOM_A);
-        state.live_history.stats()
-    };
-    probe_current(&app, &before.session_id, ROOM_A, before.started_at_ms);
+    app.lock().unwrap().live_history.begin_room(ROOM_A);
+    for viewer in VIEWS {
+        let before = app.lock().unwrap().live_history.stats();
+        probe_current(&app, &before.session_id, ROOM_A, before.started_at_ms);
 
-    // A test marker above any wall-clock reading also survives suspend/resume.
-    let started_at = u64::MAX;
-    let reads = pause_after_capture(&app, before.session_id.clone(), || {
-        // Same archive-swap step as login/logout, but no real account,
-        // credentials, profile transition APIs or networking are invoked.
-        let mut state = app.lock().unwrap();
-        state.live_history = LiveHistory::default();
-        state.live_history.begin_room(ROOM_A);
-        state.live_history.begin_broadcast(started_at);
-    });
-    for (i, detached) in reads.detached.into_iter().enumerate() {
-        let old = detached.expect("an unchecked retired handle still accepts the old cursor");
+        // A test marker above any wall-clock reading also survives suspend/resume.
+        let started_at = u64::MAX;
+        let reads = pause_after_shaping(&app, &before.session_id, viewer, || {
+            // Same archive-swap step as login/logout, but no real accounts,
+            // credentials, profile transition APIs or networking are invoked.
+            let mut state = app.lock().unwrap();
+            state.live_history = LiveHistory::default();
+            state.live_history.begin_room(ROOM_A);
+            state.live_history.begin_broadcast(started_at);
+        });
+        assert_eq!(reads.shaped, before);
+        let old = reads
+            .detached
+            .expect("an unchecked retired handle still accepts the old cursor");
         assert_eq!(old.stats, before);
-        assert_eq!(old.viewer_messages, VIEWS[i].map(|_| 0));
+        assert_eq!(old.viewer_messages, viewer.map(|_| 0));
+        assert_eq!(reads.controller.unwrap_err(), STALE);
+        let after = app.lock().unwrap().live_history.stats();
+        assert_ne!(before.session_id, after.session_id);
+        probe_current(&app, &after.session_id, ROOM_A, started_at);
     }
-    assert!(reads.controller.iter().all(Result::is_err));
-    let after = app.lock().unwrap().live_history.stats();
-    assert_ne!(before.session_id, after.session_id);
-    probe_current(&app, &after.session_id, ROOM_A, started_at);
     drop(app);
     dir.close().unwrap();
 }
@@ -100,33 +115,36 @@ async fn same_archive_requires_current_session_but_same_room_restart_keeps_it() 
     let app = Application::new_isolated_preview(dir.path().to_owned()).unwrap();
     let current = app.lock().unwrap().live_history.clone();
     current.begin_room(ROOM_A);
-    let before = current.stats();
+    for viewer in VIEWS {
+        let before = current.stats();
+        let restart = pause_after_shaping(&app, &before.session_id, viewer, || {
+            current.begin_room(ROOM_A);
+        });
+        assert_eq!(restart.shaped, before);
+        assert_eq!(restart.detached.unwrap().stats, before);
+        assert_eq!(restart.controller.unwrap().stats, before);
 
-    let restart = pause_after_capture(&app, before.session_id.clone(), || {
-        current.begin_room(ROOM_A);
-    });
-    assert!(restart.detached.iter().all(Result::is_ok));
-    assert!(restart.controller.iter().all(Result::is_ok));
-    probe_current(&app, &before.session_id, ROOM_A, before.started_at_ms);
+        let started_at = u64::MAX;
+        let broadcast = pause_after_shaping(&app, &before.session_id, viewer, || {
+            current.begin_broadcast(started_at);
+        });
+        assert_eq!(broadcast.shaped, before);
+        assert_eq!(broadcast.detached.unwrap_err(), STALE);
+        assert_eq!(broadcast.controller.unwrap_err(), STALE);
+        let broadcast = current.stats();
+        probe_current(&app, &broadcast.session_id, ROOM_A, started_at);
 
-    let started_at = u64::MAX;
-    let broadcasts = pause_after_capture(&app, before.session_id, || {
-        current.begin_broadcast(started_at);
-    });
-    // This time even the captured handle rejects the cursor because it is
-    // the same object whose session changed, not a retired independent Arc.
-    assert!(broadcasts.detached.iter().all(Result::is_err));
-    assert!(broadcasts.controller.iter().all(Result::is_err));
-    let broadcast = current.stats();
-    probe_current(&app, &broadcast.session_id, ROOM_A, started_at);
-
-    let room = pause_after_capture(&app, broadcast.session_id, || {
-        current.begin_room(ROOM_B);
-    });
-    assert!(room.detached.iter().all(Result::is_err));
-    assert!(room.controller.iter().all(Result::is_err));
-    let switched = current.stats();
-    probe_current(&app, &switched.session_id, ROOM_B, switched.started_at_ms);
+        let room = pause_after_shaping(&app, &broadcast.session_id, viewer, || {
+            current.begin_room(ROOM_B);
+            current.begin_room(ROOM_A);
+        });
+        assert_eq!(room.shaped, broadcast);
+        assert_eq!(room.detached.unwrap_err(), STALE);
+        assert_eq!(room.controller.unwrap_err(), STALE);
+        let switched = current.stats();
+        assert_ne!(switched.session_id, broadcast.session_id);
+        probe_current(&app, &switched.session_id, ROOM_A, switched.started_at_ms);
+    }
     drop(app);
     dir.close().unwrap();
 }
