@@ -120,7 +120,16 @@ fn moderation_duration_confirmation_and_undo() {
     );
     req.reply.send(Ok(state([true; 3], true))).unwrap();
     p.frame(vec![]);
-    assert_eq!(p.confirm("Unmute").action, Action::Unmute);
+    p.click("Undo");
+    let undo = p.take_request();
+    assert_eq!(
+        (undo.action, undo.room, undo.target),
+        (Action::Unmute, Some(77), req.target)
+    );
+    undo.reply.send(Ok(state([true; 3], false))).unwrap();
+    p.frame(vec![]);
+    assert!(p.position("Mute removed").is_some());
+    assert!(p.position("Undo").is_none());
 }
 
 #[test]
@@ -191,20 +200,24 @@ fn moderation_permissions_and_current_status_control_each_action() {
             let mut p = Panel::new();
             p.inspect(state(flags, active));
             let [m, b, a] = flags;
-            for (label, visible) in ACTION_LABELS.into_iter().zip([
-                m && !active,
-                m && !active,
-                m && active,
-                b && !active,
-                b && active,
-                a && !active,
-                a && active,
-            ]) {
+            for ((label, applies), permitted) in ACTION_LABELS
+                .into_iter()
+                .zip([!active, !active, active, !active, active, !active, active])
+                .zip([m, m, m, b, b, a, a])
+            {
                 assert_eq!(
                     p.position(label).is_some(),
-                    visible,
+                    applies,
                     "{label} mask={mask} active={active}"
                 );
+                if applies {
+                    p.click(label);
+                    assert_eq!(p.controls.armed.is_some(), permitted, "{label} mask={mask}");
+                    assert!(p.requests.is_empty());
+                    if permitted {
+                        p.click("Cancel");
+                    }
+                }
             }
         }
     }
@@ -215,7 +228,14 @@ fn moderation_clicked_card_reaches_worker_and_offline_controller_refuses() {
     use crate::bridge::{Bridge, Cleanup};
     let mut panel = Panel::new();
     let cleanup = Cleanup::default();
-    let mut bridge = Bridge::open(panel.ctx.clone(), cleanup.clone(), false);
+    let mut bridge = Bridge::open_with_output(
+        panel.ctx.clone(),
+        cleanup.clone(),
+        false,
+        danmakuvoice::preview_sounds::AuditionOutput::Memory(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 512),
+        ),
+    );
     let wait = |bridge: &mut Bridge| {
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(8);
         while bridge.pending {

@@ -35,6 +35,7 @@ mod fish_form;
 mod fixture;
 mod fonts;
 mod history;
+mod lake_depth;
 mod lake_header;
 mod lake_peek;
 mod lake_volume;
@@ -355,6 +356,7 @@ struct App {
     exit_authorized: bool,
     options: Options,
     start: Instant,
+    depth_motion: lake_depth::Motion,
     last_day: Option<bool>,
     transition: Option<(Instant, egui::Pos2)>,
     click_origin: Option<egui::Pos2>,
@@ -734,6 +736,91 @@ impl App {
         ctx.request_repaint();
     }
 }
+impl App {
+    fn show_history_contents(
+        &mut self,
+        child: &mut egui::Ui,
+        settings_modal: bool,
+        english: bool,
+        night: bool,
+    ) {
+        let tr = |zh, en| if english { en } else { zh };
+        let Some(b) = &mut self.bridge else { return };
+        let Some(v) = b.view.as_ref() else { return };
+        if let Some((seq, name)) = self.history.alias_target(&v.history) {
+            child.heading(format!("{} · {name}", tr("观众", "Viewer")));
+            self.aliases.show(child, v, seq, name);
+        }
+        let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open {
+            self.history
+                .moderation_controls(child, b.room.as_ref(), english, !b.pending)
+        } else {
+            self.history.clear_moderation();
+            None
+        };
+        if !settings_modal
+            && !self.voice_open
+            && !self.options.setup
+            && b.login.is_some()
+            && let Some(chat) = &v.chat
+            && let Some(name) =
+                self.history
+                    .mention_control(child, v, &mut self.aliases, !b.pending)
+        {
+            b.chat.mention(chat, &name);
+            self.options.deep = false;
+            child.ctx().request_repaint();
+        }
+        let binding = self.history.binding_control(child, v, !b.pending);
+        let scope = self.history.voice_scope(&v.history);
+        let visible = !settings_modal && !self.voice_open && !self.options.setup;
+        if visible && scope.is_some() && scope == b.viewer_playback {
+            if let Some(cancel) = &b.lake_cancel {
+                if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                    cancel.cancel();
+                }
+            } else if let Some(result) = &b.lake_result {
+                child.label(match result {
+                    Ok(()) => tr("试听完成", "Preview complete"),
+                    Err(error) => error,
+                });
+            }
+        }
+        let action = visible
+            .then(|| {
+                self.history.voice_control(
+                    child,
+                    v,
+                    &mut self.aliases,
+                    !b.pending,
+                    b.lake_cancel.is_some(),
+                )
+            })
+            .flatten();
+        if action == Some(true) {
+            self.drawer_page = drawer::Page::Voices;
+            self.voice_open = true;
+            child.ctx().request_repaint();
+        } else if action == Some(false)
+            && let Some((session, sequence)) = scope
+        {
+            b.audition_lake(
+                danmakuvoice::preview_sounds::LakeAudition::Viewer { session, sequence },
+                v.revision,
+            );
+        } else if let Some(req) = moderation {
+            b.moderate_viewer(req);
+        } else if let Some(edit) = binding {
+            b.edit_viewer_voice(edit);
+        } else if let Some(req) = self
+            .history
+            .show(child, &v.history, english, night, !b.pending)
+        {
+            b.submit_history(req);
+        }
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let active =
@@ -1113,6 +1200,14 @@ impl eframe::App for App {
             .guide
             .as_ref()
             .filter(|_| self.drawer && !self.options.scene_only);
+        let depth = self
+            .depth_motion
+            .frame(scene.deep, ctx.input(|i| i.time), self.reduced);
+        if active && depth.scenery < 1. {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        let mut scenery = ui.painter().clone();
+        scenery.multiply_opacity(depth.scenery);
         let l = if let Some(guide) = setup {
             onboarding_presenter::paint_lake(
                 ui,
@@ -1138,11 +1233,33 @@ impl eframe::App for App {
             )
         } else {
             self.transition = None;
-            paint(ui.painter(), r, scene)
+            paint(&scenery, r, scene)
         };
         if setup.is_some() {
             self.show_onboarding(ui, r, l.orb, scene.night, english, now);
         } else if !self.options.scene_only {
+            let window = r;
+            let r = r.translate(vec2(0., depth.offset));
+            let opacity = ui.opacity();
+            ui.multiply_opacity(depth.content);
+            let history_link = ui.id().with("open-lake-history");
+            let surface_link = ui.id().with("return-to-surface");
+            let count = self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.view.as_ref())
+                .map_or(0, |view| view.history.total());
+            #[cfg(feature = "qa-fixtures")]
+            let count = synthetic_projection.as_ref().map_or_else(
+                || {
+                    if self.options.fixture {
+                        fixture::count()
+                    } else {
+                        count
+                    }
+                },
+                |page| page.total,
+            );
             let ink = if scene.night {
                 Color32::from_rgb(231, 227, 249)
             } else {
@@ -1162,7 +1279,7 @@ impl eframe::App for App {
             let body = |s| FontId::proportional(s);
             let settings_modal =
                 self.drawer || self.drawer_motion.blocks_lake(ctx.input(|i| i.time));
-            let orb_clicked = !settings_modal && {
+            let orb_clicked = !settings_modal && !scene.deep && {
                 let response = ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
                     .on_hover_text(tr("晨雾 / 夜幕", "Morning mist / Nightfall"));
@@ -1263,8 +1380,18 @@ impl eframe::App for App {
                 && !settings_modal
                 && !self.voice_open
             {
+                let mut panel = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("audience-header")
+                        .max_rect(r),
+                );
+                panel.style_mut().visuals = if scene.night {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                };
                 self.audience.show_feed(
-                    ui,
+                    &mut panel,
                     Rect::from_min_size(
                         header_area.right_center() + vec2(10. * sx, -12. * sy),
                         vec2(100. * sx, 24. * sy),
@@ -1291,7 +1418,9 @@ impl eframe::App for App {
             let volume_bounds =
                 Rect::from_min_size(egui::pos2(foot_left, foot_bottom - 65.), vec2(85., 12.));
             let voice_dock = voice_button.union(volume_bounds);
-            let dock_active = !settings_modal
+            let card_on_lake = scene.deep && self.history.viewer_open();
+            let dock_active = !card_on_lake
+                && !settings_modal
                 && !self.voice_open
                 && !self.audience.open()
                 && self.bridge.as_ref().is_some_and(|b| b.view.is_some());
@@ -1304,7 +1433,7 @@ impl eframe::App for App {
             {
                 b.submit(action);
             }
-            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            let scroll = ctx.input(lake_depth::wheel);
             if active
                 && !settings_modal
                 && !self.options.setup
@@ -1317,18 +1446,18 @@ impl eframe::App for App {
                     .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
                 && !egui::Popup::is_any_open(&ctx)
                 && ctx.memory(|m| {
-                    m.focused().is_none()
+                    (m.focused().is_none()
+                        || m.has_focus(if scene.deep {
+                            surface_link
+                        } else {
+                            history_link
+                        }))
                         && m.top_modal_layer().is_none()
-                        && !self
-                            .previous_focus
-                            .is_some_and(|id| m.had_focus_last_frame(id))
+                        && !self.previous_focus.is_some_and(|id| {
+                            id != surface_link && id != history_link && m.had_focus_last_frame(id)
+                        })
                 })
             {
-                let has_messages = self
-                    .bridge
-                    .as_ref()
-                    .and_then(|b| b.view.as_ref())
-                    .is_some_and(|view| view.history.total() > 0);
                 let navigate = ctx.input_mut(|input| {
                     if input
                         .events
@@ -1347,7 +1476,7 @@ impl eframe::App for App {
                     if scene.deep {
                         take(egui::Key::PageUp) || take(egui::Key::Escape)
                     } else {
-                        has_messages && take(egui::Key::PageDown)
+                        count > 0 && take(egui::Key::PageDown)
                     }
                 });
                 if navigate {
@@ -1359,12 +1488,20 @@ impl eframe::App for App {
                 && !settings_modal
                 && !self.voice_open
                 && !self.audience.open()
-                && (!scene.deep
-                    || !ctx
-                        .pointer_hover_pos()
-                        .is_some_and(|p| danmaku_native_scene::history_list_rect(r).contains(p)))
+                && if scene.deep {
+                    !self.history.viewer_open() && self.history.at_top()
+                } else {
+                    count > 0
+                }
+                && !self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
+                && !egui::Popup::is_any_open(&ctx)
+                && ctx.memory(|m| m.top_modal_layer().is_none())
+                && !ui.rect_contains_pointer(composer_bounds)
                 && !(dock_active && ui.rect_contains_pointer(voice_dock))
-                && scroll.abs() > 1.
+                && scroll.abs() > 12.
             {
                 let deep = scroll < 0.;
                 if deep != self.options.deep {
@@ -1536,9 +1673,18 @@ impl eframe::App for App {
                     painted = true;
                 }
                 if !painted {
-                    danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                    let mut caption_layout = l;
+                    caption_layout.horizon_y += depth.offset;
+                    danmaku_native_scene::paint_caption(
+                        &p,
+                        &caption_layout,
+                        scene,
+                        &galley,
+                        progress,
+                        None,
+                    );
                     if let Some(inline) = inline {
-                        inline.paint_lake(&p, &l, &galley);
+                        inline.paint_lake(&p, &caption_layout, &galley);
                     }
                 }
                 let peek = room
@@ -1574,29 +1720,31 @@ impl eframe::App for App {
                     self.options.deep = true;
                     ctx.request_repaint();
                 }
-                if peek.is_none() {
-                    p.text(
-                        rect(52., 686., 1., 1.).min,
-                        Align2::LEFT_BOTTOM,
-                        {
-                            let n = self
-                                .bridge
-                                .as_ref()
-                                .and_then(|b| b.view.as_ref())
-                                .map_or(0, |v| v.history.total());
-                            #[cfg(feature = "qa-fixtures")]
-                            let n = if let Some(projected) = &synthetic_projection {
-                                projected.total
-                            } else if self.options.fixture {
-                                fixture::count()
-                            } else {
-                                n
-                            };
-                            history_count(n, english)
-                        },
-                        body(14.),
+                if count > 0 {
+                    let label = history_count(count, english);
+                    let response = lake_depth::link(
+                        ui,
+                        history_link,
+                        &label,
+                        egui::pos2(r.left() + 96. * sx, r.bottom() - 40. * sy),
                         muted,
+                        peek.is_none(),
                     );
+                    if depth.changed
+                        && !settings_modal
+                        && !self.voice_open
+                        && !self.bridge.as_ref().is_some_and(|b| b.chat.owns_keyboard())
+                    {
+                        response.request_focus();
+                    }
+                    if response.clicked()
+                        && !settings_modal
+                        && !self.voice_open
+                        && !self.audience.open()
+                    {
+                        self.options.deep = true;
+                        ctx.request_repaint();
+                    }
                 }
             } else {
                 p.text(
@@ -1617,91 +1765,83 @@ impl eframe::App for App {
                 {
                     v.history
                         .paint_stats(ui, history::stats_rect(r), english, active, ink, muted);
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("history")
-                            .max_rect(danmaku_native_scene::history_list_rect(r)),
-                    );
-                    if let Some((seq, name)) = self.history.alias_target(&v.history) {
-                        self.aliases.show(&mut child, v, seq, name);
+                    self.history.observe(&v.history);
+                    let card_open = self.history.viewer_open();
+                    if depth.changed && !card_open {
+                        self.history.reopen_archive(&v.history);
                     }
-                    let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open
-                    {
-                        self.history.moderation_controls(
-                            &mut child,
-                            b.room.as_ref(),
-                            english,
-                            !b.pending,
-                        )
-                    } else {
-                        self.history.clear_moderation();
-                        None
-                    };
-                    if !settings_modal
-                        && !self.voice_open
-                        && !self.options.setup
-                        && b.login.is_some()
-                        && let Some(chat) = &v.chat
-                        && let Some(name) = self.history.mention_control(
-                            &mut child,
-                            v,
-                            &mut self.aliases,
-                            !b.pending,
-                        )
-                    {
-                        b.chat.mention(chat, &name);
-                        self.options.deep = false;
-                        ctx.request_repaint();
-                    }
-                    let binding = self.history.binding_control(&mut child, v, !b.pending);
-                    let scope = self.history.voice_scope(&v.history);
-                    let visible = !settings_modal && !self.voice_open && !self.options.setup;
-                    if visible && scope.is_some() && scope == b.viewer_playback {
-                        if let Some(cancel) = &b.lake_cancel {
-                            if child.button(tr("取消试听", "Cancel preview")).clicked() {
-                                cancel.cancel();
-                            }
-                        } else if let Some(result) = &b.lake_result {
-                            child.label(match result {
-                                Ok(()) => tr("试听完成", "Preview complete"),
-                                Err(error) => error,
-                            });
-                        }
-                    }
-                    let action = visible
-                        .then(|| {
-                            self.history.voice_control(
-                                &mut child,
-                                v,
-                                &mut self.aliases,
-                                !b.pending,
-                                b.lake_cancel.is_some(),
-                            )
-                        })
-                        .flatten();
-                    if action == Some(true) {
-                        self.drawer_page = drawer::Page::Voices;
-                        self.voice_open = true;
-                        ctx.request_repaint();
-                    } else if action == Some(false)
-                        && let Some((session, sequence)) = scope
-                    {
-                        b.audition_lake(
-                            danmakuvoice::preview_sounds::LakeAudition::Viewer {
-                                session,
-                                sequence,
-                            },
-                            v.revision,
+                    if card_open {
+                        let mut backdrop = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("history")
+                                .max_rect(danmaku_native_scene::history_list_rect(r))
+                                .disabled(),
                         );
-                    } else if let Some(req) = moderation {
-                        b.moderate_viewer(req);
-                    } else if let Some(edit) = binding {
-                        b.edit_viewer_voice(edit);
-                    } else if let Some(req) =
-                        self.history
-                            .show(&mut child, &v.history, english, scene.night, !b.pending)
-                    {
-                        b.submit_history(req);
+                        self.history.show_archive(
+                            &mut backdrop,
+                            &v.history,
+                            english,
+                            scene.night,
+                            false,
+                        );
+                    }
+                    if card_open {
+                        let entrance = self
+                            .history
+                            .card_entrance(ctx.input(|i| i.time), self.reduced);
+                        if entrance < 1. && active {
+                            ctx.request_repaint_after(Duration::from_millis(16));
+                        }
+                        let sheet = Rect::from_min_max(
+                            egui::pos2(r.right() - 362., r.top() + 48.),
+                            r.right_bottom() - vec2(12., 12.),
+                        )
+                        .translate(vec2((1. - entrance) * 26., 0.));
+                        let fill = if scene.night {
+                            Color32::from_rgb(27, 25, 44)
+                        } else {
+                            Color32::from_rgb(249, 244, 249)
+                        };
+                        ui.painter().rect_filled(
+                            r,
+                            0.,
+                            Color32::from_black_alpha(if scene.night { 89 } else { 36 }),
+                        );
+                        ui.painter()
+                            .rect_filled(sheet, 22., fill.gamma_multiply(entrance));
+                        let mut panel = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("viewer-card")
+                                .max_rect(sheet.shrink2(vec2(22., 18.))),
+                        );
+                        panel.style_mut().visuals = if scene.night {
+                            egui::Visuals::dark()
+                        } else {
+                            egui::Visuals::light()
+                        };
+                        panel.multiply_opacity(entrance);
+                        egui::ScrollArea::vertical()
+                            .id_salt("card-body")
+                            .show(&mut panel, |ui| {
+                                self.show_history_contents(
+                                    ui,
+                                    settings_modal,
+                                    english,
+                                    scene.night,
+                                );
+                            });
+                    } else {
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("history")
+                                .max_rect(danmaku_native_scene::history_list_rect(r)),
+                        );
+                        self.show_history_contents(
+                            &mut child,
+                            settings_modal,
+                            english,
+                            scene.night,
+                        );
                     }
                 } else if !self.options.fixture
                     && !self.options.synthetic_feed
@@ -1715,15 +1855,22 @@ impl eframe::App for App {
                         muted,
                     );
                 }
-                if ui
-                    .put(
-                        rect(80., 105., 110., 32.),
-                        egui::Button::new(tr("回到水面", "Back to the surface")),
-                    )
-                    .clicked()
-                {
-                    self.options.deep = false;
-                    ctx.request_repaint();
+                if !self.history.viewer_open() {
+                    let response = lake_depth::link(
+                        ui,
+                        surface_link,
+                        tr("回到水面", "Back to the surface"),
+                        rect(96., 132., 1., 1.).min,
+                        muted,
+                        true,
+                    );
+                    if depth.changed && !settings_modal && !self.voice_open {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        self.options.deep = false;
+                        ctx.request_repaint();
+                    }
                 }
             }
             let settings_voice = self.voice_open
@@ -1751,6 +1898,8 @@ impl eframe::App for App {
                 b.show_chat(&mut composer, english);
                 self.fallback.ensure(&ctx, b.chat.draft());
             }
+            ui.set_opacity(opacity);
+            let r = window;
             if !self.options.qa_controller_receive {
                 egui::Area::new("window-chrome".into())
                     .order(egui::Order::Foreground)
@@ -1782,12 +1931,17 @@ impl eframe::App for App {
                 self.voice_open = false;
             }
             let mut voice_switch = None;
-            if let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
+            if !card_on_lake && let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
                 let name = v
                     .voices
                     .current_name()
                     .unwrap_or(tr("还没有声音", "No voices yet"));
+                let opacity = ui.opacity();
+                if !scene.deep {
+                    ui.multiply_opacity(depth.content);
+                }
                 let switch = ui.put(voice_button, egui::Button::new(name));
+                ui.set_opacity(opacity);
                 voice_switch = Some(switch.id);
                 if switch.clicked() {
                     if self.drawer {
@@ -2804,6 +2958,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 exit_authorized: false,
                 options,
                 start,
+                depth_motion: Default::default(),
                 last_day: None,
                 transition: None,
                 click_origin: None,
@@ -2892,6 +3047,7 @@ mod navigation_tests {
                 ..Default::default()
             },
             start: Instant::now(),
+            depth_motion: Default::default(),
             last_day: None,
             transition: None,
             click_origin: None,
@@ -3393,21 +3549,15 @@ mod navigation_tests {
                     },
                 ],
             );
-            assert_ne!(
-                app.options.deep, starts_deep,
-                "wheel did not change next frame"
-            );
+            assert!(!app.options.deep);
             assert_eq!(queued.iter().any(|text| text == "湖底"), starts_deep);
             assert_ne!(
                 queued.iter().any(|text| text.contains("evening")),
                 starts_deep
             );
             let (applied, _) = scene_frame(&mut app, &ctx, vec![]);
-            assert_ne!(applied.iter().any(|text| text == "湖底"), starts_deep);
-            assert_eq!(
-                applied.iter().any(|text| text.contains("evening")),
-                starts_deep
-            );
+            assert!(!applied.iter().any(|text| text == "湖底"));
+            assert!(applied.iter().any(|text| text.contains("evening")));
         }
     }
 

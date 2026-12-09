@@ -16,10 +16,12 @@ fn settle(app: &mut App, ctx: &egui::Context) -> Vec<String> {
 }
 
 fn click_composer_button(app: &mut App, ctx: &egui::Context, id: &str) {
+    click_widget(app, ctx, egui::Id::new(id));
+}
+
+fn click_widget(app: &mut App, ctx: &egui::Context, id: egui::Id) {
     scene_frame(app, ctx, vec![]);
-    let response = ctx
-        .read_response(egui::Id::new(id))
-        .expect("ordinary composer button");
+    let response = ctx.read_response(id).expect("rendered widget");
     assert!(response.enabled());
     let pos = response.interact_rect.center();
     for pressed in [true, false] {
@@ -199,7 +201,9 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
         ctx.clone(),
         cleanup.clone(),
         false,
-        danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+        danmakuvoice::preview_sounds::AuditionOutput::Memory(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 512),
+        ),
         true,
         move || {
             let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;
@@ -231,7 +235,17 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
     assert!(settle(&mut app, &ctx).iter().any(|s| s == "绑定样例"));
     click_settings_control(&mut app, &ctx, "绑定样例");
     settle(&mut app, &ctx);
-    click_settings_control(&mut app, &ctx, "同名");
+    let session = app
+        .bridge
+        .as_ref()
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .history
+        .session();
+    let alias = egui::Id::new((session, "viewer-alias", 2_u64));
+    click_widget(&mut app, &ctx, alias);
     scene_frame(&mut app, &ctx, vec![Event::Text("小星".into())]);
     assert!(app.aliases.has_drafts());
     click_settings_control(&mut app, &ctx, "@ TA");

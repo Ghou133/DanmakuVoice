@@ -1,6 +1,6 @@
 use super::*;
 
-fn press(key: egui::Key) -> egui::Event {
+pub(super) fn press(key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,
@@ -62,6 +62,31 @@ fn depth_down_requires_session_messages() {
             .total(),
         3
     );
+    click_settings_control(&mut app, &ctx, "3 句沉在湖里");
+    scene_frame(&mut app, &ctx, vec![]);
+    assert!(
+        app.options.deep,
+        "the lake history count must open the archive"
+    );
+    assert!(
+        ctx.memory(|m| m.focused()).is_some(),
+        "return control must own focus"
+    );
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::PageUp)]);
+    scene_frame(&mut app, &ctx, vec![]);
+    assert!(
+        !app.options.deep,
+        "reverse while the return button has focus"
+    );
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::Enter)]);
+    scene_frame(&mut app, &ctx, vec![]);
+    assert!(
+        app.options.deep,
+        "Enter must reopen the focused history count"
+    );
+    scene_frame(&mut app, &ctx, vec![press(egui::Key::Escape)]);
+    scene_frame(&mut app, &ctx, vec![]);
+    assert!(!app.options.deep);
     scene_frame(&mut app, &ctx, vec![press(egui::Key::PageDown)]);
     let labels = scene_frame(&mut app, &ctx, vec![]).0;
     drop(app);
@@ -93,8 +118,24 @@ fn depth_keys_yield_to_ime_drawer_and_button_focus() {
     fonts::install(&ctx, true).unwrap();
     let mut app = scene_harness(true);
     scene_frame(&mut app, &ctx, vec![]);
-    scene_frame(&mut app, &ctx, vec![press(egui::Key::Tab)]);
-    assert!(ctx.memory(|memory| memory.focused().is_some()));
+    // Tab past the depth link to an unrelated control in the title bar.
+    let mut title_focus = false;
+    for _ in 0..8 {
+        scene_frame(&mut app, &ctx, vec![press(egui::Key::Tab)]);
+        let mut release = press(egui::Key::Tab);
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        scene_frame(&mut app, &ctx, vec![release]);
+        title_focus = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|response| response.rect.center().y <= 40.);
+        if title_focus {
+            break;
+        }
+    }
+    assert!(title_focus);
     scene_frame(&mut app, &ctx, vec![press(egui::Key::Escape)]);
     assert!(app.options.deep);
 }
