@@ -19,6 +19,7 @@ mod controller_transport_view;
 mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
+mod dots_form;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
@@ -286,6 +287,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
     editing_preset: Option<String>,
+    dots_form: Option<dots_form::Form>,
     voice_editor: crate::voice_edit::Editor,
     #[cfg(feature = "qa-fixtures")]
     overlay: Option<overlay_preview::OverlayPreview>,
@@ -749,6 +751,16 @@ impl eframe::App for App {
                     self.options.day = day;
                 }
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
+            }
+            if let Some(result) = b.dots_reply.take() {
+                match result {
+                    Ok(()) => self.dots_form = None,
+                    Err(error) => {
+                        if let Some(form) = &mut self.dots_form {
+                            form.error = Some(error);
+                        }
+                    }
+                }
             }
             if let Some(receipt) = b.preset_reply.take() {
                 let after = b.view.as_ref().and_then(|v| {
@@ -1244,7 +1256,17 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(id) = self.editing_preset.as_deref() {
+                if let Some(form) = &mut self.dots_form {
+                    if let Some(edit) =
+                        form.show(&mut child, v.revision, english, !b.pending, || {
+                            sound_file::choose_reference(frame)
+                        })
+                        && !b.add_dots_voice(edit)
+                    {
+                        form.error =
+                            Some(tr("保存请求未送达", "Save request could not be sent").into());
+                    }
+                } else if let Some(id) = self.editing_preset.as_deref() {
                     if let Some(fields) = v.voices.fields(id) {
                         if let Some(edit) = self
                             .voice_editor
@@ -1280,6 +1302,9 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::AddConnection(revision, kind)) => {
                             b.add_local_connection(revision, kind)
                         }
+                        Some(voices::VoiceAction::NewDots(id)) => {
+                            self.dots_form = Some(dots_form::Form::new(id, v.revision))
+                        }
                         Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
                         Some(voices::VoiceAction::Edit(id)) => {
                             self.editing_preset = Some(id);
@@ -1290,13 +1315,14 @@ impl eframe::App for App {
                 }
                 if child
                     .add_enabled(
-                        !self.voice_editor.saving(),
+                        !self.voice_editor.saving() && !(self.dots_form.is_some() && b.pending),
                         egui::Button::new(tr("关闭", "Close")),
                     )
                     .clicked()
                 {
                     self.editing_preset = None;
                     self.voice_editor = Default::default();
+                    self.dots_form = None;
                     self.voice_open = false;
                 }
             }
@@ -2030,6 +2056,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glass: Default::default(),
                 voice_open: false,
                 editing_preset: None,
+                dots_form: None,
                 voice_editor: Default::default(),
                 #[cfg(feature = "qa-fixtures")]
                 overlay: None,
@@ -2102,6 +2129,7 @@ mod navigation_tests {
             glass: Default::default(),
             voice_open: false,
             editing_preset: None,
+            dots_form: None,
             voice_editor: Default::default(),
             #[cfg(feature = "qa-fixtures")]
             overlay: None,

@@ -262,7 +262,7 @@ impl RuleToggles {
     }
 }
 
-fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
+pub(crate) fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
     let mut ime_frame = false;
     if r.has_focus() || r.lost_focus() {
         ui.input(|i| {

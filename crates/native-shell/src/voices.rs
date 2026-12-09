@@ -71,11 +71,12 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
-    local_connections: [bool; 2],
+    local_connections: [Option<String>; 2],
 }
 
 pub enum VoiceAction {
     Edit(String),
+    NewDots(String),
     Speech(bool),
     AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
@@ -181,7 +182,9 @@ impl VoicePanel {
         let local_connections = ["dots", "gpt_sovits"].map(|provider| {
             conns
                 .iter()
-                .any(|conn| conn["settings"]["provider"].as_str() == Some(provider))
+                .find(|conn| conn["settings"]["provider"].as_str() == Some(provider))
+                .and_then(|c| c["id"].as_str())
+                .map(str::to_owned)
         });
         Ok(Self {
             rows,
@@ -235,9 +238,24 @@ impl VoicePanel {
                 (LocalServiceKind::GptSovits, "GPT-SoVITS"),
             ]
             .into_iter()
-            .zip(self.local_connections)
+            .zip(&self.local_connections)
             {
-                if configured {
+                if let Some(id) = configured
+                    && kind == LocalServiceKind::Dots
+                {
+                    let add = ui.add_enabled(
+                        enabled,
+                        egui::Button::new(if english {
+                            "Add dots.tts voice"
+                        } else {
+                            "添加 dots.tts 音色"
+                        }),
+                    );
+                    witness("new-dots", &add);
+                    if add.clicked() {
+                        action = Some(VoiceAction::NewDots(id.clone()));
+                    }
+                } else if configured.is_some() {
                     ui.label(if english {
                         format!("{label} configured")
                     } else {
@@ -406,7 +424,10 @@ mod tests {
                 snapshot = profile.add_local_connection(ticket, kind).await.unwrap();
             }
             assert_eq!(
-                VoicePanel::read(&snapshot).unwrap().local_connections,
+                VoicePanel::read(&snapshot)
+                    .unwrap()
+                    .local_connections
+                    .map(|c| c.is_some()),
                 [true, true]
             );
         });

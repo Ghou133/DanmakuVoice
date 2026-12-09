@@ -1705,30 +1705,11 @@ impl Application {
             "dots.voice.save" => {
                 let mut preset: VoicePreset = parse(&payload["preset"])?;
                 let profile: ReferenceProfile = parse(&payload["profile"])?;
-                if preset.id.trim().is_empty() {
-                    preset.id = Uuid::new_v4().to_string();
-                }
-                if preset.provider != Provider::Dots || preset.name.trim().is_empty() {
-                    return Err("请填写 dots.tts 音色名称".into());
-                }
-                if !preset.speed.is_finite()
-                    || !(0.5..=2.0).contains(&preset.speed)
-                    || !preset.volume.is_finite()
-                    || !(0.0..=2.0).contains(&preset.volume)
-                {
-                    return Err("语速须在 0.5–2，音量须在 0–2 之间".into());
-                }
-                state
-                    .store
-                    .with_savepoint(|store| {
-                        store.save_dots_voice_with_preference(
-                            &preset,
-                            &profile,
-                            bool_field(&payload, "make_preferred", false),
-                        )?;
-                        Controller::ensure_first_default_in(store, Some(&preset.id))
-                    })
-                    .map_err(display)?;
+                state.save_dots_preset(
+                    &mut preset,
+                    &profile,
+                    bool_field(&payload, "make_preferred", false),
+                )?;
                 return Ok(json!({"id":preset.id}));
             }
             "presets.delete" => {
@@ -1982,6 +1963,34 @@ impl Controller {
         self.overlay_broadcast_observation = None;
         self.config_snapshot = None;
         Ok(rollback)
+    }
+
+    fn save_dots_preset(
+        &mut self,
+        preset: &mut VoicePreset,
+        profile: &ReferenceProfile,
+        make_preferred: bool,
+    ) -> Result<(), String> {
+        if preset.id.trim().is_empty() {
+            preset.id = Uuid::new_v4().to_string();
+        }
+        if preset.provider != Provider::Dots || preset.name.trim().is_empty() {
+            return Err("请填写 dots.tts 音色名称".into());
+        }
+        if !preset.speed.is_finite()
+            || !(0.5..=2.0).contains(&preset.speed)
+            || !preset.volume.is_finite()
+            || !(0.0..=2.0).contains(&preset.volume)
+        {
+            return Err("语速须在 0.5–2，音量须在 0–2 之间".into());
+        }
+        self.store
+            .with_savepoint(|store| {
+                store.save_dots_voice_with_preference(preset, profile, make_preferred)?;
+                Controller::ensure_first_default_in(store, Some(&preset.id))
+            })
+            .map_err(display)?;
+        Ok(())
     }
 
     fn save_preset(&mut self, preset: &mut VoicePreset) -> Result<(), String> {

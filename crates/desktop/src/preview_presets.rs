@@ -1,4 +1,4 @@
-//! Revision-checked editing of saved presets in the temporary SQLite profile.
+//! Revision-checked local connections and voice presets in the temporary SQLite profile.
 //! No endpoint, provider, profile path or automation is accepted from the UI.
 use super::{
     ConnectionSettings, Provider, ServiceConnection, Value, VoicePreset, display,
@@ -23,6 +23,15 @@ pub struct PresetEdit {
 pub struct DefaultPresetEdit {
     pub revision: u64,
     pub id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewDotsVoice {
+    pub revision: u64,
+    pub connection_id: String,
+    pub name: String,
+    pub audio_path: std::path::PathBuf,
+    pub reference_text: String,
 }
 
 fn is_demo(preset: &VoicePreset) -> bool {
@@ -88,6 +97,42 @@ impl OfflinePreview {
                     super::Controller::ensure_first_default_in(store, None)
                 })
                 .map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
+    pub async fn add_dots_voice(&self, edit: NewDotsVoice) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法添加隔离音色".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != edit.revision {
+                return Err("服务设置已更新，请重新核对连接".into());
+            }
+            let voice_id = format!("dots-{}", super::Uuid::new_v4());
+            let mut preset = VoicePreset {
+                id: String::new(),
+                name: edit.name.trim().into(),
+                connection_id: edit.connection_id.clone(),
+                provider: Provider::Dots,
+                voice_id: voice_id.clone(),
+                speed: 1.,
+                volume: 1.,
+                sovits: None,
+            };
+            let profile = super::ReferenceProfile {
+                connection_id: edit.connection_id,
+                role: danmakuvoice_engine::voice_library::ReferenceRole::Dots { role: voice_id },
+                audio_path: edit.audio_path.to_str().ok_or("无法保存录音路径")?.into(),
+                reference_text: edit.reference_text.trim().into(),
+                reference_language: String::new(),
+                text_language: String::new(),
+                text_free: false,
+            };
+            state.save_dots_preset(&mut preset, &profile, false)?;
             state.config_snapshot = None;
         }
         self.app.snapshot()
@@ -203,6 +248,74 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn dots_add_saves_reference_and_first_default_atomically() {
+        let preview = OfflinePreview::open().unwrap();
+        let first = preview.snapshot_since(None).unwrap();
+        let configured = preview
+            .add_local_connection(
+                first["config_revision"].as_u64().unwrap(),
+                LocalServiceKind::Dots,
+            )
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("角色_你好.wav");
+        let mut edit = NewDotsVoice {
+            revision: configured["config_revision"].as_u64().unwrap(),
+            connection_id: configured["connections"][0]["id"].as_str().unwrap().into(),
+            name: " 合成录音 ".into(),
+            audio_path: path.clone(),
+            reference_text: " 你好 ".into(),
+        };
+        assert!(preview.add_dots_voice(edit.clone()).await.is_err());
+        assert_eq!(
+            preview.snapshot_since(None).unwrap()["presets"],
+            configured["presets"]
+        );
+        std::fs::write(&path, b"synthetic reference path fixture").unwrap();
+        let saved = preview.add_dots_voice(edit.clone()).await.unwrap();
+        let id = saved["presets"][0]["id"].as_str().unwrap();
+        assert_eq!(saved["rules"]["default_preset_id"], id);
+        assert_eq!(saved["queue"], configured["queue"]);
+        assert!(
+            preview
+                .add_dots_voice(edit.clone())
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        edit.revision = saved["config_revision"].as_u64().unwrap();
+        edit.reference_text.clear();
+        let second = preview.add_dots_voice(edit).await.unwrap();
+        assert_eq!(second["rules"]["default_preset_id"], id);
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let reopened = DataStore::open(_profile.path()).unwrap();
+        let presets = reopened.presets().unwrap();
+        assert_eq!(presets.len(), 2);
+        let voice = presets.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(
+            (&*voice.name, voice.speed, voice.volume),
+            ("合成录音", 1., 1.)
+        );
+        let profile = reopened
+            .reference_profile(
+                &voice.connection_id,
+                &danmakuvoice_engine::voice_library::ReferenceRole::Dots {
+                    role: voice.voice_id.clone(),
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile.audio_path, path.to_str().unwrap());
+        assert_eq!(profile.reference_text, "你好");
+        assert_eq!(
+            reopened.load_rules().unwrap().default_preset_id.as_deref(),
+            Some(id)
+        );
+    }
 
     #[tokio::test]
     async fn empty_profile_local_connections_survive_reopen_and_reject_stale_or_duplicate_adds() {

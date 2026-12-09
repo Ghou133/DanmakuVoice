@@ -96,6 +96,7 @@ enum Command {
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
+    AddDots(danmakuvoice::preview_presets::NewDotsVoice),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
@@ -112,6 +113,7 @@ enum Reply {
     Backup(Result<BackupReceipt, String>),
     RestorePrepared(Result<Box<PreparedRestore>, String>),
     Restored(Result<Box<View>, String>),
+    AddedDots(Result<Box<View>, String>),
     Preset {
         receipt: Result<(), String>,
         view: Option<Box<View>>,
@@ -132,6 +134,7 @@ pub struct Bridge {
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
+    pub dots_reply: Option<Result<(), String>>,
     pub preset_reply: Option<Result<(), String>>,
 }
 
@@ -316,6 +319,11 @@ impl Bridge {
                             .block_on(controller.edit_obs_settings(edit))
                             .and_then(View::read),
                     )),
+                    Command::AddDots(edit) => send(Reply::AddedDots(
+                        runtime
+                            .block_on(controller.add_dots_voice(edit))
+                            .and_then(View::read),
+                    )),
                     Command::AddConnection(revision, kind) => send(Reply::View(
                         runtime
                             .block_on(controller.add_local_connection(revision, kind))
@@ -366,6 +374,7 @@ impl Bridge {
             diagnostics: None,
             restore_reply: None,
             preset_reply: None,
+            dots_reply: None,
         }
     }
     pub fn receive(&mut self) -> Option<View> {
@@ -397,6 +406,10 @@ impl Bridge {
                     Err(err) => self.error = Some(err),
                 }
                 return None;
+            }
+            Reply::AddedDots(view) => {
+                self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
+                view
             }
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
@@ -544,6 +557,13 @@ impl Bridge {
         self.queue_change(Command::Obs(edit));
     }
 
+    pub fn add_dots_voice(&mut self, edit: danmakuvoice::preview_presets::NewDotsVoice) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::AddDots(edit));
+        self.pending
+    }
     pub fn add_local_connection(
         &mut self,
         revision: u64,
@@ -636,6 +656,149 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn dots_voice_buttons_save_the_selected_recording_in_an_empty_profile() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        fn click<T>(
+            ctx: &egui::Context,
+            label: &str,
+            mut draw: impl FnMut(&mut egui::Ui) -> Option<T>,
+        ) -> Option<T> {
+            let mut pos = egui::Pos2::ZERO;
+            let mut action = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let events = pressed.map_or_else(Vec::new, |pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                });
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(305., 270.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(result) = draw(ui) {
+                            action = Some(result);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                if pressed.is_none() {
+                    pos = output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == label => {
+                                Some(t.pos + t.galley.size() * 0.5)
+                            }
+                            _ => None,
+                        })
+                        .expect("visible control");
+                }
+            }
+            action
+        }
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        bridge.add_local_connection(
+            bridge.view.as_ref().unwrap().revision,
+            danmakuvoice::preview_presets::LocalServiceKind::Dots,
+        );
+        await_reply(&mut bridge);
+        assert!(bridge.submit_backup());
+        await_reply(&mut bridge);
+        let path = bridge
+            .backup_reply
+            .take()
+            .unwrap()
+            .unwrap()
+            .path
+            .with_file_name("角色_你好.wav");
+        std::fs::write(&path, b"synthetic recording").unwrap();
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let Some(crate::voices::VoiceAction::NewDots(id)) =
+            click(&ctx, "Add dots.tts voice", |ui| {
+                view.voices.ui(ui, true, true, false, revision)
+            })
+        else {
+            panic!("expected dots form")
+        };
+        let mut form = crate::dots_form::Form::new(id, revision);
+        assert!(
+            click(&ctx, "Choose reference audio", |ui| form.show(
+                ui,
+                revision,
+                true,
+                true,
+                || Ok(Some(path.clone()))
+            ))
+            .is_none()
+        );
+        assert!(
+            click(&ctx, "Choose reference audio", |ui| form.show(
+                ui,
+                revision,
+                true,
+                true,
+                || Ok(None)
+            ))
+            .is_none()
+        );
+        assert!(
+            click(&ctx, "Add voice", |ui| form.show(
+                ui,
+                revision + 1,
+                true,
+                true,
+                || unreachable!()
+            ))
+            .is_none()
+        );
+        let request = click(&ctx, "Add voice", |ui| {
+            form.show(ui, revision, true, true, || unreachable!())
+        })
+        .expect("form submit");
+        assert_eq!(request.audio_path, path);
+        assert_eq!(
+            (&*request.name, &*request.reference_text),
+            ("角色_你好", "你好")
+        );
+        assert!(bridge.add_dots_voice(request.clone()));
+        assert!(!bridge.add_dots_voice(request.clone()));
+        await_reply(&mut bridge);
+        bridge.dots_reply.take().unwrap().unwrap();
+        assert_eq!(
+            bridge.view.as_ref().unwrap().voices.current_name(),
+            Some("角色_你好")
+        );
+        assert!(bridge.add_dots_voice(request));
+        await_reply(&mut bridge);
+        assert!(
+            bridge
+                .dots_reply
+                .take()
+                .unwrap()
+                .unwrap_err()
+                .contains("已更新")
+        );
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[test]

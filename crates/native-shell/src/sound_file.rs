@@ -1,5 +1,12 @@
 use std::path::PathBuf;
 
+pub fn choose_reference(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+    choose_path(
+        frame,
+        "Audio (*.wav;*.mp3;*.flac;*.ogg;*.m4a)\0*.wav;*.mp3;*.flac;*.ogg;*.m4a\0\0",
+    )
+}
+
 pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
     choose_path(
         frame,
