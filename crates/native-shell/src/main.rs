@@ -48,6 +48,7 @@ mod native_login_trial_view;
 mod native_receive_trial_view;
 mod obs_settings;
 mod onboarding;
+mod onboarding_presenter;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
 mod overlay_settings;
@@ -1096,7 +1097,18 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.last_day = Some(self.options.day);
-        let l = if let Some((at, origin)) = self.transition
+        let setup = self
+            .guide
+            .as_ref()
+            .filter(|_| self.drawer && !self.options.scene_only);
+        let l = if let Some(guide) = setup {
+            onboarding_presenter::paint_lake(
+                ui,
+                r,
+                scene,
+                guide.step() == onboarding::Step::Welcome,
+            )
+        } else if let Some((at, origin)) = self.transition
             && active
             && !self.reduced
             && at.elapsed().as_millis() < 950
@@ -1116,7 +1128,9 @@ impl eframe::App for App {
             self.transition = None;
             paint(ui.painter(), r, scene)
         };
-        if !self.options.scene_only {
+        if setup.is_some() {
+            self.show_onboarding(ui, r, l.orb, scene.night, english, now);
+        } else if !self.options.scene_only {
             let ink = if scene.night {
                 Color32::from_rgb(231, 227, 249)
             } else {
@@ -2529,6 +2543,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fonts::install(
                 &cc.egui_ctx,
                 receive_mode
+                    || options.setup
+                    || options.local_profile.is_some()
                     || options.fixture
                     || options.synthetic_feed
                     || options.controller_qa(),
@@ -2781,7 +2797,7 @@ mod navigation_tests {
         }
     }
 
-    fn scene_frame(
+    pub(super) fn scene_frame(
         app: &mut App,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
@@ -2838,7 +2854,7 @@ mod navigation_tests {
     }
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
-    fn click_settings_control(app: &mut App, ctx: &egui::Context, label: &str) {
+    pub(super) fn click_settings_control(app: &mut App, ctx: &egui::Context, label: &str) {
         let (_, pos) = scene_frame_at(app, ctx, vec![], Some(label));
         for pressed in [true, false] {
             scene_frame(
