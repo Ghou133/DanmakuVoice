@@ -15,8 +15,139 @@ use windows_sys::Win32::System::Registry::{
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "DanmakuVoice";
 const MAX_VALUE_BYTES: u32 = 32 * 1024;
+const NATIVE_VALUE: &str = "DanmakuVoice-native-internal.AccountProfile";
+
+pub struct NativeStartup {
+    enabled: bool,
+    ticket: uuid::Uuid,
+    revision: u64,
+}
+
+impl NativeStartup {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+impl crate::OfflinePreview {
+    pub fn native_startup(
+        &self,
+        revision: u64,
+        change: Option<NativeStartup>,
+    ) -> Result<NativeStartup, String> {
+        if self.startup_home.is_none() {
+            return Err("离线预览不能修改启动设置".into());
+        }
+        let _guard = NativeRunGuard::acquire()?;
+        self.native_startup_with(
+            revision,
+            change,
+            || {
+                if crate::package::installed_root()?.is_some() {
+                    return Err("此包尚无独立的原生 StartupTask，不支持修改".into());
+                }
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                if !exe
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("danmakuvoice-native.exe"))
+                {
+                    return Err("仅支持本内部版本的原生可执行文件".into());
+                }
+                Ok(exe)
+            },
+            || read_run(NATIVE_VALUE),
+            |line| write_run(NATIVE_VALUE, line),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn native_startup_with(
+        &self,
+        revision: u64,
+        change: Option<NativeStartup>,
+        target: impl FnOnce() -> Result<std::path::PathBuf, String>,
+        mut read: impl FnMut() -> io::Result<Option<Vec<u16>>>,
+        write: impl FnOnce(Option<Vec<u16>>) -> io::Result<()>,
+    ) -> Result<NativeStartup, String> {
+        let parent = self
+            .startup_home
+            .as_ref()
+            .ok_or("离线预览不能修改启动设置")?;
+        let mut active = self.startup_ticket.lock().map_err(|_| "启动设置暂不可用")?;
+        let previous = active.take();
+        if !self.app.valid_startup_revision(revision)? {
+            return Err("设置已更新，请重新读取".into());
+        }
+        let exe = target()?;
+        if !exe.is_absolute() {
+            return Err("启动程序路径无效".into());
+        }
+        let mut expected = quoted(exe.as_os_str()).map_err(|e| e.to_string())?;
+        expected.extend(" --account-profile".encode_utf16());
+        if let Some(parent) = parent {
+            expected.push(32);
+            expected.extend(quoted(parent.as_os_str()).map_err(|e| e.to_string())?);
+        }
+        if expected.len() >= 260 {
+            return Err("启动命令超出 Windows Run 长度限制".into());
+        }
+        let mut probe = || match read().map_err(|e| e.to_string())? {
+            None => Ok(false),
+            Some(value) if value == expected => Ok(true),
+            _ => Err("已有其他原生程序或配置的启动登记，不会覆盖".to_owned()),
+        };
+        let mut enabled = probe()?;
+        if let Some(old) = change {
+            if previous != Some(old.ticket) || old.revision != revision || old.enabled != enabled {
+                return Err("启动状态已变化，请重新读取".into());
+            }
+            let wanted = !enabled;
+            let result = write(wanted.then(|| expected.clone()));
+            enabled = probe()?;
+            result.map_err(|e| e.to_string())?;
+            if enabled != wanted {
+                return Err("Windows 未确认启动设置".into());
+            }
+        }
+        let ticket = uuid::Uuid::new_v4();
+        *active = Some(ticket);
+        Ok(NativeStartup {
+            enabled,
+            ticket,
+            revision,
+        })
+    }
+}
 
 struct OpenKey(HKEY);
+
+struct NativeRunGuard(windows_sys::Win32::Foundation::HANDLE);
+
+impl NativeRunGuard {
+    fn acquire() -> Result<Self, String> {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::CreateMutexW,
+        };
+        let name = wide_nul("Global\\DanmakuVoice-native-internal.AccountProfile.Run");
+        let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let existing = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let guard = Self(handle);
+        if existing {
+            return Err("启动登记正在由其他窗口读取或修改".into());
+        }
+        Ok(guard)
+    }
+}
+impl Drop for NativeRunGuard {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
 
 impl Drop for OpenKey {
     fn drop(&mut self) {
@@ -117,10 +248,14 @@ pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
         return Ok(store_enabled(state));
     }
     let expected = command_line(exe, data_dir)?;
+    Ok(read_run(VALUE_NAME)?.is_some_and(|value| value == expected))
+}
+
+fn read_run(name: &str) -> io::Result<Option<Vec<u16>>> {
     let Some(key) = open_run_key(KEY_QUERY_VALUE)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    let name = wide_nul(VALUE_NAME);
+    let name = wide_nul(name);
     let mut kind = 0;
     let mut byte_count = 0;
     // SAFETY: name is NUL terminated; output pointers are valid for writes.
@@ -135,13 +270,13 @@ pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
         )
     };
     if status == ERROR_FILE_NOT_FOUND {
-        return Ok(false);
+        return Ok(None);
     }
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     if kind != REG_SZ || byte_count == 0 || byte_count > MAX_VALUE_BYTES || byte_count % 2 != 0 {
-        return Ok(false);
+        return Ok(Some(Vec::new()));
     }
     let mut value = vec![0_u16; byte_count as usize / 2];
     // SAFETY: value provides byte_count writable bytes; name remains valid.
@@ -159,13 +294,13 @@ pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     if kind != REG_SZ || byte_count % 2 != 0 {
-        return Ok(false);
+        return Ok(Some(Vec::new()));
     }
     value.truncate(byte_count as usize / 2);
     if value.last() == Some(&0) {
         value.pop();
     }
-    Ok(value == expected)
+    Ok(Some(value))
 }
 
 /// Called only from the user's explicit startup setting. It touches this
@@ -225,12 +360,17 @@ fn set_portable_preference(exe: &Path, data_dir: &Path, enabled: bool) -> io::Re
     } else {
         None
     };
+    write_run(VALUE_NAME, line)
+}
+
+fn write_run(name: &str, line: Option<Vec<u16>>) -> io::Result<()> {
+    let enabled = line.is_some();
     let key = match open_run_key(KEY_SET_VALUE)? {
         Some(key) => key,
         None if enabled => create_run_key()?,
         None => return Ok(()),
     };
-    let name = wide_nul(VALUE_NAME);
+    let name = wide_nul(name);
     let status = if let Some(mut line) = line {
         line.push(0);
         // SAFETY: key is open for writes, name and line are NUL terminated.
@@ -272,6 +412,115 @@ fn store_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_startup_refuses_stale_foreign_unsupported_and_failed_writes() {
+        use crate::OfflinePreview;
+        let base = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let account = OfflinePreview::open_account_profile(Some(base.path())).unwrap();
+        let revision = account.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let exe = || Ok(std::path::PathBuf::from(r"C:\native trial\native.exe"));
+        let unused = |_| -> io::Result<()> { panic!("unexpected write") };
+        let empty = || Ok(None);
+        for offline in [
+            OfflinePreview::open().unwrap(),
+            OfflinePreview::open_saved(Some(other.path())).unwrap(),
+        ] {
+            assert!(
+                offline
+                    .native_startup_with(revision, None, || panic!(), || panic!(), unused)
+                    .is_err()
+            );
+        }
+        assert!(
+            account
+                .native_startup_with(
+                    revision,
+                    None,
+                    || Err("unsupported".into()),
+                    || panic!(),
+                    unused
+                )
+                .is_err()
+        );
+        let read = || {
+            account
+                .native_startup_with(revision, None, exe, empty, unused)
+                .unwrap()
+        };
+        let obsolete = read();
+        let _newer = read();
+        assert!(
+            account
+                .native_startup_with(revision, Some(obsolete), exe, empty, unused)
+                .is_err()
+        );
+        let expected: Vec<u16> = format!(
+            r#""C:\native trial\native.exe" --account-profile "{}""#,
+            base.path().display()
+        )
+        .encode_utf16()
+        .collect();
+        assert!(
+            account
+                .native_startup_with(
+                    revision,
+                    Some(read()),
+                    exe,
+                    || Ok(Some(expected.clone())),
+                    unused
+                )
+                .is_err()
+        );
+        assert!(
+            account
+                .native_startup_with(revision + 1, Some(read()), exe, || panic!(), unused)
+                .is_err()
+        );
+        assert!(
+            account
+                .native_startup_with(revision, Some(read()), exe, || Ok(Some(vec![123])), unused)
+                .is_err()
+        );
+        let other = OfflinePreview::open_account_profile(Some(other.path())).unwrap();
+        let next = other.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            other
+                .native_startup_with(next, Some(read()), exe, empty, unused)
+                .is_err()
+        );
+        for denied in [false, true] {
+            let mut reads = 0;
+            assert!(
+                account
+                    .native_startup_with(
+                        revision,
+                        Some(read()),
+                        exe,
+                        || {
+                            reads += 1;
+                            Ok(None)
+                        },
+                        |line| {
+                            assert_eq!(line.as_ref(), Some(&expected));
+                            if denied {
+                                Err(io::Error::other("denied"))
+                            } else {
+                                Ok(())
+                            }
+                        }
+                    )
+                    .is_err()
+            );
+            assert_eq!(reads, 2);
+        }
+        assert_ne!(NATIVE_VALUE, VALUE_NAME);
+    }
 
     #[test]
     fn synthetic_startup_routes_do_not_fall_back_or_touch_windows() {

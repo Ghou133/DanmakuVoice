@@ -15,6 +15,8 @@ pub mod preview_readings;
 pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+pub use startup::NativeStartup;
 mod system_page;
 
 #[cfg(feature = "native-login-trial")]
@@ -64,6 +66,9 @@ pub enum PreviewAction {
 /// Profile locations are selected internally; the caller cannot supply
 /// a production directory. This deliberately does not schedule host startup jobs.
 pub struct OfflinePreview {
+    #[cfg(windows)]
+    startup_ticket: std::sync::Mutex<Option<uuid::Uuid>>,
+    startup_home: Option<Option<std::path::PathBuf>>,
     app: app::Application,
     changes: tokio::sync::Mutex<()>,
     // Drop SQLite/other profile-backed controller resources before the directory.
@@ -113,6 +118,7 @@ impl OfflinePreview {
     }
 
     fn open_saved_mode(parent: Option<&std::path::Path>, sign_in: bool) -> Result<Self, String> {
+        let startup_home = sign_in.then(|| parent.map(std::path::Path::to_owned));
         let system;
         let parent = match parent {
             Some(parent) if parent.is_absolute() => parent,
@@ -122,7 +128,9 @@ impl OfflinePreview {
                 &system
             }
         };
-        Self::from_profile(native_profile::Profile::saved(parent)?, sign_in)
+        let mut preview = Self::from_profile(native_profile::Profile::saved(parent)?, sign_in)?;
+        preview.startup_home = startup_home;
+        Ok(preview)
     }
 
     pub fn is_saved_profile(&self) -> bool {
@@ -137,6 +145,9 @@ impl OfflinePreview {
             app::Application::new_isolated_preview(path)?
         };
         Ok(Self {
+            startup_home: None,
+            #[cfg(windows)]
+            startup_ticket: Default::default(),
             app,
             _profile: profile,
             instance_id: uuid::Uuid::new_v4(),
