@@ -81,7 +81,7 @@ pub fn history_entry(
     night: bool,
     display_font: FontFamily,
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, false)
+    paint_entry(ui, row, index, night, display_font, false, None)
 }
 
 const BODY_LEFT: f32 = 42.;
@@ -98,8 +98,10 @@ pub fn compact_history_entry(
     index: usize,
     night: bool,
     display_font: FontFamily,
+    // Already formatted total and the host's installed italic numeral face.
+    price: Option<(&str, FontFamily)>,
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, true)
+    paint_entry(ui, row, index, night, display_font, true, price)
 }
 
 fn paint_entry(
@@ -109,10 +111,33 @@ fn paint_entry(
     night: bool,
     display_font: FontFamily,
     compact: bool,
+    price: Option<(&str, FontFamily)>,
 ) -> Response {
     let width = ui.available_width().max(1.);
+    let body_width = (width - BODY_LEFT - 12.).max(1.);
+    const PRICE_GAP: f32 = 8.;
+    let price_galley = price.as_ref().map(|(label, face)| {
+        let mut job = egui::text::LayoutJob::default();
+        // Very narrow views and abnormally wide amounts must leave room for
+        // the message. The whole value stays available in hover and accessibility.
+        job.wrap.max_width = (body_width * 0.5).max(1.);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        job.append(
+            label,
+            0.,
+            egui::TextFormat {
+                font_id: FontId::new(19., face.clone()),
+                line_height: Some(LINE_HEIGHT),
+                color: Color32::PLACEHOLDER,
+                ..Default::default()
+            },
+        );
+        ui.painter().layout_job(job)
+    });
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = (width - BODY_LEFT - 12.).max(1.);
+    job.wrap.max_width =
+        (body_width - price_galley.as_ref().map_or(0., |p| p.size().x + PRICE_GAP)).max(1.);
     if compact {
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
@@ -140,7 +165,12 @@ fn paint_entry(
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             true,
-            format!("{} {} {}", row.viewer, row.timestamp, row.body),
+            match &price {
+                Some((label, _)) => {
+                    format!("{} {} {} {}", row.viewer, row.timestamp, row.body, label)
+                }
+                None => format!("{} {} {}", row.viewer, row.timestamp, row.body),
+            },
         )
     });
     if !ui.is_rect_visible(r) {
@@ -201,7 +231,20 @@ fn paint_entry(
         },
         opacity,
     );
-    p.galley(pos2(x, r.top() + BODY_TOP), galley, ink);
+    let body_y = r.top() + BODY_TOP;
+    if let Some(price) = price_galley {
+        let price_x = (x + galley.size().x + PRICE_GAP)
+            .min(right - price.size().x)
+            .max(x);
+        p.with_clip_rect(Rect::from_min_max(
+            pos2(x, body_y),
+            pos2((price_x - PRICE_GAP).max(x), r.bottom()),
+        ))
+        .galley(pos2(x, body_y), galley, ink);
+        p.galley(pos2(price_x, body_y), price, ink);
+    } else {
+        p.galley(pos2(x, body_y), galley, ink);
+    }
     res
 }
 #[cfg(test)]

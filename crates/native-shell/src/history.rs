@@ -309,6 +309,8 @@ impl HistoryPane {
                             if let Some(item) = item {
                                 let body = event_text(item, english);
                                 let clock = observed_clock(ui, item);
+                                // This amount is the normalized event total, not the per-unit price.
+                                let price = archive_price(item.event.price_yuan);
                                 let response = ui
                                     .push_id((&self.session, item.sequence), |ui| {
                                         compact_history_entry(
@@ -331,13 +333,30 @@ impl HistoryPane {
                                             index,
                                             night,
                                             egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+                                            price.as_deref().map(|label| {
+                                                (
+                                                    label,
+                                                    egui::FontFamily::Name(
+                                                        crate::fonts::ITALIC.into(),
+                                                    ),
+                                                )
+                                            }),
                                         )
                                     })
                                     .inner;
                                 if restore == Some(item.sequence) {
                                     response.request_focus();
                                 }
-                                if response.on_hover_text(body.as_ref()).clicked() {
+                                if response
+                                    .on_hover_ui(|ui| {
+                                        ui.set_max_width(ui.spacing().tooltip_width);
+                                        ui.label(body.as_ref());
+                                        if let Some(price) = &price {
+                                            ui.label(price);
+                                        }
+                                    })
+                                    .clicked()
+                                {
                                     viewer = viewer_key(item).map(|key| (key, item.sequence));
                                 }
                             } else {
@@ -419,6 +438,22 @@ fn local_hour_minute(ms: u64) -> Option<(u16, u16)> {
     let local = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?
         .with_timezone(&chrono::Local);
     Some((local.hour() as u16, local.minute() as u16))
+}
+
+fn archive_price(yuan: f64) -> Option<String> {
+    if !yuan.is_finite() || yuan <= 0. {
+        return None;
+    }
+    // Use the web UI's usual decimal envelope; large or sub-micro amounts
+    // retain their magnitude without generating hundreds of numeral glyphs.
+    let label = if (1e-6..1e21).contains(&yuan) {
+        format!("¥{yuan}")
+    } else if yuan < 1e-6 {
+        format!("¥{yuan:e}")
+    } else {
+        format!("¥{yuan:e}").replace('e', "e+")
+    };
+    Some(label)
 }
 
 fn viewer_key(item: &HistoryItem) -> Option<String> {
@@ -645,6 +680,22 @@ mod tests {
     }
 
     #[test]
+    fn price_uses_the_normalized_total_without_inventing_paid_events() {
+        for bad in [0., -0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(archive_price(bad).is_none());
+        }
+        for (amount, label) in [
+            (594., "¥594"),
+            (1.003, "¥1.003"),
+            (1e-6, "¥0.000001"),
+            (1e-7, "¥1e-7"),
+            (1e21, "¥1e+21"),
+        ] {
+            assert_eq!(archive_price(amount).as_deref(), Some(label));
+        }
+    }
+
+    #[test]
     fn compact_lake_rows_keep_archive_identity_stride_and_viewer_click() {
         const COUNT: u64 = 100_003;
         let ctx = egui::Context::default();
@@ -652,6 +703,10 @@ mod tests {
         // An in-memory font alias suffices for layout/hit testing; never query Windows fonts.
         fonts.families.insert(
             egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::ITALIC.into()),
             fonts.families[&egui::FontFamily::Proportional].clone(),
         );
         ctx.set_fonts(fonts);
@@ -663,6 +718,16 @@ mod tests {
         top.kind = EventKind::Gift;
         top.gift_name = "A synthetic long label ".repeat(12);
         top.quantity = 3;
+        top.price_yuan = 1.25; // already the total for all three; do not multiply again.
+        let sc = &mut pane.pages[0].1.items[1].event;
+        sc.kind = EventKind::SuperChat;
+        sc.message = "Hi".into();
+        sc.price_yuan = 30.;
+        let free = &mut pane.pages[0].1.items[2].event;
+        free.kind = EventKind::Gift;
+        free.coin_type = Some("silver".into());
+        free.gift_name = "Free".into();
+        free.quantity = 100;
         let expected = event_text(&pane.pages[0].1.items[0], true).into_owned();
         let mut frame = |events: Vec<egui::Event>| {
             let mut request = None;
@@ -699,6 +764,35 @@ mod tests {
         assert_eq!(body.galley.rows.len(), 1);
         assert!(body.galley.elided);
         assert_eq!(body.galley.job.sections[0].format.line_height, Some(27.));
+        let prices: Vec<_> = texts
+            .iter()
+            .filter(|t| t.galley.job.text.starts_with('¥'))
+            .collect();
+        assert_eq!(
+            prices
+                .iter()
+                .map(|t| t.galley.job.text.as_str())
+                .collect::<Vec<_>>(),
+            ["¥1.25", "¥30"],
+            "exact archived totals, never synthetic amounts on free gifts"
+        );
+        let p = prices[0];
+        assert_eq!(
+            p.galley.job.sections[0].format.font_id,
+            egui::FontId::new(19., egui::FontFamily::Name(crate::fonts::ITALIC.into()))
+        );
+        assert_eq!(p.fallback_color, body.fallback_color);
+        assert!(!p.galley.elided);
+        assert!(
+            body.pos.x + body.galley.size().x + 7.9 <= p.pos.x,
+            "ellipsis must not overlap the price"
+        );
+        assert!(p.pos.x + p.galley.size().x <= 300. - 12.);
+        let short = texts.iter().find(|t| t.galley.job.text == "Hi").unwrap();
+        assert!(
+            (prices[1].pos.x - (short.pos.x + short.galley.size().x) - 8.).abs() < 0.1,
+            "8dp inline price gap on short bodies"
+        );
         let sequences: Vec<_> = texts
             .iter()
             .filter(|t| t.galley.job.text.starts_with('#'))
