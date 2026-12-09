@@ -82,14 +82,27 @@ pub fn history_entry(
     display_font: FontFamily,
 ) -> Response {
     let width = ui.available_width().max(1.);
-    let color = Color32::PLACEHOLDER;
-    let galley = ui.painter().layout(
-        row.body.to_owned(),
-        FontId::new(18., display_font),
-        color,
-        (width - 54.).max(1.),
+    // Match .lake-history-body's variable-font weight and CSS line box. Use
+    // the same wrapped galley for the hit target and drawing at every width.
+    const BODY_LEFT: f32 = 42.; // 12px padding + 20px avatar + 10px gap
+    const BODY_TOP: f32 = 32.; // 8px padding + 20px avatar + 4px gap
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = (width - BODY_LEFT - 12.).max(1.);
+    job.append(
+        row.body,
+        0.,
+        egui::TextFormat {
+            font_id: FontId::new(18., display_font),
+            coords: egui::epaint::text::VariationCoords::new([("wght", 500.)]),
+            extra_letter_spacing: 18. * 0.03,
+            line_height: Some(27.),
+            color: Color32::PLACEHOLDER,
+            ..Default::default()
+        },
     );
-    let (r, res) = ui.allocate_exact_size(vec2(width, 38. + galley.size().y), Sense::click());
+    let galley = ui.painter().layout_job(job);
+    let (r, res) =
+        ui.allocate_exact_size(vec2(width, BODY_TOP + galley.size().y + 8.), Sense::click());
     res.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -127,7 +140,7 @@ pub fn history_entry(
         opacity * if night { 0.66 } else { 0.8 },
     );
     // Long untrusted viewer names never displace the timestamp out of the row.
-    let x = r.left() + 42.;
+    let x = r.left() + BODY_LEFT;
     let right = r.right() - 12.;
     let clock = p.layout_no_wrap(row.timestamp.to_owned(), FontId::proportional(14.), meta);
     let time_x = (right - clock.size().x).max(x);
@@ -155,12 +168,65 @@ pub fn history_entry(
         },
         opacity,
     );
-    p.galley(pos2(x, r.top() + 32.), galley, ink);
+    p.galley(pos2(x, r.top() + BODY_TOP), galley, ink);
     res
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Inspect text geometry from a headless egui frame. No GPU, system font,
+    // live archive, or screenshot is required for these CSS layout invariants.
+    #[test]
+    fn wrapped_history_body_keeps_line_height_and_row_hitbox() {
+        let message = "弹幕 history record with enough words to wrap on a narrow history list. ";
+        let ctx = egui::Context::default();
+        for width in [200., 560.] {
+            let mut hitbox = Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                hitbox = history_entry(
+                    ui,
+                    &HistoryEntry {
+                        viewer: "sample",
+                        body: message,
+                        timestamp: "23:59",
+                        avatar: None,
+                        fallback_color: Color32::WHITE,
+                        gold: false,
+                    },
+                    0,
+                    false,
+                    FontFamily::Proportional,
+                )
+                .rect;
+            });
+            out.textures_delta.clear();
+            let body = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.job.text == message => Some(text),
+                    _ => None,
+                })
+                .expect("history body must be painted");
+            let format = &body.galley.job.sections[0].format;
+            assert_eq!(format.line_height, Some(27.));
+            assert_eq!(
+                format.coords,
+                egui::epaint::text::VariationCoords::new([("wght", 500.)])
+            );
+            assert!((format.extra_letter_spacing - 0.54).abs() < 0.001);
+            if width == 200. {
+                assert!(body.galley.rows.len() > 2);
+            }
+            assert_eq!(body.pos, hitbox.min + vec2(42., 32.));
+            assert_eq!(hitbox.bottom() - (body.pos.y + body.galley.size().y), 8.);
+            for row in &body.galley.rows {
+                assert_eq!(row.size.y, 27.);
+                assert!(body.pos.x + row.rect().right() <= hitbox.right() - 12. + 0.01);
+            }
+        }
+    }
     #[test]
     fn history_geometry() {
         let r = Rect::from_min_max(pos2(0., 0.), pos2(1040., 740.));
