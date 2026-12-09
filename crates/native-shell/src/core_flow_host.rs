@@ -25,7 +25,7 @@ const FLOW_BUDGET: Duration = Duration::from_secs(12);
 const STOP_BUDGET: Duration = Duration::from_secs(2);
 
 enum Phase {
-    SignIn(SyntheticSignIn),
+    SignIn(Box<SyntheticSignIn>),
     Flow(Result<AnnouncementWorker, String>),
     Closed,
 }
@@ -48,7 +48,7 @@ pub struct CoreFlowHost {
 impl Default for CoreFlowHost {
     fn default() -> Self {
         Self {
-            phase: Phase::SignIn(SyntheticSignIn::new()),
+            phase: Phase::SignIn(Box::new(SyntheticSignIn::new())),
             waiting: None,
             retiring: None,
             control: Default::default(),
@@ -179,7 +179,10 @@ impl CoreFlowHost {
             return;
         }
         self.waiting = None;
-        let previous = std::mem::replace(&mut self.phase, Phase::SignIn(SyntheticSignIn::new()));
+        let previous = std::mem::replace(
+            &mut self.phase,
+            Phase::SignIn(Box::new(SyntheticSignIn::new())),
+        );
         if let Phase::Flow(Ok(mut worker)) = previous {
             worker.close_now();
             // A fresh workload cannot start until this one retires. The
