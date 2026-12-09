@@ -42,11 +42,38 @@ impl ConsoleView {
 }
 
 #[derive(Default)]
+struct Status {
+    original: String,
+    english: Option<String>,
+}
+impl Status {
+    fn timeout() -> Self {
+        Self::localized(
+            "验证等待已超时，请重新开播。",
+            "Verification timed out. Start the broadcast again.",
+        )
+    }
+    fn localized(original: impl Into<String>, english: impl Into<String>) -> Self {
+        Self {
+            original: original.into(),
+            english: Some(english.into()),
+        }
+    }
+    fn text(&self, english: bool) -> &str {
+        if english {
+            self.english.as_deref().unwrap_or(&self.original)
+        } else {
+            &self.original
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct ConsolePane {
     open: bool,
     draft: Option<(ConsoleScope, String, u64)>,
     title_composing: bool,
-    pub message: String,
+    message: Status,
     expired: bool,
     face: Option<FaceTicket>,
     next_poll: Option<Instant>,
@@ -77,8 +104,8 @@ impl ConsolePane {
             self.clear_face();
             self.revealed = None;
             self.draft = None;
-            if self.open && self.message.is_empty() {
-                self.message = "已清理".into();
+            if self.open && self.message.original.is_empty() {
+                self.message = Status::localized("已清理", "Cleared");
             }
             return;
         }
@@ -93,50 +120,80 @@ impl ConsolePane {
             Ok(ConsoleOutcome::Forgotten) => unreachable!(),
             Ok(ConsoleOutcome::Revealed(address, key)) => {
                 self.revealed = Some((scope, address, key));
-                String::new()
+                Status::default()
             }
             Ok(ConsoleOutcome::Face(ticket)) => {
                 self.clear_face();
                 self.next_poll = ticket.poll.then(|| Instant::now() + Duration::from_secs(5));
                 self.face = Some(ticket);
-                String::new()
+                Status::default()
             }
-            Ok(ConsoleOutcome::Checked(_)) if self.expired => "验证等待已超时，请重新开播。".into(),
+            Ok(ConsoleOutcome::Checked(_)) if self.expired => Status::timeout(),
             Ok(ConsoleOutcome::Checked(verified)) => {
                 self.verified = verified;
                 self.next_poll = Some(Instant::now() + Duration::from_secs(5));
-                String::new()
+                Status::default()
             }
             Ok(ConsoleOutcome::Updated(value)) => {
                 self.clear_face();
                 self.revealed = None;
                 self.draft = None;
                 if let Some(error) = value["obs"]["error"].as_str() {
-                    format!(
-                        "平台已{}播，OBS 联动失败：{error}",
-                        if next.live { "开" } else { "下" }
+                    Status::localized(
+                        format!(
+                            "平台已{}播，OBS 联动失败：{error}",
+                            if next.live { "开" } else { "下" }
+                        ),
+                        format!(
+                            "Platform broadcast {}; OBS integration failed: {error}",
+                            if next.live { "started" } else { "ended" }
+                        ),
                     )
                 } else if let Some(outcome) = value["obs"]["outcome"].as_str() {
                     match outcome {
-                        "already_streaming" => "已开播。OBS 正在推流，已保留原推流设置。",
-                        "started" => "已开播，OBS 已开始推流。",
-                        "starting" => "已开播，OBS 正在启动推流。",
-                        "stopped" => "已下播，OBS 已停止推流。",
-                        "stopping" => "已下播，OBS 正在停止推流。",
-                        "not_streaming" => "已下播，OBS 未在推流。",
-                        _ => "已更新开播台",
+                        "already_streaming" => Status::localized(
+                            "已开播。OBS 正在推流，已保留原推流设置。",
+                            "Live. OBS was already streaming; existing stream settings were preserved.",
+                        ),
+                        "started" => Status::localized(
+                            "已开播，OBS 已开始推流。",
+                            "Live. OBS started streaming.",
+                        ),
+                        "starting" => Status::localized(
+                            "已开播，OBS 正在启动推流。",
+                            "Live. OBS is starting the stream.",
+                        ),
+                        "stopped" => Status::localized(
+                            "已下播，OBS 已停止推流。",
+                            "Broadcast ended. OBS stopped streaming.",
+                        ),
+                        "stopping" => Status::localized(
+                            "已下播，OBS 正在停止推流。",
+                            "Broadcast ended. OBS is stopping the stream.",
+                        ),
+                        "not_streaming" => Status::localized(
+                            "已下播，OBS 未在推流。",
+                            "Broadcast ended. OBS was not streaming.",
+                        ),
+                        _ => Status::localized("已更新开播台", "Broadcast console updated"),
                     }
-                    .into()
                 } else {
-                    "已更新开播台".into()
+                    Status::localized("已更新开播台", "Broadcast console updated")
                 }
             }
             Err(error) => {
                 self.clear_face();
                 self.revealed = None;
-                error
+                Status {
+                    original: error,
+                    english: None,
+                }
             }
         };
+    }
+    #[cfg(all(test, feature = "qa-fixtures"))]
+    pub(crate) fn message(&self) -> &str {
+        self.message.text(false)
     }
     pub fn show(
         &mut self,
@@ -167,7 +224,7 @@ impl ConsolePane {
             .as_ref()
             .is_some_and(|(scope, _, _)| *scope != view.scope)
         {
-            self.message.clear();
+            self.message = Status::default();
             self.draft = None;
         }
         if self
@@ -192,7 +249,7 @@ impl ConsolePane {
             let now = Instant::now();
             if now >= ticket.expires {
                 self.clear_face();
-                self.message = "验证等待已超时，请重新开播。".into();
+                self.message = Status::timeout();
                 self.expired = !enabled;
                 return (true, enabled.then_some(ConsoleAction::Forget));
             }
@@ -378,7 +435,7 @@ impl ConsolePane {
                     {
                         action = Some(ConsoleAction::Reveal);
                     }
-                    ui.label(&self.message);
+                    ui.label(self.message.text(english));
                 })
             });
         (true, action)
@@ -388,6 +445,117 @@ impl ConsolePane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c19_console_pending_language_and_outcome_frames() {
+        let ctx = egui::Context::default();
+        let mut pane = ConsolePane {
+            open: true,
+            ..Default::default()
+        };
+        let mut view = ConsoleView::default();
+        view.scope.uid = Some(7);
+        view.scope.room = Some(3);
+        let paint = |pane: &mut ConsolePane, view: &ConsoleView, english, enabled, expected| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                assert!(pane.show(ui, view, enabled, english).1.is_none());
+            });
+            output.textures_delta.clear();
+            assert!(
+                output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == expected)),
+                "missing {expected}"
+            );
+        };
+        for (outcome, zh, en) in [
+            (
+                "already_streaming",
+                "已开播。OBS 正在推流，已保留原推流设置。",
+                "Live. OBS was already streaming; existing stream settings were preserved.",
+            ),
+            (
+                "started",
+                "已开播，OBS 已开始推流。",
+                "Live. OBS started streaming.",
+            ),
+            (
+                "starting",
+                "已开播，OBS 正在启动推流。",
+                "Live. OBS is starting the stream.",
+            ),
+            (
+                "stopped",
+                "已下播，OBS 已停止推流。",
+                "Broadcast ended. OBS stopped streaming.",
+            ),
+            (
+                "stopping",
+                "已下播，OBS 正在停止推流。",
+                "Broadcast ended. OBS is stopping the stream.",
+            ),
+            (
+                "not_streaming",
+                "已下播，OBS 未在推流。",
+                "Broadcast ended. OBS was not streaming.",
+            ),
+            ("unknown", "已更新开播台", "Broadcast console updated"),
+        ] {
+            paint(&mut pane, &view, false, false, "直播标题");
+            paint(&mut pane, &view, true, false, "Broadcast title");
+            pane.settle(
+                view.scope,
+                &view,
+                Ok(ConsoleOutcome::Updated(
+                    serde_json::json!({"obs":{"outcome":outcome}}),
+                )),
+            );
+            paint(&mut pane, &view, true, true, en);
+            paint(&mut pane, &view, false, true, zh);
+        }
+        pane.settle(
+            view.scope,
+            &view,
+            Ok(ConsoleOutcome::Updated(
+                serde_json::json!({"obs":{"error":"拒绝 #17"}}),
+            )),
+        );
+        paint(
+            &mut pane,
+            &view,
+            true,
+            true,
+            "Platform broadcast ended; OBS integration failed: 拒绝 #17",
+        );
+        paint(
+            &mut pane,
+            &view,
+            false,
+            true,
+            "平台已下播，OBS 联动失败：拒绝 #17",
+        );
+        pane.settle(view.scope, &view, Err("请重新同步 #9".into()));
+        paint(&mut pane, &view, true, true, "请重新同步 #9");
+        pane.message = Status::default();
+        pane.settle(view.scope, &view, Ok(ConsoleOutcome::Forgotten));
+        paint(&mut pane, &view, true, true, "Cleared");
+        paint(&mut pane, &view, false, true, "已清理");
+        pane.expired = true;
+        pane.settle(view.scope, &view, Ok(ConsoleOutcome::Checked(true)));
+        paint(
+            &mut pane,
+            &view,
+            true,
+            false,
+            "Verification timed out. Start the broadcast again.",
+        );
+        paint(
+            &mut pane,
+            &view,
+            false,
+            false,
+            "验证等待已超时，请重新开播。",
+        );
+    }
 
     #[test]
     fn c19_console_translates_controls_without_translating_title_or_submitting_candidates() {
@@ -471,6 +639,11 @@ mod tests {
         assert!(frame(true, vec![enter(false)]).is_none());
         assert!(
             matches!(frame(true, vec![enter(true)]), Some(ConsoleAction::Update {title, area:7}) if title == "原题🙂星")
+        );
+        assert!(frame(false, vec![enter(false)]).is_none());
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        assert!(
+            matches!(frame(false, vec![enter(true)]), Some(ConsoleAction::Update {title, area:7}) if title == "原题🙂星")
         );
     }
 }
