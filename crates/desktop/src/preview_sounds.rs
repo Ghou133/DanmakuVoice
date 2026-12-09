@@ -116,12 +116,14 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
         model::{LiveEvent, VoiceBinding},
         rules::{Replacement, RuleSet},
     };
-    let mut rules = RuleSet::default();
-    rules.default_preset_id = Some("default".into());
-    rules.user_words.push(Replacement {
-        from: "同名".into(),
-        to: "小星".into(),
-    });
+    let rules = RuleSet {
+        default_preset_id: Some("default".into()),
+        user_words: vec![Replacement {
+            from: "同名".into(),
+            to: "小星".into(),
+        }],
+        ..RuleSet::default()
+    };
     let mut records = [crate::preview_bindings::BindingRecord {
         id: "record".into(),
         binding: VoiceBinding {
