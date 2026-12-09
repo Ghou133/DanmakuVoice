@@ -320,8 +320,9 @@ impl HistoryPane {
                                                 body: &body,
                                                 timestamp: &clock,
                                                 avatar: None,
-                                                fallback_color: egui::Color32::from_rgb(
-                                                    195, 177, 214,
+                                                fallback_color: avatar_fallback_color(
+                                                    item.event.user_id,
+                                                    &item.event.user_name,
                                                 ),
                                                 gold: matches!(
                                                     item.event.kind,
@@ -438,6 +439,41 @@ fn local_hour_minute(ms: u64) -> Option<(u16, u16)> {
     let local = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?
         .with_timezone(&chrono::Local);
     Some((local.hour() as u16, local.minute() as u16))
+}
+
+/// The old lake's seven CSS swatches and helpers.mjs identityColor: the name is
+/// a fallback for an absent/zero UID. This is paint metadata, never an identity key.
+fn avatar_fallback_color(uid: Option<u64>, name: &str) -> egui::Color32 {
+    use egui::Color32;
+    const COLORS: [Color32; 7] = [
+        Color32::from_rgb(0xf6, 0xb6, 0xcc),
+        Color32::from_rgb(0x8f, 0xdc, 0xc9),
+        Color32::from_rgb(0xcd, 0xbb, 0xf4),
+        Color32::from_rgb(0xf8, 0xc9, 0xa2),
+        Color32::from_rgb(0xaa, 0xc9, 0xf6),
+        Color32::from_rgb(0xbf, 0xe5, 0xa6),
+        Color32::from_rgb(0xf5, 0xd7, 0x79),
+    ];
+    let mix = |hash: u32, point: u32| hash.wrapping_mul(31).wrapping_add(point);
+    let hash = if let Some(uid) = uid.filter(|id| *id != 0) {
+        // The HTML bridge received JSON numbers. Match *only* its visual
+        // rounding beyond MAX_SAFE_INTEGER, never its rounding for lookups.
+        // All decimal u64s (including the rounded JS display) fit 20 ASCII bytes.
+        use std::io::Write as _;
+        let mut digits = [0_u8; 20];
+        let mut out = digits.as_mut_slice();
+        if uid < (1_u64 << 53) {
+            write!(out, "{uid}")
+        } else {
+            write!(out, "{}", uid as f64)
+        }
+        .expect("u64 decimal display fits 20 bytes");
+        let used = 20 - out.len();
+        digits[..used].iter().map(|b| u32::from(*b)).fold(0, mix)
+    } else {
+        name.chars().map(u32::from).fold(0, mix)
+    };
+    COLORS[(hash % 7) as usize]
 }
 
 fn archive_price(yuan: f64) -> Option<String> {
@@ -680,6 +716,34 @@ mod tests {
     }
 
     #[test]
+    fn avatar_fallback_matches_the_legacy_unicode_and_numeric_palette() {
+        // Obtained from the repository's helpers.mjs identityColor and lake.css,
+        // including a case where rounding the UID for JS display changes its swatch.
+        let colors = [
+            0xf6b6cc, 0x8fdcc9, 0xcdbbf4, 0xf8c9a2, 0xaac9f6, 0xbfe5a6, 0xf5d779,
+        ];
+        fn hex(c: egui::Color32) -> u32 {
+            u32::from_be_bytes([0, c.r(), c.g(), c.b()])
+        }
+        for (i, col) in colors.into_iter().enumerate() {
+            assert_eq!(
+                hex(avatar_fallback_color(Some(i as u64 + 1), "unused name")),
+                col
+            );
+        }
+        for (uid, name, col) in [
+            (None, "", 0xf6b6cc),
+            (Some(0), "🌙", 0xbfe5a6),
+            (None, "𠮷野家", 0xf5d779),
+            (None, "夜舟🌙🌙🌙🌙🌙🌙🌙🌙🌙🌙", 0x8fdcc9),
+            (Some(9_007_199_254_740_993), "", 0xaac9f6),
+            (Some(u64::MAX), "", 0xcdbbf4),
+        ] {
+            assert_eq!(hex(avatar_fallback_color(uid, name)), col);
+        }
+    }
+
+    #[test]
     fn price_uses_the_normalized_total_without_inventing_paid_events() {
         for bad in [0., -0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(archive_price(bad).is_none());
@@ -722,14 +786,18 @@ mod tests {
         top.kind = EventKind::Gift;
         top.gift_name = "A synthetic long label ".repeat(12);
         top.quantity = 3;
+        top.user_name = "Synthetic earlier name".into();
         top.price_yuan = 1.25; // already the total for all three; do not multiply again.
         let sc = &mut pane.pages[0].1.items[1].event;
         sc.kind = EventKind::SuperChat;
+        sc.user_name = "Synthetic renamed viewer".into(); // same UID, same avatar tint
         sc.message = "Hi".into();
         sc.price_yuan = 30.;
         let free = &mut pane.pages[0].1.items[2].event;
         free.kind = EventKind::Gift;
         free.coin_type = Some("silver".into());
+        free.user_id = None;
+        free.user_name = "小湖🌙".into(); // hash by Unicode code point when UID is absent
         free.gift_name = "Free".into();
         free.quantity = 100;
         let expected = event_text(&pane.pages[0].1.items[0], true).into_owned();
@@ -753,6 +821,22 @@ mod tests {
         };
         let (rows, request) = frame(vec![]);
         assert!(request.is_none(), "visible rows fit a single cached page");
+        // Compare the rendered 20dp fallback circles (not a color value computed by the test).
+        let avatar_fills: Vec<_> = rows
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if c.radius == 10. => Some(c.fill),
+                _ => None,
+            })
+            .take(3)
+            .collect();
+        let mint = egui::Color32::from_rgb(0x8f, 0xdc, 0xc9);
+        let blue = egui::Color32::from_rgb(0xaa, 0xc9, 0xf6);
+        assert_eq!(
+            avatar_fills,
+            [mint, mint, blue],
+            "two names with UID 2 and one name-only Unicode viewer"
+        );
         let texts: Vec<_> = rows
             .iter()
             .filter_map(|s| match &s.shape {
