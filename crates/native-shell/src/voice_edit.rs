@@ -139,10 +139,6 @@ impl Editor {
         let draft = self
             .draft
             .get_or_insert_with(|| Draft::new(source, revision));
-        // Don't rebase edits silently across a revision change. Even when the
-        // foreign write changed another section, only a user-requested reload
-        // may discard this draft and pick a newer comparison point.
-        let stale = draft.revision != revision;
         let mut ime_event = false;
         ui.input(|i| {
             for event in &i.events {
@@ -156,6 +152,20 @@ impl Editor {
                 }
             }
         });
+        // An untouched editor can follow the saved source before new input
+        // arrives, e.g. when reopened after a change to the lake's appearance.
+        // Never discard a draft, active composition, or unacknowledged write.
+        if enabled
+            && !ime_event
+            && !self.composing
+            && self.error.is_none()
+            && draft.revision != revision
+            && draft.working == draft.baseline
+        {
+            *draft = Draft::new(source, revision);
+            self.saved = false;
+        }
+        let stale = draft.revision != revision;
         // Backend validation remains authoritative. The visual slider bounds
         // match the existing editor (these are gain multipliers, not global volume).
         let mut changed = false;
@@ -192,6 +202,8 @@ impl Editor {
             ui.weak(t("已保存到临时配置。", "Saved to the temporary profile."));
         }
         let candidate = draft.command();
+        // An empty name cannot be saved, but its edit must still be discardable.
+        let dirty = draft.working != draft.baseline;
         let mut save = false;
         ui.horizontal(|ui| {
             let response = ui.add_enabled(
@@ -200,13 +212,12 @@ impl Editor {
             );
             widget("save", &response);
             save = response.clicked();
-            if ui
-                .add_enabled(
-                    enabled && (stale || candidate.is_some() || self.error.is_some()),
-                    egui::Button::new(t("重读已保存值", "Reload saved values")),
-                )
-                .clicked()
-            {
+            let reload = ui.add_enabled(
+                enabled && (stale || dirty || self.error.is_some()),
+                egui::Button::new(t("重读已保存值", "Reload saved values")),
+            );
+            widget("reload", &reload);
+            if reload.clicked() {
                 self.draft = Some(Draft::new(source, revision));
                 self.saved = false;
                 self.error = None;
@@ -229,6 +240,15 @@ mod tests {
         }
     }
     fn click(editor: &mut Editor, v: &Fields, revision: u64, ready: bool) -> Option<PresetEdit> {
+        click_control(editor, v, revision, ready, "save")
+    }
+    fn click_control(
+        editor: &mut Editor,
+        v: &Fields,
+        revision: u64,
+        ready: bool,
+        control: &str,
+    ) -> Option<PresetEdit> {
         let ctx = egui::Context::default();
         let mut target = pos2(0., 0.);
         let mut chosen = None;
@@ -254,7 +274,7 @@ mod tests {
                 },
                 |ui| {
                     let action = editor.draw(ui, v, revision, true, ready, |id, r| {
-                        if id == "save" {
+                        if id == control {
                             target = r.rect.center()
                         }
                     });
@@ -266,6 +286,60 @@ mod tests {
             output.textures_delta.clear(); // no backing renderer in this input test
         }
         chosen
+    }
+    #[test]
+    fn reload_discards_invalid_or_whitespace_only_edits_without_saving() {
+        let source = original();
+        for edited_name in ["", "  ", "  QA voice  "] {
+            let mut draft = Draft::new(&source, 3);
+            draft.working.name = edited_name.into();
+            let mut editor = Editor {
+                draft: Some(draft),
+                ..Default::default()
+            };
+            assert!(click(&mut editor, &source, 3, true).is_none());
+            assert_eq!(editor.draft.as_ref().unwrap().working.name, edited_name);
+            assert!(click_control(&mut editor, &source, 3, true, "reload").is_none());
+            assert_eq!(editor.draft.as_ref().unwrap().working, source);
+            assert!(!editor.saving());
+        }
+    }
+    #[test]
+    fn reopening_pristine_editor_after_appearance_change_can_save_without_reload() {
+        use danmakuvoice::{AppearancePreference, OfflinePreview, PreviewAction};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let profile = OfflinePreview::open().unwrap();
+            let first = profile.ensure_demo_preset().await.unwrap();
+            let revision = first["config_revision"].as_u64().unwrap();
+            let fields = Fields::read(&first).unwrap().unwrap();
+            let mut editor = Editor::default();
+            assert!(click(&mut editor, &fields, revision, true).is_none());
+
+            // The settings drawer is closed while the lake appearance changes.
+            let changed = profile
+                .apply(PreviewAction::Appearance(AppearancePreference::Dark))
+                .await
+                .unwrap();
+            let next_revision = changed["config_revision"].as_u64().unwrap();
+            let next_fields = Fields::read(&changed).unwrap().unwrap();
+            assert!(next_revision > revision);
+            assert_eq!(fields, next_fields);
+
+            // The retained editor is reopened; there are no prior changes to undo.
+            assert!(click(&mut editor, &next_fields, next_revision, true).is_none());
+            editor.draft.as_mut().unwrap().working.name = "新的合成音色".into();
+            let edit = click(&mut editor, &next_fields, next_revision, true)
+                .expect("a fresh edit should save without reloading an untouched draft");
+            assert_eq!(edit.revision, next_revision);
+            let saved = profile.edit_demo_preset(edit).await.unwrap();
+            assert_eq!(Fields::read(&saved).unwrap().unwrap().name, "新的合成音色");
+            assert_eq!(saved["preferences"]["appearance"], "dark");
+        });
     }
     #[test]
     fn real_save_button_emits_complete_cas_once_and_preserves_rejected_draft() {

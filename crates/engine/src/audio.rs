@@ -67,7 +67,7 @@ const MAX_FRAME_CHANNELS: usize = 16;
 
 #[derive(Clone, Copy)]
 struct TaggedFrame<const N: usize = MAX_FRAME_CHANNELS> {
-    job_id: u64,
+    generation: u64,
     values: [f32; N],
 }
 
@@ -109,7 +109,7 @@ impl FrameRing {
         match self {
             Self::Compact(q) => q
                 .push(TaggedFrame {
-                    job_id: frame.job_id,
+                    generation: frame.generation,
                     values: [frame.values[0], frame.values[1]],
                 })
                 .map_err(|_| ()),
@@ -119,24 +119,64 @@ impl FrameRing {
 }
 
 struct Shared {
-    /// Serialize only job activation/invalidation. The CPAL callback and
-    /// per-frame producers never take this control lock.
+    /// Serialize job activation/invalidation and per-block producer progress.
+    /// The CPAL callback never takes this lock.
     control: Mutex<()>,
     channels: usize,
     samples: FrameRing,
     active_job: AtomicU64,
+    /// Internal ownership token; reactivating the same public job also rotates it.
+    generation: AtomicU64,
+    /// Published only by the single callback for this stream.
+    played_generation: AtomicU64,
     volume_bits: AtomicU32,
     disconnected: AtomicBool,
     underruns: AtomicU64,
-    /// Samples of the active job the device callback actually consumed.
-    /// Reset when a job is activated; read for the overlay's progress line.
+    /// Samples written into callback buffers for played_generation. The
+    /// callback is the only writer; control changes never reset its counter.
     played_samples: AtomicU64,
     /// Samples of the active job that entered the bounded device queue.
     pushed_samples: AtomicU64,
 }
 
-/// Real output position of the job that currently owns the device queue.
-/// `played` is what the listener has heard; `queued` is decoded audio still
+// A producer can be preempted between pushing a frame and publishing its
+// count. Batch that count per ready chunk or full-ring wait, and validate its
+// generation under the existing control lock. No per-frame counter RMW and
+// the callback never takes this lock.
+struct PendingPushCount<'a> {
+    shared: &'a Shared,
+    generation: u64,
+    samples: u64,
+}
+
+impl PendingPushCount<'_> {
+    fn flush(&mut self) {
+        let samples = std::mem::take(&mut self.samples);
+        if samples == 0 {
+            return;
+        }
+        let _control = self
+            .shared
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shared.generation.load(Ordering::Relaxed) == self.generation {
+            self.shared
+                .pushed_samples
+                .fetch_add(samples, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for PendingPushCount<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// Callback-side position of the job that currently owns the device queue.
+/// `played` is what entered a device callback buffer, not proof of physical
+/// playback; `queued` is decoded audio still
 /// waiting in the ring. Synthesis may still be streaming, so the total length
 /// is not known until the job finishes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -186,21 +226,32 @@ impl AudioWriter {
 
     fn activate_unlocked(&self, job_id: u64) {
         self.shared.active_job.store(0, Ordering::Release);
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.shared.samples.clear();
-        self.shared.played_samples.store(0, Ordering::Relaxed);
-        self.shared.pushed_samples.store(0, Ordering::Relaxed);
+        self.shared.pushed_samples.store(0, Ordering::Release);
         self.shared.active_job.store(job_id, Ordering::Release);
     }
 
     /// Lock-free read for display only. A fallback route re-activates the
     /// same job id, which restarts its position from zero.
     pub fn progress(&self) -> OutputProgress {
+        let generation = self.shared.generation.load(Ordering::Acquire);
         let job_id = self.shared.active_job.load(Ordering::Acquire);
         if job_id == 0 {
             return OutputProgress::default();
         }
-        let played = self.shared.played_samples.load(Ordering::Relaxed);
-        let pushed = self.shared.pushed_samples.load(Ordering::Relaxed);
+        let played = if self.shared.played_generation.load(Ordering::Acquire) == generation {
+            self.shared.played_samples.load(Ordering::Acquire)
+        } else {
+            0
+        };
+        let pushed = self.shared.pushed_samples.load(Ordering::Acquire);
+        // Don't combine an owner's identity with another activation's counts.
+        if self.shared.generation.load(Ordering::Acquire) != generation
+            || self.shared.active_job.load(Ordering::Acquire) != job_id
+        {
+            return OutputProgress::default();
+        }
         let per_second = u64::from(self.sample_rate.max(1)) * u64::from(self.channels.max(1));
         OutputProgress {
             job_id,
@@ -216,6 +267,7 @@ impl AudioWriter {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.shared.active_job.store(0, Ordering::Release);
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
         self.shared.samples.clear();
     }
 
@@ -228,10 +280,14 @@ impl AudioWriter {
             .control
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _ =
-            self.shared
-                .active_job
-                .compare_exchange(job_id, 0, Ordering::AcqRel, Ordering::Acquire);
+        if self
+            .shared
+            .active_job
+            .compare_exchange(job_id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     pub fn set_master_volume(&self, value: f32) {
@@ -323,7 +379,16 @@ impl AudioWriter {
         stall_timeout: Duration,
         progress: Option<&AtomicBool>,
     ) -> Result<(), AudioError> {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if job_id == 0 || self.shared.active_job.load(Ordering::Acquire) != job_id {
+            return Err(AudioError::Cancelled);
+        }
         let channels = self.shared.channels;
+        let mut pending = PendingPushCount {
+            shared: &self.shared,
+            generation,
+            samples: 0,
+        };
         let mut marked_progress = false;
         for chunk in samples.chunks(channels) {
             let mut values = [0.0f32; N];
@@ -334,10 +399,11 @@ impl AudioWriter {
                     0.0
                 };
             }
-            let frame = TaggedFrame { job_id, values };
+            let frame = TaggedFrame { generation, values };
             let mut stalled_since = None;
             loop {
-                if cancel.is_cancelled() || self.shared.active_job.load(Ordering::Acquire) != job_id
+                if cancel.is_cancelled()
+                    || self.shared.generation.load(Ordering::Acquire) != generation
                 {
                     return Err(AudioError::Cancelled);
                 }
@@ -345,9 +411,7 @@ impl AudioWriter {
                     return Err(AudioError::Disconnected);
                 }
                 if queue.push(frame).is_ok() {
-                    self.shared
-                        .pushed_samples
-                        .fetch_add(channels as u64, Ordering::Relaxed);
+                    pending.samples += channels as u64;
                     if !marked_progress {
                         if let Some(progress) = progress {
                             progress.store(true, Ordering::Release);
@@ -356,11 +420,11 @@ impl AudioWriter {
                     }
                     break;
                 }
+                pending.flush();
                 // Normal PCM enqueue does not need a clock read per sample.
                 // Start the stall timer only when the bounded ring is full.
                 if stalled_since.get_or_insert_with(Instant::now).elapsed() >= stall_timeout {
-                    self.shared.disconnected.store(true, Ordering::Release);
-                    return Err(AudioError::Stalled);
+                    return Err(self.stall_for_generation(generation, cancel));
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(AudioError::Cancelled),
@@ -369,6 +433,21 @@ impl AudioWriter {
             }
         }
         Ok(())
+    }
+
+    // A timeout from an old producer/drain must not disconnect a replacement
+    // that reused the public job ID while the waiter was descheduled.
+    fn stall_for_generation(&self, generation: u64, cancel: &CancellationToken) -> AudioError {
+        let _control = self
+            .shared
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cancel.is_cancelled() || self.shared.generation.load(Ordering::Relaxed) != generation {
+            return AudioError::Cancelled;
+        }
+        self.shared.disconnected.store(true, Ordering::Release);
+        AudioError::Stalled
     }
 
     pub async fn wait_until_drained(
@@ -386,10 +465,15 @@ impl AudioWriter {
         cancel: &CancellationToken,
         stall_timeout: Duration,
     ) -> Result<(), AudioError> {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if job_id == 0 || self.shared.active_job.load(Ordering::Acquire) != job_id {
+            return Err(AudioError::Cancelled);
+        }
         let mut previous_len = self.shared.samples.len();
         let mut last_progress = Instant::now();
         loop {
-            if cancel.is_cancelled() || self.shared.active_job.load(Ordering::Acquire) != job_id {
+            if cancel.is_cancelled() || self.shared.generation.load(Ordering::Acquire) != generation
+            {
                 return Err(AudioError::Cancelled);
             }
             if self.disconnected() {
@@ -402,8 +486,7 @@ impl AudioWriter {
             if remaining < previous_len {
                 last_progress = Instant::now();
             } else if last_progress.elapsed() >= stall_timeout {
-                self.shared.disconnected.store(true, Ordering::Release);
-                return Err(AudioError::Stalled);
+                return Err(self.stall_for_generation(generation, cancel));
             }
             previous_len = remaining;
             tokio::select! {
@@ -513,6 +596,8 @@ impl AudioOutput {
             channels: frame_channels,
             samples: FrameRing::new(frame_channels, capacity_frames),
             active_job: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            played_generation: AtomicU64::new(0),
             volume_bits: AtomicU32::new(master_volume.clamp(0.0, 2.0).to_bits()),
             disconnected: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
@@ -612,12 +697,13 @@ fn fill_from<T: Copy, const N: usize>(
     let channels = shared.channels;
     let mut empty = false;
     let mut played = 0u64;
+    let mut played_generation = 0;
     let mut offset = 0usize;
     while offset < data.len() {
         let end = (offset + channels).min(data.len());
         let frame = loop {
             match queue.pop() {
-                Some(tagged) if tagged.job_id == shared.active_job.load(Ordering::Acquire) => {
+                Some(tagged) if tagged.generation == shared.generation.load(Ordering::Acquire) => {
                     break Some(tagged);
                 }
                 Some(_) => continue,
@@ -634,6 +720,12 @@ fn fill_from<T: Copy, const N: usize>(
             data[offset..].fill(convert(0.0));
             break;
         };
+        if frame.generation != played_generation {
+            // More than one activation may contribute to this callback buffer.
+            // Only the newest one's position is still observable.
+            played_generation = frame.generation;
+            played = 0;
+        }
         let frame_len = end - offset;
         for (channel, slot) in data[offset..end].iter_mut().enumerate() {
             let value = if channel < N {
@@ -647,7 +739,14 @@ fn fill_from<T: Copy, const N: usize>(
         offset = end;
     }
     if played > 0 {
-        shared.played_samples.fetch_add(played, Ordering::Relaxed);
+        if shared.played_generation.load(Ordering::Relaxed) == played_generation {
+            shared.played_samples.fetch_add(played, Ordering::Release);
+        } else {
+            shared.played_samples.store(played, Ordering::Release);
+            shared
+                .played_generation
+                .store(played_generation, Ordering::Release);
+        }
     }
     if empty {
         shared.underruns.fetch_add(1, Ordering::Relaxed);
@@ -664,6 +763,8 @@ pub(crate) fn test_writer(sample_rate: u32, channels: u16, capacity: usize) -> A
             channels: frame_channels,
             samples: FrameRing::new(frame_channels, capacity_frames),
             active_job: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            played_generation: AtomicU64::new(0),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             disconnected: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
@@ -716,15 +817,18 @@ impl AudioWriter {
 }
 
 #[cfg(test)]
+mod callback_regression;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn test_frame(job_id: u64, samples: &[f32]) -> TaggedFrame {
+    fn test_frame(generation: u64, samples: &[f32]) -> TaggedFrame {
         let mut values = [0.0f32; MAX_FRAME_CHANNELS];
         for (slot, value) in values.iter_mut().zip(samples.iter()) {
             *slot = *value;
         }
-        TaggedFrame { job_id, values }
+        TaggedFrame { generation, values }
     }
 
     #[tokio::test]
@@ -915,6 +1019,8 @@ mod tests {
             channels: 1,
             samples: FrameRing::new(1, 2),
             active_job: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            played_generation: AtomicU64::new(0),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             disconnected: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
