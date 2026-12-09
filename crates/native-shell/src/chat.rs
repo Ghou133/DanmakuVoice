@@ -1,5 +1,5 @@
 use danmakuvoice::{NativeChatAction, NativeChatScope};
-use eframe::egui::{self, Button, Event, ImeEvent, Key, TextEdit, Ui};
+use eframe::egui::{self, Button, Event, Key, TextEdit, Ui};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -201,20 +201,7 @@ impl Composer {
             {
                 field.request_focus();
             }
-            if field.has_focus() || field.lost_focus() {
-                ui.input(|i| {
-                    for event in &i.events {
-                        if let Event::Ime(event) = event {
-                            ime = true;
-                            match event {
-                                ImeEvent::Preedit { text, .. } => self.composing = !text.is_empty(),
-                                ImeEvent::Commit(_) => self.composing = false,
-                                _ => {}
-                            }
-                        }
-                    }
-                });
-            }
+            ime |= crate::rule_toggles::ime_state(ui, &field, &mut self.composing);
             if field.lost_focus() {
                 self.composing = false;
             }
@@ -282,6 +269,12 @@ impl Composer {
             && let Some(error) = &view.error
         {
             ui.label(error);
+        }
+        if self.picker
+            && !ime
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.picker = false;
         }
         if self.picker {
             if std::mem::take(&mut self.refresh_pack) {
@@ -375,5 +368,73 @@ mod tests {
         ];
         assert_eq!(selection.locate(&next), Some(2));
         assert_eq!(selection.locate(&next[..1]), None);
+    }
+
+    #[test]
+    fn c19_composer_preserves_preedit_across_language_switch_and_escape_closes_picker() {
+        let ctx = egui::Context::default();
+        let view = ChatView::read(json!({
+            "scope":{"uid":1,"selected_room":2,"account_epoch":0,"chat_epoch":0},
+            "account_id":1,"message_limit":20,"emoticons":[],"warnings":[]
+        }))
+        .unwrap()
+        .unwrap();
+        let mut editor = Composer::default();
+        editor.mention(&view, "星");
+        editor.metadata_requested = true;
+        let frame = |editor: &mut Composer, english, events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(next) = editor.show(ui, &view, english, true) {
+                        assert!(action.replace(next).is_none());
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            action
+        };
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(&mut editor, false, vec![]).is_none());
+        let preedit = Event::Ime(egui::ImeEvent::Preedit {
+            text: "xing".into(),
+            active_range_chars: None,
+        });
+        assert!(frame(&mut editor, false, vec![preedit]).is_none());
+        assert!(
+            frame(
+                &mut editor,
+                true,
+                vec![Event::Ime(egui::ImeEvent::Commit("\r".into()))]
+            )
+            .is_none()
+        );
+        assert!(editor.composing);
+        assert!(
+            frame(
+                &mut editor,
+                true,
+                vec![
+                    Event::Ime(egui::ImeEvent::Commit("星".into())),
+                    key(Key::Enter)
+                ]
+            )
+            .is_none()
+        );
+        assert_eq!(editor.draft(), "@星 星");
+        editor.picker = true;
+        assert!(frame(&mut editor, true, vec![key(Key::Escape)]).is_none());
+        assert!(!editor.picker);
+        assert_eq!(editor.draft(), "@星 星");
     }
 }

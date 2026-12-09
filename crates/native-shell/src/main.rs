@@ -1104,7 +1104,7 @@ impl eframe::App for App {
             if !self.drawer
                 && ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
-                    .on_hover_text("晨雾 / 夜幕")
+                    .on_hover_text(tr("晨雾 / 夜幕", "Mist / Night"))
                     .clicked()
             {
                 if let Some(b) = &mut self.bridge {
@@ -1230,9 +1230,9 @@ impl eframe::App for App {
                     rect(50., 59., 1., 1.).min,
                     Align2::LEFT_TOP,
                     if !scene.night {
-                        "晨雾  /  afternoon"
+                        tr("晨雾  /  afternoon", "Mist  /  afternoon")
                     } else {
-                        "夜幕  /  evening"
+                        tr("夜幕  /  evening", "Night  /  evening")
                     },
                     serif(17.),
                     muted,
