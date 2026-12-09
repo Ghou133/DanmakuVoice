@@ -395,7 +395,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         (173., drawer::Page::Room, "查看首次引导"),
         (277., drawer::Page::Voices, "播报弹幕"),
         (381., drawer::Page::Obs, "OBS 设置"),
-        (485., drawer::Page::Readings, "搜索读法"),
+        (485., drawer::Page::Readings, "找一个名字、词或表情"),
         (578., drawer::Page::General, "界面语言"),
         (624., drawer::Page::Advanced, "配置备份"),
     ] {
