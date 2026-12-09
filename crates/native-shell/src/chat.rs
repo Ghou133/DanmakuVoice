@@ -179,6 +179,7 @@ impl Composer {
             *self = Self {
                 scope: Some(scope),
                 glass: self.glass.clone(),
+                reset_scroll: true,
                 draft: std::mem::take(&mut self.draft),
                 ..Self::default()
             };
@@ -343,7 +344,6 @@ impl Composer {
                 {
                     self.picker = !self.picker;
                     if self.picker {
-                        self.reset_scroll = true;
                         self.opened_at = Some(ui.input(|i| i.time));
                         action = Some(NativeChatAction::Refresh);
                     }
@@ -620,6 +620,67 @@ mod tests {
             456
         );
         assert_eq!(server.finish(), vec!["/msg/send"]);
+    }
+
+    #[test]
+    fn tab_reaches_the_last_row_and_enter_sends_only_the_focused_item() {
+        let ctx = egui::Context::default();
+        let view = ChatView::read(json!({
+            "scope":{"uid":42,"selected_room":123,"account_epoch":0,"chat_epoch":0},
+            "account_id":42,"room_id":123,"message_limit":20,"warnings":[],
+            "emoticons":[{"name":"Catalog","source":"live","emoticons":(0..55).map(|i| json!({
+                "emoji":format!("Item {i}"),"emoticon_unique":i.to_string(),"allowed":i!=53
+            })).collect::<Vec<_>>()}]
+        }))
+        .unwrap()
+        .unwrap();
+        let mut composer = Composer::default();
+        composer.observe(view.scope);
+        composer.picker = true;
+        let mut frame = |events| {
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(780., 580.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(next) = composer.show(ui, &view, true, true, false, false) {
+                        action = Some(next);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            action
+        };
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![]);
+        ctx.memory_mut(|m| m.request_focus(picker::item_id("0")));
+        for index in 0..54 {
+            if index != 53 {
+                assert!(frame(vec![press(Key::Tab)]).is_none());
+            }
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(picker::item_id("54")));
+        for _ in 0..30 {
+            frame(vec![]);
+        }
+        let last = ctx.read_response(picker::item_id("54")).unwrap();
+        assert!(last.interact_rect.contains(last.rect.center()));
+        assert!(
+            matches!(frame(vec![press(Key::Enter)]),Some(NativeChatAction::SendEmoticon(token)) if token=="54")
+        );
     }
 
     #[test]

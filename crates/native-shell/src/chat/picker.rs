@@ -210,6 +210,9 @@ impl Composer {
         if response.hovered() {
             tile.painter().rect_filled(r, 12, colors.hover);
         }
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
         if response.has_focus() {
             tile.painter()
                 .rect_stroke(r, 12, Stroke::new(2., colors.accent), StrokeKind::Inside);
@@ -409,25 +412,21 @@ impl Composer {
                     scroll
                         .id_salt("stickers")
                         .max_height(body.height())
-                        .show_rows(
-                            &mut page,
-                            58.,
-                            pack.emoticons.len().div_ceil(5),
-                            |ui, rows| {
-                                let tile_width = (ui.available_width() - 16.) / 5.;
-                                for row in rows {
-                                    ui.horizontal(|ui| {
-                                        for item in pack.emoticons.iter().skip(row * 5).take(5) {
-                                            if self.sticker(
-                                                ui, item, tile_width, enabled, english, &colors,
-                                            ) {
-                                                send = Some(item.emoticon_unique.clone());
-                                            }
+                        .show(&mut page, |ui| {
+                            let tile_width = (ui.available_width() - 16.) / 5.;
+                            // Keep offscreen buttons in tab order; catalog_icon loads only visible images.
+                            for row in pack.emoticons.chunks(5) {
+                                ui.horizontal(|ui| {
+                                    for item in row {
+                                        if self.sticker(
+                                            ui, item, tile_width, enabled, english, &colors,
+                                        ) {
+                                            send = Some(item.emoticon_unique.clone());
                                         }
-                                    });
-                                }
-                            },
-                        );
+                                    }
+                                });
+                            }
+                        });
                 } else {
                     let label = if !enabled {
                         if english {
