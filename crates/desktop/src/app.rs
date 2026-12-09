@@ -1357,7 +1357,7 @@ impl Application {
             }
             "data.clear" => {
                 confirmed(&payload)?;
-                return self.clear_data().await;
+                return self.clear_data(None).await;
             }
             "bili.qr.begin" => self.begin_bili().await?,
             "bili.qr.poll" => self.poll_bili().await?,
@@ -3543,9 +3543,26 @@ impl Application {
         Ok(())
     }
 
-    async fn clear_data(&self) -> Result<Value, String> {
+    async fn clear_data(&self, native_revision: Option<u64>) -> Result<Value, String> {
         let _transition = self.begin_reconfiguration()?;
         let data_dir = self.data_dir()?;
+        if let Some(revision) = native_revision {
+            let state = self.lock()?;
+            if !state.isolated_preview
+                || !state.network_disabled
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision
+                || state.connecting
+                || state.live.is_some()
+                || state.stopping
+            {
+                return Err("档案已变化，请重新确认".into());
+            }
+            match std::fs::symlink_metadata(data_dir.join("webview")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("无法确认浏览数据已清除".into()),
+            }
+        }
         // Preflight every managed location before changing either storage or
         // runtime state. Explicit --data-dir may contain unrelated user files.
         let plan = DataResetPlan::inspect(&data_dir)?;
@@ -3568,7 +3585,9 @@ impl Application {
         let _late;
         let mut state = self.lock()?;
         state.store.clear_application_data().map_err(display)?;
-        dobao::DoubaoClient::resume_after_confirmed_login();
+        if native_revision.is_none() {
+            dobao::DoubaoClient::resume_after_confirmed_login();
+        }
         state.invalidate_obs_activity(true);
         state.prefs = state.store.load_desktop_preferences().map_err(display)?;
         state.prefs.authenticated = true;
@@ -3634,17 +3653,21 @@ impl Application {
         if let Err(error) = diagnostics::clear(&data_dir) {
             cleanup_errors.push(format!("运行日志：{error}"));
         }
-        match std::env::current_exe() {
-            Ok(executable) => match crate::startup::is_enabled(&executable, &data_dir) {
-                Ok(true) => {
-                    if let Err(error) = crate::startup::set_enabled(&executable, &data_dir, false) {
-                        cleanup_errors.push(format!("开机启动：{error}"));
+        if native_revision.is_none() {
+            match std::env::current_exe() {
+                Ok(executable) => match crate::startup::is_enabled(&executable, &data_dir) {
+                    Ok(true) => {
+                        if let Err(error) =
+                            crate::startup::set_enabled(&executable, &data_dir, false)
+                        {
+                            cleanup_errors.push(format!("开机启动：{error}"));
+                        }
                     }
-                }
-                Ok(false) => {}
+                    Ok(false) => {}
+                    Err(error) => cleanup_errors.push(format!("开机启动：{error}")),
+                },
                 Err(error) => cleanup_errors.push(format!("开机启动：{error}")),
-            },
-            Err(error) => cleanup_errors.push(format!("开机启动：{error}")),
+            }
         }
         if let Err(error) = state.store.purge_deleted_application_data() {
             cleanup_errors.push(format!("数据库物理清理：{error}"));
@@ -5175,6 +5198,15 @@ fn extract_diagnostic_tokens(text: &str) -> Vec<String> {
 }
 
 impl crate::OfflinePreview {
+    pub async fn clear_reviewed_profile(&self, revision: u64) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        self.app
+            .clear_data(Some(revision))
+            .await
+            .map_err(|_| "未完成清除。请检查浏览数据或档案占用；部分数据可能已清除。".to_owned())?;
+        self.app.snapshot()
+    }
+
     pub fn diagnostics_report(&self) -> Result<String, String> {
         let state = self.app.lock()?;
         if !state.isolated_preview || !state.network_disabled {

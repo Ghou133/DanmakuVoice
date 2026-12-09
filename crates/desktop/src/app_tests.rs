@@ -5913,6 +5913,20 @@ async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
 #[test]
 fn isolated_diagnostics_report_projects_only_status_codes() {
     let preview = crate::OfflinePreview::open().unwrap();
+    let dir = preview.app.data_dir().unwrap();
+    let mut log = diagnostics::DiagnosticLog::open(&dir).unwrap();
+    log.record(diagnostics::DiagnosticCode::PlaybackFailed, Some(7))
+        .unwrap();
+    drop(log);
+    use std::io::Write as _;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("logs/current.jsonl"))
+            .unwrap(),
+        r#"{{"at_unix_ms":1,"code":"private-secret-marker","number":null}}"#
+    )
+    .unwrap();
     {
         let mut state = preview.app.lock().unwrap();
         state.status =
@@ -5924,7 +5938,77 @@ fn isolated_diagnostics_report_projects_only_status_codes() {
     let report = preview.diagnostics_report().unwrap();
     assert!(report.contains("Network Disabled: true"));
     assert!(report.contains("Active Error Codes: [DV-TQ08]"));
+    assert!(report.contains("playback_failed  (7)"));
     assert!(!report.contains("private-"));
     assert!(!report.contains("cookie="));
     assert_eq!(preview.snapshot_since(None).unwrap(), before);
+}
+
+#[tokio::test]
+async fn c22_reviewed_profile_clear() {
+    let parent = tempfile::tempdir().unwrap();
+    let profile = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    let external = parent.path().join("external-original.wav");
+    std::fs::write(&external, b"external").unwrap();
+    let dir = profile.app.data_dir().unwrap();
+    let db = rusqlite::Connection::open(dir.join("danmakuvoice.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO protected_secrets VALUES ('c22',x'434D');")
+        .unwrap();
+    std::fs::write(dir.join("unknown"), b"keep").unwrap();
+    let rev = profile.snapshot_since(None).unwrap()["config_revision"]
+        .as_u64()
+        .unwrap();
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM protected_secrets WHERE key='c22'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        profile
+            .clear_reviewed_profile(rev.wrapping_add(1))
+            .await
+            .is_err()
+    );
+    std::fs::create_dir(dir.join("webview")).unwrap();
+    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert_eq!(count(), 1);
+    std::fs::remove_dir(dir.join("webview")).unwrap();
+    db.execute_batch("CREATE TRIGGER c22_fault BEFORE DELETE ON protected_secrets BEGIN SELECT RAISE(ABORT,'fixture-only'); END;").unwrap();
+    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert_eq!(count(), 1);
+    db.execute_batch("DROP TRIGGER c22_fault").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let managed = dir.join("desktop-paths.json");
+        std::fs::write(&managed, b"{}").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&managed)
+            .unwrap();
+        let error = profile.clear_reviewed_profile(rev).await.unwrap_err();
+        assert!(!error.contains(dir.to_str().unwrap()));
+        assert_eq!(count(), 0);
+        assert!(managed.exists());
+        drop(held);
+    }
+    let rev = profile.snapshot_since(None).unwrap()["config_revision"]
+        .as_u64()
+        .unwrap();
+    profile.clear_reviewed_profile(rev).await.unwrap();
+    assert_eq!(count(), 0);
+    assert_eq!(std::fs::read(dir.join("unknown")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(external).unwrap(), b"external");
+    assert!(!dir.join("desktop-paths.json").exists());
+    drop(db);
+    drop(profile);
+    let reopened = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    assert_eq!(
+        reopened.snapshot_since(None).unwrap()["onboarding_done"],
+        false
+    );
 }
