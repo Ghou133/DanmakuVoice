@@ -74,6 +74,13 @@ impl HistoryRead {
     }
 }
 
+struct ViewerCard {
+    key: String,
+    page: Option<HistoryPage>,
+    origin_sequence: u64,
+    focus_back: bool,
+}
+
 #[derive(Default)]
 pub struct HistoryPane {
     session: String,
@@ -81,7 +88,8 @@ pub struct HistoryPane {
     revision: u64,
     pending: Option<Arc<()>>,
     pages: VecDeque<(u64, HistoryPage)>,
-    viewer: Option<(String, Option<HistoryPage>)>,
+    viewer: Option<ViewerCard>,
+    return_focus: Option<u64>,
     error: Option<String>,
 }
 
@@ -100,8 +108,8 @@ impl HistoryPane {
             self.pages.clear();
             self.pending = None;
             self.error = None;
-            if let Some((_, page)) = &mut self.viewer {
-                *page = None;
+            if let Some(card) = &mut self.viewer {
+                card.page = None;
             }
         }
     }
@@ -167,16 +175,22 @@ impl HistoryPane {
                 }
             }
             Key::Viewer(key) => {
-                if let Some((active, slot)) = &mut self.viewer
-                    && *active == key
+                if let Some(card) = &mut self.viewer
+                    && card.key == key
                 {
-                    *slot = Some(page);
+                    card.page = Some(page);
                 }
             }
         }
     }
-    fn select_viewer(&mut self, key: String) {
-        self.viewer = Some((key, None));
+    fn select_viewer(&mut self, key: String, origin_sequence: u64) {
+        self.viewer = Some(ViewerCard {
+            key,
+            page: None,
+            origin_sequence,
+            focus_back: true,
+        });
+        self.return_focus = None;
         self.pending = None;
         self.error = None;
     }
@@ -196,18 +210,24 @@ impl HistoryPane {
                 self.error = None;
             }
         }
-        if let Some((key, page)) = &self.viewer {
-            if ui
-                .button(tr("返回本场历史", "Back to this session"))
-                .clicked()
-            {
+        if let Some(card) = &mut self.viewer {
+            let back = ui
+                .push_id(("history-viewer-back", &self.session), |ui| {
+                    ui.button(tr("返回本场历史", "Back to this session"))
+                })
+                .inner;
+            if std::mem::take(&mut card.focus_back) {
+                back.request_focus();
+            }
+            if back.clicked() {
+                self.return_focus = Some(card.origin_sequence);
                 self.viewer = None;
                 self.pending = None;
                 self.error = None;
                 return None;
             }
             ui.strong(tr("这位观众最近三句", "This viewer’s last three messages"));
-            if let Some(page) = page {
+            if let Some(page) = &card.page {
                 if let Some(n) = page.viewer_messages {
                     ui.weak(format!("{}: {n}", tr("本场句数", "Session messages")));
                 }
@@ -215,7 +235,7 @@ impl HistoryPane {
                     ui.label(event_text(item, english).as_ref());
                 }
             } else {
-                let key = key.clone();
+                let key = card.key.clone();
                 if ready {
                     return self.fetch(Key::Viewer(key));
                 }
@@ -236,6 +256,20 @@ impl HistoryPane {
             self.error = None;
             self.pending = None;
         }
+        // Restore by the archived event, not a position-dependent widget id. A changed
+        // room clears this state in observe(). If its page has been invalidated, wait
+        // only while the row is still visible and the user hasn't navigated elsewhere.
+        let restore = self.return_focus.take().filter(|_| {
+            !ui.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { pressed: true, .. } | egui::Event::MouseWheel { .. }
+                        )
+                    })
+            })
+        });
         let mut missing = None;
         let mut viewer = None;
         if self.anchor == 0 {
@@ -290,10 +324,16 @@ impl HistoryPane {
                                         )
                                     })
                                     .inner;
+                                if restore == Some(item.sequence) {
+                                    response.request_focus();
+                                }
                                 if response.on_hover_text(body.as_ref()).clicked() {
-                                    viewer = viewer_key(item);
+                                    viewer = viewer_key(item).map(|key| (key, item.sequence));
                                 }
                             } else {
+                                if restore == self.anchor.checked_sub(index as u64) {
+                                    self.return_focus = restore;
+                                }
                                 missing.get_or_insert(upper);
                                 ui.allocate_space(egui::vec2(ui.available_width(), row_height));
                             }
@@ -301,8 +341,8 @@ impl HistoryPane {
                     },
                 );
         }
-        if let Some(key) = viewer {
-            self.select_viewer(key.clone());
+        if let Some((key, sequence)) = viewer {
+            self.select_viewer(key.clone(), sequence);
             return ready.then(|| self.fetch(Key::Viewer(key))).flatten();
         }
         if ready {
@@ -400,7 +440,7 @@ mod tests {
         let h = head("viewer-card-fixture", 2);
         let mut pane = HistoryPane::default();
         pane.observe(&h);
-        pane.select_viewer("uid:2".into());
+        pane.select_viewer("uid:2".into(), 2);
         let req = pane.fetch(Key::Viewer("uid:2".into())).unwrap();
         let mut gift = item(2, 2);
         gift.event.kind = EventKind::Gift;
@@ -521,6 +561,90 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_viewer_back_returns_to_the_same_session_row() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let mut h = head("keyboard-origin", 32);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        feed(&mut pane, 32, 32);
+        pane.pages[0].1.items[1].event.user_id = Some(303);
+        let mut frame = |h: &HistoryHead, key: Option<egui::Key>| {
+            let events = key
+                .into_iter()
+                .flat_map(|key| {
+                    [true, false].map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                })
+                .collect();
+            let mut request = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 320.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = ui.button("Unrelated outer control");
+                    request = pane.show(ui, h, true, false, true);
+                },
+            );
+            output.textures_delta.clear();
+            let focus_rect = ctx
+                .memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .map(|r| r.rect);
+            (request.map(|r| r.key), focus_rect)
+        };
+        frame(&h, None);
+        // Outer control, first row, then second row with its own UID.
+        for _ in 0..3 {
+            frame(&h, Some(egui::Key::Tab));
+        }
+        let row = frame(&h, None)
+            .1
+            .expect("the second archive row has keyboard focus");
+        assert_eq!(
+            frame(&h, Some(egui::Key::Enter)).0,
+            Some(Key::Viewer("uid:303".into()))
+        );
+        let back = frame(&h, None)
+            .1
+            .expect("viewer Back must receive focus without tabbing past unrelated controls");
+        assert!(back.bottom() < row.top());
+        h.total += 1; // Inserts the new-message control before the feed, but not into its stable anchor.
+        frame(&h, Some(egui::Key::Enter));
+        let restored = frame(&h, None)
+            .1
+            .expect("Back restores keyboard focus to the selected row");
+        assert_eq!(restored.height(), row.height());
+        assert_eq!(
+            frame(&h, Some(egui::Key::Space)).0,
+            Some(Key::Viewer("uid:303".into()))
+        );
+        frame(&h, None);
+        frame(&h, Some(egui::Key::Enter));
+        let next = head("different-room", 32);
+        assert!(
+            frame(&next, None).1.is_none(),
+            "do not restore old focus in a new archive"
+        );
+    }
+
+    #[test]
     fn first_final_page_and_new_packets_keep_the_same_anchor() {
         let mut p = HistoryPane::default();
         p.observe(&head("a", 66));
@@ -565,9 +689,9 @@ mod tests {
     fn viewer_requests_are_separate_and_cannot_apply_after_switch() {
         let mut p = HistoryPane::default();
         p.observe(&head("a", 200));
-        p.select_viewer("uid:2".into());
+        p.select_viewer("uid:2".into(), 20);
         let old = p.fetch(Key::Viewer("uid:2".into())).unwrap();
-        p.select_viewer("uid:3".into());
+        p.select_viewer("uid:3".into(), 198);
         let new = p.fetch(Key::Viewer("uid:3".into())).unwrap();
         p.accept(response(old, vec![item(20, 2)], 200, Some(1)));
         assert!(p.pending.is_some());
@@ -577,7 +701,7 @@ mod tests {
             200,
             Some(15),
         ));
-        let page = p.viewer.unwrap().1.unwrap();
+        let page = p.viewer.unwrap().page.unwrap();
         assert_eq!(page.viewer_messages, Some(15));
         assert_eq!(page.items.len(), 3);
         assert_eq!(viewer_key(&page.items[0]).as_deref(), Some("uid:3"));
