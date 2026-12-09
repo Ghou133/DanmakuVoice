@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 观众卡读音内部试用 c4cc3ea
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/viewer-alias-1796819047568`。普通 x64 GUI 位于 `preview/`，SHA-256 为 `2bb341da79919016d701e1ee81f0ac802fbc43bafa997f7b30adab3b2a9a7200`。同提交 QA 版位于 `voice-qa/`，SHA-256 为 `082137a97fa16642a0c454ca40c1c89222a9084e568e7fae4e34a7050b2cb72a`。用参数 `--offline-engine --voice-editor-fixture` 打开 QA 版，关闭设置后从湖底的合成消息进入观众卡即可编辑读音。两配置的 PE、嵌入资产和依赖图检查通过，各有 15 项许可材料缺口。
+
+源码 ZIP 核对 385 个 Git 文件、677 个锁定归档及 3 份 FFmpeg 材料，SHA-256 为 `c5b1fa79c45f018d3c2a43e6492d77c7946020a96ebd609dbc099dbe5ee85a84`。普通配置从空 Cargo 缓存离线重建，重建件 SHA-256 为 `3649533486b479850ac4475c2f831d9cb23ed7c993f357d161668db3d1bc1eb0`。普通交付件、重建件和 QA 交付件的隔离启动均读到配置修订 1，退出 0，TEMP 零残留。
+
 ## 观众绑定内部试用 10b7473
 
 产物与报告在 `E:/AITTS/DanmakuVoice-next-evidence/viewer-binding-1796818414207`。普通 x64 GUI（`preview/`）SHA-256 为 `1ce74ad2f7d9bada51282914eb6f3ca3ee4de20eb2d41aa1e3fbd6291476410f`。同提交 QA 版（`voice-qa/`）为 `3015a201bf526e793c36d7172d24459a4edd849dc702a8906157f3bb7cf4118d`。用后者加 `--offline-engine --voice-editor-fixture`，关闭设置，下潜至本场历史，点击合成消息即可试用。两个产物的 PE、普通依赖图与嵌入素材检查通过。各自的许可扫描均报告 248 包中有 15 项材料缺口。
