@@ -2182,6 +2182,8 @@ impl eframe::App for App {
                         }
                         if let Some(b) = &mut self.bridge {
                             b.profile_clear_control(ui, english);
+                            #[cfg(windows)]
+                            b.startup_control(ui, english);
                             settings::diagnostics(ui, b, english);
                         }
                         ui.checkbox(&mut self.reduced, "减少动态效果");

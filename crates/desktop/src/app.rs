@@ -536,6 +536,14 @@ impl Application {
             .map_err(|_| "应用状态无法访问，请重新启动".into())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn valid_startup_revision(&self, revision: u64) -> Result<bool, String> {
+        let state = self.lock()?;
+        Ok(!state.shutdown.is_cancelled()
+            && state.config_snapshot.is_some()
+            && state.config_revision == revision)
+    }
+
     pub fn data_dir(&self) -> Result<PathBuf, String> {
         Ok(self.lock()?.store.data_dir().to_owned())
     }
