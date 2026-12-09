@@ -26,6 +26,7 @@ SCENARIOS = {
     "unique-rotation": "history_rotation_probe.rs",
     "viewer-keys": "history_key_probe.rs",
     "room-retirement": "history_room_retirement_probe.rs",
+    "broadcast-rotation": "history_broadcast_rotation_probe.rs",
 }
 
 
@@ -118,7 +119,7 @@ def main():
                 if len(matches) != 1 or b"1 passed" not in raw:
                     raise RuntimeError(f"{tag}: fixture/test did not produce one successful measurement")
                 result = json.loads(matches[0])
-                if (args.scenario == "room-retirement" and tag == "candidate"
+                if (args.scenario in {"room-retirement", "broadcast-rotation"} and tag == "candidate"
                         and result["lock_available_while_first_old_message_is_retiring"] != 1):
                     raise RuntimeError("candidate still locks readers out during retired-room destruction")
                 rows[tag].append(result)

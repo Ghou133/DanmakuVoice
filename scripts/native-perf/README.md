@@ -89,3 +89,45 @@ empty room and released it. The median time to read its stats once the test
 released the deallocator was 5.00 ms vs 0.0003 ms. Sub-microsecond values are
 near timer resolution. The deterministic result is lock availability, not the
 timing ratio. The caller completing the room change still frees the archive.
+
+## Reader availability and index work during a same-room broadcast rotation
+
+```powershell
+python scripts/native-perf/run_history.py --baseline-module e40611a --scenario broadcast-rotation --events 100000 --pairs 6 --output target/history-broadcast-rotation.json
+```
+
+The test uses distinct synthetic viewers and alternating low/high observation
+times. If all events are newer than or exactly at the cutoff, the candidate
+retains the vector and index unchanged; publication is O(1). If all are older,
+the candidate swaps in an empty archive under the mutex before synchronously
+freeing the old vector and index on the caller. It discards the old capacities
+as well as the rows; subsequent ingest allocates new capacity as needed. As in
+the room-switch probe, pausing one known string's free establishes whether the
+new session is already readable, without racing the scheduler. The probe also
+appends to the new archive during that pause; the append must survive teardown.
+If only some survive, compaction and reindexing are still linear and remain
+under the mutex; only the replaced viewer index is then freed outside the lock.
+
+Counts are successful allocation/reallocation calls on the same thread during
+rotation, not bytes, resident memory, or allocations during initial fixture
+construction. The ingest timings cover pushing preconstructed input and freeing
+its container. The test's throughput is not live traffic, and end-to-end reset
+still includes deallocation. No account, network, OBS, or real media is used.
+
+[Windows x64 Release, six alternating pairs](history-broadcast-rotation-windows-20261209.json),
+100,000 rows per case, baseline `e40611a` and candidate `9383468`:
+
+| Metric | Baseline | Candidate |
+| --- | ---: | ---: |
+| Keep all: synchronous rotation | 6.196 ms | 4.8 µs |
+| Keep all: allocation/reallocation calls | 17 | 1 |
+| Discard all: archive lock available during the first old string's free | 0 / 6 | 6 / 6 |
+| Discard all: reader after the deallocator was released | 4.276 ms | 0.15 µs |
+| Keep half: synchronous rotation | 5.821 ms | 5.774 ms |
+| Keep-all case: ingest before rotation | 14.890 ms | 14.862 ms |
+| Keep-half case: ingest before rotation | 14.468 ms | 14.602 ms |
+
+Timings are process-level medians; the smallest reader times are near clock
+resolution. Other tasks on the host were not controlled. The deterministic
+findings are the keep-all allocation reduction and discard-all lock availability,
+not slight timing differences in ingest or partial rotation.

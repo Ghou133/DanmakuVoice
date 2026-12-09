@@ -1,0 +1,192 @@
+{
+  "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+  "scenario": "broadcast-rotation",
+  "host_workspace_commit": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "baseline_commit": "e40611aed452963c9a0fba94f18c69e14a498134",
+  "source_sha256": {
+    "baseline": "2bba03374ade61b73614b39faa3a14fc5b9f77af35407d162b1cef7c88d8c19d",
+    "candidate": "c5f5ea19fd81a7938fd8adc2d480f9abf51b6ea069eec0171f870e7e990f7163"
+  },
+  "workload_sha256": "1e0b461bd3eed26c78898ba142ac232c1a5c90c680d6844114ca5239512cba90",
+  "rustc": [
+    "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "binary: rustc",
+    "commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985",
+    "commit-date: 2026-09-01",
+    "host: x86_64-pc-windows-msvc",
+    "release: 1.98.1",
+    "LLVM version: 22.1.8"
+  ],
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "os": [
+    "Windows",
+    "11",
+    "10.0.26300",
+    "AMD64"
+  ],
+  "logical_cpus": 32,
+  "rustflags": "-C target-feature=+crt-static",
+  "profile": "release",
+  "per_process_results": {
+    "baseline": [
+      {
+        "events": 100000,
+        "kept_ingest_ns": 16405500,
+        "kept_rotation_ns": 6915200,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 14831200,
+        "mixed_rotation_ns": 5760300,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4350900
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 15272900,
+        "kept_rotation_ns": 6267200,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 14569000,
+        "mixed_rotation_ns": 5829800,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4451500
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14172200,
+        "kept_rotation_ns": 6124400,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 13914400,
+        "mixed_rotation_ns": 5685600,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4090800
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14111100,
+        "kept_rotation_ns": 6418700,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 14226700,
+        "mixed_rotation_ns": 6001100,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4223500
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14506800,
+        "kept_rotation_ns": 5945100,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 14945800,
+        "mixed_rotation_ns": 5811700,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4241400
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 15345000,
+        "kept_rotation_ns": 6043200,
+        "kept_rotation_alloc_or_realloc_calls": 17,
+        "mixed_ingest_ns": 14367600,
+        "mixed_rotation_ns": 5914500,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 0,
+        "reader_stats_after_releasing_retirement_ns": 4311100
+      }
+    ],
+    "candidate": [
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14726200,
+        "kept_rotation_ns": 5300,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 14875700,
+        "mixed_rotation_ns": 5718000,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 200
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14292900,
+        "kept_rotation_ns": 3200,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 14303100,
+        "mixed_rotation_ns": 5764700,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 100
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14677800,
+        "kept_rotation_ns": 9500,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 14165800,
+        "mixed_rotation_ns": 5823600,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 100
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 15207700,
+        "kept_rotation_ns": 1700,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 14329100,
+        "mixed_rotation_ns": 5898000,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 200
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 15814800,
+        "kept_rotation_ns": 4300,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 15220600,
+        "mixed_rotation_ns": 5662900,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 200
+      },
+      {
+        "events": 100000,
+        "kept_ingest_ns": 14998000,
+        "kept_rotation_ns": 6500,
+        "kept_rotation_alloc_or_realloc_calls": 1,
+        "mixed_ingest_ns": 15102200,
+        "mixed_rotation_ns": 5783500,
+        "mixed_rotation_alloc_or_realloc_calls": 16,
+        "lock_available_while_first_old_message_is_retiring": 1,
+        "reader_stats_after_releasing_retirement_ns": 100
+      }
+    ]
+  },
+  "median": {
+    "baseline": {
+      "events": 100000.0,
+      "kept_ingest_ns": 14889850.0,
+      "kept_rotation_ns": 6195800.0,
+      "kept_rotation_alloc_or_realloc_calls": 17.0,
+      "mixed_ingest_ns": 14468300.0,
+      "mixed_rotation_ns": 5820750.0,
+      "mixed_rotation_alloc_or_realloc_calls": 16.0,
+      "lock_available_while_first_old_message_is_retiring": 0.0,
+      "reader_stats_after_releasing_retirement_ns": 4276250.0
+    },
+    "candidate": {
+      "events": 100000.0,
+      "kept_ingest_ns": 14862100.0,
+      "kept_rotation_ns": 4800.0,
+      "kept_rotation_alloc_or_realloc_calls": 1.0,
+      "mixed_ingest_ns": 14602400.0,
+      "mixed_rotation_ns": 5774100.0,
+      "mixed_rotation_alloc_or_realloc_calls": 16.0,
+      "lock_available_while_first_old_message_is_retiring": 1.0,
+      "reader_stats_after_releasing_retirement_ns": 150.0
+    }
+  }
+}
