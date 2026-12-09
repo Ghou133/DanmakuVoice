@@ -6,6 +6,7 @@ mod about;
 mod audience;
 mod backup;
 mod bridge;
+mod clear_review;
 mod broadcast_console;
 mod chat;
 mod chrome;
