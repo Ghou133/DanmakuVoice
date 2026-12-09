@@ -234,7 +234,9 @@ impl SyntheticFeed {
                 room_state,
                 WorkerContext {
                     history: worker_history,
-                    scheduler,
+                    scheduler: Arc::new(
+                        scheduler.map(std::sync::OnceLock::from).unwrap_or_default(),
+                    ),
                     tts_enabled,
                     playback_changes,
                     emote_catalog,

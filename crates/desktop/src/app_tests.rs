@@ -2623,6 +2623,77 @@ async fn stop_all_stays_closed_after_an_inflight_starter_reopens_queue() {
 }
 
 #[tokio::test]
+async fn switching_from_just_chat_to_speech_reuses_the_exact_running_controller() {
+    let (dir, app) = isolated(true);
+    save_test_voice(&app).await;
+    let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));
+    let history = app.lock().unwrap().live_history.clone();
+    let live = Arc::new(
+        LiveController::new_receive_only(dir.path())
+            .unwrap()
+            .with_history(history.clone()),
+    );
+    let events = live.start_offline(123).await.unwrap();
+    let session = history.stats().session_id;
+    {
+        let mut state = app.lock().unwrap();
+        state.prefs.tts_enabled = false;
+        state.save_preferences().unwrap();
+        state.live_receive_only = true;
+        state.live = Some(live.clone());
+        state.scheduler = Some(scheduler.clone());
+    }
+    let sql = rusqlite::Connection::open(dir.path().join("danmakuvoice.sqlite3")).unwrap();
+    sql.execute_batch("CREATE TRIGGER reject_toggle BEFORE INSERT ON settings WHEN NEW.key='desktop' BEGIN SELECT RAISE(ABORT,'injected preference failure'); END;").unwrap();
+    assert!(
+        app.dispatch(
+            "preferences.save",
+            json!({"preferences":{"tts_enabled":true}})
+        )
+        .await
+        .is_err()
+    );
+    assert!(!app.lock().unwrap().prefs.tts_enabled);
+    let mut updates = live.subscribe();
+    events
+        .send(LiveEvent::danmaku(123, None, "合成", "失败后继续只看"))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        updates.wait_for(|s| !s.recent_results.is_empty()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        live.snapshot().recent_results[0].outcome,
+        danmakuvoice_engine::live::LiveEventOutcome::DisplayOnly
+    );
+    sql.execute_batch("DROP TRIGGER reject_toggle").unwrap();
+    for enabled in [true, false, true] {
+        let view = app
+            .dispatch(
+                "preferences.save",
+                json!({"preferences":{"tts_enabled":enabled}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(view["preferences"]["tts_enabled"], enabled);
+        assert_eq!(view["live"]["running"], true);
+        assert_eq!(history.stats().session_id, session);
+        assert!(Arc::ptr_eq(
+            app.lock().unwrap().live.as_ref().unwrap(),
+            &live
+        ));
+        assert!(!events.is_closed());
+        assert!(app.lock().unwrap().audio.is_none());
+    }
+    app.stop(true).await.unwrap();
+    assert!(events.is_closed());
+}
+
+#[tokio::test]
 async fn invalid_preferences_do_not_stop_the_running_queue() {
     let (_directory, app) = isolated(false);
     let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));

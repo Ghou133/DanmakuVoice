@@ -3666,38 +3666,57 @@ impl Application {
                 state.explicit_stop_epoch,
             )
         };
-        // A session started with playback can switch speech on and off in
-        // place: reception continues and only live speech jobs stop. Only a
-        // receive-only session must restart to gain a playback scheduler.
-        let hot_speech = speech_changed && reconnect && !device_changed && {
-            let state = self.lock()?;
-            state.live.is_some() && (!prefs.tts_enabled || !state.live_receive_only)
-        };
+        let hot_speech = speech_changed && reconnect && !device_changed;
         if speech_changed && prefs.tts_enabled && reconnect {
             self.lock()?.validate_default_voice()?;
         }
-        if hot_speech {
-            let live = self.lock()?.live.clone();
-            if let Some(live) = live {
-                live.set_tts_enabled(prefs.tts_enabled)
+        let enabled = prefs.tts_enabled;
+        let hot_session = if hot_speech {
+            // Stop All also holds this gate while settling its last queue stop.
+            // Never grant playback to a successor room or restart a stopped queue.
+            let gate = self.lock()?.activity_gate.clone();
+            let activity = gate.lock_owned().await;
+            let (live, scheduler) = {
+                let mut state = self.lock()?;
+                if state.explicit_stop_epoch != stop_epoch
+                    || state.stopping
+                    || state.shutdown.is_cancelled()
+                {
+                    return Err("直播间连接已取消".into());
+                }
+                let live = state
+                    .live
+                    .clone()
+                    .filter(|l| l.snapshot().running)
+                    .ok_or("直播间已停止接收")?;
+                let scheduler = if prefs.tts_enabled && state.live_receive_only {
+                    Some(state.ensure_audio()?)
+                } else {
+                    None
+                };
+                (live, scheduler)
+            };
+            if let Some(scheduler) = scheduler {
+                live.attach_session_playback(scheduler)
                     .await
                     .map_err(display)?;
+                self.lock()?.live_receive_only = false;
             }
-        }
-        if speech_changed && reconnect && !device_changed && !hot_speech {
-            // Turning speech on for a receive-only session restarts it with
-            // playback; keep the messages already on screen instead of clearing them.
-            let mut state = self.lock()?;
-            let current = state
-                .live
-                .as_ref()
-                .map(|live| live.snapshot().recent_events)
-                .unwrap_or_default();
-            let carried = carried_chat(&state.carried_events, &current);
-            state.carried_events = carried;
-        }
+            Some((activity, live))
+        } else {
+            None
+        };
         if device_changed {
             confirmed(payload)?;
+            if speech_changed && reconnect {
+                // Changing output and speech together still requires a new audio
+                // controller; retain the current chat across that restart.
+                let mut state = self.lock()?;
+                if let Some(live) = &state.live {
+                    state.carried_events =
+                        carried_chat(&state.carried_events, &live.snapshot().recent_events);
+                }
+            }
             self.stop(true).await?;
         } else if speech_changed && !hot_speech {
             self.stop(false).await?;
@@ -3707,6 +3726,7 @@ impl Application {
             if state.prefs.broadcast_console && !prefs.broadcast_console {
                 state.suspend_broadcast_observation(broadcast_sessions::observed_now())?;
             }
+            state.save_desktop_paths()?;
             // Validation happens before replacing the in-memory preferences.
             state
                 .store
@@ -3720,7 +3740,6 @@ impl Application {
                 state.audio = None;
                 state.scheduler = None;
             }
-            state.save_desktop_paths()?;
             if let Some(audio) = &state.audio {
                 audio
                     .writer
@@ -3732,8 +3751,12 @@ impl Application {
                     .map_err(|error| format!("重新连接输出设备失败：{error}"))?;
             }
         }
+        if let Some((_activity, live)) = hot_session {
+            // A rejected preference write leaves the worker in its original mode.
+            live.set_tts_enabled(enabled).await.map_err(display)?;
+        }
         drop(transition);
-        if reconnect && (device_changed || (speech_changed && !hot_speech)) {
+        if reconnect && device_changed {
             self.connect_with_intent(None, None, Some(stop_epoch))
                 .await?;
         }

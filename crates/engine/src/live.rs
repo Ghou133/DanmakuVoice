@@ -8,7 +8,7 @@
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -186,7 +186,7 @@ struct Running {
 
 struct WorkerContext {
     history: LiveHistory,
-    scheduler: Option<SchedulerHandle>,
+    scheduler: Arc<OnceLock<SchedulerHandle>>,
     tts_enabled: Arc<Mutex<bool>>,
     playback_changes: watch::Receiver<u64>,
     emote_catalog: watch::Receiver<Arc<ReceivedEmoteCatalog>>,
@@ -222,7 +222,7 @@ impl WorkerStorage {
 pub struct LiveController {
     history: LiveHistory,
     room: BiliRoomClient,
-    scheduler: Option<SchedulerHandle>,
+    scheduler: Arc<OnceLock<SchedulerHandle>>,
     tts_enabled: Arc<Mutex<bool>>,
     playback_changes: watch::Sender<u64>,
     // A private receive trial has no profile, not even a placeholder path.
@@ -243,8 +243,8 @@ impl LiveController {
     }
 
     /// Receive and display events without constructing an audio device,
-    /// decoder, speech provider or scheduler. Enabling speech requires a new
-    /// controller built with `new` and a real playback scheduler.
+    /// decoder, speech provider or scheduler. Playback can be attached later
+    /// when the user enables speech for this same room.
     pub fn new_receive_only(data_dir: impl AsRef<Path>) -> Result<Self, LiveError> {
         Self::with_playback(Some(data_dir.as_ref()), None, None)
     }
@@ -267,7 +267,7 @@ impl LiveController {
         Ok(Self {
             history: LiveHistory::default(),
             room: BiliRoomClient::new()?,
-            scheduler,
+            scheduler: Arc::new(scheduler.map(OnceLock::from).unwrap_or_default()),
             tts_enabled,
             playback_changes,
             data_dir: data_dir.map(Path::to_path_buf),
@@ -338,11 +338,37 @@ impl LiveController {
         check()
     }
 
+    /// Start and attach the caller's playback queue to the current profile-backed
+    /// worker. The receive transport, archive cursor and pipeline stay in place.
+    pub async fn attach_session_playback(
+        &self,
+        scheduler: SchedulerHandle,
+    ) -> Result<(), LiveError> {
+        if self.data_dir.is_none() {
+            return Err(LiveError::ReceiveTrialMode);
+        }
+        let running = self.running.lock().await;
+        if !running
+            .as_ref()
+            .is_some_and(|slot| !slot.cancel.is_cancelled() && !slot.worker.is_finished())
+        {
+            return Err(LiveError::PlaybackUnavailable);
+        }
+        if self.scheduler.get().is_some() {
+            return Err(LiveError::AlreadyRunning);
+        }
+        scheduler.start().await.map_err(|_| LiveError::Scheduler)?;
+        self.scheduler
+            .set(scheduler)
+            .map_err(|_| LiveError::AlreadyRunning)?;
+        Ok(())
+    }
+
     /// Stop live speech immediately while continuing to receive messages.
     /// The same gate protects submissions so a pending preparation cannot
     /// enqueue after this method acknowledges. Audition jobs are unaffected.
     pub async fn set_tts_enabled(&self, enabled: bool) -> Result<(), LiveError> {
-        if enabled && self.scheduler.is_none() {
+        if enabled && self.scheduler.get().is_none() {
             return Err(LiveError::PlaybackUnavailable);
         }
         let mut gate = self.tts_enabled.lock().await;
@@ -352,7 +378,7 @@ impl LiveController {
                 .send_modify(|generation| *generation = generation.wrapping_add(1));
         }
         if !enabled {
-            stop_live_jobs(self.scheduler.as_ref()).await?;
+            stop_live_jobs(self.scheduler.get()).await?;
         }
         Ok(())
     }
@@ -420,7 +446,7 @@ impl LiveController {
         }
         if self
             .scheduler
-            .as_ref()
+            .get()
             .is_some_and(|scheduler| !scheduler.state().borrow().accepting)
         {
             return Err(LiveError::Scheduler);
@@ -444,7 +470,7 @@ impl LiveController {
                 .as_mut()
                 .expect("worker installed before room start");
             slot.cancel.cancel();
-            let _ = stop_live_jobs(self.scheduler.as_ref()).await;
+            let _ = stop_live_jobs(self.scheduler.get()).await;
             let _ = (&mut slot.worker).await;
             running.take();
             self.updates.send_replace(LiveSnapshot::default());
@@ -468,7 +494,7 @@ impl LiveController {
         // its submission is acknowledged; stop live jobs only after it.
         let scheduler_result = {
             let _gate = self.tts_enabled.lock().await;
-            stop_live_jobs(self.scheduler.as_ref()).await
+            stop_live_jobs(self.scheduler.get()).await
         };
         self.room.stop().await;
         let _ = (&mut slot.worker).await;
@@ -529,7 +555,7 @@ impl LiveController {
         if let Some(slot) = running.as_mut()
             && slot.worker.is_finished()
         {
-            let _ = stop_live_jobs(self.scheduler.as_ref()).await;
+            let _ = stop_live_jobs(self.scheduler.get()).await;
             self.room.stop().await;
             let _ = (&mut slot.worker).await;
             running.take();
@@ -551,7 +577,7 @@ impl LiveController {
         }
         if self
             .scheduler
-            .as_ref()
+            .get()
             .is_some_and(|scheduler| !scheduler.state().borrow().accepting)
         {
             return Err(LiveError::Scheduler);
@@ -559,8 +585,10 @@ impl LiveController {
         Ok(())
     }
 
-    #[cfg(test)]
-    async fn start_offline(&self, room_id: u64) -> Result<mpsc::Sender<LiveEvent>, LiveError> {
+    /// Inject events into an isolated test session without opening a room transport.
+    #[cfg(any(test, feature = "qa-fixtures"))]
+    #[doc(hidden)]
+    pub async fn start_offline(&self, room_id: u64) -> Result<mpsc::Sender<LiveEvent>, LiveError> {
         let mut running = self.running.lock().await;
         self.check_can_start(&mut running, room_id).await?;
         let (sender, events) = mpsc::channel(LIVE_EVENT_CHANNEL_CAPACITY);
@@ -579,7 +607,7 @@ impl Drop for LiveController {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let scheduler = self.scheduler.clone();
                 runtime.spawn(async move {
-                    let _ = stop_live_jobs(scheduler.as_ref()).await;
+                    let _ = stop_live_jobs(scheduler.get()).await;
                 });
             }
         }
@@ -817,7 +845,7 @@ async fn run_events_with_archive_limit(
                         Ok(flushed) => {
                             for event in flushed {
                                 if !dispatch_event(event, data_dir, dobao_device.as_ref(),
-                                    SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
+                                    SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                                         generation: &playback_changes },
                                     event_generation, &updates, &cancel).await { break 'session; }
                             }
@@ -831,7 +859,7 @@ async fn run_events_with_archive_limit(
                 }
                 for event in pipeline.drain_due(Instant::now()) {
                     if !dispatch_event(event, data_dir, dobao_device.as_ref(),
-                        SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
+                        SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
                 }
@@ -908,7 +936,7 @@ async fn run_events_with_archive_limit(
                 };
                 for ready in flushed {
                     if !dispatch_event(ready, data_dir, dobao_device.as_ref(),
-                        SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
+                        SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
                 }
@@ -927,7 +955,7 @@ async fn run_events_with_archive_limit(
                 }
                 for ready in pipeline.ingest(event, Instant::now()) {
                     if !dispatch_event(ready, data_dir, dobao_device.as_ref(),
-                        SpeechGate { scheduler: scheduler.as_ref(), enabled: &tts_enabled,
+                        SpeechGate { scheduler: scheduler.get(), enabled: &tts_enabled,
                             generation: &playback_changes },
                         event_generation, &updates, &cancel).await { break 'session; }
                 }
@@ -948,7 +976,7 @@ async fn run_events_with_archive_limit(
             )
         });
     if room_ended {
-        let _ = stop_live_jobs(scheduler.as_ref()).await;
+        let _ = stop_live_jobs(scheduler.get()).await;
     }
     updates.send_modify(|state| {
         state.running = false;
@@ -1791,7 +1819,7 @@ mod tests {
     async fn private_receive_trial_rejects_other_modes_and_archives_without_a_profile() {
         let private = LiveController::new_private_receive_trial().unwrap();
         assert!(private.data_dir.is_none());
-        assert!(private.scheduler.is_none());
+        assert!(private.scheduler.get().is_none());
         assert!(matches!(
             private.start(0, None).await,
             Err(LiveError::ReceiveTrialMode)
@@ -2156,6 +2184,52 @@ mod tests {
         wait_for_enqueued(&controller, 3).await;
         assert_eq!(controller.snapshot().errors, 0);
         controller.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn enabling_speech_on_a_display_only_room_keeps_the_archive_and_dedup_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = configure_store(dir.path());
+        let controller = LiveController::new_receive_only(dir.path()).unwrap();
+        let events = controller.start_offline(42).await.unwrap();
+        let mut silent = LiveEvent::danmaku(42, Some(7), "Alice", "silent");
+        silent.platform_event_id = Some("already-displayed".into());
+        events.send(silent.clone()).await.unwrap();
+        wait_for_processed(&controller, 1).await;
+        let session = controller.history.stats().session_id;
+        let (jobs_tx, mut jobs_rx) = mpsc::channel(4);
+        let scheduler = scheduler::spawn(Arc::new(CaptureExecutor {
+            jobs: jobs_tx,
+            wait_for_cancel: false,
+        }));
+        assert!(matches!(
+            LiveController::new_private_receive_trial()
+                .unwrap()
+                .attach_session_playback(scheduler.clone())
+                .await,
+            Err(LiveError::ReceiveTrialMode)
+        ));
+        controller
+            .attach_session_playback(scheduler.clone())
+            .await
+            .expect("attach playback without restarting the current room");
+        controller.set_tts_enabled(true).await.unwrap();
+        events.send(silent).await.unwrap();
+        events
+            .send(LiveEvent::danmaku(42, Some(7), "Alice", "next"))
+            .await
+            .unwrap();
+        let first = timeout(Duration::from_secs(3), jobs_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.preview.final_text, "old:next");
+        wait_for_enqueued(&controller, 1).await;
+        assert_eq!(controller.history.stats().session_id, session);
+        assert_eq!(controller.snapshot().received, 3);
+        assert_eq!(controller.snapshot().enqueued, 1);
+        controller.stop().await.unwrap();
+        assert!(controller.attach_session_playback(scheduler).await.is_err());
     }
 
     #[tokio::test]
@@ -2601,7 +2675,7 @@ mod tests {
                         room_rx,
                         WorkerContext {
                             history: history.clone(),
-                            scheduler: None,
+                            scheduler: Default::default(),
                             tts_enabled: Arc::new(Mutex::new(false)),
                             playback_changes: playback_rx,
                             emote_catalog: watch::channel(
@@ -2653,7 +2727,7 @@ mod tests {
                 room_rx,
                 WorkerContext {
                     history: LiveHistory::default(),
-                    scheduler: None,
+                    scheduler: Default::default(),
                     tts_enabled: Arc::new(Mutex::new(false)),
                     playback_changes: playback_rx,
                     emote_catalog: watch::channel(Arc::new(ReceivedEmoteCatalog::default())).1,

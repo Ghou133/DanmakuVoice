@@ -104,7 +104,7 @@ impl TrialTransport {
                 room_rx,
                 WorkerContext {
                     history: worker_history,
-                    scheduler: None,
+                    scheduler: Default::default(),
                     tts_enabled: Arc::new(Mutex::new(false)),
                     playback_changes,
                     emote_catalog,
