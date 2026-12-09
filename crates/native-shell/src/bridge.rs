@@ -3,7 +3,9 @@
 //! explicitly offline facade can be invoked from this window.
 use danmakuvoice::preview_presets::DotsReference;
 use danmakuvoice::preview_restore::PreparedRestore;
-use danmakuvoice::preview_sounds::{AssetAudition, AuditionOutput, CancellationToken};
+use danmakuvoice::preview_sounds::{
+    AssetAudition, AuditionOutput, CancellationToken, LakeAudition,
+};
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -102,6 +104,12 @@ enum Command {
     LoadModelReference(u64, String),
     SelectModel(u64, String, ModelPair),
     SaveModel(Box<ModelVoice>),
+    LakeAudition(
+        LakeAudition,
+        u64,
+        CancellationToken,
+        std::sync::mpsc::Sender<Result<(), String>>,
+    ),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
     ObsControl(danmakuvoice::preview_obs::ObsControl),
@@ -215,6 +223,9 @@ pub struct Bridge {
     stop: Arc<std::sync::atomic::AtomicBool>,
     pub pending: bool,
     pub audition_cancel: Option<CancellationToken>,
+    lake_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub lake_cancel: Option<CancellationToken>,
+    pub lake_result: Option<Result<(), String>>,
     pub audition_result: Option<Result<(), String>>,
     pub view: Option<View>,
     pub error: Option<String>,
@@ -432,6 +443,7 @@ impl Bridge {
                 ))
             });
             // The metadata sent to the GUI neither owns nor extends this lease.
+            let output = Arc::new(output);
             let mut backup_lease = None;
             let mut room_task: Option<tokio::task::JoinHandle<()>> = None;
             // Keep the controller runtime polling while the window awaits user input.
@@ -447,6 +459,18 @@ impl Bridge {
                     #[cfg(test)]
                     Command::RuntimeHandle(out) => {
                         out.send(runtime.handle().clone()).unwrap();
+                    }
+                    Command::LakeAudition(request, revision, cancel, tx) => {
+                        let controller = controller.clone();
+                        let output = output.clone();
+                        let wake = ctx.clone();
+                        runtime.spawn(async move {
+                            let result = controller
+                                .audition_lake(request, revision, &output, cancel)
+                                .await;
+                            let _ = tx.send(result);
+                            wake.request_repaint();
+                        });
                     }
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
@@ -663,6 +687,9 @@ impl Bridge {
             stop,
             pending: true,
             audition_cancel: None,
+            lake_reply: None,
+            lake_cancel: None,
+            lake_result: None,
             audition_result: None,
             view: None,
             error: None,
@@ -1157,6 +1184,36 @@ impl Bridge {
     ) {
         self.queue_change(Command::DictionaryVoice(edit));
     }
+    pub fn audition_lake(&mut self, target: LakeAudition, revision: u64) {
+        if self.lake_cancel.is_some() || self.pending {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancellationToken::new();
+        self.lake_result = None;
+        if self.tx.as_ref().is_some_and(|q| {
+            q.try_send(Command::LakeAudition(target, revision, cancel.clone(), tx))
+                .is_ok()
+        }) {
+            self.lake_reply = Some(rx);
+            self.lake_cancel = Some(cancel);
+        } else {
+            self.lake_result = Some(Err("试听请求未送达 / Preview request not accepted".into()));
+        }
+    }
+
+    pub fn poll_lake_audition(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.lake_reply else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("试听已中断 / Preview interrupted".into()),
+        };
+        self.lake_reply = None;
+        self.lake_cancel = None;
+        self.lake_result = Some(result);
+    }
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
     }
@@ -1173,6 +1230,9 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.lake_cancel {
+            cancel.cancel();
+        }
         if let Some(cancel) = &self.audition_cancel {
             cancel.cancel();
         }
@@ -2557,3 +2617,6 @@ fn voice_fixture_is_opt_in_and_bridge_waits_for_validated_receipt() {
     demo_cleanup.finish(Duration::from_secs(2)).unwrap();
     normal_cleanup.finish(Duration::from_secs(2)).unwrap();
 }
+
+#[cfg(all(test, windows, feature = "qa-fixtures"))]
+mod lake_audio_tests;
