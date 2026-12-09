@@ -104,59 +104,18 @@ impl Surface {
     // Capture outgoing content at full intensity before applying this frame's
     // opacity. A close during entry starts its own CSS keyframe at opacity 1.
     pub fn fade_contents(&self, alpha: f32) {
-        if alpha >= 1. {
-            return;
-        }
-        self.ui.ctx().graphics_mut(|graphics| {
-            if let Some(list) = graphics.get_mut(self.ui.layer_id()) {
-                for i in self.first..list.next_idx().0 {
-                    list.mutate_shape(egui::layers::ShapeIdx(i), |entry| {
-                        egui::epaint::shape_transform::adjust_colors(
-                            &mut entry.shape,
-                            move |color| {
-                                if *color != Color32::PLACEHOLDER {
-                                    *color = color.gamma_multiply(alpha);
-                                }
-                            },
-                        );
-                    });
-                }
-            }
-        });
+        crate::panel_motion::fade(&self.ui, self.first, alpha);
     }
 }
 
-// Retain paint only after a close request. Never run the dismissed editor again.
 #[derive(Default)]
-pub(super) struct ExitPaint {
-    shapes: Vec<egui::epaint::ClippedShape>,
-    origin: Pos2,
-}
-
+pub(super) struct ExitPaint(crate::panel_motion::Exit);
 impl ExitPaint {
     pub fn remember(&mut self, surface: &Surface) {
-        self.origin = surface.panel.min;
-        self.shapes = surface.ui.ctx().graphics(|g| {
-            g.get(surface.ui.layer_id())
-                .into_iter()
-                .flat_map(|list| list.all_entries().skip(surface.first))
-                .cloned()
-                .collect()
-        });
+        self.0 = crate::panel_motion::Exit::capture(&surface.ui, surface.first, surface.panel.min);
     }
-
     pub fn show(&self, surface: &Surface, alpha: f32) {
-        let delta = surface.panel.min - self.origin;
-        for item in &self.shapes {
-            let mut p = surface
-                .ui
-                .painter()
-                .with_clip_rect(item.clip_rect.translate(delta));
-            p.set_opacity(alpha);
-            let mut shape = item.shape.clone();
-            shape.translate(delta);
-            p.add(shape);
-        }
+        self.0.paint(surface.ui.painter(), surface.panel.min, alpha);
     }
 }
 

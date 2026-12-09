@@ -55,6 +55,7 @@ mod onboarding_presenter;
 mod overlay_preview;
 mod overlay_settings;
 mod pacing;
+mod panel_motion;
 mod readings;
 mod reference_edit;
 mod rule_toggles;
@@ -753,6 +754,110 @@ fn room_status(room: &danmakuvoice::NativeRoomFrame, english: bool) -> &'static 
     }
 }
 impl App {
+    fn show_viewer_panel(
+        &mut self,
+        parent: &egui::Ui,
+        window: Rect,
+        night: bool,
+        english: bool,
+        settings_modal: bool,
+        active: bool,
+        open: bool,
+    ) {
+        use panel_motion::Panel;
+        let ctx = parent.ctx();
+        let now = ctx.input(|i| i.time);
+        let reduced = self.reduced || !active;
+        let pose = self.history.motion.frame(Panel::Viewer, open, now, reduced);
+        if pose.moving {
+            ctx.request_repaint();
+        }
+        if !open && !pose.moving {
+            self.history.exit = Default::default();
+            return;
+        }
+        let sheet = danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Viewer)
+            .translate(pose.shift);
+        let veil = Rect::from_min_max(window.min + vec2(0., 40.), window.max);
+        let paint = |p: &egui::Painter, glass: &danmaku_native_scene::GlassBackdrop| {
+            let mut p = p.with_clip_rect(veil);
+            let tint = if night {
+                Color32::from_rgba_unmultiplied(4, 4, 10, 89)
+            } else {
+                Color32::from_rgba_unmultiplied(40, 40, 90, 36)
+            };
+            p.rect_filled(veil, 0., tint.gamma_multiply(pose.scrim));
+            p.set_opacity(pose.opacity);
+            glass.paint_sheet(&p, sheet, night);
+        };
+        let layer = egui::LayerId::new(egui::Order::Middle, "viewer-layer".into());
+        if !open {
+            // Keep leaving paint above the lake when its controls become active again.
+            let painter = ctx.layer_painter(layer);
+            paint(&painter, &self.glass);
+            self.history.exit.paint(&painter, sheet.min, pose.opacity);
+            return;
+        }
+        egui::Area::new(layer.id)
+            .order(egui::Order::Middle)
+            .movable(false)
+            .fade_in(false)
+            .constrain(false)
+            .fixed_pos(veil.min)
+            .default_size(veil.size())
+            .show(ctx, |ui| {
+                if ui.is_sizing_pass() {
+                    ctx.request_discard("measure viewer sheet");
+                }
+                ui.set_min_size(veil.size());
+                if !settings_modal && !self.voice_open {
+                    ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+                }
+                paint(ui.painter(), &self.glass);
+                let sense = egui::Sense::click() - egui::Sense::focusable_noninteractive();
+                let outside = ui.interact(veil, ui.id().with("scrim"), sense).clicked();
+                ui.interact(sheet, ui.id().with("sheet"), sense);
+                let first = panel_motion::first(ui);
+                let inner = sheet.shrink2(vec2(22., 18.));
+                let mut panel = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("viewer-card")
+                        .max_rect(inner),
+                );
+                panel.set_clip_rect(inner.intersect(veil));
+                panel.style_mut().visuals = if night {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                };
+                self.history.card_header(&mut panel);
+                let back = self.history.back_control(&mut panel, english);
+                let focus = panel.id().with("viewer-body-keyboard");
+                history::keyboard_scroll_area(
+                    &mut panel,
+                    egui::ScrollArea::vertical().id_salt("viewer-body"),
+                    focus,
+                    if english {
+                        "Viewer card"
+                    } else {
+                        "观众卡片"
+                    },
+                    |ui| self.show_history_contents(ui, settings_modal, english, night),
+                );
+                if (outside || back) && self.history.viewer_open() {
+                    self.history.dismiss();
+                }
+                if !self.history.viewer_open() {
+                    self.history.exit = panel_motion::Exit::capture(ui, first, sheet.min);
+                    self.history
+                        .motion
+                        .frame(Panel::Viewer, false, now, reduced);
+                    ctx.request_repaint();
+                }
+                panel_motion::fade(ui, first, pose.opacity);
+            });
+    }
+
     fn show_history_contents(
         &mut self,
         child: &mut egui::Ui,
@@ -763,17 +868,23 @@ impl App {
         let tr = |zh, en| if english { en } else { zh };
         let Some(b) = &mut self.bridge else { return };
         let Some(v) = b.view.as_ref() else { return };
+        let card = self.history.viewer_open();
+        if let Some(read) = self
+            .history
+            .show_page(child, &v.history, english, night, !b.pending)
+        {
+            b.submit_history(read);
+        }
+        if !card {
+            return;
+        }
+        let Some(v) = b.view.as_ref() else { return };
+        child.add_space(8.);
+        child.separator();
         if let Some((seq, name)) = self.history.alias_target(&v.history) {
-            child.heading(format!("{} · {name}", tr("观众", "Viewer")));
+            child.add_space(4.);
             self.aliases.show(child, v, seq, name);
         }
-        let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open {
-            self.history
-                .moderation_controls(child, b.room.as_ref(), english, !b.pending)
-        } else {
-            self.history.clear_moderation();
-            None
-        };
         if !settings_modal
             && !self.voice_open
             && !self.options.setup
@@ -813,6 +924,15 @@ impl App {
                 )
             })
             .flatten();
+        child.add_space(8.);
+        child.separator();
+        let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open {
+            self.history
+                .moderation_controls(child, b.room.as_ref(), english, !b.pending)
+        } else {
+            self.history.clear_moderation();
+            None
+        };
         if action == Some(true) {
             self.drawer_page = drawer::Page::Voices;
             self.voice_open = true;
@@ -828,11 +948,6 @@ impl App {
             b.moderate_viewer(req);
         } else if let Some(edit) = binding {
             b.edit_viewer_voice(edit);
-        } else if let Some(req) = self
-            .history
-            .show(child, &v.history, english, night, !b.pending)
-        {
-            b.submit_history(req);
         }
     }
 }
@@ -1437,6 +1552,8 @@ impl eframe::App for App {
                 } else {
                     egui::Visuals::light()
                 };
+                self.audience.animated = !self.reduced && active;
+                self.audience.glass = self.glass.clone();
                 self.audience.show_feed(
                     &mut panel,
                     Rect::from_min_size(
@@ -1824,52 +1941,7 @@ impl eframe::App for App {
                             false,
                         );
                     }
-                    if card_open {
-                        let entrance = self
-                            .history
-                            .card_entrance(ctx.input(|i| i.time), self.reduced);
-                        if entrance < 1. && active {
-                            ctx.request_repaint_after(Duration::from_millis(16));
-                        }
-                        let sheet = Rect::from_min_max(
-                            egui::pos2(r.right() - 362., r.top() + 48.),
-                            r.right_bottom() - vec2(12., 12.),
-                        )
-                        .translate(vec2((1. - entrance) * 26., 0.));
-                        let fill = if scene.night {
-                            Color32::from_rgb(27, 25, 44)
-                        } else {
-                            Color32::from_rgb(249, 244, 249)
-                        };
-                        ui.painter().rect_filled(
-                            r,
-                            0.,
-                            Color32::from_black_alpha(if scene.night { 89 } else { 36 }),
-                        );
-                        ui.painter()
-                            .rect_filled(sheet, 22., fill.gamma_multiply(entrance));
-                        let mut panel = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("viewer-card")
-                                .max_rect(sheet.shrink2(vec2(22., 18.))),
-                        );
-                        panel.style_mut().visuals = if scene.night {
-                            egui::Visuals::dark()
-                        } else {
-                            egui::Visuals::light()
-                        };
-                        panel.multiply_opacity(entrance);
-                        egui::ScrollArea::vertical()
-                            .id_salt("card-body")
-                            .show(&mut panel, |ui| {
-                                self.show_history_contents(
-                                    ui,
-                                    settings_modal,
-                                    english,
-                                    scene.night,
-                                );
-                            });
-                    } else {
+                    if !card_open {
                         let mut child = ui.new_child(
                             egui::UiBuilder::new()
                                 .id_salt("history")
@@ -1882,6 +1954,15 @@ impl eframe::App for App {
                             scene.night,
                         );
                     }
+                    self.show_viewer_panel(
+                        ui,
+                        r,
+                        scene.night,
+                        english,
+                        settings_modal,
+                        active,
+                        card_open,
+                    );
                 } else if !self.options.fixture
                     && !self.options.synthetic_feed
                     && !self.options.controller_qa()
