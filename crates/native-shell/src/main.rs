@@ -1475,6 +1475,12 @@ impl eframe::App for App {
                     .zip(self.bridge.as_ref().and_then(|b| b.view.as_ref()))
                     .filter(|(room, view)| {
                         room.history.session_id == view.history.session()
+                            && active
+                            && !self.bridge.as_ref().is_some_and(|b| {
+                                b.chat.owns_keyboard() || b.console_pane.is_open()
+                            })
+                            && !egui::Popup::is_any_open(&ctx)
+                            && ctx.memory(|m| m.top_modal_layer().is_none())
                             && !self.options.deep
                             && !self.options.setup
                             && !self.drawer

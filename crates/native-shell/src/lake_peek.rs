@@ -63,6 +63,12 @@ fn render<'a>(
     english: bool,
     ink: egui::Color32,
 ) -> Option<Option<&'a HistoryItem>> {
+    let focused = ui.memory(|memory| memory.focused());
+    if focused.is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some())
+        || ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Ime(_))))
+    {
+        return None;
+    }
     let hovered = ui
         .ctx()
         .pointer_hover_pos()
@@ -150,6 +156,8 @@ mod tests {
         let pos = egui::pos2(70., 184.);
         assert_eq!(frame(vec![]), None);
         assert_eq!(frame(vec![egui::Event::PointerMoved(pos)]), Some(None));
+        assert_eq!(frame(vec![]), Some(None));
+        assert_eq!(frame(vec![egui::Event::Ime(egui::ImeEvent::Commit("星".into()))]), None);
         assert_eq!(frame(vec![egui::Event::PointerGone]), None);
         frame(vec![egui::Event::PointerMoved(pos)]);
         let click = |pressed| egui::Event::PointerButton {
