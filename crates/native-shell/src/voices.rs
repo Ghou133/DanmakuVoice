@@ -73,6 +73,7 @@ struct Row {
 pub struct VoicePanel {
     rows: Vec<Row>,
     doubao_resume: bool,
+    doubao_sign_in: bool,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
     local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
@@ -80,6 +81,7 @@ pub struct VoicePanel {
 
 pub enum VoiceAction {
     ResumeDoubao(u64),
+    BeginDoubao(u64),
     Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
     NewDots(String),
@@ -306,6 +308,7 @@ impl VoicePanel {
             .unwrap_or_default();
         Ok(Self {
             bindings,
+            doubao_sign_in: s["native_doubao_sign_in"].as_bool() == Some(true),
             doubao_resume: matches!(
                 s["doubao_pause_reason"].as_str(),
                 Some("rate_limited" | "account_blocked")
@@ -384,6 +387,20 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        if self.doubao_sign_in {
+            let button = ui.add_enabled(
+                enabled,
+                egui::Button::new(if english {
+                    "Sign in to Doubao"
+                } else {
+                    "豆包扫码登录"
+                }),
+            );
+            witness("doubao-sign-in", &button);
+            if button.clicked() {
+                action = Some(VoiceAction::BeginDoubao(revision));
+            }
+        }
         if self.doubao_resume {
             let resume = ui.add_enabled(
                 enabled,

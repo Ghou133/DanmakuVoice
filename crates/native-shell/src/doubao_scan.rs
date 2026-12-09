@@ -1,0 +1,196 @@
+//! The native window renders only a current challenge returned by its worker.
+use danmakuvoice::{
+    OfflinePreview, app::native_doubao::ScanUpdate, preview_sounds::CancellationToken,
+};
+use eframe::egui;
+use std::{io::Cursor, sync::mpsc, time::Instant};
+
+enum Reply {
+    Progress(ScanUpdate),
+    Finished(Result<(), String>),
+}
+
+pub(crate) struct Request {
+    #[cfg(all(test, feature = "qa-fixtures"))]
+    fixture_port: Option<u16>,
+    revision: u64,
+    cancel: CancellationToken,
+    reply: mpsc::Sender<Reply>,
+}
+
+impl Request {
+    pub(crate) async fn run(self, profile: &OfflinePreview, ctx: &egui::Context) {
+        let update = |progress| {
+            self.reply
+                .send(Reply::Progress(progress))
+                .map_err(|_| "扫码窗口已关闭".to_owned())?;
+            ctx.request_repaint();
+            Ok(())
+        };
+        #[cfg(not(all(test, feature = "qa-fixtures")))]
+        let result = profile
+            .scan_doubao(self.revision, self.cancel, update)
+            .await;
+        #[cfg(all(test, feature = "qa-fixtures"))]
+        let result = match self.fixture_port {
+            Some(port) => {
+                let auth =
+                    danmakuvoice_engine::tts::dobao_auth::DoubaoQrAuth::loopback_fixture(port)
+                        .unwrap();
+                profile
+                    .scan_doubao_fixture(&auth, self.revision, self.cancel, update)
+                    .await
+            }
+            None => Err("No synthetic QR transport".into()),
+        };
+        let _ = self.reply.send(Reply::Finished(result));
+        ctx.request_repaint();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Scan {
+    #[cfg(all(test, feature = "qa-fixtures"))]
+    pub(crate) fixture_port: Option<u16>,
+    receiver: Option<mpsc::Receiver<Reply>>,
+    cancel: Option<CancellationToken>,
+    image: Option<(egui::TextureHandle, Instant)>,
+    scanned: bool,
+    result: Option<Result<(), String>>,
+}
+
+impl Scan {
+    pub(crate) fn start(&mut self, revision: u64) -> Request {
+        self.retire();
+        let (reply, receiver) = mpsc::channel();
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.receiver = Some(receiver);
+        Request {
+            #[cfg(all(test, feature = "qa-fixtures"))]
+            fixture_port: self.fixture_port,
+            revision,
+            cancel,
+            reply,
+        }
+    }
+
+    pub(crate) fn retire(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.receiver = None;
+        self.image = None;
+        self.scanned = false;
+        self.result = None;
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    fn finish(&mut self, result: Result<(), String>) {
+        self.retire();
+        self.result = Some(result);
+    }
+
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) -> bool {
+        while let Some(rx) = &self.receiver {
+            match rx.try_recv() {
+                Ok(Reply::Progress(ScanUpdate::Issued { png, expires_at })) => match decode(&png) {
+                    Ok(image) => {
+                        self.image = Some((
+                            ctx.load_texture("doubao-qr", image, egui::TextureOptions::NEAREST),
+                            expires_at,
+                        ))
+                    }
+                    Err(error) => self.finish(Err(error)),
+                },
+                Ok(Reply::Progress(ScanUpdate::Scanned)) => self.scanned = true,
+                Ok(Reply::Finished(result)) => {
+                    let success = result.is_ok();
+                    self.finish(result);
+                    return success;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.finish(Err("扫码请求已中断 / Sign-in interrupted".into()))
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, english: bool) {
+        let tr = |zh, en| if english { en } else { zh };
+        if let Some((texture, deadline)) = &self.image {
+            if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                let size = texture.size_vec2();
+                let side = ui.available_width().min(150.);
+                ui.image((texture.id(), size * (side / size.max_elem())));
+                ui.ctx().request_repaint_after(remaining);
+            } else {
+                self.finish(Err(tr("二维码已过期", "QR code expired").into()));
+            }
+        }
+        if self.active() {
+            ui.label(if self.scanned {
+                tr("请在手机上确认登录", "Confirm sign-in on your phone")
+            } else if self.image.is_some() {
+                tr("使用豆包扫码", "Scan with Doubao")
+            } else {
+                tr("正在准备二维码", "Preparing QR code")
+            });
+            if ui.button(tr("取消扫码", "Cancel scan")).clicked() {
+                self.finish(Err(tr("扫码已取消", "Sign-in cancelled").into()));
+            }
+        } else if let Some(result) = &self.result {
+            ui.label(match result {
+                Ok(()) => tr("豆包已连接", "Doubao connected"),
+                Err(error) => error.as_str(),
+            });
+        }
+    }
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let invalid = "二维码图像无效 / Invalid QR image";
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|_| invalid)?;
+    let size = [reader.info().width as usize, reader.info().height as usize];
+    if !size.iter().all(|d| (1..=1024).contains(d)) {
+        return Err(invalid.into());
+    }
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .filter(|n| *n <= 4 * 1024 * 1024)
+            .ok_or(invalid)?
+    ];
+    let frame = reader.next_frame(&mut pixels).map_err(|_| invalid)?;
+    if [frame.width as usize, frame.height as usize] != size {
+        return Err(invalid.into());
+    }
+    let pixels = &pixels[..frame.buffer_size()];
+    Ok(match frame.color_type {
+        png::ColorType::Grayscale => egui::ColorImage::from_gray(size, pixels),
+        png::ColorType::Rgb => egui::ColorImage::from_rgb(size, pixels),
+        png::ColorType::Rgba => egui::ColorImage::from_rgba_unmultiplied(size, pixels),
+        png::ColorType::GrayscaleAlpha => {
+            let rgba = pixels
+                .chunks_exact(2)
+                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .collect::<Vec<_>>();
+            egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
+        }
+        _ => return Err(invalid.into()),
+    })
+}

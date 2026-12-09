@@ -320,3 +320,107 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
         Some("first")
     );
 }
+
+#[test]
+fn ordinary_doubao_scan_click_reaches_confirmed_sqlite_after_retry() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = setup(parent.path());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(16);
+        for poll in [false, false, true] {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let (path, body, header) = if poll {
+                (
+                    "check_qrconnect",
+                    r#"{"data":{"status":"confirmed"}}"#,
+                    "Set-Cookie: sessionid=synthetic-for-native; Path=/\r\n",
+                )
+            } else {
+                (
+                    "get_qrcode",
+                    r#"{"data":{"token":"synthetic","qrcode_index_url":"https://example.invalid/fixture"}}"#,
+                    "",
+                )
+            };
+            assert!(first.starts_with(&format!("GET /passport/web/{path}/?")));
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut lake = Lake::new(parent.path().into());
+    lake.app.bridge.as_mut().unwrap().doubao_scan.fixture_port = Some(port);
+    lake.button("还没有声音", false);
+    for retry in [false, true] {
+        lake.button("豆包扫码登录", false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !lake.frame(vec![]).iter().any(|(s, _)| s == "使用豆包扫码") {
+            assert!(Instant::now() < deadline, "QR did not render");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !retry {
+            lake.button("取消扫码", false);
+            assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "扫码已取消"));
+        }
+    }
+    lake.until(|l| {
+        l.app
+            .bridge
+            .as_ref()
+            .unwrap()
+            .view
+            .as_ref()
+            .unwrap()
+            .voices
+            .current_name()
+            .is_some()
+    });
+    assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "豆包已连接"));
+    lake.finish();
+    server.join().unwrap();
+    let db = DataStore::open(&path).unwrap();
+    assert!(
+        db.connections()
+            .unwrap()
+            .iter()
+            .any(|c| c.settings.provider() == Provider::Doubao && c.has_credential)
+    );
+    let preferred = db.load_rules().unwrap().default_preset_id.unwrap();
+    assert!(
+        db.presets()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == preferred && p.provider == Provider::Doubao)
+    );
+}
