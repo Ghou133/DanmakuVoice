@@ -97,6 +97,16 @@
 - 保留 AGPL-3.0-only、许可与对应源交付。FFmpeg 现有可审计、固定哈希的兼容路径不因原型变更被移除，不能用某一个原速 PCM 用例代替 AAC、变速、设备重采样和用户音效覆盖。
 - `PROGRESS.md` 保存总结及基线；本页作为可维护的依赖/验收队列，不把原型状态写成发行状态。
 
+## Windows 本机隔离回归
+
+从干净提交或独立 worktree 用 PowerShell 7 执行；本地 Rust 依赖需要已缓存。证据目录必须是新目录，可用 `-Suite` 指定一个或多个检查分组。
+
+```powershell
+pwsh -NoProfile -File scripts/test-native-safe-local.ps1 -OutputDirectory target/native-safe-evidence
+```
+
+每组有日志、独立的 TEMP/TMP 目录和已确认的测试计数。空测试组、非零退出、残留临时文件或源码中途改变均不能计通过；忽略项另计。FFmpeg 分组只用校验后固定的仓库内解码器，不接受调用者指定路径。该命令不运行旧版桌面全仓、音频设备、真实账号或 OBS，它不会把这些验收项标为通过。内部 QA 构建仍需做 PE 依赖和资产对应性核验，不能代替可升级的商店候选。
+
 ## 比较标准
 
 1. 同机、同 Windows、电源模式、显示器及缩放；同 Release/CRT 配置、同模拟脚本、隔离新数据目录。清楚标明首次运行、进程冷启动（不等于系统冷缓存）、预热和空闲。
