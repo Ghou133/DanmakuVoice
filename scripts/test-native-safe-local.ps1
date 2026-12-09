@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules','desktop-sounds','engine-sounds','desktop-settings','engine-routes')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +49,24 @@ $requiredFixtures = @{
         'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal'
     )
 }
+$requiredFixtures['desktop-settings'] = @(
+    'app::preview_obs::tests::isolated_obs_settings_match_legacy_validation_and_survive_sqlite_reopen'
+    'app::preview_restore::tests::confirmation_applies_the_reviewed_bytes_and_rolls_back_failed_imports'
+    'app::preview_restore::tests::stale_and_foreign_confirmations_leave_the_target_alone'
+    'app::tests::diagnostics_report_returns_sanitized_summary_without_secrets'
+    'app::tests::isolated_diagnostics_report_projects_only_status_codes'
+)
+$requiredFixtures['engine-routes'] = @(
+    'playback::tests::cancelling_bound_preflight_never_contacts_default'
+    'playback::tests::cancelling_started_synthesis_never_contacts_default'
+    'playback::tests::empty_source_audio_before_pcm_uses_default'
+    'playback::tests::clean_resampler_eof_before_pcm_uses_default'
+    'playback::tests::clean_resampler_eof_after_silent_pcm_cannot_replay_previous_speech'
+    'playback::tests::sound_before_failed_bound_voice_prevents_default_request'
+    'playback::tests::partial_pcm_from_bound_service_is_never_replayed_at_default'
+)
+$matrix['desktop-settings'] = @('-p', 'danmakuvoice-desktop-core', '--lib', '--', '--exact', '--test-threads=1') + $requiredFixtures['desktop-settings']
+$matrix['engine-routes'] = @('-p', 'danmakuvoice-engine', '--lib', '--', '--exact', '--test-threads=1') + $requiredFixtures['engine-routes']
 function Get-CleanRevision {
     $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
     if ($LASTEXITCODE -ne 0 -or $status.Count -gt 0) {
@@ -61,7 +79,7 @@ function Get-CleanRevision {
 $commit = Get-CleanRevision
 $ffmpeg = $null
 $ffmpegHash = $null
-if ($Suite -contains 'engine-ffmpeg' -or $Suite -contains 'engine-sounds') {
+if ($Suite -contains 'engine-ffmpeg' -or $Suite -contains 'engine-sounds' -or $Suite -contains 'engine-routes') {
     $ffmpeg = Join-Path $root 'crates/desktop/embedded/ffmpeg.exe'
     $ffmpegHash = (Get-FileHash -LiteralPath $ffmpeg -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($ffmpegHash -cne '8fb7ecc11f4f7a441ae7075a81c984289250b166e78dedf51900bbeb1a96ef4d') {
