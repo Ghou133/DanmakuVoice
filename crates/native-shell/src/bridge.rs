@@ -1,12 +1,14 @@
 //! Bounded single-owner actor; the egui thread never opens the DB, joins an
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
+#[cfg(test)]
+use danmakuvoice::preview_backup::PreviewBackup;
 use danmakuvoice::preview_presets::DotsReference;
 use danmakuvoice::preview_restore::PreparedRestore;
 use danmakuvoice::preview_sounds::{
     AssetAudition, AuditionOutput, CancellationToken, LakeAudition,
 };
-use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
+use danmakuvoice::{OfflinePreview, PreviewAction};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -83,13 +85,14 @@ impl View {
     }
 }
 
-/// UI metadata only. The worker owns the temporary write and its lifetime.
+/// UI metadata only. The worker returns a receipt after the file is committed.
 /// Deliberately no Debug: the local path is not for diagnostic output.
 pub struct BackupReceipt {
     pub path: PathBuf,
     pub size_bytes: u64,
 }
 
+#[cfg(test)]
 fn retain_backup(
     lease: &mut Option<PreviewBackup>,
     next: Result<PreviewBackup, String>,
@@ -146,6 +149,8 @@ enum Command {
     Overlay(u64, danmakuvoice::preview_obs::OverlayAction),
     ObsControl(danmakuvoice::preview_obs::ObsControl),
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
+    ExportBackup(PathBuf),
+    #[cfg(test)]
     Backup,
     PrepareRestore(u64, PathBuf),
     PrepareLegacy(u64, PathBuf),
@@ -579,6 +584,7 @@ impl Bridge {
             });
             // The metadata sent to the GUI neither owns nor extends this lease.
             let output = Arc::new(output);
+            #[cfg(test)]
             let mut backup_lease = None;
             #[cfg(all(test, windows))]
             let run_value = std::cell::RefCell::new(None);
@@ -654,6 +660,12 @@ impl Bridge {
                         );
                         send(Reply::Startup(result))
                     }
+                    Command::ExportBackup(path) => send(Reply::Backup(
+                        runtime
+                            .block_on(controller.export_configuration_to(&path))
+                            .map(|size_bytes| BackupReceipt { path, size_bytes }),
+                    )),
+                    #[cfg(test)]
                     Command::Backup => send(Reply::Backup(retain_backup(
                         &mut backup_lease,
                         runtime.block_on(controller.export_configuration_preview()),
@@ -1320,6 +1332,14 @@ impl Bridge {
         match v {
             Ok(v) => {
                 let v = *v;
+                #[cfg(windows)]
+                if self
+                    .view
+                    .as_ref()
+                    .is_some_and(|old| old.revision != v.revision)
+                {
+                    self.startup = None;
+                }
                 self.view = Some(v.clone());
                 self.error = None;
                 Some(v)
@@ -1330,14 +1350,23 @@ impl Bridge {
             }
         }
     }
-    pub fn submit_backup(&mut self) -> bool {
+    #[cfg(test)]
+    fn submit_backup(&mut self) -> bool {
+        self.queue_backup(Command::Backup)
+    }
+
+    pub fn export_backup(&mut self, path: PathBuf) -> bool {
+        self.queue_backup(Command::ExportBackup(path))
+    }
+
+    fn queue_backup(&mut self, command: Command) -> bool {
         if self.pending || self.view.is_none() || self.backup_reply.is_some() {
             return false;
         }
         if self
             .tx
             .as_ref()
-            .is_some_and(|tx| tx.try_send(Command::Backup).is_ok())
+            .is_some_and(|tx| tx.try_send(command).is_ok())
         {
             self.pending = true;
             true
@@ -1788,45 +1817,39 @@ impl Bridge {
     #[cfg(windows)]
     pub fn startup_control(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
         let tr = |zh, en| if english { en } else { zh };
+        let label = tr("开机时启动", "Start at Windows sign-in");
         if self.login.is_none() {
-            ui.weak(tr(
-                "离线预览不能修改开机启动",
-                "Startup is unavailable in offline preview",
-            ));
+            crate::settings::startup_switch(ui, label, false, false);
             return;
         }
         let Some(view) = &self.view else { return };
         let revision = view.revision;
-        ui.add_enabled_ui(!self.pending, |ui| {
-            if let Some(Err(reason)) = &self.startup {
-                ui.label(reason);
-            }
-            if let Some(Ok(receipt)) = &self.startup {
-                ui.weak(tr(
-                    "显示便携版 Run 登记；Windows 策略仍可能阻止启动。",
-                    "Shows the portable Run entry. Windows policy may still block startup.",
-                ));
-                let mut enabled = receipt.enabled();
-                if ui
-                    .checkbox(
-                        &mut enabled,
-                        tr("登录 Windows 时启动", "Start at Windows sign-in"),
-                    )
-                    .changed()
-                {
-                    let change = self.startup.take().and_then(Result::ok);
-                    self.queue_change(Command::Startup(revision, change));
-                    return;
+        match &self.startup {
+            None => {
+                ui.weak(format!("{label} …"));
+                if !self.pending {
+                    self.queue_change(Command::Startup(revision, None));
                 }
             }
-            if ui
-                .button(tr("读取 Windows 启动设置", "Read Windows startup setting"))
-                .clicked()
-            {
-                self.startup = None;
-                self.queue_change(Command::Startup(revision, None));
+            Some(Err(reason)) => {
+                ui.label(reason);
+                if ui
+                    .add_enabled(
+                        !self.pending,
+                        eframe::egui::Button::new(tr("重新读取启动设置", "Retry startup setting")),
+                    )
+                    .clicked()
+                {
+                    self.startup = None;
+                }
             }
-        });
+            Some(Ok(receipt)) => {
+                if crate::settings::startup_switch(ui, label, receipt.enabled(), !self.pending) {
+                    let change = self.startup.take().and_then(Result::ok);
+                    self.queue_change(Command::Startup(revision, change));
+                }
+            }
+        }
     }
     fn queue_change(&mut self, a: Command) {
         if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
@@ -2147,6 +2170,15 @@ mod tests {
     fn click<T>(
         ctx: &egui::Context,
         label: &str,
+        draw: impl FnMut(&mut egui::Ui) -> Option<T>,
+    ) -> Option<T> {
+        click_at_size(ctx, egui::vec2(305., 270.), label, draw)
+    }
+
+    fn click_at_size<T>(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        label: &str,
         mut draw: impl FnMut(&mut egui::Ui) -> Option<T>,
     ) -> Option<T> {
         let mut pos = egui::Pos2::ZERO;
@@ -2166,10 +2198,7 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(305., 270.),
-                    )),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                     ..Default::default()
                 },
                 |ui| {
@@ -2195,6 +2224,89 @@ mod tests {
         action
     }
 
+    #[test]
+    fn general_file_dialogs_export_durably_and_restore_only_the_reviewed_configuration() {
+        use crate::{backup::BackupPane, settings};
+        use serde_json::{Value, json};
+
+        let parent = tempfile::tempdir().unwrap();
+        let export = parent.path().join("选中的备份.json");
+        let import = parent.path().join("待恢复.json");
+        let cleanup = Cleanup::default();
+        let ctx = egui::Context::default();
+        let mut bridge =
+            Bridge::open_saved(ctx.clone(), cleanup.clone(), Some(parent.path().into()));
+        let mut pane = BackupPane::default();
+        await_reply(&mut bridge);
+        let click_general = |label, bridge: &mut Bridge, pane: &mut BackupPane| {
+            click_at_size::<()>(&ctx, egui::vec2(360., 680.), label, |ui| {
+                settings::general(
+                    ui,
+                    bridge,
+                    pane,
+                    true,
+                    660.,
+                    || Ok(Some(export.clone())),
+                    || Ok(Some(import.clone())),
+                );
+                None
+            });
+            assert!(bridge.pending, "{label} should submit a request");
+            await_reply(bridge);
+        };
+        click_general("Export backup", &mut bridge, &mut pane);
+        let reply = bridge.backup_reply.take().unwrap().unwrap();
+        assert_eq!(reply.path, export);
+        pane.finish(Ok(reply));
+        let bytes = std::fs::read(&export).unwrap();
+        let mut data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["format_version"], 4);
+        for key in [
+            "credentials",
+            "account",
+            "live_history",
+            "data_dir",
+            "assets",
+        ] {
+            assert!(data.get(key).is_none(), "{key}");
+        }
+        click_general("Export again", &mut bridge, &mut pane);
+        let reply = bridge.backup_reply.take().unwrap();
+        assert!(reply.is_err());
+        pane.finish(reply);
+        assert_eq!(std::fs::read(&export).unwrap(), bytes);
+
+        data["format_version"] = json!(999);
+        std::fs::write(&import, data.to_string()).unwrap();
+        click_general("Restore from backup", &mut bridge, &mut pane);
+        let reply = bridge.restore_reply.take().unwrap();
+        assert!(matches!(reply, RestoreReply::Prepared(Err(_))));
+        pane.finish_restore(reply);
+
+        data["format_version"] = json!(4);
+        data["app_version"] = json!("untrusted fixture version");
+        let words = json!([{"from":"fixture","to":"测试"}]);
+        data["rules"]["message_words"] = words.clone();
+        std::fs::write(&import, data.to_string()).unwrap();
+        let revision = bridge.view.as_ref().unwrap().revision;
+        click_general("Restore from backup", &mut bridge, &mut pane);
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        pane.finish_restore(bridge.restore_reply.take().unwrap());
+        std::fs::write(&import, b"replaced after review").unwrap();
+        click_general("Confirm restore", &mut bridge, &mut pane);
+        assert!(matches!(
+            bridge.restore_reply.take(),
+            Some(RestoreReply::Applied(Ok(())))
+        ));
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(3)).unwrap();
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let snapshot = reopened.snapshot_since(None).unwrap();
+        assert_eq!(snapshot["rules"]["message_words"], words);
+        assert_eq!(snapshot["app_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(std::fs::read(&export).unwrap(), bytes);
+    }
+
     #[cfg(windows)]
     #[test]
     fn native_startup_general_reads_and_toggles_injected_run_value() {
@@ -2212,13 +2324,13 @@ mod tests {
         );
         bridge.login = Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0);
         await_reply(&mut bridge);
-        for (label, expected) in [
-            ("Read Windows startup setting", false),
-            ("Start at Windows sign-in", true),
-            ("Read Windows startup setting", true),
-            ("Start at Windows sign-in", false),
-        ] {
-            click::<()>(&ctx, label, |ui| {
+        ctx.run_ui(Default::default(), |ui| bridge.startup_control(ui, true))
+            .textures_delta
+            .clear();
+        await_reply(&mut bridge);
+        assert!(!bridge.startup.as_ref().unwrap().as_ref().unwrap().enabled());
+        for expected in [true, false] {
+            click::<()>(&ctx, "Start at Windows sign-in", |ui| {
                 bridge.startup_control(ui, true);
                 None
             });

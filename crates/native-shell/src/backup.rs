@@ -1,5 +1,4 @@
-//! Native controls for the isolated v4 backup. This pane never accesses a
-//! file, opens a picker, copies a path, or schedules work on its own.
+//! General-page backup actions, restore review, and worker feedback.
 use crate::bridge::{BackupReceipt, RestoreReply};
 use danmakuvoice::preview_restore::PreparedRestore;
 use eframe::egui;
@@ -57,6 +56,24 @@ impl BackupPane {
         };
     }
 
+    pub fn select_export(
+        &mut self,
+        choose: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+        submit: impl FnOnce(std::path::PathBuf) -> bool,
+    ) {
+        match choose() {
+            Ok(Some(path)) => {
+                if submit(path) {
+                    self.submitted();
+                } else {
+                    self.status = Status::Failed;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => self.status = Status::Failed,
+        }
+    }
+
     pub fn hide_location(&mut self) {
         self.location_visible = false;
     }
@@ -86,13 +103,24 @@ impl BackupPane {
         };
     }
 
-    pub fn show_restore(
+    pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
         english: bool,
         enabled: bool,
-    ) -> Option<RestoreAction> {
-        self.draw_restore(ui, english, enabled, |_, _| {})
+    ) -> (bool, Option<RestoreAction>) {
+        let reviewing = matches!(
+            self.restore,
+            RestoreStatus::Ready(_) | RestoreStatus::Applying | RestoreStatus::Checking
+        );
+        if reviewing {
+            return (false, self.draw_restore(ui, english, enabled, |_, _| {}));
+        }
+        ui.horizontal_wrapped(|ui| {
+            let export = self.draw(ui, english, enabled, |_, _| {});
+            (export, self.draw_restore(ui, english, enabled, |_, _| {}))
+        })
+        .inner
     }
 
     fn draw_restore(
@@ -103,7 +131,6 @@ impl BackupPane {
         mut witness: impl FnMut(&str, &egui::Response),
     ) -> Option<RestoreAction> {
         let tr = |zh, en| if english { en } else { zh };
-        ui.separator();
         match &mut self.restore {
             RestoreStatus::Checking => {
                 ui.label(tr("正在读取配置备份…", "Reading the configuration backup…"));
@@ -140,8 +167,8 @@ impl BackupPane {
                         tr("绑定", "bindings")
                     ));
                     ui.label(tr(
-                    "恢复会覆盖本次预览的规则及匹配设置。应用会先创建回滚备份。",
-                    "Restoring replaces the rules and matching settings in this preview. A rollback backup is made first.",
+                    "恢复会覆盖当前档案的规则及匹配设置。应用会先创建回滚备份。",
+                    "Restoring replaces the rules and matching settings in this profile. A rollback backup is made first.",
                 ));
                 } else if let Some((review, options)) = prepared.legacy_selection() {
                     ui.label(tr(
@@ -232,7 +259,7 @@ impl BackupPane {
                 }
             }
             RestoreStatus::Applying => {
-                ui.label(tr("正在恢复隔离配置…", "Restoring preview configuration…"));
+                ui.label(tr("正在恢复配置…", "Restoring configuration…"));
             }
             RestoreStatus::Idle | RestoreStatus::Failed | RestoreStatus::Done => {
                 if matches!(self.restore, RestoreStatus::Failed) {
@@ -242,11 +269,14 @@ impl BackupPane {
                     ));
                 }
                 if matches!(self.restore, RestoreStatus::Done) {
-                    ui.label(tr("隔离配置已恢复。", "Preview configuration restored."));
+                    ui.label(tr("配置已恢复。", "Configuration restored."));
                 }
                 let choose = ui.add_enabled(
                     enabled,
-                    egui::Button::new(tr("从备份恢复", "Restore from backup")),
+                    egui::Button::new(
+                        egui::RichText::new(tr("从备份恢复", "Restore from backup")).underline(),
+                    )
+                    .frame(false),
                 );
                 witness("choose", &choose);
                 if choose.clicked() {
@@ -254,25 +284,18 @@ impl BackupPane {
                 }
                 let legacy = ui.add_enabled(
                     enabled,
-                    egui::Button::new(tr("选择旧版配置", "Choose legacy configuration")),
+                    egui::Button::new(
+                        egui::RichText::new(tr("导入旧版配置", "Import legacy")).weak(),
+                    )
+                    .frame(false),
                 );
                 witness("legacy", &legacy);
                 if legacy.clicked() {
                     return Some(RestoreAction::ChooseLegacy);
                 }
-                ui.label(tr(
-                    "恢复备份不会更改 Windows 开机启动设置。",
-                    "Restoring a backup does not change Windows startup settings.",
-                ));
             }
         }
         None
-    }
-
-    /// Returns true only on an explicit Export or Retry click. The caller
-    /// handles queue acceptance separately; revealing a path is local UI only.
-    pub fn show(&mut self, ui: &mut egui::Ui, english: bool, enabled: bool) -> bool {
-        self.draw(ui, english, enabled, |_, _| {})
     }
 
     fn draw(
@@ -283,23 +306,17 @@ impl BackupPane {
         mut witness: impl FnMut(&str, &egui::Response),
     ) -> bool {
         let tr = |zh, en| if english { en } else { zh };
-        ui.heading(tr("隔离配置备份", "Preview configuration backup"));
-        ui.label(tr(
-            "仅导出当前隔离预览的声音、读法与规则（v4 JSON）。不读取实际用户档案或登录信息。",
-            "Exports voices, readings and rules from this isolated preview only (v4 JSON). No personal profile or sign-in data is read.",
-        ));
-        ui.weak(tr(
-            "导出的文件保留到应用退出或下一次成功导出。登录与密钥不会随配置恢复。",
-            "Exports are removed on app exit or when a new export succeeds. Restoring configuration excludes sign-in and keys.",
-        ));
-
         let export = ui.add_enabled(
             enabled && !matches!(self.status, Status::Saving),
-            egui::Button::new(match self.status {
-                Status::Available(_) => tr("重新导出", "Export again"),
-                Status::Failed => tr("重试导出", "Retry export"),
-                _ => tr("导出隔离配置", "Export preview configuration"),
-            }),
+            egui::Button::new(
+                egui::RichText::new(match self.status {
+                    Status::Available(_) => tr("重新导出", "Export again"),
+                    Status::Failed => tr("重试导出", "Retry export"),
+                    _ => tr("导出备份", "Export backup"),
+                })
+                .underline(),
+            )
+            .frame(false),
         );
         witness("export", &export);
         let export = export.clicked();
@@ -310,28 +327,25 @@ impl BackupPane {
         match &self.status {
             Status::Idle => {}
             Status::Saving => {
-                ui.label(tr("正在导出临时备份…", "Exporting temporary backup…"));
+                ui.label(tr("正在导出备份…", "Exporting backup…"));
             }
             Status::Failed => {
                 ui.label(tr(
-                    "没有生成新的备份，请重试。",
-                    "No new backup was created. Please retry.",
+                    "未生成备份。请选择可写目录和新的文件名。",
+                    "No new backup was created. Choose a writable folder and a new filename.",
                 ));
             }
             Status::Available(receipt) => {
                 if english {
-                    ui.label(format!(
-                        "Temporary backup ready: {} bytes",
-                        receipt.size_bytes
-                    ));
+                    ui.label(format!("Backup saved: {} bytes", receipt.size_bytes));
                 } else {
-                    ui.label(format!("临时备份已生成：{} 字节", receipt.size_bytes));
+                    ui.label(format!("备份已保存：{} 字节", receipt.size_bytes));
                 }
                 if !export {
                     let location = ui.button(if self.location_visible {
-                        tr("隐藏临时位置", "Hide temporary location")
+                        tr("隐藏文件位置", "Hide file location")
                     } else {
-                        tr("显示临时位置", "Show temporary location")
+                        tr("显示文件位置", "Show file location")
                     });
                     witness("location", &location);
                     if location.clicked() {
@@ -491,11 +505,7 @@ mod tests {
             .block_on(preview.restore_prepared(*prepared))
             .unwrap();
         pane.finish_restore(RestoreReply::Applied(Ok(())));
-        assert!(
-            render(&mut pane)
-                .text
-                .contains("Preview configuration restored")
-        );
+        assert!(render(&mut pane).text.contains("Configuration restored"));
     }
 
     #[test]
@@ -541,6 +551,15 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_or_failed_save_picker_never_submits() {
+        let mut pane = BackupPane::default();
+        pane.select_export(|| Ok(None), |_| panic!("cancelled"));
+        assert!(matches!(pane.status, Status::Idle));
+        pane.select_export(|| Err("injected dialog error".into()), |_| panic!("failed"));
+        assert!(matches!(pane.status, Status::Failed));
+    }
+
+    #[test]
     fn export_click_is_opt_in_and_busy_state_cannot_send_twice() {
         let mut pane = BackupPane::default();
         assert!(!render(&mut pane).export);
@@ -548,11 +567,7 @@ mod tests {
         assert!(click(&mut pane, "export", true).export);
         pane.submitted();
         assert!(!click(&mut pane, "export", true).export);
-        assert!(
-            render(&mut pane)
-                .text
-                .contains("Exporting temporary backup")
-        );
+        assert!(render(&mut pane).text.contains("Exporting backup"));
         pane.finish(Err(format!("synthetic failure containing {FIRST}")));
         let failed = render(&mut pane);
         assert!(failed.text.contains("No new backup"));
@@ -565,12 +580,11 @@ mod tests {
         let mut pane = BackupPane::default();
         // An unsolicited reply does not update the visible state.
         pane.finish(Ok(receipt(FIRST)));
-        assert!(!render(&mut pane).text.contains("Temporary backup ready"));
+        assert!(!render(&mut pane).text.contains("Backup saved"));
         pane.submitted();
         pane.finish(Ok(receipt(FIRST)));
         let available = render(&mut pane);
         assert!(available.text.contains("245 bytes"));
-        assert!(available.text.contains("excludes sign-in and keys"));
         assert!(!available.text.contains(FIRST));
         let revealed = click(&mut pane, "location", true);
         assert!(revealed.text.contains(FIRST));

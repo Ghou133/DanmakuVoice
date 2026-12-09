@@ -1,4 +1,4 @@
-use super::{App, Nav, backup, onboarding, settings, sound_file};
+use super::{App, Nav, onboarding, settings, sound_file};
 use crate::bridge::View;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::time::Instant;
@@ -58,7 +58,6 @@ impl App {
                 let ink = style(ui, night);
                 // Nested editors own their own save, discard and back controls.
                 let nested = self.rule_toggles_open
-                    || self.backup_open
                     || self.obs_pane.is_open()
                     || self.bridge.as_ref().is_some_and(|b| {
                         b.console_pane.is_open()
@@ -157,6 +156,11 @@ impl App {
             ui.label(tr("设置暂不可用", "Settings unavailable"));
             return;
         };
+        if self.backup_open && self.drawer_page != Page::General {
+            self.backup_open = false;
+            self.backup_pane.close();
+            b.diagnostics.close();
+        }
         if let Some(error) = &b.error {
             ui.label(error);
         }
@@ -257,11 +261,19 @@ impl App {
                 }
             }
             Page::General => {
-                if let Some(a) = settings::controls(ui, v, !b.pending) {
-                    b.submit(a);
+                self.backup_open = true;
+                if settings::general(
+                    ui,
+                    b,
+                    &mut self.backup_pane,
+                    english,
+                    height,
+                    || sound_file::save_backup(frame),
+                    || sound_file::choose_backup(frame),
+                ) {
+                    self.about.open();
+                    self.drawer_page = Page::About;
                 }
-                #[cfg(windows)]
-                b.startup_control(ui, english);
             }
             Page::Advanced => {
                 if self.rule_toggles_open {
@@ -293,54 +305,19 @@ impl App {
                     }
                     return;
                 }
-                if self.backup_open {
-                    let revision = v.revision;
-                    if self.backup_pane.show(ui, english, !b.pending) && b.submit_backup() {
-                        self.backup_pane.submitted();
-                    }
-                    match self.backup_pane.show_restore(ui, english, !b.pending) {
-                        Some(
-                            action @ (backup::RestoreAction::Choose
-                            | backup::RestoreAction::ChooseLegacy),
-                        ) => match sound_file::choose_backup(frame) {
-                            Ok(Some(path))
-                                if match action {
-                                    backup::RestoreAction::ChooseLegacy => {
-                                        b.prepare_legacy(revision, path.clone())
-                                    }
-                                    _ => b.prepare_restore(revision, path.clone()),
-                                } =>
-                            {
-                                self.backup_pane.checking_restore()
-                            }
-                            Ok(None) => {}
-                            _ => self.backup_pane.restore_failed(),
-                        },
-                        Some(backup::RestoreAction::Confirm(prepared)) => {
-                            if !b.apply_restore(prepared) {
-                                self.backup_pane.restore_failed();
-                            }
-                        }
-                        None => {}
-                    }
-                    if ui
-                        .button(tr("返回高级设置", "Back to advanced settings"))
-                        .clicked()
-                    {
-                        self.backup_open = false;
-                        self.backup_pane.close();
-                    }
-                    return;
-                }
-
                 if ui.button(tr("播报规则", "Announcement rules")).clicked() {
                     self.rule_toggles_open = true;
                 }
-                if ui.button(tr("配置备份", "Configuration backup")).clicked() {
-                    self.backup_open = true;
+                if let Some(action) = ui
+                    .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
+                        settings::controls(ui, v, !b.pending)
+                    })
+                    .body_returned
+                    .flatten()
+                {
+                    b.submit(action);
                 }
                 b.profile_clear_control(ui, english);
-                settings::diagnostics(ui, b, english);
             }
             Page::Voices | Page::AddVoice => self.leave.request(Nav::Voice, now),
         }

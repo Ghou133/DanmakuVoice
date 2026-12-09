@@ -1,6 +1,4 @@
-//! Ordinary, credential-free configuration export from an isolated profile.
-//! The source is the controller's private preview store. The destination is
-//! allocated internally and lives only as long as its owning receipt.
+//! Credential-free v4 configuration export to a selected file or a scoped test receipt.
 use super::OfflinePreview;
 use std::{
     fs::OpenOptions,
@@ -48,6 +46,27 @@ impl PreviewBackup {
 }
 
 impl OfflinePreview {
+    /// Atomically publish a new v4 backup without overwriting an existing file.
+    pub async fn export_configuration_to(&self, path: &Path) -> Result<u64, String> {
+        if !path.is_absolute() {
+            return Err("请选择完整的备份路径".into());
+        }
+        let parent = path.parent().ok_or("备份路径无效")?;
+        let bytes = {
+            let _guard = self.changes.lock().await;
+            self.app.configuration_export_bytes()?
+        };
+        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        staged
+            .write_all(&bytes)
+            .and_then(|_| staged.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        staged
+            .persist_noclobber(path)
+            .map_err(|e| e.error.to_string())?;
+        Ok(bytes.len() as u64)
+    }
+
     /// Export only the current preview's ordinary v4 backup. No input path,
     /// generic IPC dispatch, profile migration, or restore is exposed.
     pub async fn export_configuration_preview(&self) -> Result<PreviewBackup, String> {

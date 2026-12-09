@@ -19,12 +19,20 @@ pub fn choose_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
 }
 
 fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, String> {
+    file_dialog(frame, filter, false)
+}
+
+pub fn save_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+    file_dialog(frame, "JSON (*.json)\0*.json\0\0", true)
+}
+
+fn file_dialog(frame: &eframe::Frame, filter: &str, save: bool) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::Controls::Dialogs::{
-            CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-            OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER,
+            OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
 
         let handle = frame
@@ -35,6 +43,15 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
         };
         let filter: Vec<u16> = filter.encode_utf16().collect();
         selected_file(|path| {
+            let extension: Vec<u16> = "json\0".encode_utf16().collect();
+            if save {
+                for (dst, ch) in path
+                    .iter_mut()
+                    .zip("danmakuvoice-backup.json".encode_utf16())
+                {
+                    *dst = ch;
+                }
+            }
             let mut dialog = OPENFILENAMEW {
                 lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
                 hwndOwner: owner.hwnd.get() as _,
@@ -42,8 +59,13 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
                 nFilterIndex: 1,
                 lpstrFile: path.as_mut_ptr(),
                 nMaxFile: path.len() as u32,
+                lpstrDefExt: if save {
+                    extension.as_ptr()
+                } else {
+                    std::ptr::null()
+                },
                 Flags: OFN_EXPLORER
-                    | OFN_FILEMUSTEXIST
+                    | if save { 0 } else { OFN_FILEMUSTEXIST }
                     | OFN_PATHMUSTEXIST
                     | OFN_NOCHANGEDIR
                     | OFN_HIDEREADONLY,
@@ -51,7 +73,14 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
             };
             // The frame, filter and output buffer outlive the synchronous dialog.
             // The owner is the winit window on the current UI thread.
-            if unsafe { GetOpenFileNameW(&mut dialog) } != 0 {
+            let accepted = unsafe {
+                if save {
+                    GetSaveFileNameW(&mut dialog)
+                } else {
+                    GetOpenFileNameW(&mut dialog)
+                }
+            };
+            if accepted != 0 {
                 Ok(true)
             } else {
                 match unsafe { CommDlgExtendedError() } {
@@ -63,7 +92,7 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
     }
     #[cfg(not(windows))]
     {
-        let _ = (frame, filter);
+        let _ = (frame, filter, save);
         Err("文件选择器只支持 Windows".into())
     }
 }

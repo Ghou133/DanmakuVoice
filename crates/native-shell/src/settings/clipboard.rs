@@ -57,40 +57,28 @@ impl Diagnostics {
         write: impl FnOnce(&str) -> Result<(), ()>,
     ) -> bool {
         let tr = |zh, en| if english { en } else { zh };
-        if ui
+        if let Some(result) = self.report.take() {
+            self.copied = Some(result.as_deref().is_ok_and(|text| write(text).is_ok()));
+        }
+        let clicked = ui
             .add_enabled(
-                ready,
-                egui::Button::new(tr("查看诊断报告", "View diagnostics")),
+                ready && !self.requested,
+                egui::Button::new(
+                    egui::RichText::new(tr("复制诊断信息", "Copy diagnostics")).underline(),
+                )
+                .frame(false),
             )
-            .clicked()
-        {
-            return true;
+            .clicked();
+        if self.requested {
+            ui.weak(tr("正在准备诊断信息…", "Preparing diagnostics…"));
+        } else if let Some(success) = self.copied {
+            ui.label(if success {
+                tr("诊断信息已复制。", "Diagnostics copied.")
+            } else {
+                failed(english)
+            });
         }
-        match &self.report {
-            Some(Ok(report)) => {
-                egui::ScrollArea::vertical()
-                    .id_salt("diagnostics-report")
-                    .max_height(120.0)
-                    .show(ui, |ui| {
-                        ui.monospace(report);
-                    });
-                if ui.button(tr("复制报告", "Copy report")).clicked() {
-                    self.copied = Some(write(report).is_ok());
-                }
-                if let Some(success) = self.copied {
-                    ui.label(if success {
-                        tr("已复制报告。", "Report copied.")
-                    } else {
-                        failed(english)
-                    });
-                }
-            }
-            Some(Err(e)) => {
-                ui.label(e);
-            }
-            None => {}
-        }
-        false
+        clicked
     }
 }
 
@@ -113,10 +101,12 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    page.show(ui, true, true, |s| {
+                    if page.show(ui, true, true, |s| {
                         writes.push(s.to_string());
                         if writes.len() == 1 { Err(()) } else { Ok(()) }
-                    });
+                    }) {
+                        page.requested();
+                    }
                 },
             );
             out.textures_delta.clear();
@@ -131,16 +121,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let stale = frame(&mut page, vec![]);
-        assert!(
-            !stale
-                .iter()
-                .any(|(s, _)| s == "Copy report" || s == "late report")
-        );
-        page.requested();
-        page.receive(Ok("临时诊断 · 合成内容".into()));
-        for feedback in ["Could not copy. Try again.", "Report copied."] {
+        assert!(!stale.iter().any(|(s, _)| s == "late report"));
+        for feedback in ["Could not copy. Try again.", "Diagnostics copied."] {
             let labels = frame(&mut page, vec![]);
-            let pos = labels.iter().find(|(s, _)| s == "Copy report").unwrap().1;
+            let pos = labels
+                .iter()
+                .find(|(s, _)| s == "Copy diagnostics")
+                .unwrap()
+                .1;
             for pressed in [true, false] {
                 frame(
                     &mut page,
@@ -155,6 +143,8 @@ mod tests {
                     ],
                 );
             }
+            assert!(page.requested);
+            page.receive(Ok("临时诊断 · 合成内容".into()));
             assert!(frame(&mut page, vec![]).iter().any(|(s, _)| s == feedback));
         }
         assert_eq!(writes, ["临时诊断 · 合成内容", "临时诊断 · 合成内容"]);
