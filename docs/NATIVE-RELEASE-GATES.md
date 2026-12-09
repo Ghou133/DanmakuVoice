@@ -3,6 +3,20 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 湖面朗读和 OBS 设置内部构建 a4e80b8
+
+证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-room-obs-gate`，源提交为 `a4e80b89e51bafa3e17788b8d478886076c5fd3c`。程序、源码包及空 Cargo 缓存离线重建分别核对 SHA-256。
+
+| 产物 | 证据目录下的位置 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 内部 Release | `preview/DanmakuVoice-native-preview.exe` | `01db1e816c9747d0ea9d07f71c28426a6451c79298696b154f660569d33acf43` |
+| 对应源码 | `DanmakuVoice-native-a4e80b8-source.zip` | `c72218dbce7eaf85f35e4c8a662d99def4c398713274a4f95502fd4f98511ec1` |
+| 源码包离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `ce5781a7805721a2ebb987028127ddbb60b9714e7d13b0d7571403a8db82b264` |
+
+- 源码包核对 396 个 Git 文件、677 个锁定 crate 归档及 3 份 FFmpeg 材料。交付件普通 PE 门槛、217 个 Windows 运行依赖及两份 EXE 的嵌入素材核对通过。许可清单核查 248 包，仍有 15 项材料缺口。
+- 交付件和重建件各按离线档案、账号档案运行五个 UI Automation 案例，覆盖空配置、房主不符、只看、已有声音及显式重开引导。20 次正常退出，独立 TEMP 均无残留。两份 EXE 的无参数启动和 offline-engine smoke 均通过，读到修订 1。
+- fmt、工作区严格 Clippy、原生组合特性严格 Clippy 通过。15 组隔离 386/0/5，全仓 911/4/14（通过/失败/忽略）。四个失败为 FFmpeg 缓存、本地服务日志、诊断日志及音色库符号链接创建时的 Win32 1314。保留原始日志和权限条件。真实平台收发、声音输出、OBS 联动、系统浏览器和安装包体验均待授权验收。
+
 ## 普通主窗账号入口 7bfe392
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/saved-login-49f0a82`。构建、对应源码、离线重建来自干净提交 `7bfe392fe45363b16c17601438d2e8393d8e1571`。
