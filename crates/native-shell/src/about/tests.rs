@@ -234,11 +234,21 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
         click(pos2(size.x - 159., 20.), &mut render);
         scale.set(if english { 2. } else { 1.5 });
         render(vec![]);
+        // At the minimum height the version footer scrolls into view.
+        render(vec![
+            Event::PointerMoved(pos2(size.x - 100., size.y - 70.)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -240.),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            },
+        ]);
+        for _ in 0..20 {
+            render(vec![]);
+        }
         let home = render(vec![]);
-        let view = click(
-            home.button(if english { "About" } else { "关于" }),
-            &mut render,
-        );
+        let view = click(home.button(env!("CARGO_PKG_VERSION")), &mut render);
         view.button(&format!(
             "{} {}",
             if english { "Version" } else { "版本" },
@@ -252,7 +262,7 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
         });
         assert!(Rect::from_min_size(Pos2::ZERO, size).contains(back));
         let home = click(back, &mut render);
-        home.button(if english { "About" } else { "关于" });
+        home.button(if english { "Advanced" } else { "高级" });
         assert_eq!(ctx.pixels_per_point(), scale.get());
         drop(app);
         cleanup.finish(Duration::from_secs(3)).unwrap();

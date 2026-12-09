@@ -309,11 +309,13 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         assert!(!app.aliases.has_drafts());
         toggle(&mut app);
     } else if edit_alias {
-        ready(&mut app, "界面语言");
+        ready(&mut app, "通用");
         assert!(!app.aliases.has_drafts());
     }
     assert!(app.drawer);
     let retained_viewer = app.history.viewer_open();
+    ready(&mut app, "通用");
+    click_settings_control(&mut app, &ctx, "通用");
     ready(&mut app, "界面语言");
     click_settings_control(&mut app, &ctx, "English");
     ready(&mut app, "Interface language");
@@ -354,4 +356,69 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         !retained_viewer,
         "opening settings must release the previous viewer identity"
     );
+}
+
+#[test]
+fn drawer_home_routes_and_returns_through_the_visible_header() {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let cleanup = bridge::Cleanup::default();
+    let mut app = scene_harness(false);
+    app.bridge = Some(bridge::Bridge::open(ctx.clone(), cleanup.clone(), false));
+    app.drawer = true;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.first_snapshot {
+        scene_frame(&mut app, &ctx, vec![]);
+        assert!(Instant::now() < deadline);
+    }
+
+    let click_at = |app: &mut App, x, y| {
+        let pos = egui::pos2(x, y);
+        for pressed in [true, false] {
+            scene_frame(
+                app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    };
+    // Centers of the actual legacy rows and back control at 1040 × 740.
+    for (y, page, content) in [
+        (173., drawer::Page::Room, "查看首次引导"),
+        (277., drawer::Page::Voices, "播报弹幕"),
+        (381., drawer::Page::Obs, "OBS 设置"),
+        (485., drawer::Page::Readings, "搜索读法"),
+        (578., drawer::Page::General, "界面语言"),
+        (624., drawer::Page::Advanced, "配置备份"),
+    ] {
+        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+        for label in ["通用", "高级", "设置", "记住的读法"] {
+            assert!(labels.iter().any(|s| s == label), "{labels:?}");
+        }
+        assert!(
+            !labels.iter().any(|s| s.contains("预览设置")
+                || s.contains("隔离引擎")
+                || s.contains("输入法试写"))
+        );
+        click_at(&mut app, 960., y);
+        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.drawer_page, page);
+        assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
+        click_at(&mut app, 683., 89.);
+        scene_frame(&mut app, &ctx, vec![]);
+        assert!(app.drawer && !app.voice_open);
+        assert_eq!(app.drawer_page, drawer::Page::Home);
+    }
+    click_at(&mut app, 989., 89.);
+    assert!(!app.drawer);
+    drop(app);
+    cleanup.finish(Duration::from_secs(3)).unwrap();
 }

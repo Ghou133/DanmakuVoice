@@ -549,7 +549,12 @@ mod tests {
             std::thread::yield_now();
         }
         let mut position = egui::pos2(881., 20.);
-        for target in ["开播台", "读取本人直播间", "本人直播间 123 · 未开播"] {
+        for target in [
+            "直播间",
+            "开播台",
+            "读取本人直播间",
+            "本人直播间 123 · 未开播",
+        ] {
             for pressed in [true, false] {
                 frame(vec![
                     Event::PointerMoved(position),

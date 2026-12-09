@@ -27,6 +27,7 @@ mod core_flow_status;
 mod dots_form;
 mod doubao_scan;
 mod doubao_web;
+mod drawer;
 mod exit;
 mod fish_form;
 #[cfg(feature = "qa-fixtures")]
@@ -389,7 +390,7 @@ struct App {
     reduced: bool,
     motion: motion::Preference,
     drawer: bool,
-    draft: String,
+    drawer_page: drawer::Page,
     bridge: Option<bridge::Bridge>,
     #[cfg(feature = "qa-fixtures")]
     synthetic_feed: Option<live_fixture::LiveFixture>,
@@ -715,7 +716,10 @@ impl App {
         self.guide = None;
         self.options.setup = false;
         match dest {
-            Nav::Back => self.drawer = true,
+            Nav::Back => {
+                self.drawer_page = drawer::Page::Home;
+                self.drawer = true;
+            }
             Nav::CloseDrawer => self.drawer = false,
             Nav::Voice => {
                 self.drawer = false;
@@ -1715,6 +1719,7 @@ impl eframe::App for App {
                             .settings_transition(view, &mut self.aliases, want_drawer)
                     })
             {
+                self.drawer_page = drawer::Page::Home;
                 self.drawer = true;
                 self.voice_open = false;
             }
@@ -1776,14 +1781,40 @@ impl eframe::App for App {
                 && let Some(b) = &mut self.bridge
                 && b.view.is_some()
             {
-                let panel = danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Voice);
-                self.glass.paint_sheet(ui.painter(), panel, scene.night);
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("voices")
-                        .max_rect(panel.shrink(16.)),
+                let from_settings = self.drawer_page == drawer::Page::Voices;
+                let panel = danmaku_native_scene::panel_rect(
+                    r,
+                    if from_settings {
+                        danmaku_native_scene::Panel::Settings
+                    } else {
+                        danmaku_native_scene::Panel::Voice
+                    },
                 );
-                child.heading(tr("声音", "Voices"));
+                let content = if from_settings {
+                    self.glass.paint(ui.painter(), r, panel, scene.night);
+                    panel.shrink2(vec2(25., 21.))
+                } else {
+                    self.glass.paint_sheet(ui.painter(), panel, scene.night);
+                    panel.shrink(16.)
+                };
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().id_salt("voices").max_rect(content));
+                let header_action = if from_settings {
+                    let ink = drawer::style(&mut child, scene.night);
+                    let can_leave = !self.voice_editor.saving()
+                        && !((self.model_form.is_some()
+                            || self.dots_form.is_some()
+                            || self.reference.is_some())
+                            && b.pending);
+                    child
+                        .add_enabled_ui(can_leave, |ui| {
+                            drawer::heading(ui, drawer::Page::Voices, true, english, ink)
+                        })
+                        .inner
+                } else {
+                    child.heading(tr("声音", "Voices"));
+                    None
+                };
                 voices::sheet_body(&mut child, |child| {
                     let Some(v) = &b.view else { return };
                     if b.fish
@@ -2032,23 +2063,28 @@ impl eframe::App for App {
                             None => {}
                         }
                     }
-                    if child
-                        .add_enabled(
-                            !self.voice_editor.saving()
-                                && !((self.model_form.is_some()
-                                    || self.dots_form.is_some()
-                                    || self.reference.is_some())
-                                    && b.pending),
-                            egui::Button::new(tr("关闭", "Close")),
-                        )
-                        .clicked()
+                    if header_action.is_some()
+                        || (!from_settings
+                            && child
+                                .add_enabled(
+                                    !self.voice_editor.saving()
+                                        && !((self.model_form.is_some()
+                                            || self.dots_form.is_some()
+                                            || self.reference.is_some())
+                                            && b.pending),
+                                    egui::Button::new(tr("关闭", "Close")),
+                                )
+                                .clicked())
                     {
                         self.editing_preset = None;
                         self.voice_editor = Default::default();
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
-                        if let Some(id) = voice_switch {
+                        if from_settings {
+                            self.drawer_page = drawer::Page::Home;
+                            self.drawer = header_action == Some(Nav::Back);
+                        } else if let Some(id) = voice_switch {
                             ctx.memory_mut(|memory| memory.request_focus(id));
                         }
                     }
@@ -2058,362 +2094,16 @@ impl eframe::App for App {
                 let panel =
                     danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings);
                 self.glass.paint(ui.painter(), r, panel, scene.night);
-                let mut open = true;
-                egui::Window::new(tr("预览设置", "Preview settings"))
-                    .id("preview-settings".into())
-                    .open(&mut open)
-                    .fixed_pos(panel.min + vec2(14., 12.))
-                    .fixed_size((panel.size() - vec2(28., 24.)).max(vec2(50., 50.)))
-                    .frame(egui::Frame::NONE)
-                    .collapsible(false)
-                    .resizable(false)
-                    .show(&ctx, |ui| {
-                        ui.set_width(300.);
-                        if self.aliases.has_drafts() {
-                            ui.label(tr(
-                                "观众读法尚未保存，请回到观众卡核对。",
-                                "Viewer pronunciation not saved. Review the viewer card.",
-                            ));
-                        }
-                        if let Some(b) = &mut self.bridge {
-                            if b.clear_review.is_some() {
-                                b.profile_clear_control(ui, english);
-                                return;
-                            }
-                            if b.logout_review.is_some() && b.show_logout(ui, english) {
-                                return;
-                            }
-                            if let Some(cancel) = &b.room_cancel {
-                                if ui.button(tr("取消连接", "Cancel connection")).clicked() {
-                                    cancel.cancel();
-                                }
-                                return;
-                            }
-                            if b.room.is_some()
-                                && ui
-                                    .add_enabled(
-                                        !b.pending,
-                                        egui::Button::new(tr("停止接收", "Stop receiving")),
-                                    )
-                                    .clicked()
-                            {
-                                b.stop_room();
-                                return;
-                            }
-                        }
-                        #[cfg(feature = "qa-fixtures")]
-                        if self.options.overlay_preview_fixture {
-                            settings::overlay_controls(
-                                ui,
-                                english,
-                                &mut self.overlay,
-                                &mut self.overlay_error,
-                            );
-                            return;
-                        }
-                        #[cfg(feature = "qa-fixtures")]
-                        if self.options.voice_editor_fixture {
-                            if let Some(b) = &mut self.bridge
-                                && let Some(v) = &b.view
-                                && let Some(preset) = &v.demo_preset
-                            {
-                                if let Some(edit) = self
-                                    .voice_editor
-                                    .show(ui, preset, v.revision, english, !b.pending)
-                                {
-                                    if b.submit_preset(edit.clone()) {
-                                        self.voice_editor.submitted(edit);
-                                    } else {
-                                        self.voice_editor.failed_queue();
-                                    }
-                                }
-                            } else {
-                                ui.label(&self.controller_status);
-                            }
-                            return;
-                        }
-                        if let Some(g) = &mut self.guide
-                            && let Some(b) = &mut self.bridge
-                            && let Some(v) = &b.view
-                        {
-                            if let Some(login) = &b.login {
-                                if let Some(entry) =
-                                    g.show_account(ui, &v.onboarding, english, login, v.revision)
-                                {
-                                    b.enter_room(entry);
-                                    return;
-                                }
-                            } else {
-                                g.show(ui, &v.onboarding, english);
-                            }
-                            if self.options.setup {
-                                if let Some(error) = &b.error {
-                                    ui.label(error);
-                                }
-                                match g.open_lake(
-                                    ui,
-                                    &v.onboarding,
-                                    self.options.local_profile.is_some(),
-                                    b.pending,
-                                    english,
-                                ) {
-                                    Some(onboarding::LakeAction::SaveLanding) => {
-                                        b.submit(danmakuvoice::PreviewAction::DismissNativeWelcome)
-                                    }
-                                    Some(onboarding::LakeAction::Enter) => {
-                                        self.options.setup = false;
-                                        self.leave.request(Nav::CloseDrawer, now);
-                                    }
-                                    None => {}
-                                }
-                            } else if ui.button(tr("返回设置", "Back to settings")).clicked() {
-                                if let Some(login) =
-                                    self.bridge.as_ref().and_then(|b| b.login.as_ref())
-                                {
-                                    login.dismiss();
-                                }
-                                self.guide = None;
-                            }
-                            return;
-                        }
-                        if !self.rule_toggles_open
-                            && !self.backup_open
-                            && self.readings.is_none()
-                            && !self.obs_pane.is_open()
-                            && let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref())
-                            && self.about.show(ui, &v.about, english)
-                        {
-                            return;
-                        }
-                        ui.heading(tr("原生窗口验证", "Native preview"));
-                        ui.separator();
-                        ui.label(&self.controller_status);
-                        if let Some(b) = &mut self.bridge
-                            && b.view.is_some()
-                        {
-                            if !self.rule_toggles_open
-                                && !self.backup_open
-                                && self.guide.is_none()
-                                && self.readings.is_none()
-                            {
-                                if !self.obs_pane.is_open()
-                                    && !b.overlay_pane.is_open()
-                                    && b.show_console(ui)
-                                {
-                                    return;
-                                }
-                                if !self.obs_pane.is_open() && b.show_overlay(ui) {
-                                    return;
-                                }
-                                let was_open = self.obs_pane.is_open();
-                                b.show_obs(&mut self.obs_pane, ui, english);
-                                if was_open || self.obs_pane.is_open() {
-                                    return;
-                                }
-                            }
-                            if let Some(login) = &b.login
-                                && b.room.is_none()
-                                && !self.rule_toggles_open
-                                && !self.backup_open
-                                && self.readings.is_none()
-                            {
-                                if let Some(entry) = b
-                                    .view
-                                    .as_ref()
-                                    .and_then(|v| v.onboarding.reconnect_entry(v.revision))
-                                {
-                                    let label = format!(
-                                        "{} {}",
-                                        tr("连接直播间", "Connect to room"),
-                                        entry.room
-                                    );
-                                    if ui
-                                        .add_enabled(!b.pending, egui::Button::new(label))
-                                        .clicked()
-                                    {
-                                        b.enter_room(entry);
-                                        return;
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !b.pending,
-                                        egui::Button::new(tr(
-                                            "扫码更换或重新核验账号",
-                                            "Change or verify account",
-                                        )),
-                                    )
-                                    .clicked()
-                                {
-                                    login.dismiss();
-                                    self.guide = Some(onboarding::Guide::change_account());
-                                    return;
-                                }
-                            }
-                            if !self.rule_toggles_open
-                                && !self.backup_open
-                                && self.readings.is_none()
-                                && b.show_logout(ui, english)
-                            {
-                                return;
-                            }
-                            let Some(v) = &b.view else { return };
-                            if !self.rule_toggles_open
-                                && !self.backup_open
-                                && self.readings.is_none()
-                                && self.guide.is_none()
-                                && ui.button(tr("播报规则", "Announcement rules")).clicked()
-                            {
-                                self.rule_toggles_open = true;
-                            }
-                            if self.rule_toggles_open {
-                                if let Some(cancel) = &b.audition_cancel {
-                                    if ui.button(tr("停止试听", "Stop sound preview")).clicked()
-                                    {
-                                        cancel.cancel();
-                                    }
-                                } else if let Some(result) = &b.audition_result {
-                                    match result {
-                                        Ok(()) => {
-                                            ui.label(tr("试听完成", "Sound preview finished"))
-                                        }
-                                        Err(err) => ui.label(err),
-                                    };
-                                }
-                                let edit = egui::ScrollArea::vertical()
-                                    .id_salt("preview-announcement-rules")
-                                    .show(ui, |ui| {
-                                        let edit = v
-                                            .rule_toggles
-                                            .show(ui, v.revision, english, !b.pending);
-                                        if ui
-                                            .button(tr("返回预览设置", "Back to preview settings"))
-                                            .clicked()
-                                        {
-                                            self.rule_toggles_open = false;
-                                        }
-                                        edit
-                                    })
-                                    .inner;
-                                if let Some(edit) = edit {
-                                    b.edit_rule_toggle(edit, || sound_file::choose(frame));
-                                }
-                                return;
-                            }
-                            if !self.backup_open
-                                && self.readings.is_none()
-                                && self.guide.is_none()
-                                && ui
-                                    .button(tr("配置备份预览", "Configuration backup preview"))
-                                    .clicked()
-                            {
-                                self.backup_open = true;
-                            }
-                            if self.backup_open {
-                                let revision = v.revision;
-                                if self.backup_pane.show(ui, english, !b.pending)
-                                    && b.submit_backup()
-                                {
-                                    self.backup_pane.submitted();
-                                }
-                                match self.backup_pane.show_restore(ui, english, !b.pending) {
-                                    Some(
-                                        action @ (backup::RestoreAction::Choose
-                                        | backup::RestoreAction::ChooseLegacy),
-                                    ) => match sound_file::choose_backup(frame) {
-                                        Ok(Some(path))
-                                            if match action {
-                                                backup::RestoreAction::ChooseLegacy => {
-                                                    b.prepare_legacy(revision, path.clone())
-                                                }
-                                                _ => b.prepare_restore(revision, path.clone()),
-                                            } =>
-                                        {
-                                            self.backup_pane.checking_restore()
-                                        }
-                                        Ok(None) => {}
-                                        _ => self.backup_pane.restore_failed(),
-                                    },
-                                    Some(backup::RestoreAction::Confirm(prepared)) => {
-                                        if !b.apply_restore(prepared) {
-                                            self.backup_pane.restore_failed();
-                                        }
-                                    }
-                                    None => {}
-                                }
-                                if ui
-                                    .button(tr("返回预览设置", "Back to preview settings"))
-                                    .clicked()
-                                {
-                                    self.backup_open = false;
-                                    self.backup_pane.close();
-                                }
-                                return;
-                            }
-                            if self.readings.is_none()
-                                && self.guide.is_none()
-                                && ui.button(tr("记住的读法", "Saved readings")).clicked()
-                            {
-                                self.readings = Some(Default::default());
-                            }
-                            if let Some(page) = &mut self.readings {
-                                if let Some(edit) = page.show(ui, &v.readings, english, !b.pending)
-                                {
-                                    b.edit_reading(edit);
-                                } else if let Some(edit) = page.voice_edit.take() {
-                                    b.edit_dictionary_voice(edit);
-                                }
-                                if ui
-                                    .button(tr("返回预览设置", "Back to preview settings"))
-                                    .clicked()
-                                {
-                                    self.leave.request(Nav::Back, now);
-                                }
-                                return;
-                            }
-                            if self.guide.is_none()
-                                && ui.button(tr("查看首次引导", "Setup preview")).clicked()
-                            {
-                                self.guide = Some(Default::default());
-                            }
-                        }
-                        if let Some(b) = &mut self.bridge
-                            && let Some(v) = &b.view
-                            && let Some(a) = settings::controls(ui, v, !b.pending)
-                        {
-                            b.submit(a);
-                        }
-                        if let Some(b) = &mut self.bridge {
-                            b.profile_clear_control(ui, english);
-                            #[cfg(windows)]
-                            b.startup_control(ui, english);
-                            settings::diagnostics(ui, b, english);
-                        }
-                        ui.checkbox(
-                            &mut self.motion.simulate,
-                            "模拟减少动态效果（仍遵循系统设置）",
-                        );
-                        if ui.button("播放水波动画（两秒）").clicked() {
-                            self.anim_until = Some(now + Duration::from_secs(2));
-                        }
-                        ui.label(tr(
-                            "输入法试写（仅内存，不会发送）",
-                            "IME test (draft only; never sent)",
-                        ));
-                        if ui.text_edit_singleline(&mut self.draft).changed() {
-                            self.fallback.ensure(&ctx, &self.draft);
-                        }
-                        ui.weak("可点击天体切换晨雾/夜幕；滚轮下潜或浮回水面。");
-                    });
-                if !open {
-                    self.leave.request(Nav::CloseDrawer, now);
-                }
+                self.show_drawer(&ctx, frame, panel, english, scene.night, now);
             }
         }
         if self.leave.dest.is_some() {
             self.navigate(&ctx);
         }
         if !self.drawer {
+            if !self.voice_open || self.drawer_page != drawer::Page::Voices {
+                self.drawer_page = drawer::Page::Home;
+            }
             if let Some(b) = &mut self.bridge {
                 b.diagnostics.close();
                 b.clear_review = None;
@@ -2991,7 +2681,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reduced,
                 motion,
                 drawer,
-                draft: String::new(),
+                drawer_page: Default::default(),
                 bridge,
                 #[cfg(feature = "qa-fixtures")]
                 synthetic_feed,
@@ -3077,7 +2767,7 @@ mod navigation_tests {
             reduced: true,
             motion: motion::Preference::simulated(),
             drawer: false,
-            draft: String::new(),
+            drawer_page: Default::default(),
             bridge: None,
             #[cfg(feature = "qa-fixtures")]
             synthetic_feed: None,
@@ -3244,7 +2934,9 @@ mod navigation_tests {
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-                if app.first_snapshot && labels.iter().any(|s| s == "播报规则") {
+                if app.first_snapshot && labels.iter().any(|s| s == "通用") {
+                    click_settings_control(&mut app, &ctx, "直播间");
+                    let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
                     assert_eq!(
                         labels.iter().any(|s| s == "连接直播间 77"),
                         visible,
@@ -3265,6 +2957,8 @@ mod navigation_tests {
                     "lake chat composer missing"
                 );
                 app.drawer = true;
+                scene_frame(&mut app, &ctx, vec![]);
+                click_settings_control(&mut app, &ctx, "直播间");
             }
             let labels = loop {
                 let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
@@ -3291,7 +2985,7 @@ mod navigation_tests {
                             crate::native_login_trial_host::Phase::Idle
                         ));
                     } else {
-                        assert!(labels.iter().any(|s| s == "播报规则"));
+                        assert!(labels.iter().any(|s| s == "查看首次引导"));
                     }
                 }
             }

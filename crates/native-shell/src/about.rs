@@ -33,6 +33,12 @@ pub struct AboutPane {
 }
 
 impl AboutPane {
+    pub fn open(&mut self) {
+        self.channel = Some(UpdateChannel::installed());
+    }
+    pub fn is_open(&self) -> bool {
+        self.channel.is_some()
+    }
     /// Return true while this page owns the settings drawer.
     pub fn show(&mut self, ui: &mut egui::Ui, info: &AboutInfo, english: bool) -> bool {
         self.show_with(
