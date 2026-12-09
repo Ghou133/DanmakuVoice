@@ -34,6 +34,10 @@ pub struct NativeReceiveView {
 pub struct NativeReceiveWatch(tokio::sync::watch::Receiver<LiveSnapshot>);
 
 impl NativeReceiveWatch {
+    pub fn is_closed(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
     pub async fn changed(&mut self) -> bool {
         self.0.changed().await.is_ok()
     }

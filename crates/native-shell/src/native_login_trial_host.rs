@@ -365,7 +365,7 @@ impl Shared {
         let outcome = if matches!(visible.receive.snapshot.phase, ReceivePhase::Stopping) {
             // Never re-publish a page after an explicit Stop, including when
             // Stop races a terminal view that has already been observed.
-            if matches!(outcome, ReceivePhase::Terminal(_)) {
+            if matches!(outcome, ReceivePhase::Terminal(_) | ReceivePhase::Failed) {
                 ReceivePhase::NeedsVerification
             } else {
                 ReceivePhase::Stopped
@@ -755,11 +755,16 @@ async fn run(
 
 #[cfg(feature = "native-receive-trial")]
 trait ReceiveUpdates {
+    fn is_closed(&self) -> bool;
     async fn changed(&mut self) -> bool;
 }
 
 #[cfg(feature = "native-receive-trial")]
 impl ReceiveUpdates for NativeReceiveWatch {
+    fn is_closed(&self) -> bool {
+        NativeReceiveWatch::is_closed(self)
+    }
+
     async fn changed(&mut self) -> bool {
         NativeReceiveWatch::changed(self).await
     }
@@ -846,6 +851,9 @@ async fn drive_receive_with(
                         };
                     break ReceivePhase::Terminal(final_view);
                 }
+                if watch.as_ref().is_some_and(ReceiveUpdates::is_closed) {
+                    break ReceivePhase::Failed;
+                }
                 if !shared.owns_receive(owner, epoch) {
                     break ReceivePhase::Stopped;
                 }
@@ -870,8 +878,8 @@ async fn drive_receive_with(
             }
         }
     };
-    if matches!(outcome, ReceivePhase::Terminal(_)) {
-        // An ended transport can still own a pending join. Do not leave the
+    if matches!(outcome, ReceivePhase::Terminal(_) | ReceivePhase::Failed) {
+        // An ended or failed transport can still own a pending join. Do not leave the
         // last live page available (or paint a final cap page) during cleanup.
         // An accepted user Stop outranks this unsettled terminal outcome.
         shared.mask_terminal_receive(owner, epoch, wake);

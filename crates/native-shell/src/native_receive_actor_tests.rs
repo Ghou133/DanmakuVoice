@@ -339,6 +339,10 @@ fn sealed_history_read_revalidates_its_owner_after_shaping_a_page() {
 struct QuietUpdates;
 
 impl ReceiveUpdates for QuietUpdates {
+    fn is_closed(&self) -> bool {
+        false
+    }
+
     async fn changed(&mut self) -> bool {
         pending().await
     }
@@ -503,6 +507,10 @@ fn stop_and_close_preempt_held_start_but_keep_the_profile_until_checked_stop() {
 struct CoalescedUpdates(watch::Receiver<NativeReceivePhase>);
 
 impl ReceiveUpdates for CoalescedUpdates {
+    fn is_closed(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
     async fn changed(&mut self) -> bool {
         self.0.changed().await.is_ok()
     }
@@ -570,6 +578,7 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
     enum DuringJoin {
         None,
         Stop,
+        StopBeforeJoin,
         Close,
     }
 
@@ -578,14 +587,17 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
         .build()
         .unwrap()
         .block_on(async {
-            use DuringJoin::{Close, None, Stop};
+            use DuringJoin::{Close, None, Stop, StopBeforeJoin};
             use NativeReceivePhase::{LimitReached, RoomUnavailable, SignInExpired};
             for (terminal, during_join) in [
-                (SignInExpired, None),
-                (RoomUnavailable, None),
-                (LimitReached, None),
-                (LimitReached, Stop),
-                (LimitReached, Close),
+                (Some(SignInExpired), None),
+                (Some(RoomUnavailable), None),
+                (Some(LimitReached), None),
+                (Some(LimitReached), Stop),
+                (Some(LimitReached), Close),
+                (Option::None, None),
+                (Option::None, Stop),
+                (Option::None, StopBeforeJoin),
             ] {
                 let (mut host, mut rx, owner) = verified_host();
                 let epoch = explicit_begin(&host, &mut rx, &owner);
@@ -616,20 +628,24 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                     // actor polls its watch again. Terminal must win without
                     // leaving the previously published page visible.
                     publish.send_replace(NativeReceivePhase::Reconnecting);
-                    publish.send_replace(terminal);
+                    if let Some(phase) = terminal {
+                        publish.send_replace(phase);
+                    }
+                    drop(publish);
+                    if matches!(during_join, StopBeforeJoin) {
+                        assert!(host.stop_receive(&owner));
+                    }
                     stopping.await.unwrap();
-                    assert!(matches!(
-                        host.receive_snapshot().unwrap().phase,
-                        ReceivePhase::Settling
-                    ));
+                    let expected_mask = |phase| match during_join {
+                        StopBeforeJoin => matches!(phase, ReceivePhase::Stopping),
+                        _ => matches!(phase, ReceivePhase::Settling),
+                    };
+                    assert!(expected_mask(host.receive_snapshot().unwrap().phase));
                     assert!(!shared.owns_receive(&owner, &epoch));
                     assert!(!host.can_begin_login());
                     assert!(!host.begin() && !host.begin_receive(&owner));
                     shared.publish_receive(&owner, &epoch, Option::None, fake_late_page(), &|| {});
-                    assert!(matches!(
-                        host.receive_snapshot().unwrap().phase,
-                        ReceivePhase::Settling
-                    ));
+                    assert!(expected_mask(host.receive_snapshot().unwrap().phase));
                     match during_join {
                         Stop => {
                             // Stop may come from the last drawn active frame.
@@ -645,7 +661,7 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                             host.request_close();
                             assert!(matches!(host.snapshot().phase, Phase::Closed));
                         }
-                        None => {}
+                        StopBeforeJoin | None => {}
                     }
                     release_stop.send(()).unwrap();
                 };
@@ -660,8 +676,8 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                 assert_eq!(result, Ok(()));
                 match (during_join, host.receive_snapshot().unwrap().phase) {
                     (None, ReceivePhase::Terminal(view)) => {
-                        assert_eq!(view.phase, terminal);
-                        if terminal == LimitReached {
+                        assert_eq!(Some(view.phase), terminal);
+                        if view.phase == LimitReached {
                             let page = view.page.as_ref().expect("natural cap retains history");
                             assert_eq!(page.messages, 4096);
                             assert_eq!(page.rows[0].text, "Final valid row");
@@ -673,7 +689,12 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                         }
                         assert!(host.can_begin_login());
                     }
-                    (Stop, ReceivePhase::NeedsVerification) => assert!(host.can_begin_login()),
+                    (None, ReceivePhase::Failed) if terminal.is_none() => {
+                        assert!(host.can_begin_login())
+                    }
+                    (Stop | StopBeforeJoin, ReceivePhase::NeedsVerification) => {
+                        assert!(host.can_begin_login())
+                    }
                     (Close, ReceivePhase::Unavailable) => {
                         assert!(matches!(host.snapshot().phase, Phase::Closed));
                     }
