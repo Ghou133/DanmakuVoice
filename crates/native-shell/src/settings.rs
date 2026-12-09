@@ -1,5 +1,4 @@
-//! The five writable settings of the isolated native candidate. The controller
-//! is authoritative; no snapshot is edited in place and no provider call is made.
+//! General settings and appearance and sound controls backed by the controller snapshot.
 use crate::bridge::View;
 use danmakuvoice::{AppearancePreference as Theme, LanguagePreference as Language, PreviewAction};
 use eframe::egui::{self, Response, Ui};
@@ -61,11 +60,6 @@ fn draw(
                 }
             }
         });
-        ui.separator();
-        ui.strong(tr("界面语言", "Interface language"));
-        if let Some(language) = language_choices(ui, state.english, &mut widget) {
-            action = Some(language);
-        }
         ui.separator();
         let mut speech = state.speech;
         let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
@@ -170,7 +164,162 @@ fn volume_control(
 mod clipboard;
 pub use clipboard::Diagnostics;
 
+pub(super) fn general(
+    ui: &mut Ui,
+    bridge: &mut crate::bridge::Bridge,
+    pane: &mut crate::backup::BackupPane,
+    english: bool,
+    height: f32,
+    save: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+    open: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
+) -> bool {
+    use crate::backup::RestoreAction;
+    let Some(v) = &bridge.view else { return false };
+    let revision = v.revision;
+    let version = v.about.version.clone();
+    let top = ui.cursor().top();
+    let tr = |zh, en| if english { en } else { zh };
+    let spacious = height > 490.;
+    ui.add_space(if spacious { 13. } else { 4. });
+    ui.horizontal(|ui| {
+        ui.label(tr("语言", "Language"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (label, en, value) in [
+                ("English", true, Language::English),
+                ("简体中文", false, Language::Chinese),
+            ] {
+                let text = egui::RichText::new(label);
+                let text = if english == en {
+                    text.underline()
+                } else {
+                    text.weak()
+                };
+                if ui
+                    .add_enabled(!bridge.pending, egui::Button::new(text).frame(false))
+                    .clicked()
+                    && english != en
+                {
+                    bridge.submit(PreviewAction::Language(value));
+                }
+            }
+        });
+    });
+    ui.add_space(if spacious { 21. } else { 10. });
+    #[cfg(windows)]
+    bridge.startup_control(ui, english);
+    let section = |ui: &mut Ui, title| {
+        ui.add_space(if spacious { 28. } else { 14. });
+        ui.separator();
+        ui.add_space(if spacious { 48. } else { 18. });
+        ui.weak(title);
+    };
+    section(ui, tr("备份与迁移", "Backup and migration"));
+    ui.weak(tr(
+        "登录和密钥不会导出。音效文件需要另行保留。",
+        "Sign-in details and keys are excluded. Keep sound files separately.",
+    ));
+    ui.add_space(14.);
+    let enabled = !bridge.pending;
+    let (export, restore) = pane.controls(ui, english, enabled);
+    if export {
+        pane.select_export(save, |path| bridge.export_backup(path));
+    }
+    match restore {
+        Some(action @ (RestoreAction::Choose | RestoreAction::ChooseLegacy)) => match open() {
+            Ok(Some(path)) => {
+                let accepted = if matches!(action, RestoreAction::ChooseLegacy) {
+                    bridge.prepare_legacy(revision, path)
+                } else {
+                    bridge.prepare_restore(revision, path)
+                };
+                if accepted {
+                    pane.checking_restore();
+                } else {
+                    pane.restore_failed();
+                }
+            }
+            Ok(None) => {}
+            Err(_) => pane.restore_failed(),
+        },
+        Some(RestoreAction::Confirm(prepared)) => {
+            if !bridge.apply_restore(prepared) {
+                pane.restore_failed();
+            }
+        }
+        None => {}
+    }
+    section(ui, tr("故障排查", "Troubleshooting"));
+    diagnostics(ui, bridge, english);
+    ui.add_space((top + height - ui.cursor().top() - 31.).max(18.));
+    let id = egui::Id::new("general-version-icon");
+    let cached = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
+    let icon = cached.unwrap_or_else(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [32, 32],
+            include_bytes!("../../desktop/icons/tray.rgba"),
+        );
+        let icon = ui
+            .ctx()
+            .load_texture("general-version-icon", image, Default::default());
+        ui.data_mut(|d| d.insert_temp(id, icon.clone()));
+        icon
+    });
+    let label = format!("{}  {version}", tr("超绝可爱弹幕姬", "DanmakuVoice"));
+    ui.add(
+        egui::Button::image_and_text(
+            (icon.id(), egui::vec2(28., 28.)),
+            egui::RichText::new(label).weak(),
+        )
+        .frame(false),
+    )
+    .on_hover_text(tr("关于", "About"))
+    .clicked()
+}
+
+pub(super) fn startup_switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), egui::Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, label)
+            });
+            let color = ui.style().interact(&response).text_color();
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(14.),
+                color,
+            );
+            let track = egui::Rect::from_center_size(
+                rect.right_center() - egui::vec2(16., 0.),
+                egui::vec2(30., 16.),
+            );
+            ui.painter().rect_stroke(
+                track,
+                8.,
+                egui::Stroke::new(1., color.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().circle_filled(
+                track.center() + egui::vec2(if value { 7. } else { -7. }, 0.),
+                5.5,
+                color,
+            );
+            response
+        })
+        .inner;
+    response.clicked()
+}
+
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
+    ui.weak(if english {
+        "Includes version, runtime status and error codes. Excludes login details, cookies and chat content."
+    } else {
+        "仅包含版本、运行状态和错误码记录，不含登录信息、Cookie 或弹幕内容。"
+    });
+    ui.add_space(8.);
     if bridge.diagnostics.show(
         ui,
         english,
@@ -611,10 +760,6 @@ mod tests {
             Some(PreviewAction::Appearance(Theme::Light))
         ));
         assert!(matches!(
-            click("en", true, &s),
-            Some(PreviewAction::Language(Language::English))
-        ));
-        assert!(matches!(
             click("speech", true, &s),
             Some(PreviewAction::Speech(true))
         ));
@@ -626,7 +771,6 @@ mod tests {
             click("volume", true, &s),
             Some(PreviewAction::VolumePercent(1..=100))
         ));
-        assert!(click("zh", true, &s).is_none());
         assert!(click("night", false, &s).is_none());
     }
 }
