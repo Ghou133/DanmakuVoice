@@ -272,10 +272,17 @@ impl ConsolePane {
                                 action = Some(ConsoleAction::Stop);
                             }
                         } else if ui
-                            .add_enabled(!dirty && *area > 0, egui::Button::new("开播"))
+                            .add_enabled(*area > 0, egui::Button::new("开播"))
                             .clicked()
                         {
-                            action = Some(ConsoleAction::Start(*area));
+                            action = Some(if dirty {
+                                ConsoleAction::SaveAndStart {
+                                    title: title.clone(),
+                                    area: *area,
+                                }
+                            } else {
+                                ConsoleAction::Start(*area)
+                            });
                         }
                     }
                     if let Some((_, address, key)) = &self.revealed {

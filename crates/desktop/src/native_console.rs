@@ -73,6 +73,7 @@ pub enum ConsoleAction {
     Refresh,
     Update { title: String, area: u64 },
     Start(u64),
+    SaveAndStart { title: String, area: u64 },
     Stop,
 }
 impl OfflinePreview {
@@ -93,7 +94,10 @@ impl OfflinePreview {
             None
         };
         let check = checked_id.is_some();
-        let starting = matches!(action, ConsoleAction::Start(_)) || resume;
+        let starting = matches!(
+            action,
+            ConsoleAction::Start(_) | ConsoleAction::SaveAndStart { .. }
+        ) || resume;
         let (command, payload) = match action {
             ConsoleAction::Check(id) | ConsoleAction::Resume(id) => {
                 let mut state = self.app.lock()?;
@@ -135,6 +139,19 @@ impl OfflinePreview {
                 "bili.broadcast.update",
                 json!({"confirmed":true,"title":title,"area_id":area}),
             ),
+            ConsoleAction::SaveAndStart { title, area } => {
+                self.app
+                    .broadcast_scoped(
+                        "bili.broadcast.update",
+                        &json!({"confirmed":true,"title": title,"area_id":area}),
+                        Some(scope),
+                    )
+                    .await?;
+                (
+                    "bili.broadcast.start",
+                    json!({"confirmed":true,"area_id":area}),
+                )
+            }
             ConsoleAction::Start(area) => (
                 "bili.broadcast.start",
                 json!({"confirmed":true,"area_id":area}),
@@ -377,7 +394,7 @@ mod tests {
             preview
                 .seed_broadcast_fixture(server.local_addr().unwrap().port())
                 .unwrap();
-            let scope = ConsoleScope::new(&*preview.app.lock().unwrap(), None);
+            let scope = ConsoleScope::new(&preview.app.lock().unwrap(), None);
             let run = preview.console_action(scope, ConsoleAction::Refresh);
             let serve = async {
                 for (step,body) in [json!({"code":0,"data":{"room_id":123}}),json!({"code":0,"data":{"uid":42,"room_id":123,"title":"fixture","parent_area_id":2,"area_id":3,"live_status":0}}),json!({"code":0,"data":[{"id":"2","name":"group","list":[{"id":"3","name":"fixture","lock_status":"0"}]}]})].into_iter().enumerate() {

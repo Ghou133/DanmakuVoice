@@ -158,8 +158,6 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
     w.wait();
     assert!(w.locate("Edited").is_some());
     assert!(!w.bridge.console_pane.message.is_empty());
-    w.click("保存标题与分区");
-    w.wait();
     w.click("开播");
     w.wait();
     assert!(w.locate("本人直播间 123 · 直播中").is_some());
