@@ -6,10 +6,10 @@ mod about;
 mod audience;
 mod backup;
 mod bridge;
-mod clear_review;
 mod broadcast_console;
 mod chat;
 mod chrome;
+mod clear_review;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
 #[cfg(feature = "qa-fixtures")]
@@ -1598,6 +1598,7 @@ impl eframe::App for App {
             }
             if !self.voice_open {
                 if let Some(b) = &mut self.bridge {
+                    b.fish = None;
                     b.doubao_scan.retire();
                 }
                 if let Some(cancel) = self
@@ -1627,6 +1628,15 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
+                if b.fish
+                    .as_ref()
+                    .and_then(|form| form.binding.as_ref())
+                    .is_some_and(|(scope, connection)| {
+                        *scope != v.console.scope || *connection != v.voices.fish_connection
+                    })
+                {
+                    b.fish = None;
+                }
                 let show_scan = b.doubao_scan.active();
                 b.doubao_scan.show(&mut child, english);
                 if show_scan {
@@ -1638,6 +1648,7 @@ impl eframe::App for App {
                         v.voices.fish_connection.as_deref(),
                         rev,
                         b.pending || b.lake_cancel.is_some(),
+                        english,
                     );
                     let preview = form.preview.take();
                     if form.confirm_back && child.button(tr("继续编辑", "Keep editing")).clicked()
@@ -1649,22 +1660,26 @@ impl eframe::App for App {
                             cancel.cancel();
                         }
                     } else if let Some(result) = &b.lake_result {
-                        child.label(
-                            result
-                                .as_ref()
-                                .err()
-                                .map_or(tr("试听完成", "Preview finished"), String::as_str),
-                        );
+                        child.label(match result {
+                            Ok(()) => tr("试听完成", "Preview finished"),
+                            Err(reason) => reason.split_once(" / ").map_or_else(
+                                || {
+                                    if english {
+                                        "Preview failed. Check the model and connection."
+                                    } else {
+                                        reason.as_str()
+                                    }
+                                },
+                                |(zh, en)| if english { en } else { zh },
+                            ),
+                        });
                     }
                     if child
-                        .add_enabled(
-                            !b.pending,
-                            egui::Button::new(if form.confirm_back {
-                                tr("放弃草稿并返回", "Discard draft and return")
-                            } else {
-                                tr("返回声音列表", "Back to voices")
-                            }),
-                        )
+                        .button(if form.confirm_back {
+                            tr("放弃草稿并返回", "Discard draft and return")
+                        } else {
+                            tr("返回声音列表", "Back to voices")
+                        })
                         .clicked()
                     {
                         if form.back() {
@@ -1790,6 +1805,7 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::Fish) => {
                             b.fish = Some(fish_form::Form {
                                 revision: v.revision,
+                                binding: Some((v.console.scope, v.voices.fish_connection.clone())),
                                 ..Default::default()
                             });
                         }

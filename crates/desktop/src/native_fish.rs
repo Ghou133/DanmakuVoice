@@ -2,7 +2,7 @@ use super::*;
 use crate::OfflinePreview;
 
 pub enum Request {
-    Verify(Zeroizing<String>),
+    Verify(Option<String>, Zeroizing<String>),
     Lookup(String, String),
     Save(String, String, String),
 }
@@ -39,15 +39,19 @@ impl OfflinePreview {
         check(&*self.app.lock()?, revision)?;
         let mut title = None;
         match request {
-            Request::Verify(mut key) => {
-                let mut payload = json!({"credential":std::mem::take(&mut *key)});
+            Request::Verify(connection, mut key) => {
+                let cancel = self.app.shutdown_token()?;
+                let mut payload =
+                    json!({"connection_id":connection,"credential":std::mem::take(&mut *key)});
                 self.app
                     .store_verified_fish(&mut payload, Some(revision), |secret| async move {
                         #[cfg(feature = "qa-audio-output")]
                         if let Some(port) = self.fish_fixture {
-                            return fish::verify_fixture(&secret, port).await.map_err(display);
+                            return fish::verify_fixture(&secret, port, &cancel)
+                                .await
+                                .map_err(display);
                         }
-                        fish::verify_api_key(&secret, &CancellationToken::new())
+                        fish::verify_api_key(&secret, &cancel)
                             .await
                             .map_err(display)
                     })
@@ -103,7 +107,7 @@ mod tests {
             preview
                 .fish_request(
                     rev,
-                    Request::Verify(String::from("offline-synthetic-fixture").into())
+                    Request::Verify(None, String::from("offline-synthetic-fixture").into())
                 )
                 .await
                 .unwrap_err()

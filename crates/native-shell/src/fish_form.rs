@@ -3,6 +3,7 @@ use eframe::egui;
 
 #[derive(Default)]
 pub struct Form {
+    pub binding: Option<(danmakuvoice::native_console::ConsoleScope, Option<String>)>,
     pub confirm_back: bool,
     pub preview: Option<(String, String)>,
     pub revision: u64,
@@ -10,6 +11,14 @@ pub struct Form {
     pub(crate) model: String,
     pub(crate) name: String,
     pub notice: String,
+    pub saved: bool,
+    pub request: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        danmakuvoice::native_console::ConsoleScope,
+        Option<String>,
+        u64,
+    )>,
+    pub failed: bool,
 }
 
 impl Form {
@@ -24,13 +33,15 @@ impl Form {
     }
     pub fn settle(&mut self, revision: u64, title: Option<String>) {
         self.revision = revision;
+        self.failed = false;
+        self.saved = title.is_none();
         if let Some(title) = title {
             if self.name.trim().is_empty() {
                 self.name = title.clone();
             }
             self.notice = title;
         } else {
-            self.notice = "已保存 / Saved".into();
+            self.notice.clear();
         }
     }
 
@@ -40,37 +51,47 @@ impl Form {
         connection: Option<&str>,
         revision: u64,
         pending: bool,
+        english: bool,
     ) -> Option<Request> {
+        let tr = |zh, en| if english { en } else { zh };
         ui.heading("Fish Audio");
+        if self.request.is_some() && ui.button(tr("取消请求", "Cancel request")).clicked() {
+            self.request.take();
+        }
         if revision != self.revision {
-            ui.label("设置已变更，请返回后重开 / Settings changed");
+            ui.label(tr("设置已变更，请返回后重开", "Settings changed"));
         }
         let mut action = None;
         ui.add_enabled_ui(!pending && revision == self.revision, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.key)
                     .password(true)
-                    .hint_text("API Key"),
+                    .hint_text(tr("API 密钥", "API key")),
             );
             if ui
                 .add_enabled(
                     !self.key.is_empty(),
-                    egui::Button::new("验证并保存 Key / Verify key"),
+                    egui::Button::new(tr("验证并保存密钥", "Verify key")),
                 )
                 .clicked()
             {
-                action = Some(Request::Verify(std::mem::take(&mut self.key).into()));
+                action = Some(Request::Verify(
+                    connection.map(str::to_owned),
+                    std::mem::take(&mut self.key).into(),
+                ));
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.model)
-                    .hint_text("模型 ID 或网址 / Model ID or URL"),
+                    .hint_text(tr("模型 ID 或网址", "Model ID or URL")),
             );
-            ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("声音名称 / Voice name"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name).hint_text(tr("声音名称", "Voice name")),
+            );
             if let Some(id) = connection {
                 if ui
                     .add_enabled(
                         !self.model.trim().is_empty(),
-                        egui::Button::new("试听草稿 / Preview draft"),
+                        egui::Button::new(tr("试听草稿", "Preview draft")),
                     )
                     .clicked()
                 {
@@ -79,7 +100,7 @@ impl Form {
                 if ui
                     .add_enabled(
                         !self.model.trim().is_empty(),
-                        egui::Button::new("查询模型 / Look up model"),
+                        egui::Button::new(tr("查询模型", "Look up model")),
                     )
                     .clicked()
                 {
@@ -88,7 +109,7 @@ impl Form {
                 if ui
                     .add_enabled(
                         !self.model.trim().is_empty() && !self.name.trim().is_empty(),
-                        egui::Button::new("保存声音 / Save voice"),
+                        egui::Button::new(tr("保存声音", "Save voice")),
                     )
                     .clicked()
                 {
@@ -99,10 +120,16 @@ impl Form {
                     ));
                 }
             } else {
-                ui.label("请先验证 Key / Verify a key first");
+                ui.label(tr("请先验证密钥", "Verify a key first"));
             }
         });
-        ui.label(&self.notice);
+        if self.saved {
+            ui.label(tr("已保存", "Saved"));
+        } else if self.failed && english {
+            ui.label("Fish Audio request failed. Check the connection and try again.");
+        } else {
+            ui.label(&self.notice);
+        }
         action
     }
 }

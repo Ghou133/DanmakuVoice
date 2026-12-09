@@ -107,7 +107,11 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
-    Fish(u64, danmakuvoice::native_fish::Request),
+    Fish(
+        u64,
+        danmakuvoice::native_fish::Request,
+        tokio::sync::oneshot::Receiver<()>,
+    ),
     #[cfg(windows)]
     Startup(u64, Option<danmakuvoice::NativeStartup>),
     Chat(
@@ -696,9 +700,15 @@ impl Bridge {
                             .block_on(controller.save_model_voice(*edit))
                             .and_then(View::read),
                     )),
-                    Command::Fish(revision, request) => send(Reply::Fish(
+                    Command::Fish(revision, request, cancel) => send(Reply::Fish(
                         runtime
-                            .block_on(controller.fish_request(revision, request))
+                            .block_on(async {
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel => Err("已取消".to_owned()),
+                                    result = controller.fish_request(revision, request) => result,
+                                }
+                            })
                             .and_then(|(view, title)| Ok((View::read(view)?, title))),
                     )),
                     Command::ScanModels(revision, id) => send(Reply::Models(
@@ -1043,20 +1053,49 @@ impl Bridge {
     fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
-            Reply::Fish(result) => match result {
-                Ok((view, title)) => {
-                    if let Some(form) = &mut self.fish {
-                        form.settle(view.revision, title);
+            Reply::Fish(result) => {
+                let current = self
+                    .fish
+                    .as_mut()
+                    .and_then(|form| form.request.take())
+                    .is_some_and(|(_, scope, connection, revision)| {
+                        self.view.as_ref().is_some_and(|view| {
+                            view.console.scope == scope
+                                && view.voices.fish_connection == connection
+                                && view.revision == revision
+                        })
+                    });
+                if !current {
+                    if result.is_ok() {
+                        self.queue_change(Command::Refresh);
                     }
-                    Ok(view)
+                    return None;
                 }
-                Err(err) => {
-                    if let Some(form) = &mut self.fish {
-                        form.notice = err.clone();
+                match result {
+                    Ok((view, title)) => {
+                        if let Some(form) = &mut self.fish {
+                            if form.binding.as_ref().is_none_or(|(scope, connection)| {
+                                *scope == view.console.scope
+                                    && (connection.is_none()
+                                        || *connection == view.voices.fish_connection)
+                            }) {
+                                form.binding =
+                                    Some((view.console.scope, view.voices.fish_connection.clone()));
+                                form.settle(view.revision, title);
+                            }
+                        }
+                        Ok(view)
                     }
-                    Err(err)
+                    Err(err) => {
+                        if let Some(form) = &mut self.fish {
+                            form.failed = true;
+                            form.saved = false;
+                            form.notice = err.clone();
+                        }
+                        Err(err)
+                    }
                 }
-            },
+            }
             #[cfg(windows)]
             Reply::Startup(result) => {
                 self.startup = Some(result);
@@ -1669,7 +1708,25 @@ impl Bridge {
         self.queue_change(Command::Setting(a));
     }
     pub fn fish_request(&mut self, revision: u64, request: danmakuvoice::native_fish::Request) {
-        self.queue_change(Command::Fish(revision, request));
+        if self.pending {
+            return;
+        }
+        let (Some(form), Some(view)) = (&mut self.fish, &self.view) else {
+            return;
+        };
+        let (send, cancel) = tokio::sync::oneshot::channel();
+        form.request = Some((
+            send,
+            view.console.scope,
+            view.voices.fish_connection.clone(),
+            view.revision,
+        ));
+        self.queue_change(Command::Fish(revision, request, cancel));
+        if !self.pending
+            && let Some(form) = &mut self.fish
+        {
+            form.request.take();
+        }
     }
 
     #[cfg(windows)]
@@ -1758,12 +1815,14 @@ mod tests {
         let port = server.local_addr().unwrap().port();
         let model = "0123456789abcdef0123456789abcdef";
         let samples = [-32768i16, -1024, 0, 8192, 32767];
+        let (arrived, waiting) = std::sync::mpsc::channel();
         let http = std::thread::spawn(move || {
             for (index, expected) in [
                 "GET /wallet/self/api-credit",
                 "GET /wallet/self/api-credit",
                 "GET /model/",
                 "POST /v1/tts",
+                "GET /model/",
             ]
             .iter()
             .enumerate()
@@ -1788,6 +1847,26 @@ mod tests {
                     .unwrap_or(0);
                 let mut body = vec![0; len];
                 socket.read_exact(&mut body).unwrap();
+                let key = "synthetic-only-test-key-012345";
+                let hits: Vec<_> = header.lines().filter(|line| line.contains(key)).collect();
+                assert_eq!(hits.len(), 1);
+                assert_eq!(
+                    hits[0].to_ascii_lowercase(),
+                    format!("authorization: bearer {key}")
+                );
+                assert!(!body.windows(key.len()).any(|part| part == key.as_bytes()));
+                if index == 4 {
+                    arrived.send(()).unwrap();
+                    socket
+                        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                        .unwrap();
+                    match socket.read(&mut [0]) {
+                        Ok(0) => (),
+                        Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => (),
+                        other => panic!("cancel did not close mock HTTP: {other:?}"),
+                    }
+                    break;
+                }
                 let (status, mime, data) = match index {
                     0 => ("401 Unauthorized", "application/json", vec![]),
                     1 => ("200 OK", "application/json", b"{}".to_vec()),
@@ -1801,7 +1880,20 @@ mod tests {
                     }
                     _ => {
                         assert_eq!(
-                            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reference_id"],
+                            {
+                                let request: serde_json::Value =
+                                    serde_json::from_slice(&body).unwrap();
+                                assert!(
+                                    header
+                                        .lines()
+                                        .any(|line| line.eq_ignore_ascii_case("model: s2-pro"))
+                                );
+                                assert_eq!(request["latency"], "low");
+                                assert_eq!(request["temperature"], 0.25);
+                                assert_eq!(request["top_p"], 0.5);
+                                assert_eq!(request["prosody"]["volume"], -4.0);
+                                request["reference_id"].clone()
+                            },
                             model
                         );
                         (
@@ -1837,12 +1929,11 @@ mod tests {
             )),
             Some(crate::voices::VoiceAction::Fish)
         ));
-        bridge.fish = Some(crate::fish_form::Form {
-            revision: view.revision,
-            model: model.into(),
-            name: "My draft".into(),
-            ..Default::default()
-        });
+        let mut form = crate::fish_form::Form::default();
+        form.revision = view.revision;
+        form.model = model.into();
+        form.name = "My draft".into();
+        bridge.fish = Some(form);
         let submit = |bridge: &mut Bridge, label: &str| {
             let view = bridge.view.as_ref().unwrap();
             let form = bridge.fish.as_mut().unwrap();
@@ -1852,6 +1943,7 @@ mod tests {
                     view.voices.fish_connection.as_deref(),
                     view.revision,
                     false,
+                    true,
                 )
             });
             if let Some(req) = req {
@@ -1861,7 +1953,7 @@ mod tests {
         };
         for valid in [false, true] {
             bridge.fish.as_mut().unwrap().key = "synthetic-only-test-key-012345".into();
-            submit(&mut bridge, "验证并保存 Key / Verify key");
+            submit(&mut bridge, "Verify key");
             assert_eq!(bridge.error.is_none(), valid);
             assert_eq!(
                 bridge
@@ -1874,12 +1966,17 @@ mod tests {
                 valid
             );
         }
-        submit(&mut bridge, "查询模型 / Look up model");
+        submit(&mut bridge, "Look up model");
         assert_eq!(bridge.fish.as_ref().unwrap().notice, "Server title");
         assert_eq!(bridge.fish.as_ref().unwrap().name, "My draft");
-        submit(&mut bridge, "试听草稿 / Preview draft");
+        submit(&mut bridge, "Preview draft");
         let (connection, model) = bridge.fish.as_mut().unwrap().preview.take().unwrap();
         let revision = bridge.view.as_ref().unwrap().revision;
+        let settings = serde_json::from_value(serde_json::json!({"model":"s2-pro","latency":"low","temperature":0.25,"top_p":0.5,"volume_db":-4.0,"streaming":true})).unwrap();
+        DataStore::open(&path)
+            .unwrap()
+            .save_fish_audio_settings(&connection, &settings)
+            .unwrap();
         bridge.audition_lake(
             LakeAudition::FishDraft {
                 connection,
@@ -1903,7 +2000,7 @@ mod tests {
         assert_eq!(actual, samples.map(|sample| f32::from(sample) / 32768.));
         let store = DataStore::open(path).unwrap();
         assert!(!store.presets().unwrap().iter().any(|v| v.voice_id == model));
-        submit(&mut bridge, "保存声音 / Save voice");
+        submit(&mut bridge, "Save voice");
         assert!(
             store
                 .presets()
@@ -1917,7 +2014,64 @@ mod tests {
         );
         await_reply(&mut bridge);
         assert!(bridge.error.as_ref().unwrap().contains("更新"));
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let connection = view.voices.fish_connection.clone().unwrap();
+        let request = danmakuvoice::native_fish::Request::Lookup(
+            connection.clone(),
+            "0123456789abcdef0123456789abcdef".into(),
+        );
+        bridge.fish_request(revision, request);
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        let form = bridge.fish.as_mut().unwrap();
+        assert!(
+            click(&ctx, "保存声音", |ui| form.show(
+                ui,
+                Some(&connection),
+                revision,
+                true,
+                false
+            ))
+            .is_none()
+        );
+        click(&ctx, "取消请求", |ui| {
+            form.show(ui, Some(&connection), revision, true, false)
+        });
+        assert!(form.request.is_none());
+        bridge.fish = Some(crate::fish_form::Form {
+            revision,
+            name: "new draft".into(),
+            ..Default::default()
+        });
+        await_reply(&mut bridge);
+        let form = bridge.fish.as_ref().unwrap();
+        assert!(!form.failed && form.notice.is_empty() && form.name == "new draft");
         http.join().unwrap();
+        for change_room in [true, false] {
+            let original = bridge.view.clone().unwrap();
+            let (sender, _cancel) = tokio::sync::oneshot::channel();
+            bridge.fish.as_mut().unwrap().request = Some((
+                sender,
+                original.console.scope,
+                original.voices.fish_connection.clone(),
+                original.revision,
+            ));
+            let changed = bridge.view.as_mut().unwrap();
+            if change_room {
+                changed.console.scope.room = Some(123);
+            } else {
+                changed.voices.fish_connection = Some("replacement".into());
+            }
+            bridge.apply_reply(Reply::Fish(Ok((
+                Box::new(original),
+                change_room.then(|| "late".into()),
+            ))));
+            assert_eq!(bridge.fish.as_ref().unwrap().notice, "");
+            assert_eq!(bridge.fish.as_ref().unwrap().name, "new draft");
+            await_reply(&mut bridge);
+        }
     }
 
     fn await_reply(bridge: &mut Bridge) {

@@ -2461,13 +2461,23 @@ async fn fish_setup_uses_verified_login_and_remembers_nonsecret_options() {
     let mut settings = initial["result"].clone();
     settings["streaming"] = json!(false);
     settings["latency"] = json!("balanced");
+    settings["model"] = json!("s2-pro");
+    settings["temperature"] = json!(0.25);
+    settings["top_p"] = json!(0.5);
+    settings["volume_db"] = json!(-4.0);
     let saved = app
         .dispatch(
             "fish.settings.save",
-            json!({"connection_id":"fish","settings":settings}),
+            json!({"connection_id":"fish","settings":settings.clone()}),
         )
         .await
         .unwrap();
+    assert_eq!(saved["fish_audio_settings"]["fish"], settings);
+    let loaded = app
+        .dispatch("fish.settings.get", json!({"connection_id":"fish"}))
+        .await
+        .unwrap();
+    assert_eq!(loaded["result"], settings);
     assert_eq!(saved["fish_audio_settings"]["fish"]["streaming"], false);
     assert_eq!(saved["fish_audio_settings"]["fish"]["latency"], "balanced");
     let voice = app
