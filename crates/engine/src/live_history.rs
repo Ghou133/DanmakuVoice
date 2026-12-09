@@ -21,7 +21,7 @@ struct History {
     room_id: Option<u64>,
     started_at_ms: u64,
     events: Vec<LiveEvent>,
-    viewers: HashMap<String, ViewerMessages>,
+    viewers: ViewerIndex,
     emote_catalog: Option<Arc<ReceivedEmoteCatalog>>,
     canonical_room_id: Option<u64>,
     metadata_revision: u64,
@@ -34,7 +34,7 @@ impl Default for History {
             room_id: None,
             started_at_ms: 0,
             events: Vec::new(),
-            viewers: HashMap::new(),
+            viewers: ViewerIndex::default(),
             emote_catalog: None,
             canonical_room_id: None,
             metadata_revision: 0,
@@ -68,15 +68,6 @@ pub struct HistoryPage {
     pub viewer_messages: Option<u64>,
 }
 
-fn viewer_key(event: &LiveEvent) -> Option<String> {
-    if let Some(uid) = event.user_id.filter(|uid| *uid > 0) {
-        Some(format!("uid:{uid}"))
-    } else {
-        let name = event.user_name.trim();
-        (!name.is_empty()).then(|| format!("name:{name}"))
-    }
-}
-
 // A viewer who spoke only once needs no secondary heap allocation.
 enum Positions {
     One(usize),
@@ -104,24 +95,74 @@ struct ViewerMessages {
     last_observed_ms: u64,
 }
 
-fn index_viewer(viewers: &mut HashMap<String, ViewerMessages>, position: usize, event: &LiveEvent) {
-    if !matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat) {
-        return;
+impl ViewerMessages {
+    fn new(position: usize, observed_at_ms: u64) -> Self {
+        Self {
+            positions: Positions::One(position),
+            last_observed_ms: observed_at_ms,
+        }
     }
-    let Some(key) = viewer_key(event) else { return };
-    match viewers.entry(key) {
-        Entry::Vacant(slot) => {
-            slot.insert(ViewerMessages {
-                positions: Positions::One(position),
-                last_observed_ms: event.observed_at_ms,
-            });
+
+    fn record(&mut self, position: usize, observed_at_ms: u64) {
+        self.positions.push(position);
+        // Wall-clock timestamps need not be ordered by arrival.
+        self.last_observed_ms = self.last_observed_ms.max(observed_at_ms);
+    }
+}
+
+// Keep event ingestion in the native key domain. Only viewer-page requests
+// cross the public string-key boundary; repeat senders never allocate a key.
+#[derive(Default)]
+struct ViewerIndex {
+    ids: HashMap<u64, ViewerMessages>,
+    names: HashMap<Box<str>, ViewerMessages>,
+}
+
+impl ViewerIndex {
+    fn record(&mut self, position: usize, event: &LiveEvent) {
+        if !matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat) {
+            return;
         }
-        Entry::Occupied(mut slot) => {
-            let viewer = slot.get_mut();
-            viewer.positions.push(position);
-            // Wall-clock timestamps need not be ordered by arrival.
-            viewer.last_observed_ms = viewer.last_observed_ms.max(event.observed_at_ms);
+        let observed = event.observed_at_ms;
+        if let Some(uid) = event.user_id.filter(|id| *id != 0) {
+            match self.ids.entry(uid) {
+                Entry::Vacant(slot) => {
+                    slot.insert(ViewerMessages::new(position, observed));
+                }
+                Entry::Occupied(mut slot) => slot.get_mut().record(position, observed),
+            }
+        } else {
+            let name = event.user_name.trim();
+            if !name.is_empty() {
+                if let Some(viewer) = self.names.get_mut(name) {
+                    viewer.record(position, observed);
+                } else {
+                    self.names
+                        .insert(name.into(), ViewerMessages::new(position, observed));
+                }
+            }
         }
+    }
+
+    fn get(&self, key: &str) -> Option<&ViewerMessages> {
+        if let Some(id) = key.strip_prefix("uid:") {
+            // The old string-key map accepted only the canonical decimal form
+            // produced by format!, not aliases like uid:0005 or uid:+5.
+            if !matches!(id.as_bytes().first(), Some(b'1'..=b'9')) {
+                return None;
+            }
+            self.ids.get(&id.parse::<u64>().ok()?)
+        } else {
+            self.names.get(key.strip_prefix("name:")?)
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.ids.len() + self.names.len()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &ViewerMessages> {
+        self.ids.values().chain(self.names.values())
     }
 }
 
@@ -163,9 +204,9 @@ impl LiveHistory {
             .events
             .retain(|event| event.observed_at_ms >= since_ms);
         // Rotation renumbers retained events. Do not reuse stale cursor positions.
-        let mut viewers = HashMap::new();
+        let mut viewers = ViewerIndex::default();
         for (position, event) in history.events.iter().enumerate() {
-            index_viewer(&mut viewers, position, event);
+            viewers.record(position, event);
         }
         history.viewers = viewers;
     }
@@ -188,7 +229,7 @@ impl LiveHistory {
     pub(crate) fn push(&self, event: LiveEvent) {
         let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let position = history.events.len();
-        index_viewer(&mut history.viewers, position, &event);
+        history.viewers.record(position, &event);
         history.events.push(event);
     }
 
@@ -415,6 +456,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn viewer_keys_keep_exact_wire_identity_and_names_do_not_alias_ids() {
+        let history = LiveHistory::default();
+        history.begin_room(7);
+        for (id, name) in [
+            (Some(u64::MAX), "renamed"),
+            (None, "  uid:18446744073709551615  "),
+            (Some(0), "uid:18446744073709551615"),
+            (Some(u64::MAX), "other"),
+            (Some(42), "名"),
+            (None, " 名 "),
+            (None, "名"),
+        ] {
+            history.push(LiveEvent::danmaku(7, id, name, "fixture"));
+        }
+        let stats = history.stats();
+        assert_eq!(stats.unique_viewers, 4);
+        let sequences = |key: &str| {
+            let page = history
+                .page(&stats.session_id, None, 100, Some(key))
+                .unwrap();
+            assert_eq!(page.viewer_messages, Some(page.items.len() as u64));
+            page.items
+                .into_iter()
+                .map(|row| row.sequence)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sequences("uid:18446744073709551615"), [4, 1]);
+        assert_eq!(sequences("name:uid:18446744073709551615"), [3, 2]);
+        assert_eq!(sequences("uid:42"), [5]);
+        assert_eq!(sequences("name:名"), [7, 6]);
+        for absent in [
+            "uid:18446744073709551616",
+            "uid:042",
+            "uid:+42",
+            "uid: 42",
+            "uid:42 ",
+            "uid:٤٢",
+            "UID:42",
+            "name: 名 ",
+            "uid:0",
+            "uid:",
+            "42",
+            "name:",
+        ] {
+            assert!(sequences(absent).is_empty(), "unexpected alias: {absent}");
         }
     }
 

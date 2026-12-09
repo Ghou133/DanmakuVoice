@@ -38,3 +38,27 @@ The scenario uses one distinct synthetic viewer per event and interleaves newer 
 [Windows x64 Release measurements, 2026-12-09](history-unique-rotation-windows-20261209.json): all six alternating pairs agreed on 25,000 retained events from 100,001 synthetic viewers. The median synchronous `begin_broadcast` call was 18.95 ms before and 12.31 ms after, and ingest including fixture construction was 43.64 ms vs 34.18 ms. The median of each process's warmed 50-call page-query means was 1.439 ms vs 168 ns (including assertions), not a per-request percentile. Other host activity was not controlled. The experiment compares only the archive module, identified by its content hashes; it does not measure concurrent lock contention or a whole stream.
 
 For end-to-end startup, process-tree CPU/memory and GPU, use the separate isolated launch and GPU tools. `scripts/measure-native-gpu.ps1 -RootProcessId <PID> -Seconds 20 -OutputJson <new-file>` observes an *already running test instance*. English PDH counters avoid dependence on English display names. Engine utilization is the busiest hardware engine after aggregating same-engine PID shares for stable observed identities. An unavailable rate, disappearing/reused root or no matching instance is unknown, not zero. If a child exists only between snapshots, the sample cannot account for it. It is not a synthetic stressor or a replacement for Windows graphics/long-session/real-account acceptance.
+
+
+## Viewer-index allocation and ingestion
+
+```powershell
+python scripts/native-perf/run_history.py --baseline-module c8b7eef --scenario viewer-keys --events 100000 --pairs 6 --output target/history-key-ab.json
+```
+
+The two memory-only implementations use the same legacy build host, fixture, flags and
+system allocator. Only the archive module is swapped. The previous module and host
+commits are reported separately. Four cases ingest 100,000 preconstructed chat events:
+numeric IDs vs anonymous fallback names, with 64 recurring identities vs 100,000
+singletons. Counts are successful alloc, alloc_zeroed or realloc calls by the ingesting
+thread during push, not bytes, allocation lifetime or process RSS. Timings include the
+instrumented allocator, archive bookkeeping and release of the consumed input vector;
+they exclude constructing the synthetic events and the subsequent checks. The test
+verifies unique counts and filtered cursor results; no network, SQLite or audio is used.
+
+[Windows x64 Release, six alternating pairs](history-viewer-keys-windows-20261209.json):
+repeated IDs went from 100,726 allocations/reallocations to 726; unique IDs from
+190,033 to 32; repeated names from 200,726 to 790; unique names from 200,032 to
+100,032. Median instrumented ingest times, in the same order, were 14.01 → 10.48,
+27.68 → 15.11, 17.45 → 11.69 and 29.08 → 24.16 ms. Host workload was not
+controlled. These measurements are not end-to-end live throughput or memory usage.

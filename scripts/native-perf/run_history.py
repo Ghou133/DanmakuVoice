@@ -24,6 +24,7 @@ PREFIX = "DV_HISTORY_JSON "
 SCENARIOS = {
     "repeated-viewers": "history_probe.rs",
     "unique-rotation": "history_rotation_probe.rs",
+    "viewer-keys": "history_key_probe.rs",
 }
 
 
@@ -43,6 +44,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", default="ff2747b5bf40dc2666fde36343b77f6155193dc6",
                         help="local revision with the legacy two-member workspace (default: original main)")
+    parser.add_argument("--baseline-module", help="optional local revision of live_history.rs only; both builds still use the same legacy host workspace")
     parser.add_argument("--scenario", choices=SCENARIOS, default="repeated-viewers",
                         help="unique-rotation ingests single-message viewers and rotates to a new broadcast")
     parser.add_argument("--events", type=int, default=100_000)
@@ -85,7 +87,13 @@ def main():
                     raise ValueError("invalid Git archive entry")
             bundle.extractall(scratch)
         module = scratch / HISTORY
-        versions = {"baseline": module.read_bytes(), "candidate": (ROOT / HISTORY).read_bytes()}
+        module_revision = revision
+        if args.baseline_module:
+            module_revision = command(["git", "rev-parse", "--verify", "--end-of-options",
+                                       args.baseline_module + "^{commit}"], ROOT, env).decode().strip()
+        versions = {"baseline": (module.read_bytes() if module_revision == revision else
+                                 command(["git", "show", f"{module_revision}:{HISTORY}"], ROOT, env)),
+                    "candidate": (ROOT / HISTORY).read_bytes()}
         builds = {}
         for tag, code in versions.items():
             # Only the temporary copy receives instrumentation. Both builds use the
@@ -116,7 +124,7 @@ def main():
     report = {
         "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
         "scenario": args.scenario,
-        "baseline_commit": revision, "source_sha256": {k: hashlib.sha256(v).hexdigest() for k, v in versions.items()},
+        "host_workspace_commit": revision, "baseline_commit": module_revision, "source_sha256": {k: hashlib.sha256(v).hexdigest() for k, v in versions.items()},
         "workload_sha256": hashlib.sha256(probe).hexdigest(), "rustc": rustc, "cargo": cargo_version,
         "os": [platform.system(), platform.release(), platform.version(), platform.machine()],
         "logical_cpus": os.cpu_count(), "rustflags": env["RUSTFLAGS"], "profile": "release",

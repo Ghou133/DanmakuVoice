@@ -1,0 +1,192 @@
+{
+  "scope": "Synthetic in-process archive ONLY. Not whole-app latency, RSS, real chat, GPU or soak.",
+  "scenario": "viewer-keys",
+  "host_workspace_commit": "ff2747b5bf40dc2666fde36343b77f6155193dc6",
+  "baseline_commit": "c8b7eefb68852238278112cc5011f99868036363",
+  "source_sha256": {
+    "baseline": "6f1d4440a633705b665bcb532ad35e6e7df4e52c330a862ee35d348b1907a438",
+    "candidate": "af5deb180f6b5aed071c5470c08bf9d29c5345861aacc6ab8cebede89608f1e3"
+  },
+  "workload_sha256": "0fcbc56b0070fbc678b582e5aba32e3f25b27793d69f711f41e7534e61a21f91",
+  "rustc": [
+    "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "binary: rustc",
+    "commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985",
+    "commit-date: 2026-09-01",
+    "host: x86_64-pc-windows-msvc",
+    "release: 1.98.1",
+    "LLVM version: 22.1.8"
+  ],
+  "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+  "os": [
+    "Windows",
+    "11",
+    "10.0.26300",
+    "AMD64"
+  ],
+  "logical_cpus": 32,
+  "rustflags": "-C target-feature=+crt-static",
+  "profile": "release",
+  "per_process_results": {
+    "baseline": [
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 14519300,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 29824900,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 18075000,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 31228900
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 14249700,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 28098900,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 17389200,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 29258500
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 13853500,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 27137200,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 17501400,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 29728300
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 13989500,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 27056400,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 17231400,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 28881600
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 13832700,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 27253300,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 17398200,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 28684600
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 100726,
+        "hot_ids_ingest_ns": 14030800,
+        "cold_ids_alloc_or_realloc_calls": 190033,
+        "cold_ids_ingest_ns": 29616900,
+        "hot_names_alloc_or_realloc_calls": 200726,
+        "hot_names_ingest_ns": 17723100,
+        "cold_names_alloc_or_realloc_calls": 200032,
+        "cold_names_ingest_ns": 28898600
+      }
+    ],
+    "candidate": [
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10021700,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 15510500,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11667900,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 24070600
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10564600,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 15391200,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11372200,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 23653600
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10389800,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 14628400,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11706200,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 24776200
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10638800,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 15258400,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11611300,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 24249100
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10323200,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 14658100,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11848600,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 24621400
+      },
+      {
+        "events_per_case": 100000,
+        "hot_ids_alloc_or_realloc_calls": 726,
+        "hot_ids_ingest_ns": 10712800,
+        "cold_ids_alloc_or_realloc_calls": 32,
+        "cold_ids_ingest_ns": 14965400,
+        "hot_names_alloc_or_realloc_calls": 790,
+        "hot_names_ingest_ns": 11829900,
+        "cold_names_alloc_or_realloc_calls": 100032,
+        "cold_names_ingest_ns": 23994800
+      }
+    ]
+  },
+  "median": {
+    "baseline": {
+      "events_per_case": 100000.0,
+      "hot_ids_alloc_or_realloc_calls": 100726.0,
+      "hot_ids_ingest_ns": 14010150.0,
+      "cold_ids_alloc_or_realloc_calls": 190033.0,
+      "cold_ids_ingest_ns": 27676100.0,
+      "hot_names_alloc_or_realloc_calls": 200726.0,
+      "hot_names_ingest_ns": 17449800.0,
+      "cold_names_alloc_or_realloc_calls": 200032.0,
+      "cold_names_ingest_ns": 29078550.0
+    },
+    "candidate": {
+      "events_per_case": 100000.0,
+      "hot_ids_alloc_or_realloc_calls": 726.0,
+      "hot_ids_ingest_ns": 10477200.0,
+      "cold_ids_alloc_or_realloc_calls": 32.0,
+      "cold_ids_ingest_ns": 15111900.0,
+      "hot_names_alloc_or_realloc_calls": 790.0,
+      "hot_names_ingest_ns": 11687050.0,
+      "cold_names_alloc_or_realloc_calls": 100032.0,
+      "cold_names_ingest_ns": 24159850.0
+    }
+  }
+}
