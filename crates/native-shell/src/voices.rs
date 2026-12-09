@@ -160,6 +160,14 @@ pub(crate) fn choose_voice<'a>(
     change
 }
 
+pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::ScrollArea::vertical()
+        .id_salt("voice-sheet-body")
+        .auto_shrink([false, true])
+        .show(ui, draw)
+        .inner
+}
+
 impl VoicePanel {
     pub fn reading_voices(
         &self,
@@ -925,6 +933,91 @@ mod tests {
             );
             output.textures_delta.clear();
             action
+        }
+    }
+
+    #[test]
+    fn scroll_to_fish_after_many_saved_connections() {
+        let connections: Vec<_> = (0..32)
+        .map(|index| json!({
+            "id": format!("c{index}"), "name": format!("Long connection name 服务连接 {index}"),
+            "settings": {"provider": "doubao", "timeout_secs": 15}
+        }))
+        .collect();
+        let view = VoicePanel::read(&json!({
+            "connections": connections, "presets": []
+        }))
+        .unwrap();
+        for (width, height, english) in [(780., 580., false), (1040., 740., true)] {
+            let ctx = egui::Context::default();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let content =
+                danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Voice)
+                    .shrink(16.)
+                    .size();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, content);
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut hit = None;
+                let mut action = None;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        sheet_body(ui, |ui| {
+                            action = view.draw(ui, english, true, true, 43, |id, response| {
+                                if id == "fish" {
+                                    let center = response.rect.center();
+                                    hit = (screen.contains(center)
+                                        && response.interact_rect.contains(center))
+                                    .then_some(center);
+                                }
+                            });
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                (hit, action)
+            };
+
+            assert!(frame(vec![]).0.is_none());
+            let mut visible = None;
+            for _ in 0..80 {
+                visible = frame(vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        delta: egui::vec2(0., -32.),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ])
+                .0;
+                if visible.is_some() {
+                    break;
+                }
+            }
+            visible.expect("Fish must become reachable by scrolling");
+            // 等平滑滚动停止，避免在移动中的按钮坐标上按下。
+            for _ in 0..90 {
+                frame(vec![]);
+            }
+            let point = frame(vec![]).0.expect("Fish remains in the viewport");
+            let click = |pressed| {
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            assert!(frame(click(true)).1.is_none());
+            assert!(matches!(frame(click(false)).1, Some(VoiceAction::Fish)));
         }
     }
 
