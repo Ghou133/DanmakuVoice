@@ -92,6 +92,7 @@ pub struct Composer {
     draft: String,
     composing: bool,
     restore_focus: bool,
+    focus_mention: bool,
     picker: bool,
     pack: usize,
     selected_pack: Option<SelectedPack>,
@@ -103,6 +104,31 @@ pub struct Composer {
 }
 
 impl Composer {
+    fn observe(&mut self, scope: NativeChatScope) {
+        if self.scope != Some(scope) {
+            *self = Self {
+                scope: Some(scope),
+                draft: std::mem::take(&mut self.draft),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub fn mention(&mut self, view: &ChatView, name: &str) {
+        self.observe(view.scope);
+        let mut draft = format!("@{} {}", name.trim(), self.draft);
+        let mut units = 0;
+        if let Some((end, _)) = draft.char_indices().find(|(_, ch)| {
+            units += ch.len_utf16();
+            units > view.message_limit
+        }) {
+            draft.truncate(end);
+        }
+        self.draft = draft;
+        self.picker = false;
+        self.focus_mention = true;
+    }
+
     pub fn draft(&self) -> &str {
         &self.draft
     }
@@ -137,22 +163,27 @@ impl Composer {
         enabled: bool,
     ) -> Option<NativeChatAction> {
         let tr = |zh, en| if english { en } else { zh };
-        if self.scope != Some(view.scope) {
-            *self = Self {
-                scope: Some(view.scope),
-                draft: std::mem::take(&mut self.draft),
-                ..Self::default()
-            };
-        }
+        self.observe(view.scope);
         let available = enabled && view.scope.uid.is_some();
         let mut action = None;
         let mut ime = self.composing;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 158.).max(48.);
+            let id = ui.make_persistent_id("message");
+            if available && std::mem::take(&mut self.focus_mention) {
+                ui.memory_mut(|memory| memory.request_focus(id));
+                let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                let end = egui::text::CCursor::new(self.draft.chars().count());
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), id);
+                self.restore_focus = false;
+            }
             let field = ui.add_enabled(
                 available,
                 TextEdit::singleline(&mut self.draft)
-                    .id_salt("message")
+                    .id(id)
                     .return_key(None)
                     .desired_width(width)
                     .hint_text(tr("说点什么…", "Say something…")),

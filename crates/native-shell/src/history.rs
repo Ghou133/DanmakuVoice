@@ -87,6 +87,7 @@ impl HistoryRead {
 
 struct ViewerCard {
     moderation: crate::viewer_moderation::Controls,
+    mention: Option<danmakuvoice::NativeChatScope>,
     identity: Option<(Option<u64>, String)>,
     key: String,
     page: Option<HistoryPage>,
@@ -206,6 +207,7 @@ impl HistoryPane {
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
             moderation: Default::default(),
+            mention: None,
             identity,
             key,
             page: None,
@@ -259,6 +261,48 @@ impl HistoryPane {
             ready,
         )
     }
+    pub fn cancel_mention(&mut self) {
+        if let Some(card) = &mut self.viewer {
+            card.mention = None;
+        }
+    }
+
+    pub fn mention_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &crate::bridge::View,
+        aliases: &mut crate::viewer_alias::Editor,
+        ready: bool,
+    ) -> Option<String> {
+        let chat = view.chat.as_ref()?;
+        let name = self.alias_target(&view.history)?.1.to_owned();
+        let card = self.viewer.as_mut()?;
+        if card.mention != Some(chat.scope) {
+            card.mention = None;
+        }
+        if ui
+            .add_enabled(
+                chat.scope.uid.is_some(),
+                egui::Button::new(if view.english { "@ Mention" } else { "@ TA" }),
+            )
+            .clicked()
+        {
+            card.mention = Some(chat.scope);
+            aliases.expedite();
+        }
+        if card.mention.is_some() && ready && !aliases.has_drafts() {
+            self.close_viewer();
+            return Some(name);
+        }
+        None
+    }
+
+    fn close_viewer(&mut self) {
+        self.return_focus = self.viewer.take().map(|card| card.origin_sequence);
+        self.pending = None;
+        self.error = None;
+    }
+
     pub fn binding_control(
         &self,
         ui: &mut egui::Ui,
@@ -317,10 +361,7 @@ impl HistoryPane {
                 back.request_focus();
             }
             if back.clicked() {
-                self.return_focus = Some(card.origin_sequence);
-                self.viewer = None;
-                self.pending = None;
-                self.error = None;
+                self.close_viewer();
                 return None;
             }
             ui.strong(tr("这位观众最近三句", "This viewer’s last three messages"));
