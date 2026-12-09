@@ -7,6 +7,7 @@ mod audience;
 mod backup;
 mod bridge;
 mod broadcast_console;
+mod chat;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
@@ -49,6 +50,8 @@ mod settings;
 mod sound_file;
 mod sovits_catalog;
 mod sovits_form;
+#[cfg(all(test, feature = "qa-fixtures"))]
+mod test_platform;
 #[cfg(windows)]
 mod tray;
 mod viewer_alias;
@@ -1417,6 +1420,21 @@ impl eframe::App for App {
                 }
             }
             let mut want_drawer = self.drawer;
+            if !self.drawer
+                && !self.voice_open
+                && !scene.deep
+                && !self.options.setup
+                && let Some(b) = &mut self.bridge
+                && b.login.is_some()
+            {
+                let mut composer = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("account-chat")
+                        .max_rect(rect(85., 626., 615., 48.)),
+                );
+                b.show_chat(&mut composer, english);
+                self.fallback.ensure(&ctx, b.chat.draft());
+            }
             if !self.options.qa_controller_receive {
                 chrome::show(ui, r, scene.night, english, &mut want_drawer);
             }
@@ -2685,6 +2703,9 @@ mod navigation_tests {
     }
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
+    mod chat_tests;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
     #[test]
     fn saved_room_connection_control_requires_finished_current_account() {
         use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};
@@ -2746,6 +2767,15 @@ mod navigation_tests {
             }
             let b = app.bridge.as_ref().unwrap();
             assert!(b.room.is_none() && b.room_cancel.is_none());
+            if account && visible {
+                app.drawer = false;
+                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                assert!(
+                    labels.iter().any(|s| s == "发送"),
+                    "lake chat composer missing"
+                );
+                app.drawer = true;
+            }
             let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
             assert_eq!(labels.iter().any(|s| s == "退出这个账号"), account);
             assert_eq!(

@@ -84,6 +84,21 @@ pub struct ChatSendClient {
 }
 
 impl ChatSendClient {
+    #[cfg(feature = "qa-fixtures")]
+    pub fn loopback_fixture(port: u16) -> Result<Self, BiliError> {
+        let base = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("loopback URL");
+        Ok(Self {
+            http: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(4))
+                .build()
+                .map_err(|_| BiliError::Network)?,
+            account_base: base.clone(),
+            live_base: base,
+        })
+    }
+
     pub fn new() -> Result<Self, BiliError> {
         Ok(Self {
             http: http_client()?,

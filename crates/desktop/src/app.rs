@@ -7,6 +7,7 @@ pub use broadcast::native_console;
 mod broadcast_sessions;
 #[path = "chat_send.rs"]
 mod chat_send;
+pub use chat_send::{NativeChatAction, NativeChatScope};
 #[path = "moderation.rs"]
 mod moderation;
 #[path = "native_bili_qr.rs"]
@@ -238,6 +239,8 @@ struct Controller {
     bili_profile_epoch: u64,
     #[cfg(feature = "qa-broadcast")]
     broadcast_fixture: Option<(u16, u64)>,
+    #[cfg(feature = "qa-native-chat")]
+    chat_fixture: Option<(u16, u64)>,
     broadcast: broadcast::BroadcastState,
     broadcast_session: broadcast_sessions::BroadcastSessionTracker,
     broadcast_receiver_epoch: u64,
@@ -442,6 +445,8 @@ impl Application {
             bili_profile_epoch: 0,
             #[cfg(feature = "qa-broadcast")]
             broadcast_fixture: None,
+            #[cfg(feature = "qa-native-chat")]
+            chat_fixture: None,
             broadcast: broadcast::BroadcastState::default(),
             broadcast_session: broadcast_sessions::BroadcastSessionTracker::default(),
             broadcast_receiver_epoch: 0,
@@ -1164,6 +1169,9 @@ impl Application {
             json!(state.broadcast_session.active(state.bili_user_id, own_room));
         snapshot["moderation"] = state.moderation.view();
         snapshot["chat_send"] = state.chat_send.view();
+        if state.saved_account_qr {
+            snapshot["chat_send"]["scope"] = json!(NativeChatScope::new(&state, room));
+        }
         let Value::Object(dynamic) = dynamic else {
             unreachable!("dynamic snapshot is an object")
         };
