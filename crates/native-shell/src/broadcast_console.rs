@@ -462,6 +462,8 @@ mod tests {
         use egui::{Event, Pos2};
         use serde_json::json;
         let platform = crate::test_platform::Platform::open(|path, _| match path {
+            "/x/web-interface/nav" => json!({"code":-400}),
+            "/x/emote/user/panel/web" => json!({"code":0,"data":{"packages":[]}}),
             "/room/v2/Room/room_id_by_uid" => json!({"code":0,"data":{"room_id":123}}),
             "/room/v1/Room/get_info" => {
                 json!({"code":0,"data":{"uid":42,"room_id":123,"title":"Fixture title","parent_area_id":2,"area_id":86,"live_status":0}})
@@ -489,6 +491,7 @@ mod tests {
             move || {
                 let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;
                 preview.seed_broadcast_fixture(port)?;
+                preview.inject_chat_fixture(port)?;
                 preview.inject_obs_process(|_| {
                     Err(danmakuvoice_engine::obs::ObsError::NotInstalled)
                 })?;
@@ -519,7 +522,11 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            (app.first_snapshot, app.drawer, labels)
+            (
+                app.first_snapshot && !app.bridge.as_ref().unwrap().pending,
+                app.drawer,
+                labels,
+            )
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -545,8 +552,8 @@ mod tests {
                 ]);
             }
             loop {
-                let (_, _, labels) = frame(vec![]);
-                if let Some((_, pos)) = labels.iter().find(|(label, _)| label == target) {
+                let (ready, _, labels) = frame(vec![]);
+                if ready && let Some((_, pos)) = labels.iter().find(|(label, _)| label == target) {
                     position = *pos;
                     break;
                 }

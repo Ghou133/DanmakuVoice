@@ -69,6 +69,16 @@ impl crate::OfflinePreview {
     }
 
     #[cfg(feature = "qa-native-chat")]
+    pub fn inject_chat_fixture(&self, port: u16) -> Result<(), String> {
+        let mut state = self.app.lock()?;
+        if !state.saved_account_qr || state.bili_user_id != Some(42) {
+            return Err("需要合成账号 42".into());
+        }
+        state.chat_fixture = Some((port, state.bili_profile_epoch));
+        Ok(())
+    }
+
+    #[cfg(feature = "qa-native-chat")]
     pub fn seed_chat_fixture(&self, port: u16) -> Result<(), String> {
         let mut state = self.app.lock()?;
         if !state.saved_account_qr || state.bili_user_id.is_some() {
