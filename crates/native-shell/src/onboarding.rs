@@ -172,6 +172,7 @@ struct Attempt {
 #[derive(Default)]
 pub struct Guide {
     account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
+    changing_account: bool,
     awaiting_lake: bool,
     resumed_preset: Option<String>,
     step: Step,
@@ -191,6 +192,13 @@ pub enum LakeAction {
 }
 
 impl Guide {
+    pub fn change_account() -> Self {
+        let mut guide = Self::default();
+        guide.changing_account = true;
+        guide.step = Step::Room;
+        guide
+    }
+
     pub fn resume(view: &OnboardingView) -> Self {
         let mut guide = Self::default();
         if let Some(target) = view.target() {
@@ -406,7 +414,7 @@ impl Guide {
         self.guard_room(v);
         let t = |zh, en| if english { en } else { zh };
         if self.step == Step::Room {
-            if ui.button(t("返回", "Back")).clicked() {
+            if !self.changing_account && ui.button(t("返回", "Back")).clicked() {
                 login.dismiss();
                 self.account_view = None;
                 self.page(Step::Welcome);
@@ -416,6 +424,7 @@ impl Guide {
             let snapshot = login.snapshot();
             if let Some(target) = v.target()
                 && (matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
+                    && (!self.changing_account || self.room == Some(target))
                     || matches!(snapshot.phase, crate::native_login_trial_host::Phase::Active(
                         danmakuvoice::NativeBiliQrStatus::OwnRoomReady { uid, room }) if (uid, room) == target))
             {

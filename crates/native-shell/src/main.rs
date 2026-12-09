@@ -1701,10 +1701,7 @@ impl eframe::App for App {
                                     }
                                     None => {}
                                 }
-                            } else if ui
-                                .button(tr("返回预览设置", "Back to preview settings"))
-                                .clicked()
-                            {
+                            } else if ui.button(tr("返回设置", "Back to settings")).clicked() {
                                 if let Some(login) =
                                     self.bridge.as_ref().and_then(|b| b.login.as_ref())
                                 {
@@ -1740,26 +1737,42 @@ impl eframe::App for App {
                                     return;
                                 }
                             }
-                            if b.login.is_some()
+                            if let Some(login) = &b.login
                                 && b.room.is_none()
                                 && !self.rule_toggles_open
                                 && !self.backup_open
                                 && self.readings.is_none()
-                                && let Some(entry) = b
+                            {
+                                if let Some(entry) = b
                                     .view
                                     .as_ref()
                                     .and_then(|v| v.onboarding.reconnect_entry(v.revision))
-                            {
-                                let label = format!(
-                                    "{} {}",
-                                    tr("连接直播间", "Connect to room"),
-                                    entry.room
-                                );
+                                {
+                                    let label = format!(
+                                        "{} {}",
+                                        tr("连接直播间", "Connect to room"),
+                                        entry.room
+                                    );
+                                    if ui
+                                        .add_enabled(!b.pending, egui::Button::new(label))
+                                        .clicked()
+                                    {
+                                        b.enter_room(entry);
+                                        return;
+                                    }
+                                }
                                 if ui
-                                    .add_enabled(!b.pending, egui::Button::new(label))
+                                    .add_enabled(
+                                        !b.pending,
+                                        egui::Button::new(tr(
+                                            "扫码更换或重新核验账号",
+                                            "Change or verify account",
+                                        )),
+                                    )
                                     .clicked()
                                 {
-                                    b.enter_room(entry);
+                                    login.dismiss();
+                                    self.guide = Some(onboarding::Guide::change_account());
                                     return;
                                 }
                             }
@@ -2686,6 +2699,43 @@ mod navigation_tests {
             }
             let b = app.bridge.as_ref().unwrap();
             assert!(b.room.is_none() && b.room_cancel.is_none());
+            let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert_eq!(
+                labels.iter().any(|s| s == "扫码更换或重新核验账号"),
+                account
+            );
+            if account {
+                for label in ["扫码更换或重新核验账号", "返回设置"] {
+                    let (_, pos) = scene_frame_at(&mut app, &ctx, vec![], Some(label));
+                    for pressed in [true, false] {
+                        scene_frame(
+                            &mut app,
+                            &ctx,
+                            vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        );
+                    }
+                    let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                    if label == "扫码更换或重新核验账号" {
+                        assert!(labels.iter().any(|s| s == "开始哔哩哔哩登录"));
+                        assert!(!labels.iter().any(|s| s == "继续"));
+                        let login = app.bridge.as_ref().unwrap().login.as_ref().unwrap();
+                        assert!(matches!(
+                            login.snapshot().phase,
+                            crate::native_login_trial_host::Phase::Idle
+                        ));
+                    } else {
+                        assert!(labels.iter().any(|s| s == "播报规则"));
+                    }
+                }
+            }
             if visible {
                 // Simulate clicking a frame rendered before a settings revision change.
                 // The controller must refuse this request before starting any transport.

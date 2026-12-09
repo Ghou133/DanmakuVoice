@@ -1214,6 +1214,24 @@ mod tests {
     }
 
     #[test]
+    fn leaving_account_settings_retires_the_old_room_receipt() {
+        let (host, mut commands) = fixture();
+        assert!(host.begin());
+        let old = take_login(&mut commands);
+        host.dismiss();
+        assert!(matches!(host.snapshot().phase, Phase::Idle));
+        assert!(host.begin());
+        let current = take_login(&mut commands);
+        host.shared.publish(
+            &old,
+            Phase::Active(NativeBiliQrStatus::OwnRoomReady { uid: 11, room: 77 }),
+            &|| panic!("dismissed account updated the settings page"),
+        );
+        assert!(host.snapshot().owner.as_ref() == Some(&current));
+        assert!(matches!(host.snapshot().phase, Phase::Opening));
+    }
+
+    #[test]
     fn begin_is_bounded_and_old_attempt_cannot_cancel_or_publish_into_next() {
         let (host, mut rx) = fixture();
         assert!(matches!(host.snapshot().phase, Phase::Idle));
