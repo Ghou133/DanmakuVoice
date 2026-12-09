@@ -369,6 +369,46 @@ mod tests {
             .unwrap();
         assert_eq!(reset["rules"], before["rules"]);
     }
+    #[tokio::test]
+    async fn checking_saved_rules_does_not_interpret_or_save_a_focused_draft() {
+        use danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest;
+        let core = OfflinePreview::open().unwrap();
+        let before = core.snapshot_since(None).unwrap();
+        let rev = before["config_revision"].as_u64().unwrap();
+        let req = RuleSampleRequest {
+            revision: rev,
+            kind: RuleTemplate::Chat,
+        };
+        let source = before["rules"]["templates"]["danmaku"].as_str().unwrap();
+        let old = core.preview_saved_rule_sample(req).await.unwrap();
+        let mut form = Form::new();
+        let draft = "草稿：{message}";
+        form.type_text(source, rev, draft);
+        assert_eq!(core.preview_saved_rule_sample(req).await.unwrap(), old);
+        assert_eq!(form.draft.as_ref().unwrap().text, draft);
+        assert_eq!(core.snapshot_since(None).unwrap(), before);
+        let saved = form.click(source, rev, true, Control::Save);
+        let after = core
+            .edit_event_rules(RulePanelEdit {
+                revision: rev,
+                danmaku_template: Some(saved[0].clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let rev2 = after["config_revision"].as_u64().unwrap();
+        assert!(core.preview_saved_rule_sample(req).await.is_err());
+        assert_eq!(
+            core.preview_saved_rule_sample(RuleSampleRequest {
+                revision: rev2,
+                ..req
+            })
+            .await
+            .unwrap()
+            .text,
+            "草稿：晚上好"
+        );
+    }
     #[test]
     fn long_multiline_template_keeps_actions_in_the_viewport() {
         let source = "custom {message}";

@@ -2,6 +2,7 @@
 //! can neither supply a full rule set nor select a profile or device.
 use super::OfflinePreview;
 pub mod gift_group;
+pub mod sample;
 pub use danmakuvoice_engine::rules::MAX_TEMPLATE_BYTES;
 pub use gift_group::{GiftGroupEdit, GiftMergeSettings, RulePanelAction};
 use serde_json::{Value, json};

@@ -89,10 +89,12 @@ enum Command {
     Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
+    RuleSample(danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    RuleSample(Result<danmakuvoice::preview_rule_toggles::sample::RuleSampleResult, String>),
     Backup(Result<BackupReceipt, String>),
     #[cfg(feature = "qa-fixtures")]
     Preset {
@@ -262,6 +264,9 @@ impl Bridge {
                             .block_on(controller.edit_reading(edit))
                             .and_then(View::read),
                     )),
+                    Command::RuleSample(request) => send(Reply::RuleSample(
+                        runtime.block_on(controller.preview_saved_rule_sample(request)),
+                    )),
                     Command::RuleToggle(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_rule_panel(edit))
@@ -296,6 +301,19 @@ impl Bridge {
             .take()?;
         self.pending = false;
         let v = match v {
+            Reply::RuleSample(outcome) => {
+                match outcome {
+                    Ok(sample) => {
+                        if let Some(view) = self.view.as_mut()
+                            && view.revision == sample.request.revision
+                        {
+                            view.rule_toggles.sample = Some(Arc::new(sample));
+                        }
+                    }
+                    Err(err) => self.error = Some(err),
+                }
+                return None;
+            }
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
                 self.backup_reply = Some(receipt);
@@ -381,8 +399,11 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
-    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RulePanelAction) {
-        self.queue_change(Command::RuleToggle(edit));
+    pub fn edit_rule_toggle(&mut self, edit: impl Into<crate::rule_toggles::RulePaneAction>) {
+        self.queue_change(match edit.into() {
+            crate::rule_toggles::RulePaneAction::Edit(e) => Command::RuleToggle(e),
+            crate::rule_toggles::RulePaneAction::Sample(r) => Command::RuleSample(r),
+        });
     }
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
@@ -419,6 +440,41 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn sample_receipts_do_not_mask_existing_notices_or_survive_a_rules_change() {
+        use danmakuvoice::preview_rule_toggles::{
+            RulePanelAction, RulePanelEdit, RuleTemplate, sample::RuleSampleRequest,
+        };
+        let cleanup = Cleanup::default();
+        let mut b = Bridge::open(eframe::egui::Context::default(), cleanup.clone(), false);
+        await_reply(&mut b);
+        let revision = b.view.as_ref().unwrap().revision;
+        let request = RuleSampleRequest {
+            revision,
+            kind: RuleTemplate::Chat,
+        };
+        b.error = Some("existing offline notice".into());
+        b.edit_rule_toggle(crate::rule_toggles::RulePaneAction::Sample(request));
+        await_reply(&mut b);
+        let v = b.view.as_ref().unwrap();
+        assert_eq!(v.revision, revision);
+        assert_eq!(v.rule_toggles.sample.as_ref().unwrap().request, request);
+        assert_eq!(b.error.as_deref(), Some("existing offline notice"));
+        b.edit_rule_toggle(RulePanelAction::Events(RulePanelEdit {
+            revision,
+            danmaku_template: Some("新版：{message}".into()),
+            ..Default::default()
+        }));
+        await_reply(&mut b);
+        assert!(b.view.as_ref().unwrap().rule_toggles.sample.is_none());
+        b.edit_rule_toggle(crate::rule_toggles::RulePaneAction::Sample(request));
+        await_reply(&mut b);
+        assert!(b.error.as_deref().unwrap().contains("已更新"));
+        assert!(b.view.as_ref().unwrap().rule_toggles.sample.is_none());
+        drop(b);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[test]

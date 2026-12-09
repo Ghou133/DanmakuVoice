@@ -1,10 +1,30 @@
 //! Typed, revision-bound controls for the isolated preview only.
 mod gift_group;
+mod sample;
 mod template;
 use danmakuvoice::preview_rule_toggles::{
     GiftMergeSettings, RulePanelAction, RulePanelEdit, RuleTemplate, RuleToggle,
 };
 use eframe::egui::{self, Response, Ui};
+
+use danmakuvoice::preview_rule_toggles::sample::{RuleSampleRequest, RuleSampleResult};
+
+pub enum RulePaneAction {
+    Edit(RulePanelAction),
+    Sample(RuleSampleRequest),
+}
+impl From<RulePanelAction> for RulePaneAction {
+    fn from(value: RulePanelAction) -> Self {
+        Self::Edit(value)
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    Events,
+    Group,
+    Sample,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct RuleToggles {
@@ -12,6 +32,7 @@ pub struct RuleToggles {
     minimum: [f64; 2],
     templates: [String; RuleTemplate::ALL.len()],
     gift_group: GiftMergeSettings,
+    pub(crate) sample: Option<std::sync::Arc<RuleSampleResult>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,36 +109,38 @@ impl RuleToggles {
         revision: u64,
         english: bool,
         enabled: bool,
-    ) -> Option<RulePanelAction> {
+    ) -> Option<RulePaneAction> {
         let id = ui.make_persistent_id("rules-section");
-        let mut group = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let mut section = ui.data(|d| d.get_temp::<Section>(id)).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(
-                &mut group,
-                false,
-                if english {
-                    "Announcement rules"
-                } else {
-                    "播报规则"
-                },
-            );
-            ui.selectable_value(
-                &mut group,
-                true,
-                if english {
-                    "Gift grouping"
-                } else {
-                    "礼物合并"
-                },
-            );
+            for (s, zh, en) in [
+                (Section::Events, "播报规则", "Announcement rules"),
+                (Section::Group, "礼物合并", "Gift grouping"),
+                (Section::Sample, "规则预览", "Rule preview"),
+            ] {
+                ui.selectable_value(&mut section, s, if english { en } else { zh });
+            }
         });
-        ui.data_mut(|d| d.insert_temp(id, group));
-        if group {
-            gift_group::draw(ui, &self.gift_group, revision, english, enabled, |_, _| {})
-                .map(RulePanelAction::GiftGroup)
-        } else {
-            self.draw(ui, revision, english, enabled, |_, _| {})
+        ui.data_mut(|d| d.insert_temp(id, section));
+        match section {
+            Section::Group => {
+                gift_group::draw(ui, &self.gift_group, revision, english, enabled, |_, _| {})
+                    .map(RulePanelAction::GiftGroup)
+                    .map(RulePaneAction::Edit)
+            }
+            Section::Events => self
+                .draw(ui, revision, english, enabled, |_, _| {})
                 .map(RulePanelAction::Events)
+                .map(RulePaneAction::Edit),
+            Section::Sample => sample::draw(
+                ui,
+                self.sample.as_deref(),
+                revision,
+                english,
+                enabled,
+                |_, _| {},
+            )
+            .map(RulePaneAction::Sample),
         }
     }
 

@@ -942,6 +942,22 @@ impl Application {
         serde_json::to_vec_pretty(&export).map_err(display)
     }
 
+    /// Read-only, fixed synthetic events for the isolated native rules pane.
+    /// Unlike a dispatch, reading cannot clear a notice or append a diagnostic.
+    pub(super) fn preview_isolated_rule_sample(
+        &self,
+        sample: crate::preview_rule_toggles::sample::RuleSampleRequest,
+    ) -> Result<RulePreview, String> {
+        let state = self.lock()?;
+        if !state.isolated_preview || !state.network_disabled {
+            return Err("规则样例仅限隔离离线预览".into());
+        }
+        if state.config_snapshot.is_none() || sample.revision != state.config_revision {
+            return Err("规则已更新，请重新预览".into());
+        }
+        state.preview_event(&sample.event())
+    }
+
     pub fn network_disabled(&self) -> Result<bool, String> {
         Ok(self.lock()?.network_disabled)
     }
@@ -2336,10 +2352,14 @@ impl Controller {
 
     fn preview(&self, payload: &Value) -> Result<RulePreview, String> {
         let event: LiveEvent = parse(&payload["event"])?;
+        self.preview_event(&event)
+    }
+
+    fn preview_event(&self, event: &LiveEvent) -> Result<RulePreview, String> {
         let rules = self.store.load_rules().map_err(display)?;
         rules
             .preview(
-                &event,
+                event,
                 &self.store.presets().map_err(display)?,
                 &self.store.bindings().map_err(display)?,
             )
