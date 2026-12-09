@@ -1,13 +1,19 @@
 param(
     [switch]$VerifyOnly,
     [switch]$NativePreview,
-    [switch]$NativeReceiveTrial
+    [switch]$NativeReceiveTrial,
+    [ValidateNotNullOrWhiteSpace()][string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ($NativePreview -and $NativeReceiveTrial) { throw 'Choose one native build configuration.' }
 $native = $NativePreview -or $NativeReceiveTrial
+if ($OutputDirectory) {
+    if (-not $native) { throw '-OutputDirectory requires a native configuration.' }
+    $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    if ((Test-Path -LiteralPath $OutputDirectory) -and (-not (Test-Path -LiteralPath $OutputDirectory -PathType Container) -or @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count)) { throw 'Output directory must be empty.' }
+}
 $packageName = if ($native) { 'danmakuvoice-native' } else { 'danmakuvoice' }
 if ($native -and -not (Test-Path -LiteralPath (Join-Path $sourceRoot 'crates/native-shell/Cargo.toml'))) {
     throw 'This source archive does not contain the native preview target.'
@@ -195,9 +201,20 @@ try {
         $featureArgs = if ($NativeReceiveTrial) { @('--no-default-features', '--features', 'native-receive-trial') } else { @() }
         $packages = @('-p', $packageName)
         if ($native) { $packages += @('-p', 'danmakuvoice-doubao-auth-window') }
+        if ($OutputDirectory) {
+            $targetDir = if ($env:CARGO_TARGET_DIR) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR) } else { Join-Path $sourceRoot 'target' }
+            $packages += @('--target-dir', $targetDir)
+            if ((Get-Content (Join-Path $sourceRoot 'SOURCE-COMMIT.txt') -TotalCount 1) -cnotmatch '^DanmakuVoice source commit: ([a-f0-9]{40})$') { throw 'Missing source commit.' }
+            $commit = $Matches[1]
+            $rustVersion = rustc --version
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot identify Rust toolchain.' }
+        }
         & $cargoPath --config (Join-Path $scratch 'config.toml') build --offline --locked --release `
             --target x86_64-pc-windows-msvc @packages @featureArgs
         if ($LASTEXITCODE -ne 0) { throw "Locked Cargo build failed: $LASTEXITCODE" }
+        if ($OutputDirectory) {
+            & (Join-Path $PSScriptRoot 'write-native-preview.ps1') -BinaryDirectory (Join-Path $targetDir 'x86_64-pc-windows-msvc/release') -OutputDirectory $OutputDirectory -Commit $commit -RustVersion $rustVersion -NativeReceiveTrial:$NativeReceiveTrial
+        }
     } finally {
         Pop-Location
     }
