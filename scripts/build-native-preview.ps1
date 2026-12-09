@@ -98,6 +98,10 @@ try {
         $launcher = '使用独立配置.cmd'
         @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --local-profile') |
             Set-Content -LiteralPath (Join-Path $output $launcher) -Encoding ascii
+        $accountLauncher = '打开账号引导.cmd'
+        @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --account-profile --setup') |
+            Set-Content -LiteralPath (Join-Path $output $accountLauncher) -Encoding ascii
+        $stamp['accountProfileLauncher'] = $accountLauncher
         $stamp['localProfileLauncher'] = $launcher
         $stamp['localProfileSetupRun'] = 'DanmakuVoice-native-preview.exe --local-profile --setup'
     }

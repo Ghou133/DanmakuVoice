@@ -678,6 +678,34 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn saved_account_confirmation_and_room_survive_window_close() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let login = profile.account_qr();
+        let ticket = login.start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        assert!(matches!(
+            login.status(&ticket),
+            Some(NativeBiliQrStatus::OwnRoomReady {
+                uid: FAKE_UID,
+                room: FAKE_ROOM
+            })
+        ));
+        assert!(matches!(
+            profile.app.verified_native_receive_inputs(&ticket),
+            Err(NativeBiliQrError::Unavailable)
+        ));
+        drop(profile);
+        let reopened = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let view = reopened.snapshot_since(None).unwrap();
+        assert_eq!(view["account"]["user_id"], FAKE_UID);
+        assert_eq!(view["setup"]["uid"], FAKE_UID);
+        assert_eq!(view["setup"]["room_id"], FAKE_ROOM);
+        assert_eq!(view["onboarding_done"], false);
+        assert!(reopened.account_qr().status(&ticket).is_none());
+    }
+
+    #[tokio::test]
     async fn native_receive_authority_checks_exact_current_ticket_and_saved_uid() {
         let first_dir = tempfile::tempdir().unwrap();
         let other_dir = tempfile::tempdir().unwrap();

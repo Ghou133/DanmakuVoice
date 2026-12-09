@@ -1,7 +1,10 @@
 //! One explicit, attempt-scoped login trial. No profile or provider request
 //! is opened by startup, drawing, or an idle worker.
+#[cfg(feature = "native-login-trial")]
 use crate::bridge::Cleanup;
-use danmakuvoice::{NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeLoginTrial};
+#[cfg(feature = "native-login-trial")]
+use danmakuvoice::NativeLoginTrial;
+use danmakuvoice::{NativeAccountQr, NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus};
 #[cfg(feature = "native-receive-trial")]
 use danmakuvoice::{
     NativeReceiveError, NativeReceivePhase, NativeReceiveTrial, NativeReceiveView,
@@ -11,7 +14,6 @@ use std::{
     future::{Future, poll_fn},
     sync::{Arc, Mutex, MutexGuard},
     task::Poll,
-    thread,
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc};
@@ -387,7 +389,62 @@ pub(crate) struct NativeLoginTrialHost {
     tx: Option<mpsc::Sender<Command>>,
 }
 
+/// This worker borrows the same profile as the settings bridge through its Arc.
+/// It has no route to temporary trial reception.
+pub(crate) struct SavedLoginWorker {
+    shared: Arc<Shared>,
+    rx: mpsc::Receiver<Command>,
+}
+
+impl SavedLoginWorker {
+    pub(crate) async fn run(
+        mut self,
+        profile: Arc<danmakuvoice::OfflinePreview>,
+        wake: impl Fn(),
+        changed: impl Fn(),
+    ) {
+        while let Some(command) = self.rx.recv().await {
+            #[cfg(not(feature = "native-receive-trial"))]
+            let Command::BeginLogin(owner) = command;
+            #[cfg(feature = "native-receive-trial")]
+            let Command::BeginLogin(owner) = command else {
+                continue;
+            };
+            if !self.shared.owns(&owner) {
+                self.shared
+                    .finish_cancel(&owner, NativeBiliQrStatus::Canceled, &wake);
+                continue;
+            }
+            let login = profile.account_qr();
+            match login.start() {
+                Ok(ticket) => {
+                    drive_attempt(&login, &owner, &ticket, &self.shared, &wake).await;
+                    changed();
+                }
+                Err(_) => {
+                    self.shared.publish(&owner, Phase::Unavailable, &wake);
+                    self.shared
+                        .finish_cancel(&owner, NativeBiliQrStatus::Canceled, &wake);
+                }
+            }
+        }
+    }
+}
+
 impl NativeLoginTrialHost {
+    pub(crate) fn saved() -> (Self, SavedLoginWorker) {
+        let shared = Arc::new(Shared::new(false));
+        let (tx, rx) = mpsc::channel(1);
+        (
+            Self {
+                shared: shared.clone(),
+                tx: Some(tx),
+            },
+            SavedLoginWorker { shared, rx },
+        )
+    }
+
+    #[cfg(feature = "native-login-trial")]
     pub(crate) fn open(
         wake: impl Fn() + Send + Sync + 'static,
         cleanup: Cleanup,
@@ -403,6 +460,7 @@ impl NativeLoginTrialHost {
         Self::open_internal(wake, cleanup, true)
     }
 
+    #[cfg(feature = "native-login-trial")]
     fn open_internal(
         wake: impl Fn() + Send + Sync + 'static,
         cleanup: Cleanup,
@@ -412,7 +470,7 @@ impl NativeLoginTrialHost {
         let (tx, rx) = mpsc::channel(1);
         let state = shared.clone();
         let reporter = cleanup.clone();
-        let worker = thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("danmakuvoice-native-login-trial".into())
             .spawn(move || {
                 let result = tokio::runtime::Builder::new_current_thread()
@@ -631,6 +689,15 @@ impl NativeLoginTrialHost {
         true
     }
 
+    pub(crate) fn dismiss(&self) {
+        let mut state = self.shared.lock();
+        if state.owner.take().is_some() {
+            state.phase = Phase::Idle;
+            drop(state);
+            self.shared.interrupt.notify_one();
+        }
+    }
+
     pub(crate) fn request_close(&mut self) {
         {
             let mut visible = self.shared.lock();
@@ -652,6 +719,7 @@ impl Drop for NativeLoginTrialHost {
     }
 }
 
+#[cfg(feature = "native-login-trial")]
 async fn run(
     mut rx: mpsc::Receiver<Command>,
     shared: &Shared,
@@ -726,7 +794,7 @@ async fn run(
             let trial = trial.as_ref().expect("trial has been initialized");
             match trial.start() {
                 Ok(ticket) => {
-                    drive_attempt(trial, &owner, &ticket, shared, wake).await;
+                    drive_attempt(&trial.account_qr(), &owner, &ticket, shared, wake).await;
                     #[cfg(feature = "native-receive-trial")]
                     if matches!(
                         trial.status(&ticket),
@@ -913,7 +981,7 @@ fn receive_is_terminal(phase: NativeReceivePhase) -> bool {
 mod receive_actor_tests;
 
 async fn drive_attempt(
-    trial: &NativeLoginTrial,
+    trial: &NativeAccountQr<'_>,
     owner: &AttemptId,
     ticket: &NativeBiliQrAttempt,
     shared: &Shared,
@@ -992,7 +1060,7 @@ async fn drive_attempt(
 }
 
 fn cancel_current(
-    trial: &NativeLoginTrial,
+    trial: &NativeAccountQr<'_>,
     owner: &AttemptId,
     ticket: &NativeBiliQrAttempt,
     shared: &Shared,
@@ -1119,10 +1187,9 @@ fn same_phase(a: &Phase, b: &Phase) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        cell::Cell,
-        sync::atomic::{AtomicBool, Ordering},
-    };
+    use std::cell::Cell;
+    #[cfg(feature = "native-login-trial")]
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::oneshot;
 
     fn take_login(rx: &mut mpsc::Receiver<Command>) -> AttemptId {
@@ -1263,6 +1330,7 @@ mod tests {
             });
     }
 
+    #[cfg(feature = "native-login-trial")]
     #[test]
     fn unstarted_worker_has_deterministic_post_loop_cleanup() {
         let cleaned = Cleanup::default();

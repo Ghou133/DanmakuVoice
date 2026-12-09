@@ -18,6 +18,7 @@ pub(crate) enum LoginTrialAction {
 
 #[derive(Default)]
 pub(crate) struct NativeLoginTrialView {
+    saved: bool,
     owner: Option<AttemptId>,
     suppressed: Option<AttemptId>,
     texture: Option<QrTexture>,
@@ -65,6 +66,13 @@ impl<'a> ScanImage<'a> {
 }
 
 impl NativeLoginTrialView {
+    pub(crate) fn saved() -> Self {
+        Self {
+            saved: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -152,10 +160,17 @@ impl NativeLoginTrialView {
 
         fixed(
             ui,
-            t((
-                "登录试用仅使用本次独立档案。开始后才会连接哔哩哔哩，不会接入直播弹幕。",
-                "This trial uses a separate temporary profile. It contacts Bilibili only after you start and does not connect to live chat.",
-            )),
+            if self.saved {
+                t((
+                    "扫码确认后，账号将保存在本机的原生配置中。",
+                    "After confirmation, your account is saved in this native profile.",
+                ))
+            } else {
+                t((
+                    "登录试用仅使用本次独立档案。开始后才会连接哔哩哔哩，不会接入直播弹幕。",
+                    "This trial uses a separate temporary profile. It contacts Bilibili only after you start and does not connect to live chat.",
+                ))
+            },
         );
         ui.separator();
         fixed(ui, egui::RichText::new(t(text.heading)).strong());
@@ -394,8 +409,8 @@ fn phase_text(phase: &Phase) -> PhaseText {
             ))
             .cancel(CANCEL),
             Stage::AccountSavedResolvingRoom { uid } => plain((
-                "账号已保存到本次试用档案，正在核验本人房间。",
-                "Account saved to this trial profile. Verifying its own room.",
+                "账号已保存，正在核验本人房间。",
+                "Account saved. Verifying its own room.",
             ))
             .uid(*uid)
             .cancel(("取消房间核验", "Cancel room verification")),
@@ -409,8 +424,8 @@ fn phase_text(phase: &Phase) -> PhaseText {
                 .start()
             },
             Stage::AccountSavedWithoutRoom { uid, reason } => plain((
-                "账号已保留在试用档案中，房间未核验。",
-                "Account retained in the trial profile. Its room was not verified.",
+                "账号已保存，房间未核验。",
+                "Account saved. Its room was not verified.",
             ))
             .uid(*uid)
             .note(match reason {

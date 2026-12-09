@@ -92,6 +92,7 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    Refresh,
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
     LoadModelReference(u64, String),
@@ -155,6 +156,8 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
+    account_changed: Arc<std::sync::atomic::AtomicBool>,
     tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -259,6 +262,21 @@ impl Bridge {
         Self::open_with_output(ctx, cleanup, demo_voice, AuditionOutput::SelectedDevice)
     }
 
+    pub fn open_account(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        parent: Option<PathBuf>,
+    ) -> Self {
+        Self::open_worker(
+            ctx,
+            cleanup,
+            false,
+            AuditionOutput::SelectedDevice,
+            true,
+            move || OfflinePreview::open_account_profile(parent.as_deref()),
+        )
+    }
+
     pub fn open_saved(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
@@ -269,6 +287,7 @@ impl Bridge {
             cleanup,
             false,
             AuditionOutput::SelectedDevice,
+            false,
             move || OfflinePreview::open_saved(parent.as_deref()),
         )
     }
@@ -279,7 +298,14 @@ impl Bridge {
         demo_voice: bool,
         output: AuditionOutput,
     ) -> Self {
-        Self::open_worker(ctx, cleanup, demo_voice, output, OfflinePreview::open)
+        Self::open_worker(
+            ctx,
+            cleanup,
+            demo_voice,
+            output,
+            false,
+            OfflinePreview::open,
+        )
     }
 
     fn open_worker(
@@ -287,6 +313,7 @@ impl Bridge {
         cleanup: Cleanup,
         demo_voice: bool,
         output: AuditionOutput,
+        account: bool,
         open: impl FnOnce() -> Result<OfflinePreview, String> + Send + 'static,
     ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
@@ -296,6 +323,11 @@ impl Bridge {
         let out = result.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let closing = stop.clone();
+        let (login, login_worker) = account
+            .then(crate::native_login_trial_host::NativeLoginTrialHost::saved)
+            .unzip();
+        let account_changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let changed = account_changed.clone();
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -333,6 +365,19 @@ impl Bridge {
                     return;
                 }
             }
+            let controller = Arc::new(controller);
+            let login_task = login_worker.map(|worker| {
+                let wake = ctx.clone();
+                let notify = ctx.clone();
+                runtime.spawn(worker.run(
+                    controller.clone(),
+                    move || wake.request_repaint(),
+                    move || {
+                        changed.store(true, std::sync::atomic::Ordering::Release);
+                        notify.request_repaint();
+                    },
+                ))
+            });
             // The metadata sent to the GUI neither owns nor extends this lease.
             let mut backup_lease = None;
             // Keep the controller runtime polling while the window awaits user input.
@@ -496,13 +541,21 @@ impl Bridge {
                     Command::Setting(a) => send(Reply::View(
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
+                    Command::Refresh => send(Reply::View(
+                        controller.snapshot_since(None).and_then(View::read),
+                    )),
                     Command::History(h) => send(Reply::History(h.execute(&controller))),
                 };
+            }
+            if let Some(task) = login_task {
+                runtime.block_on(task).expect("saved account worker failed");
             }
         });
         *cleanup.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
         Self {
             tx: Some(tx),
+            login,
+            account_changed,
             result,
             stop,
             pending: true,
@@ -524,6 +577,16 @@ impl Bridge {
             alias_reply: None,
         }
     }
+    pub(crate) fn refresh_account(&mut self) {
+        if !self.pending
+            && self
+                .account_changed
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.queue_change(Command::Refresh);
+        }
+    }
+
     pub fn receive(&mut self) -> Option<View> {
         let v = self
             .result
@@ -893,6 +956,7 @@ impl Drop for Bridge {
             cancel.cancel();
         }
         self.stop.store(true, std::sync::atomic::Ordering::Release);
+        drop(self.login.take());
         drop(self.tx.take());
     }
 }
@@ -963,6 +1027,41 @@ mod tests {
             }
         }
         action
+    }
+
+    #[test]
+    fn saved_account_guide_requests_login_only_on_the_explicit_button() {
+        use crate::native_login_trial_host::{NativeLoginTrialHost, Phase};
+        let parent = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge =
+            Bridge::open_account(ctx.clone(), cleanup.clone(), Some(parent.path().into()));
+        await_reply(&mut bridge);
+        assert!(matches!(
+            bridge.login.as_ref().unwrap().snapshot().phase,
+            Phase::Idle
+        ));
+        // Keep the command receiver unpolled while exercising actual egui buttons.
+        let (host, _worker) = NativeLoginTrialHost::saved();
+        let view = &bridge.view.as_ref().unwrap().onboarding;
+        let mut guide = crate::onboarding::Guide::default();
+        let mut press = |label| {
+            click::<()>(&ctx, label, |ui| {
+                guide.show_account(ui, view, false, &host);
+                None
+            });
+        };
+        press("开始");
+        assert!(matches!(host.snapshot().phase, Phase::Idle));
+        press("开始哔哩哔哩登录");
+        assert!(matches!(host.snapshot().phase, Phase::Opening));
+        press("返回");
+        assert!(matches!(host.snapshot().phase, Phase::Idle));
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(3)).unwrap();
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        assert!(reopened.snapshot_since(None).unwrap()["account"]["user_id"].is_null());
     }
 
     #[test]
@@ -1067,6 +1166,7 @@ mod tests {
             cleanup.clone(),
             false,
             AuditionOutput::SelectedDevice,
+            false,
             move || {
                 gate.recv().unwrap();
                 OfflinePreview::open_saved(Some(&path))

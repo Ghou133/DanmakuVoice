@@ -161,6 +161,7 @@ struct Attempt {
 
 #[derive(Default)]
 pub struct Guide {
+    account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
     awaiting_lake: bool,
     resumed_preset: Option<String>,
     step: Step,
@@ -377,6 +378,71 @@ impl Guide {
             self.page(Step::Voice);
         }
     }
+    pub(crate) fn suspend_account(&mut self) {
+        if let Some(view) = self.account_view.as_mut() {
+            view.suspend_texture();
+        }
+    }
+
+    pub(crate) fn show_account(
+        &mut self,
+        ui: &mut egui::Ui,
+        v: &OnboardingView,
+        english: bool,
+        login: &crate::native_login_trial_host::NativeLoginTrialHost,
+    ) {
+        use crate::native_login_trial_view::{LoginTrialAction, NativeLoginTrialView};
+        self.guard_room(v);
+        let t = |zh, en| if english { en } else { zh };
+        if self.step == Step::Room {
+            if ui.button(t("返回", "Back")).clicked() {
+                login.dismiss();
+                self.account_view = None;
+                self.page(Step::Welcome);
+                return;
+            }
+            ui.heading(t("连接直播间", "Connect a room"));
+            let snapshot = login.snapshot();
+            if let Some(target) = v.target()
+                && (matches!(snapshot.phase, crate::native_login_trial_host::Phase::Idle)
+                    || matches!(snapshot.phase, crate::native_login_trial_host::Phase::Active(
+                        danmakuvoice::NativeBiliQrStatus::OwnRoomReady { uid, room }) if (uid, room) == target))
+            {
+                ui.label(format!("{}: {}", t("直播间", "Room"), target.1));
+                if ui.button(t("继续", "Continue")).clicked() {
+                    login.dismiss();
+                    self.account_view = None;
+                    self.room = Some(target);
+                    self.page(Step::Voice);
+                    return;
+                }
+            }
+            let view = self
+                .account_view
+                .get_or_insert_with(|| Box::new(NativeLoginTrialView::saved()));
+            match view.show(ui, &snapshot, english) {
+                Some(LoginTrialAction::Begin) => {
+                    login.begin();
+                }
+                Some(LoginTrialAction::Cancel(owner)) => {
+                    login.cancel(&owner);
+                }
+                None => {}
+            }
+        } else if self.step == Step::Welcome {
+            ui.heading(t("超绝可爱弹幕姬", "DanmakuVoice"));
+            ui.label(t(
+                "把直播间的弹幕，读成你喜欢的声音。",
+                "Hear live chat in the voice you like.",
+            ));
+            if ui.button(t("开始", "Start")).clicked() {
+                self.page(Step::Room);
+            }
+        } else {
+            self.show(ui, v, english);
+        }
+    }
+
     /// The normal native entry point never dispatches a login request. Tests
     /// drive the same controls and inject scoped, synthetic replies directly.
     pub fn show(&mut self, ui: &mut egui::Ui, v: &OnboardingView, english: bool) {

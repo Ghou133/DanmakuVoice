@@ -28,9 +28,7 @@ mod history;
 mod live_fixture;
 #[cfg(feature = "qa-fixtures")]
 mod live_fixture_scene;
-#[cfg(feature = "native-login-trial")]
 mod native_login_trial_host;
-#[cfg(feature = "native-login-trial")]
 mod native_login_trial_view;
 #[cfg(feature = "native-receive-trial")]
 mod native_receive_trial_view;
@@ -81,6 +79,7 @@ struct Options {
     settings: bool,
     setup: bool,
     local_profile: Option<ProfileHome>,
+    account_profile: bool,
     tray: bool,
     fixture: bool,
     synthetic_feed: bool,
@@ -137,7 +136,8 @@ impl Options {
             });
         }
 
-        if args.peek().and_then(|arg| arg.to_str()) == Some("--local-profile") {
+        let account_profile = args.peek().and_then(|arg| arg.to_str()) == Some("--account-profile");
+        if account_profile || args.peek().and_then(|arg| arg.to_str()) == Some("--local-profile") {
             args.next();
             let home = if args
                 .peek()
@@ -151,14 +151,20 @@ impl Options {
                 None => false,
                 Some(arg) if arg == "--setup" && args.next().is_none() => true,
                 _ => {
-                    return Err(
-                        "usage: --local-profile [absolute parent directory] [--setup]".into(),
-                    );
+                    return Err(format!(
+                        "usage: {} [absolute parent directory] [--setup]",
+                        if account_profile {
+                            "--account-profile"
+                        } else {
+                            "--local-profile"
+                        }
+                    ));
                 }
             };
             return Ok(Self {
                 engine: true,
                 local_profile: Some(home),
+                account_profile,
                 setup,
                 ..Default::default()
             });
@@ -680,6 +686,9 @@ impl App {
         }
         self.leave = Default::default();
         self.readings = None;
+        if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
+            login.dismiss();
+        }
         self.guide = None;
         self.options.setup = false;
         match dest {
@@ -699,6 +708,11 @@ impl App {
 }
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(guide) = &mut self.guide
+            && ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        {
+            guide.suspend_account();
+        }
         #[cfg(feature = "native-receive-trial")]
         if let Some(trial) = &mut self.receive_trial {
             trial.logic(ctx, _frame);
@@ -790,6 +804,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(b) = self.bridge.as_mut() {
+            b.refresh_account();
             let was_pending = b.pending;
             if let Some(v) = b.receive() {
                 if self
@@ -1597,7 +1612,11 @@ impl eframe::App for App {
                             && let Some(b) = &mut self.bridge
                             && let Some(v) = &b.view
                         {
-                            g.show(ui, &v.onboarding, english);
+                            if let Some(login) = &b.login {
+                                g.show_account(ui, &v.onboarding, english, login);
+                            } else {
+                                g.show(ui, &v.onboarding, english);
+                            }
                             if self.options.setup {
                                 if let Some(error) = &b.error {
                                     ui.label(error);
@@ -1622,6 +1641,11 @@ impl eframe::App for App {
                                 .button(tr("返回预览设置", "Back to preview settings"))
                                 .clicked()
                             {
+                                if let Some(login) =
+                                    self.bridge.as_ref().and_then(|b| b.login.as_ref())
+                                {
+                                    login.dismiss();
+                                }
                                 self.guide = None;
                             }
                             return;
@@ -1800,6 +1824,9 @@ impl eframe::App for App {
                 b.diagnostics = None;
             }
             self.obs_pane = Default::default();
+            if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
+                login.dismiss();
+            }
             self.guide = None;
             self.readings = None;
             self.rule_toggles_open = false;
@@ -2200,6 +2227,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let receive_mode = false;
     let title = if receive_mode {
         "DanmakuVoice · 接收试用"
+    } else if options.account_profile {
+        "DanmakuVoice · 原生账号配置"
     } else {
         "DanmakuVoice · 原生离线预览"
     };
@@ -2243,7 +2272,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ProfileHome::UserLocal => None,
                         ProfileHome::Directory(p) => Some(p),
                     };
-                    bridge::Bridge::open_saved(cc.egui_ctx.clone(), thread_cleanup.clone(), parent)
+                    if options.account_profile {
+                        bridge::Bridge::open_account(
+                            cc.egui_ctx.clone(),
+                            thread_cleanup.clone(),
+                            parent,
+                        )
+                    } else {
+                        bridge::Bridge::open_saved(
+                            cc.egui_ctx.clone(),
+                            thread_cleanup.clone(),
+                            parent,
+                        )
+                    }
                 } else {
                     bridge::Bridge::open(
                         cc.egui_ctx.clone(),
@@ -2762,6 +2803,19 @@ mod fixture_arguments {
             assert!(parse(&["--local-profile", flag]).is_err());
             assert!(parse(&[flag, "--local-profile"]).is_err());
         }
+    }
+
+    #[test]
+    fn account_profile_is_an_explicit_saved_entry() {
+        let selected = parse(&["--account-profile", "--setup"]).unwrap();
+        assert!(selected.engine && selected.account_profile && selected.setup);
+        assert!(matches!(
+            selected.local_profile,
+            Some(crate::ProfileHome::UserLocal)
+        ));
+        assert!(!parse(&[]).unwrap().account_profile);
+        assert!(!parse(&["--local-profile"]).unwrap().account_profile);
+        assert!(parse(&["--account-profile", "--capture", "scan.png"]).is_err());
     }
 
     #[test]
