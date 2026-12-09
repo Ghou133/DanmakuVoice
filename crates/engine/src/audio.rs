@@ -210,8 +210,9 @@ impl AudioProgressReader {
             channels: self.channels,
         };
         let progress = writer.progress();
-        (progress.job_id == job_id && progress.queued_ms > 0)
-            .then(|| (progress.played_ms as f64 / progress.queued_ms as f64).clamp(0.0, 1.0) as f32)
+        let total_ms = progress.played_ms as f64 + progress.queued_ms as f64;
+        (progress.job_id == job_id && total_ms > 0.0)
+            .then(|| (progress.played_ms as f64 / total_ms) as f32)
     }
 }
 
@@ -883,12 +884,24 @@ async fn caption_progress_tracks_only_the_active_writer_job() {
         .push_interleaved(17, &[0.25; 90], &CancellationToken::new())
         .await
         .unwrap();
+    assert_eq!(reader.fraction_for(17), Some(0.0));
     assert_eq!(writer.render_test_frames(30), vec![0.25; 30]);
     assert_eq!(reader.fraction_for(18), None);
-    assert_eq!(reader.fraction_for(17), Some(0.5));
+    assert_eq!(reader.fraction_for(17), Some(1.0 / 3.0));
+    assert_eq!(writer.render_test_frames(30), vec![0.25; 30]);
+    assert_eq!(reader.fraction_for(17), Some(2.0 / 3.0));
     assert_eq!(writer.render_test_frames(30), vec![0.25; 30]);
     assert_eq!(reader.fraction_for(17), Some(1.0));
+    writer.activate(18);
+    assert_eq!(reader.fraction_for(17), None);
+    assert_eq!(reader.fraction_for(18), None);
+    writer
+        .push_interleaved(18, &[0.25; 30], &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(reader.fraction_for(18), Some(0.0));
     writer.cancel_active();
+    assert_eq!(reader.fraction_for(18), None);
     assert_eq!(reader.fraction_for(17), None);
     drop(writer);
     assert_eq!(reader.fraction_for(17), None);

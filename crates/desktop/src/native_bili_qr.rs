@@ -921,7 +921,9 @@ mod receive_authority_tests {
                 .await
                 .unwrap();
             writer.fill_fixture_output(&mut [0.; 30]);
-            assert_eq!(speaking.caption_fraction(), Some(0.5));
+            assert_eq!(speaking.caption_fraction(), Some(1.0 / 3.0));
+            writer.fill_fixture_output(&mut [0.; 60]);
+            assert_eq!(speaking.caption_fraction(), Some(1.0));
             writer.cancel_active();
             assert_eq!(speaking.caption_fraction(), None);
             release.send(()).unwrap();
