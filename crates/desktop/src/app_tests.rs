@@ -5928,3 +5928,41 @@ fn isolated_diagnostics_report_projects_only_status_codes() {
     assert!(!report.contains("cookie="));
     assert_eq!(preview.snapshot_since(None).unwrap(), before);
 }
+
+#[tokio::test]
+async fn c22_reviewed_profile_clear() {
+    let profile = crate::OfflinePreview::open().unwrap();
+    let dir = profile.app.data_dir().unwrap();
+    let db = rusqlite::Connection::open(dir.join("danmakuvoice.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO protected_secrets VALUES ('c22',x'434D');")
+        .unwrap();
+    std::fs::write(dir.join("unknown"), b"keep").unwrap();
+    let rev = profile.snapshot_since(None).unwrap()["config_revision"]
+        .as_u64()
+        .unwrap();
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM protected_secrets WHERE key='c22'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        profile
+            .clear_reviewed_profile(rev.wrapping_add(1))
+            .await
+            .is_err()
+    );
+    std::fs::create_dir(dir.join("webview")).unwrap();
+    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert_eq!(count(), 1);
+    std::fs::remove_dir(dir.join("webview")).unwrap();
+    db.execute_batch("CREATE TRIGGER c22_fault BEFORE DELETE ON protected_secrets BEGIN SELECT RAISE(ABORT,'fixture-only'); END;").unwrap();
+    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert_eq!(count(), 1);
+    db.execute_batch("DROP TRIGGER c22_fault").unwrap();
+    profile.clear_reviewed_profile(rev).await.unwrap();
+    assert_eq!(count(), 0);
+    assert_eq!(std::fs::read(dir.join("unknown")).unwrap(), b"keep");
+}
