@@ -20,6 +20,9 @@ struct Lake {
 
 impl Lake {
     fn new(parent: PathBuf) -> Self {
+        Self::profile(parent, false)
+    }
+    fn profile(parent: PathBuf, viewers: bool) -> Self {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, true).unwrap();
         let pcm = AudioWriter::memory_fixture(24_000, 32_768);
@@ -32,7 +35,13 @@ impl Lake {
             false,
             AuditionOutput::Memory(pcm.clone()),
             false,
-            move || OfflinePreview::open_account_profile(Some(&parent)),
+            move || {
+                let preview = OfflinePreview::open_account_profile(Some(&parent))?;
+                if viewers {
+                    preview.seed_viewer_fixture()?;
+                }
+                Ok(preview)
+            },
         ));
         let mut lake = Self {
             ctx,
@@ -155,6 +164,34 @@ fn setup(parent: &std::path::Path) -> PathBuf {
     prefs.muted = false;
     db.save_desktop_preferences(&prefs).unwrap();
     path
+}
+
+#[test]
+fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
+    let parent = tempfile::tempdir().unwrap();
+    setup(parent.path());
+    let mut lake = Lake::profile(parent.path().to_owned(), true);
+    lake.app.options.deep = true;
+    lake.until(|lake| !lake.app.bridge.as_ref().unwrap().pending);
+    for _ in 0..50 {
+        lake.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    lake.button("绑定样例", false);
+    lake.until(|lake| !lake.app.bridge.as_ref().unwrap().pending);
+    lake.frame(vec![]);
+    lake.button("试听称呼", false);
+    assert!(lake.result().unwrap_err().contains("声音预设"));
+    lake.button("同名", false);
+    lake.frame(vec![Event::Text("小星".into())]);
+    assert!(lake.app.aliases.has_drafts());
+    lake.button("管理声音", false);
+    lake.until(|lake| lake.app.voice_open);
+    assert!(lake.app.voice_open);
+    let view = lake.app.bridge.as_ref().unwrap().view.as_ref().unwrap();
+    assert!(lake.app.history.voice_scope(&view.history).is_none());
+    assert_eq!(view.readings.viewer_alias("同名"), "小星");
+    lake.finish();
 }
 
 #[test]

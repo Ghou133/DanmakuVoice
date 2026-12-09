@@ -1456,7 +1456,45 @@ impl eframe::App for App {
                         ctx.request_repaint();
                     }
                     let binding = self.history.binding_control(&mut child, v, !b.pending);
-                    if let Some(req) = moderation {
+                    let scope = self.history.voice_scope(&v.history);
+                    let visible = !self.drawer && !self.voice_open && !self.options.setup;
+                    if visible && scope.is_some() && scope == b.viewer_playback {
+                        if let Some(cancel) = &b.lake_cancel {
+                            if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                                cancel.cancel();
+                            }
+                        } else if let Some(result) = &b.lake_result {
+                            child.label(match result {
+                                Ok(()) => tr("试听完成", "Preview complete"),
+                                Err(error) => error,
+                            });
+                        }
+                    }
+                    let action = visible
+                        .then(|| {
+                            self.history.voice_control(
+                                &mut child,
+                                v,
+                                &mut self.aliases,
+                                !b.pending,
+                                b.lake_cancel.is_some(),
+                            )
+                        })
+                        .flatten();
+                    if action == Some(true) {
+                        self.voice_open = true;
+                        ctx.request_repaint();
+                    } else if action == Some(false)
+                        && let Some((session, sequence)) = scope
+                    {
+                        b.audition_lake(
+                            danmakuvoice::preview_sounds::LakeAudition::Viewer {
+                                session,
+                                sequence,
+                            },
+                            v.revision,
+                        );
+                    } else if let Some(req) = moderation {
                         b.moderate_viewer(req);
                     } else if let Some(edit) = binding {
                         b.edit_viewer_voice(edit);
@@ -1530,11 +1568,36 @@ impl eframe::App for App {
                     }
                 }
             }
+            if let Some(b) = &mut self.bridge
+                && let Some(scope) = &b.viewer_playback
+            {
+                if !self.options.deep
+                    || self.voice_open
+                    || self.drawer
+                    || self.options.setup
+                    || b.view
+                        .as_ref()
+                        .and_then(|v| self.history.voice_scope(&v.history))
+                        .as_ref()
+                        != Some(scope)
+                {
+                    if let Some(cancel) = &b.lake_cancel {
+                        cancel.cancel();
+                    }
+                    b.viewer_playback = None;
+                    b.lake_result = None;
+                }
+            }
             if !self.voice_open {
                 if let Some(b) = &mut self.bridge {
                     b.doubao_scan.retire();
                 }
-                if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.lake_cancel.as_ref()) {
+                if let Some(cancel) = self
+                    .bridge
+                    .as_ref()
+                    .filter(|b| b.viewer_playback.is_none())
+                    .and_then(|b| b.lake_cancel.as_ref())
+                {
                     cancel.cancel();
                 }
                 self.voice_editor.cancel_removal();

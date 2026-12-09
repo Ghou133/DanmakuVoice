@@ -86,6 +86,7 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
+    voice_action: Option<bool>,
     moderation: crate::viewer_moderation::Controls,
     mention: Option<danmakuvoice::NativeChatScope>,
     identity: Option<(Option<u64>, String)>,
@@ -206,6 +207,7 @@ impl HistoryPane {
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
+            voice_action: None,
             moderation: Default::default(),
             mention: None,
             identity,
@@ -264,6 +266,58 @@ impl HistoryPane {
     pub fn cancel_mention(&mut self) {
         if let Some(card) = &mut self.viewer {
             card.mention = None;
+            card.voice_action = None;
+        }
+    }
+
+    pub fn voice_scope(&self, head: &HistoryHead) -> Option<(String, u64)> {
+        let card = self.viewer.as_ref()?;
+        (card.identity.is_some() && self.session == head.session)
+            .then(|| (self.session.clone(), card.origin_sequence))
+    }
+
+    pub fn voice_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &crate::bridge::View,
+        aliases: &mut crate::viewer_alias::Editor,
+        ready: bool,
+        playing: bool,
+    ) -> Option<bool> {
+        self.voice_scope(&view.history)?;
+        let card = self.viewer.as_mut()?;
+        let name = &card.identity.as_ref()?.1;
+        ui.horizontal(|ui| {
+            for (manage, zh, en) in [
+                (false, "试听称呼", "Preview pronunciation"),
+                (true, "管理声音", "Manage voices"),
+            ] {
+                if ui
+                    .add_enabled(
+                        ready && (manage || !playing),
+                        egui::Button::new(if view.english { en } else { zh }),
+                    )
+                    .clicked()
+                {
+                    card.voice_action = Some(manage);
+                    card.mention = None;
+                }
+            }
+        });
+        let manage = card.voice_action?;
+        match aliases.action_ready(name, view.revision) {
+            Ok(true) if ready => {
+                card.voice_action = None;
+                if manage {
+                    self.close_viewer();
+                }
+                Some(manage)
+            }
+            Err(()) => {
+                card.voice_action = None;
+                None
+            }
+            _ => None,
         }
     }
 
@@ -288,6 +342,7 @@ impl HistoryPane {
             .clicked()
         {
             card.mention = Some(chat.scope);
+            card.voice_action = None;
             aliases.expedite();
         }
         if card.mention.is_some() && ready && !aliases.has_drafts() {

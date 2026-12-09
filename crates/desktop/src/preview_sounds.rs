@@ -51,11 +51,134 @@ pub enum LakeAudition {
     FishDraft { connection: String, model: String },
     Tone,
     Preset(String),
+    Viewer { session: String, sequence: u64 },
+}
+
+fn viewer_sample(
+    event: &danmakuvoice_engine::model::LiveEvent,
+    rules: &danmakuvoice_engine::rules::RuleSet,
+    records: &[crate::preview_bindings::BindingRecord],
+) -> Result<(String, String), String> {
+    let id = crate::preview_bindings::viewer_record(records, event.user_id, &event.user_name)
+        .filter(|record| record.binding.enabled)
+        .map(|record| record.binding.preset_id.clone())
+        .or_else(|| rules.default_preset_id.clone())
+        .ok_or("请先添加一个声音预设")?;
+    let spoken = rules
+        .user_words
+        .iter()
+        .find(|row| row.from == event.user_name)
+        .map(|row| row.to.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(if event.user_name.is_empty() {
+            "访客"
+        } else {
+            &event.user_name
+        });
+    use danmakuvoice_engine::model::EventKind;
+    let message = match event.kind {
+        EventKind::Gift => format!(
+            "送出 {}{}",
+            if event.gift_name.is_empty() {
+                "礼物"
+            } else {
+                &event.gift_name
+            },
+            if event.quantity > 1 {
+                format!(" × {}", event.quantity)
+            } else {
+                String::new()
+            }
+        ),
+        EventKind::Guard => format!(
+            "开通了{}",
+            if event.guard_name.is_empty() {
+                "大航海"
+            } else {
+                &event.guard_name
+            }
+        ),
+        _ if event.message.is_empty() => "你好，欢迎来到直播间。".into(),
+        _ => event.message.clone(),
+    };
+    Ok::<_, String>((id, format!("{spoken}：{message}")))
 }
 
 enum Target {
     Lake(LakeAudition),
     Asset(String),
+}
+
+#[cfg(test)]
+#[test]
+fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
+    use danmakuvoice_engine::{
+        model::{LiveEvent, VoiceBinding},
+        rules::{Replacement, RuleSet},
+    };
+    let mut rules = RuleSet::default();
+    rules.default_preset_id = Some("default".into());
+    rules.user_words.push(Replacement {
+        from: "同名".into(),
+        to: "小星".into(),
+    });
+    let mut records = [crate::preview_bindings::BindingRecord {
+        id: "record".into(),
+        binding: VoiceBinding {
+            platform: "bilibili".into(),
+            user_id: Some(2),
+            user_name: Some("同名".into()),
+            legacy_user_name: None,
+            preset_id: "special".into(),
+            enabled: true,
+        },
+    }];
+    let selected = LiveEvent::danmaku(77, Some(2), "同名", "选中的消息");
+    assert_eq!(
+        viewer_sample(&selected, &rules, &records).unwrap(),
+        ("special".into(), "小星：选中的消息".into())
+    );
+    let other = LiveEvent::danmaku(77, Some(1), "同名", "");
+    assert_eq!(
+        viewer_sample(&other, &rules, &records).unwrap(),
+        ("default".into(), "小星：你好，欢迎来到直播间。".into())
+    );
+    records[0].binding.enabled = false;
+    assert_eq!(
+        viewer_sample(&selected, &rules, &records).unwrap().0,
+        "default"
+    );
+}
+
+impl super::Controller {
+    fn prepare_preset_sample(
+        &mut self,
+        id: &str,
+        text: &str,
+    ) -> Result<(super::RulePreview, std::sync::Arc<PreparedPlayback>), String> {
+        if !self.saved_account_qr {
+            return Err(
+                "离线档案无法连接语音服务 / This offline profile cannot contact a voice service"
+                    .into(),
+            );
+        }
+        let preview = self
+            .store
+            .voice_audition_preview(id, text)
+            .map_err(display)?;
+        let device = if preview
+            .voice
+            .as_ref()
+            .is_some_and(|v| v.provider == Provider::Doubao)
+        {
+            Some(self.store.load_or_create_dobao_device().map_err(display)?)
+        } else {
+            None
+        };
+        let plan = PreparedPlayback::from_store(&self.store, &preview, device.as_ref())
+            .map_err(display)?;
+        Ok((preview, plan))
+    }
 }
 
 impl OfflinePreview {
@@ -186,26 +309,18 @@ impl OfflinePreview {
                         (preview, plan)
                     }
                     Target::Lake(LakeAudition::Preset(id)) => {
-                        if !state.saved_account_qr {
-                            return Err("离线档案无法连接语音服务 / This offline profile cannot contact a voice service".into());
-                        }
-                        let preview = state
-                            .store
-                            .voice_audition_preview(&id, "你好，欢迎来到直播间。")
-                            .map_err(display)?;
-                        let device = if preview
-                            .voice
-                            .as_ref()
-                            .is_some_and(|v| v.provider == Provider::Doubao)
-                        {
-                            Some(state.store.load_or_create_dobao_device().map_err(display)?)
-                        } else {
-                            None
-                        };
-                        let plan =
-                            PreparedPlayback::from_store(&state.store, &preview, device.as_ref())
-                                .map_err(display)?;
-                        (preview, plan)
+                        state.prepare_preset_sample(&id, "你好，欢迎来到直播间。")?
+                    }
+                    Target::Lake(LakeAudition::Viewer { session, sequence }) => {
+                        let rules = state.store.load_rules().map_err(display)?;
+                        let records = state.store.binding_records().map_err(display)?;
+                        let (id, text) = state
+                            .live_history
+                            .with_event(&session, sequence, |event| {
+                                viewer_sample(event, &rules, &records)
+                            })
+                            .map_err(str::to_owned)??;
+                        state.prepare_preset_sample(&id, &text)?
                     }
                 };
                 let scheduler = match output {

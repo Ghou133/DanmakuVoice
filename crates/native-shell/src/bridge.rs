@@ -283,6 +283,7 @@ pub struct Bridge {
     pub audition_cancel: Option<CancellationToken>,
     lake_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     pub lake_cancel: Option<CancellationToken>,
+    pub viewer_playback: Option<(String, u64)>,
     pub lake_result: Option<Result<(), String>>,
     pub audition_result: Option<Result<(), String>>,
     pub view: Option<View>,
@@ -868,6 +869,7 @@ impl Bridge {
             audition_cancel: None,
             lake_reply: None,
             lake_cancel: None,
+            viewer_playback: None,
             lake_result: None,
             audition_result: None,
             view: None,
@@ -1595,6 +1597,10 @@ impl Bridge {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = CancellationToken::new();
+        self.viewer_playback = match &target {
+            LakeAudition::Viewer { session, sequence } => Some((session.clone(), *sequence)),
+            _ => None,
+        };
         self.lake_result = None;
         if self.tx.as_ref().is_some_and(|q| {
             q.try_send(Command::LakeAudition(target, revision, cancel.clone(), tx))
