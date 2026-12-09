@@ -1355,8 +1355,7 @@ impl Application {
                     if enabled {
                         state.validate_default_voice()?;
                     }
-                    state.prefs.tts_enabled = enabled;
-                    state.save_preferences()?;
+                    state.update_onboarding_preferences(|prefs| prefs.tts_enabled = enabled)?;
                     state.cancel_qr();
                 }
                 if connect {
@@ -1371,15 +1370,13 @@ impl Application {
                 {
                     return Err("直播间连接已取消，请重新点击开始接收".into());
                 }
-                state.prefs.onboarding_done = true;
-                state.save_preferences()?;
+                state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;
             }
             "onboarding.reset" => {
                 let _transition = self.begin_reconfiguration()?;
                 self.stop(false).await?;
                 let mut state = self.lock()?;
-                state.prefs.onboarding_done = false;
-                state.save_preferences()?;
+                state.update_onboarding_preferences(|prefs| prefs.onboarding_done = false)?;
                 state.cancel_qr();
             }
             "live.connect" => {
@@ -2129,6 +2126,21 @@ impl Controller {
             let _ = std::fs::remove_file(&temporary);
         }
         result
+    }
+
+    fn update_onboarding_preferences(
+        &mut self,
+        update: impl FnOnce(&mut DesktopPreferences),
+    ) -> Result<(), String> {
+        let mut next = self.prefs.clone();
+        update(&mut next);
+        next.authenticated = true;
+        self.store
+            .save_desktop_preferences(&next)
+            .map_err(display)?;
+        self.prefs = next;
+        self.config_snapshot = None;
+        Ok(())
     }
 
     fn save_preferences(&mut self) -> Result<(), String> {

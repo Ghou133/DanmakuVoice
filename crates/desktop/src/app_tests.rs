@@ -1777,6 +1777,50 @@ async fn sound_only_setup_does_not_require_a_default_tts_preset() {
 }
 
 #[tokio::test]
+async fn onboarding_preferences_only_change_after_the_corresponding_write() {
+    let (dir, app) = isolated(true);
+    app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
+        .await
+        .unwrap();
+    let sql = rusqlite::Connection::open(dir.path().join("danmakuvoice.sqlite3")).unwrap();
+    let finish = json!({"tts_enabled":false,"connect":false});
+    for (condition, action, payload, speech, done) in [
+        ("1", "onboarding.finish", &finish, true, false),
+        (
+            "json_extract(NEW.json,'$.onboarding_done')=1",
+            "onboarding.finish",
+            &finish,
+            false,
+            false,
+        ),
+        ("1", "onboarding.reset", &Value::Null, false, true),
+    ] {
+        if action == "onboarding.reset" {
+            app.dispatch("onboarding.finish", finish.clone())
+                .await
+                .unwrap();
+        }
+        sql.execute_batch(&format!("CREATE TRIGGER reject_setup BEFORE INSERT ON settings WHEN NEW.key='desktop' AND ({condition}) BEGIN SELECT RAISE(ABORT,'injected onboarding write failure'); END;")).unwrap();
+        assert!(app.dispatch(action, payload.clone()).await.is_err());
+        let view = app.snapshot().unwrap();
+        assert_eq!(view["preferences"]["tts_enabled"], speech);
+        assert_eq!(view["onboarding_done"], done);
+        let stored: String = sql
+            .query_row("SELECT json FROM settings WHERE key='desktop'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let prefs: DesktopPreferences = serde_json::from_str(&stored).unwrap();
+        assert_eq!((prefs.tts_enabled, prefs.onboarding_done), (speech, done));
+        sql.execute_batch("DROP TRIGGER reject_setup").unwrap();
+    }
+    app.dispatch("onboarding.reset", Value::Null).await.unwrap();
+    drop(app);
+    let reopened = Application::new(dir.path().to_owned(), true).unwrap();
+    assert_eq!(reopened.snapshot().unwrap()["onboarding_done"], false);
+}
+
+#[tokio::test]
 async fn failed_first_connection_keeps_onboarding_pending_until_finish_succeeds() {
     let (directory, app) = isolated(true);
     app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
