@@ -94,7 +94,11 @@ foreach ($key in 'TEMP', 'TMP', 'CARGO_NET_OFFLINE', 'DANMAKUVOICE_TEST_FFMPEG',
 Push-Location -LiteralPath $root
 try {
     $env:CARGO_NET_OFFLINE = 'true'
-    [Environment]::SetEnvironmentVariable('DANMAKUVOICE_TEST_FFMPEG', $ffmpeg, 'Process')
+    if ($null -eq $ffmpeg) {
+        Remove-Item Env:DANMAKUVOICE_TEST_FFMPEG -ErrorAction SilentlyContinue
+    } else {
+        $env:DANMAKUVOICE_TEST_FFMPEG = $ffmpeg
+    }
     Remove-Item -Path Env:DANMAKUVOICE_DECODER_EXIT_PROBE, Env:DANMAKUVOICE_CONSOLE_PROBE_CHILD -ErrorAction SilentlyContinue
     foreach ($name in ($Suite | Select-Object -Unique)) {
         $scratch = Join-Path $outputPath "temp-$name"
@@ -162,7 +166,13 @@ try {
     } else { 'passed' }
 } finally {
     foreach ($key in $oldEnv.Keys) {
-        [Environment]::SetEnvironmentVariable($key, $oldEnv[$key], 'Process')
+        if ($null -eq $oldEnv[$key]) {
+            # A null .NET setter can leave an empty variable in this process
+            # on Windows. The decoder child fixture checks for presence.
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($key, $oldEnv[$key], 'Process')
+        }
     }
     Pop-Location
     $report.completedUtc = [DateTime]::UtcNow.ToString('o')
