@@ -26,12 +26,12 @@ pub struct View {
 }
 
 impl View {
-    fn read(v: serde_json::Value) -> Result<Self, String> {
+    fn read(v: serde_json::Value) -> Result<Box<Self>, String> {
         if v["network_disabled"].as_bool() != Some(true) {
             return Err("离线隔离校验不通过".into());
         }
         let p = &v["preferences"];
-        Ok(Self {
+        Ok(Box::new(Self {
             day: match p["appearance"].as_str() {
                 Some("dark") => Some(false),
                 Some("light") => Some(true),
@@ -57,7 +57,7 @@ impl View {
             readings: crate::readings::ReadingsView::read(&v)?,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
-        })
+        }))
     }
 }
 
@@ -88,7 +88,7 @@ enum Command {
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
-    RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelEdit),
+    RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
@@ -99,7 +99,7 @@ enum Reply {
         receipt: Result<(), String>,
         view: Option<Box<View>>,
     },
-    View(Result<View, String>),
+    View(Result<Box<View>, String>),
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
@@ -249,14 +249,10 @@ impl Bridge {
                             .block_on(controller.edit_demo_preset(edit))
                             .and_then(View::read)
                         {
-                            Ok(view) => (Ok(()), Some(Box::new(view))),
+                            Ok(view) => (Ok(()), Some(view)),
                             Err(e) => (
                                 Err(e),
-                                controller
-                                    .snapshot_since(None)
-                                    .and_then(View::read)
-                                    .ok()
-                                    .map(Box::new),
+                                controller.snapshot_since(None).and_then(View::read).ok(),
                             ),
                         };
                         send(Reply::Preset { receipt, view });
@@ -268,7 +264,7 @@ impl Bridge {
                     )),
                     Command::RuleToggle(edit) => send(Reply::View(
                         runtime
-                            .block_on(controller.edit_event_rules(edit))
+                            .block_on(controller.edit_rule_panel(edit))
                             .and_then(View::read),
                     )),
                     Command::Setting(a) => send(Reply::View(
@@ -321,6 +317,7 @@ impl Bridge {
         };
         match v {
             Ok(v) => {
+                let v = *v;
                 self.view = Some(v.clone());
                 self.error = None;
                 Some(v)
@@ -384,7 +381,7 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
-    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RulePanelEdit) {
+    pub fn edit_rule_toggle(&mut self, edit: danmakuvoice::preview_rule_toggles::RulePanelAction) {
         self.queue_change(Command::RuleToggle(edit));
     }
     pub fn submit(&mut self, a: PreviewAction) {
@@ -422,6 +419,48 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn gift_group_worker_commits_once_and_exports_only_the_accepted_settings() {
+        use danmakuvoice::preview_rule_toggles::{
+            GiftGroupEdit, GiftMergeSettings, RulePanelAction,
+        };
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(eframe::egui::Context::default(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let revision = bridge.view.as_ref().unwrap().revision;
+        let settings = GiftMergeSettings {
+            enabled: true,
+            initial_seconds: 1.8,
+            ..Default::default()
+        };
+        let edit = GiftGroupEdit {
+            revision,
+            settings: settings.clone(),
+        };
+        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit.clone()));
+        assert!(bridge.pending);
+        await_reply(&mut bridge);
+        let accepted = bridge.view.as_ref().unwrap().revision;
+        assert_ne!(accepted, revision);
+        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit));
+        await_reply(&mut bridge);
+        assert!(bridge.error.as_ref().unwrap().contains("已更新"));
+        assert_eq!(bridge.view.as_ref().unwrap().revision, accepted);
+        assert!(bridge.submit_backup());
+        await_reply(&mut bridge);
+        let backup = bridge.backup_reply.take().unwrap().unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&backup.path).unwrap()).unwrap();
+        assert_eq!(
+            data["live_settings"]["gift_merge"],
+            serde_json::json!(settings)
+        );
+        assert!(data["live_settings"]["room_id"].is_null());
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+        assert!(!backup.path.exists());
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Typed, revision-bound controls for the isolated preview only.
+mod gift_group;
 mod template;
-use danmakuvoice::preview_rule_toggles::{RulePanelEdit, RuleTemplate, RuleToggle};
+use danmakuvoice::preview_rule_toggles::{
+    GiftMergeSettings, RulePanelAction, RulePanelEdit, RuleTemplate, RuleToggle,
+};
 use eframe::egui::{self, Response, Ui};
 
 #[derive(Clone, Debug, Default)]
@@ -8,6 +11,7 @@ pub struct RuleToggles {
     flags: [bool; RuleToggle::ALL.len()],
     minimum: [f64; 2],
     templates: [String; RuleTemplate::ALL.len()],
+    gift_group: GiftMergeSettings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +77,8 @@ impl RuleToggles {
                 .ok_or("播报模板未就绪")?
                 .to_owned();
         }
+        flags.gift_group = serde_json::from_value(snapshot["live_settings"]["gift_merge"].clone())
+            .map_err(|_| "礼物合并设置未就绪")?;
         Ok(flags)
     }
 
@@ -82,8 +88,37 @@ impl RuleToggles {
         revision: u64,
         english: bool,
         enabled: bool,
-    ) -> Option<RulePanelEdit> {
-        self.draw(ui, revision, english, enabled, |_, _| {})
+    ) -> Option<RulePanelAction> {
+        let id = ui.make_persistent_id("rules-section");
+        let mut group = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(
+                &mut group,
+                false,
+                if english {
+                    "Announcement rules"
+                } else {
+                    "播报规则"
+                },
+            );
+            ui.selectable_value(
+                &mut group,
+                true,
+                if english {
+                    "Gift grouping"
+                } else {
+                    "礼物合并"
+                },
+            );
+        });
+        ui.data_mut(|d| d.insert_temp(id, group));
+        if group {
+            gift_group::draw(ui, &self.gift_group, revision, english, enabled, |_, _| {})
+                .map(RulePanelAction::GiftGroup)
+        } else {
+            self.draw(ui, revision, english, enabled, |_, _| {})
+                .map(RulePanelAction::Events)
+        }
     }
 
     fn draw(
