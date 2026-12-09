@@ -5,7 +5,11 @@
 
 ## 当前开发队列
 
-**当前工单 C10/C15 · 从声音面板进入管理或添加，再从目录试听。** 下一项具体动作：核查 voice-path 独立工作树对 merged-f1c45c4 中 c15_catalog_audition 的复现，整合修复后从可见行走完已存/未存试听、取消、模拟拒绝与内存 PCM。保留原用例的 SQLite 不变断言。另一个合并失败为导航用例仍找旧搜索文案，868866f 已更新至 ff2747b 的实测文案，drawer-retest.log 通过。
+**当前工单 D01 · 抽屉转场与快速反向操作。** 下一项具体动作：核查 motion 工作树 HEAD、target/motion-proof 的并排连续帧和普通入口；与已合入的全窗引导、声音管理页、读法页协调遮罩、返回和关闭，组合复测。并行工位仍需查证本地提交和当前进程。C19/C21/C22/C28 的 general 工位已从 general-before-legacy / general-before-native 普通窗口证据开始，基线“通用”含备份/恢复、诊断和版本，候选把备份和诊断放入“高级”。该问题列入 general 本地修复，保存路径与配置回读尚待验收。
+
+C10/C15：78120f7 把管理和添加分别接到两个普通入口。从日夜两种尺寸点击可见控件，已存与未存试听、取消/拒绝、内存 PCM、SQLite 不被试听改写均有证据（voice-path-evidence）。初次整合的两个失败均已修正，eb29719 的 native-mixed 为 276 通过、0 失败、2 忽略。C01 的 ca57b6b 把引导移出设置覆盖层；几何与 11 帧见 onboard/target/onboarding-evidence/inspection.json。7739034 的干净独立工作树 fmt 及 17 组隔离回归通过，共 529 通过、5 忽略、0 失败，详见 7739034-safe/result.json。严格 Clippy、整仓和正式离线重建仍排在最终冻结后。
+
+C09/C10：99ac024、7f59608 将普通湖面发言框与声音/音量移到旧版右下方，输入/两个按钮的点击范围已分别按 1040×740 和 780×580 实际 HWND 比对。200% 下，各边起点差 0–1 逻辑点。footer-coordinates.json、footer-compared.jpg、chat-fixed.log、dock-retest.log 保存坐标、离屏真窗和注入测试。修正了输入首字后表情/发送按钮横跳造成误发的回归。键盘组合、拒绝后草稿、同房发送、内存 PCM 有验证；系统中文候选与完整表情浮层视觉仍开放。
 
 2026-12-10 整合检查点：证据根目录 E:/AITTS/DanmakuVoice-next-evidence/parity-1796845961596。D01 首页导航 cf890b5、C01/C07/C10 局部页面 32a1cb4、C04 场景 dfbd1d4 已整合至 f1c45c4；33 个场景断言通过。设置首页的静态对照在 drawer/dist/drawer-evidence，六个声音/引导状态在 pages/target/parity-pages/review.html，12 个动画采样点在 crates/native-scene/qa/evidence/motion。f1c45c4 的 native-mixed 有 274 通过、2 失败、2 忽略，逐项见上。D01 字重、玻璃与动效；C01 外层布局；C04 普通主窗完整字幕和组合交互仍待验收。
 
@@ -24,7 +28,7 @@ F01 检查点（2026-12-10）：证据根目录为 E:/AITTS/DanmakuVoice-next-ev
 | --- | --- | --- | --- |
 | F01 设置切窗 | 草稿和选区已对齐；动画及用户特定现象待验 | 本页 F01 检查点的 legacy-ui-d、focus-i、并排图 | 用连续帧复验快速切换；若需特定 IME/多屏，按相同编辑步骤记录环境和第一次异常 |
 | D01 设置首页/子页导航 | 首页已修，动效存在差异 | cf890b5，drawer/dist/drawer-evidence/comparison-night.png 及 comparison-day.png | 对照进退、返回、关闭与快速反向操作的连续帧 |
-| C01 首次欢迎、引导汇总与重开 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C01（含分项提交与证据） | 空档案逐步走完中英文引导，逐帧核对欢迎与汇总转场 |
+| C01 首次欢迎、引导汇总与重开 | 全窗布局已修；最终动效待验 | ca57b6b、onboard/target/onboarding-evidence； [功能矩阵](native-feature-matrix.md) C01（含分项提交与证据） | 空档案逐步走完中英文引导，逐帧核对欢迎与汇总转场 |
 | C02 B站扫码、换号与房间 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C02（含分项提交与证据） | 从直播间设置逐项比对房间编辑、二维码等待/过期/取消、换号与登出确认 |
 | C03 接收、断开、重连与单独关闭朗读 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C03（含分项提交与证据） | 在普通主窗模拟断线、切房和迟到回复，对照连接中、错误及恢复提示 |
 | C04 湖面/倒影、主题、后台恢复 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C04（含分项提交与证据） | 测晨雾、夜幕、主题揭示、字幕逐字与倒影、悬停和后台恢复的连续帧 |
@@ -32,8 +36,8 @@ F01 检查点（2026-12-10）：证据根目录为 E:/AITTS/DanmakuVoice-next-ev
 | C06 观众列表/搜索与脱敏 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C06（含分项提交与证据） | 对照观众面板打开/关闭、搜索、分页及空态 |
 | C07 观众卡片与专属声音 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C07（含分项提交与证据） | 从消息打开观众卡，比较进退动画、称呼草稿与专属声音选择 |
 | C08 本房管理权限与撤销 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C08（含分项提交与证据） | 对照本房管理菜单、权限禁用态与撤销反馈 |
-| C09 发文字、表情包与输入法 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C09（含分项提交与证据） | 比较发言框、表情选择和焦点返回，用组合输入覆盖发言及撤回 |
-| C10 声音面板、静音与试听 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C10（含分项提交与证据） | 从声音按钮录制面板进退，检查静音、试听反馈及内存 PCM |
+| C09 发文字、表情包与输入法 | 底栏坐标已对照；表情浮层待验 | 7f59608、footer-coordinates.json； [功能矩阵](native-feature-matrix.md) C09（含分项提交与证据） | 比较发言框、表情选择和焦点返回，用组合输入覆盖发言及撤回 |
+| C10 声音面板、静音与试听 | 管理和添加入口已修；转场待验 | 78120f7、voice-path-evidence； [功能矩阵](native-feature-matrix.md) C10（含分项提交与证据） | 从声音按钮录制面板进退，检查静音、试听反馈及内存 PCM |
 | C11 豆包连接、限流与回退授权 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C11（含分项提交与证据） | 从服务页对照豆包授权入口、取消和限流反馈 |
 | C12 Fish 账户、目录与自定义声音 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C12（含分项提交与证据） | 对照 Fish 目录、账户、自定义声音与异常反馈 |
 | C13 本地服务路径、起停与所有权 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C13（含分项提交与证据） | 从设置比较本地服务路径、启动与停止反馈（注入） |
