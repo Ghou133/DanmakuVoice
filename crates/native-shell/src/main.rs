@@ -1729,6 +1729,29 @@ impl eframe::App for App {
                                     return;
                                 }
                             }
+                            if b.login.is_some()
+                                && b.room.is_none()
+                                && !self.rule_toggles_open
+                                && !self.backup_open
+                                && self.readings.is_none()
+                                && let Some(entry) = b
+                                    .view
+                                    .as_ref()
+                                    .and_then(|v| v.onboarding.reconnect_entry(v.revision))
+                            {
+                                let label = format!(
+                                    "{} {}",
+                                    tr("连接直播间", "Connect to room"),
+                                    entry.room
+                                );
+                                if ui
+                                    .add_enabled(!b.pending, egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    b.enter_room(entry);
+                                    return;
+                                }
+                            }
                             let Some(v) = &b.view else { return };
                             if !self.rule_toggles_open
                                 && !self.backup_open
@@ -2537,6 +2560,16 @@ mod navigation_tests {
         ctx: &egui::Context,
         events: Vec<egui::Event>,
     ) -> (Vec<String>, egui::Pos2) {
+        scene_frame_at(app, ctx, events, None)
+    }
+
+    // Locate the label within the same frame that renders the real settings window.
+    fn scene_frame_at(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        button: Option<&str>,
+    ) -> (Vec<String>, egui::Pos2) {
         fn labels(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
                 egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
@@ -2563,8 +2596,117 @@ mod navigation_tests {
         for item in &out.shapes {
             labels(&item.shape, &mut text);
         }
+        let position = button.map_or(orb, |label| {
+            out.shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing control: {label}"))
+        });
         out.textures_delta.clear();
-        (text, orb)
+        (text, position)
+    }
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    #[test]
+    fn saved_room_connection_control_requires_finished_current_account() {
+        use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};
+        let parent = tempfile::tempdir().unwrap();
+        drop(danmakuvoice::OfflinePreview::open_saved(Some(parent.path())).unwrap());
+        let path = parent.path().join("DanmakuVoice-native-internal");
+        for (owner, finished, account, visible) in [
+            (11, true, true, true),
+            (22, true, true, false),
+            (11, false, true, false),
+            (11, true, false, false),
+        ] {
+            let mut store = DataStore::open(&path).unwrap();
+            let session = BiliSession::from_secret_payload(
+                br#"{"user_id":11,"sessdata":"reconnect-test-only","bili_jct":"local-only"}"#,
+            )
+            .unwrap();
+            store.save_bili_session(&session).unwrap();
+            let mut settings = store.load_live_settings().unwrap();
+            settings.room_id = Some(77);
+            store.save_live_settings(&settings).unwrap();
+            let mut prefs = store.load_desktop_preferences().unwrap();
+            prefs.onboarding_done = finished;
+            prefs.native_welcome_dismissed = true;
+            prefs.tts_enabled = false;
+            prefs.broadcaster_uid = Some(owner);
+            store.save_desktop_preferences(&prefs).unwrap();
+            drop(store);
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, true).unwrap();
+            let mut app = scene_harness(false);
+            app.drawer = true;
+            app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
+            app.options.account_profile = account;
+            let cleanup = bridge::Cleanup::default();
+            let open = if account {
+                bridge::Bridge::open_account
+            } else {
+                bridge::Bridge::open_saved
+            };
+            app.bridge = Some(open(
+                ctx.clone(),
+                cleanup.clone(),
+                Some(parent.path().into()),
+            ));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                if app.first_snapshot && labels.iter().any(|s| s == "播报规则") {
+                    assert_eq!(
+                        labels.iter().any(|s| s == "连接直播间 77"),
+                        visible,
+                        "{labels:?}"
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline, "settings not ready: {labels:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let b = app.bridge.as_ref().unwrap();
+            assert!(b.room.is_none() && b.room_cancel.is_none());
+            if visible {
+                // Simulate clicking a frame rendered before a settings revision change.
+                // The controller must refuse this request before starting any transport.
+                app.bridge.as_mut().unwrap().view.as_mut().unwrap().revision += 1;
+                let (_, pos) = scene_frame_at(&mut app, &ctx, vec![], Some("连接直播间 77"));
+                for pressed in [true, false] {
+                    scene_frame(
+                        &mut app,
+                        &ctx,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                let bridge = app.bridge.as_mut().unwrap();
+                assert!(bridge.room_cancel.is_some());
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while bridge.pending {
+                    bridge.receive();
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert!(bridge.error.as_deref().unwrap().contains("重新确认"));
+                assert!(!bridge.entered && bridge.room.is_none() && bridge.room_cancel.is_none());
+            }
+            drop(app);
+            cleanup.finish(Duration::from_secs(3)).unwrap();
+        }
     }
 
     #[cfg(all(windows, feature = "qa-fixtures"))]

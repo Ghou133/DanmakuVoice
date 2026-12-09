@@ -125,6 +125,16 @@ impl OnboardingView {
             .filter(|uid| Some(*uid) == self.owner)
             .zip(self.room)
     }
+    pub fn reconnect_entry(&self, revision: u64) -> Option<danmakuvoice::NativeRoomEntry> {
+        let (uid, room) = self.target()?;
+        self.done.then_some(danmakuvoice::NativeRoomEntry {
+            uid,
+            room,
+            revision,
+            speech: self.speech_enabled,
+        })
+    }
+
     fn account_scope(&self) -> (Option<u64>, Option<u64>) {
         (self.uid, self.room)
     }
