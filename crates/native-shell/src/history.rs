@@ -232,7 +232,17 @@ impl HistoryPane {
                     ui.weak(format!("{}: {n}", tr("本场句数", "Session messages")));
                 }
                 for item in &page.items {
-                    ui.label(event_text(item, english).as_ref());
+                    let clock = observed_clock(ui, item);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.label(egui::RichText::new(clock).weak().italics().size(13.));
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 0.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.add(egui::Label::new(event_text(item, english).as_ref()).wrap());
+                            },
+                        );
+                    });
                 }
             } else {
                 let key = card.key.clone();
@@ -298,7 +308,7 @@ impl HistoryPane {
                                 .and_then(|(_, p)| p.items.get(index % PAGE));
                             if let Some(item) = item {
                                 let body = event_text(item, english);
-                                let seq = format!("#{}", item.sequence);
+                                let clock = observed_clock(ui, item);
                                 let response = ui
                                     .push_id((&self.session, item.sequence), |ui| {
                                         compact_history_entry(
@@ -306,7 +316,7 @@ impl HistoryPane {
                                             &HistoryEntry {
                                                 viewer: &item.event.user_name,
                                                 body: &body,
-                                                timestamp: &seq,
+                                                timestamp: &clock,
                                                 avatar: None,
                                                 fallback_color: egui::Color32::from_rgb(
                                                     195, 177, 214,
@@ -351,6 +361,64 @@ impl HistoryPane {
             None
         }
     }
+}
+
+/// The feed and card both used local HH:MM in the HTML app. Clock labels are
+/// presentation only: ordering, keys, viewer selection and cursors remain sequence-based.
+fn observed_clock(ui: &egui::Ui, item: &HistoryItem) -> String {
+    let ms = item.event.observed_at_ms;
+    if ms != 0 {
+        // Repaint of unchanged visible rows must not query the OS every frame.
+        // Unused entries expire next frame; recheck a changed system zone within a minute.
+        let generation = ui.input(|i| (i.time / 60.) as u64);
+        type VisibleClocks = egui::cache::FrameCache<Option<(u16, u16)>, LocalClock>;
+        let hm = ui.memory_mut(|m| *m.caches.cache::<VisibleClocks>().get((ms, generation)));
+        if let Some((h, m)) = hm {
+            return format!("{h:02}:{m:02}");
+        }
+    }
+    // 0 is the normalized "not observed" sentinel. Don't invent a clock if
+    // the input is out of range or the OS cannot supply local-time rules.
+    format!("#{}", item.sequence)
+}
+
+#[derive(Default)]
+struct LocalClock;
+impl egui::cache::ComputerMut<(u64, u64), Option<(u16, u16)>> for LocalClock {
+    fn compute(&mut self, (ms, _): (u64, u64)) -> Option<(u16, u16)> {
+        local_hour_minute(ms)
+    }
+}
+
+#[cfg(windows)]
+fn local_hour_minute(ms: u64) -> Option<(u16, u16)> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx},
+    };
+    // FILETIME is 100ns since 1601-01-01; the archive stores ms since 1970-01-01.
+    let ticks = ms.checked_add(11_644_473_600_000)?.checked_mul(10_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both OS calls receive valid in/out structures; null selects the
+    // system's dynamic time zone, using the event's date rather than today's offset.
+    let ok = unsafe {
+        FileTimeToSystemTime(&ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) != 0
+    };
+    ok.then_some((local.wHour, local.wMinute))
+}
+
+#[cfg(not(windows))]
+fn local_hour_minute(ms: u64) -> Option<(u16, u16)> {
+    use chrono::Timelike;
+    let local = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?
+        .with_timezone(&chrono::Local);
+    Some((local.hour() as u16, local.minute() as u16))
 }
 
 fn viewer_key(item: &HistoryItem) -> Option<String> {
@@ -467,6 +535,113 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(labels.contains(&"Gift: Synthetic A ×3"));
         assert!(labels.contains(&"Membership: Synthetic B"));
+    }
+
+    #[test]
+    fn archive_and_viewer_card_paint_observed_clock_even_across_local_midnight() {
+        // Independently translate two known local times to epoch milliseconds for this
+        // machine. Production goes the other direction. No OS timezone setting is changed.
+        let before = fixture_local_ms(2024, 6, 13, 23, 59);
+        let after = fixture_local_ms(2024, 6, 14, 0, 0);
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let h = head("clock-fixture", 4);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        let rows = [(4, after), (3, before), (2, 0), (1, u64::MAX)].map(|(n, ts)| {
+            let mut row = item(n, 2);
+            row.event.observed_at_ms = ts;
+            row
+        });
+        let req = pane.fetch(Key::Feed(4)).unwrap();
+        pane.accept(response(req, rows.to_vec(), 4, None));
+        let labels = |pane: &mut HistoryPane| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(360.);
+                assert!(pane.show(ui, &h, true, false, true).is_none());
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.job.text.clone(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let feed_labels = labels(&mut pane);
+        for label in ["00:00", "23:59", "#2", "#1"] {
+            assert!(
+                feed_labels.iter().any(|(s, _)| s == label),
+                "missing feed metadata {label}"
+            );
+        }
+        pane.select_viewer("uid:2".into(), 4);
+        let req = pane.fetch(Key::Viewer("uid:2".into())).unwrap();
+        pane.accept(response(req, rows[..3].to_vec(), 4, Some(4)));
+        let card_labels = labels(&mut pane);
+        for label in ["00:00", "23:59", "#2"] {
+            assert!(
+                card_labels.iter().any(|(s, _)| s == label),
+                "missing viewer metadata {label}"
+            );
+        }
+        let rect = |label: &str| card_labels.iter().find(|(s, _)| s == label).unwrap().1;
+        assert!(
+            rect("00:00").left() - rect("fixture only").right() > 150.,
+            "short bodies stay at the left edge; their clocks stay at the right"
+        );
+    }
+
+    #[cfg(windows)]
+    fn fixture_local_ms(year: u16, month: u16, day: u16, hour: u16, minute: u16) -> u64 {
+        use windows_sys::Win32::{
+            Foundation::{FILETIME, SYSTEMTIME},
+            System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTimeEx},
+        };
+        let local = SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDay: day,
+            wHour: hour,
+            wMinute: minute,
+            ..Default::default()
+        };
+        let mut utc = SYSTEMTIME::default();
+        let mut ft = FILETIME::default();
+        // SAFETY: null selects the active Windows time zone; valid in/out structures.
+        unsafe {
+            assert_ne!(
+                TzSpecificLocalTimeToSystemTimeEx(std::ptr::null(), &local, &mut utc),
+                0
+            );
+            assert_ne!(SystemTimeToFileTime(&utc, &mut ft), 0);
+        }
+        (((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)) / 10_000)
+            - 11_644_473_600_000
+    }
+    #[cfg(not(windows))]
+    fn fixture_local_ms(year: u16, month: u16, day: u16, hour: u16, minute: u16) -> u64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(
+                year.into(),
+                month.into(),
+                day.into(),
+                hour.into(),
+                minute.into(),
+                0,
+            )
+            .single()
+            .unwrap()
+            .timestamp_millis() as u64
     }
 
     #[test]

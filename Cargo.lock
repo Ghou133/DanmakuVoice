@@ -1205,6 +1205,7 @@ dependencies = [
 name = "danmakuvoice-native"
 version = "0.3.8"
 dependencies = [
+ "chrono",
  "danmaku-native-scene",
  "danmakuvoice-desktop-core",
  "danmakuvoice-engine",
