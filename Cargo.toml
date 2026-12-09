@@ -3,6 +3,7 @@ members = [
     "crates/engine",
     "crates/desktop",
     "crates/desktop-core",
+    "crates/doubao-auth-window",
     "crates/native-interaction",
     "crates/native-scene",
     "crates/native-shell",

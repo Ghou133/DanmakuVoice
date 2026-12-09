@@ -3,6 +3,55 @@
 use super::*;
 use crate::OfflinePreview;
 
+/// An explicit, revision-bound sign-in; dropping it retires only this window.
+pub struct WebLogin<'a> {
+    profile: &'a OfflinePreview,
+    generation: u64,
+    revision: u64,
+    cancel: CancellationToken,
+    pub english: bool,
+}
+impl WebLogin<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+    pub fn confirm(&self, session: &[u8]) -> Result<bool, String> {
+        self.profile
+            .app
+            .complete_doubao_web_at(self.generation, session, Some(self.revision))
+    }
+    pub fn fail(&self, message: String) {
+        self.profile
+            .app
+            .fail_doubao_web_login(self.generation, message);
+    }
+}
+impl Drop for WebLogin<'_> {
+    fn drop(&mut self) {
+        self.profile
+            .app
+            .cancel_doubao_web_login(Some(self.generation));
+    }
+}
+impl OfflinePreview {
+    pub fn doubao_web_login(
+        &self,
+        revision: u64,
+        cancel: &CancellationToken,
+    ) -> Result<WebLogin<'_>, String> {
+        let (generation, cancel, english) = self
+            .app
+            .reserve_doubao_web(None, Some((revision, cancel)))?;
+        Ok(WebLogin {
+            profile: self,
+            revision,
+            generation,
+            cancel,
+            english,
+        })
+    }
+}
+
 pub enum ScanUpdate {
     Issued {
         png: Zeroizing<Vec<u8>>,

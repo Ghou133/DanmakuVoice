@@ -23,6 +23,7 @@ mod core_flow_host;
 mod core_flow_status;
 mod dots_form;
 mod doubao_scan;
+mod doubao_web;
 mod exit;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
@@ -1593,7 +1594,10 @@ impl eframe::App for App {
                         v.revision,
                     ) {
                         Some(voices::VoiceAction::BeginDoubao(revision)) => {
-                            b.begin_doubao(revision)
+                            b.begin_doubao(revision, false)
+                        }
+                        Some(voices::VoiceAction::WebDoubao(revision)) => {
+                            b.begin_doubao(revision, true)
                         }
                         Some(voices::VoiceAction::ResumeDoubao(revision)) => {
                             b.resume_doubao(revision)

@@ -1172,6 +1172,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "danmakuvoice-doubao-auth-window"
+version = "0.3.8"
+dependencies = [
+ "danmakuvoice-engine",
+ "tao",
+ "tempfile",
+ "url",
+ "wry",
+ "zeroize",
+]
+
+[[package]]
 name = "danmakuvoice-engine"
 version = "0.3.8"
 dependencies = [
@@ -1211,6 +1223,7 @@ dependencies = [
  "danmakuvoice-desktop-core",
  "danmakuvoice-engine",
  "eframe",
+ "libloading 0.8.9",
  "png 0.18.1",
  "raw-window-handle",
  "serde_json",
