@@ -246,6 +246,30 @@ fn placement_editor(
         )
         .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
     painter.rect_filled(block, 3., egui::Color32::from_gray(52));
+    let unit = design * draft.scale;
+    let shade = block.expand(60. * unit);
+    for layer in 0..12 {
+        let inset = layer as f32 / 12.;
+        painter.rect_filled(
+            shade.shrink2(shade.size() * (0.42 * inset)),
+            10.,
+            egui::Color32::from_black_alpha((25. * draft.vignette).round() as u8),
+        );
+    }
+    let history = draft.history_opacity;
+    for (index, opacity) in [history, 1. - (1. - history) * 3. / 7., 1.]
+        .into_iter()
+        .enumerate()
+    {
+        let start = block.left_bottom() + egui::vec2(0., (15. + index as f32 * 37.) * unit);
+        painter.text(
+            start,
+            egui::Align2::LEFT_TOP,
+            "●  ─────",
+            egui::FontId::proportional((36. * unit).max(4.)),
+            egui::Color32::from_white_alpha((opacity * 255.).round() as u8),
+        );
+    }
     for (at, text) in [
         (block.min, &draft.title),
         (block.left_center(), &draft.tagline),
@@ -320,4 +344,45 @@ fn placement_editor(
     draft.offset_y = ((pos.y - if at_bottom { right.y } else { left.y }) / ratio)
         .round()
         .clamp(-8192., 8192.) as i32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preview(vignette: f32, history_opacity: f32) -> String {
+        let context = egui::Context::default();
+        let mut draft = OverlaySettings {
+            vignette,
+            history_opacity,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(Default::default(), |ui| {
+            placement_editor(
+                ui,
+                &mut draft,
+                [1920., 1080.],
+                "title".into(),
+                "subtitle".into(),
+            );
+        });
+        output.textures_delta.clear();
+        format!("{:?}", output.shapes)
+    }
+
+    #[test]
+    fn vignette_changes_native_preview() {
+        assert!(
+            preview(0., 0.72) != preview(1., 0.72),
+            "vignette off and full produced identical preview"
+        );
+    }
+
+    #[test]
+    fn history_clarity_changes_native_preview() {
+        assert!(
+            preview(0.6, 0.3) != preview(0.6, 1.),
+            "history clarity endpoints produced identical preview"
+        );
+    }
 }
