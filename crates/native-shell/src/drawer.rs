@@ -76,7 +76,7 @@ impl Surface {
                 );
                 let mut sheet = p.with_clip_rect(veil);
                 sheet.set_opacity(pose.sheet);
-                glass.paint_sheet(&sheet, panel, night);
+                glass.paint_settings_sheet(&sheet, panel, night);
                 let pointer_only = Sense::click() - Sense::focusable_noninteractive();
                 let outside = ui
                     .interact(veil, ui.id().with("scrim"), pointer_only)
@@ -85,12 +85,17 @@ impl Surface {
                 let first = ui
                     .ctx()
                     .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0));
+                let top_inset = if window.height() <= 600. { 13. } else { 21. };
+                let inner = Rect::from_min_max(
+                    panel.min + vec2(25., top_inset),
+                    panel.max - vec2(25., 19.),
+                );
                 let mut content = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("settings-drawer")
-                        .max_rect(panel.shrink2(vec2(25., 21.))),
+                        .max_rect(inner),
                 );
-                content.set_clip_rect(veil.intersect(panel.shrink2(vec2(25., 21.))));
+                content.set_clip_rect(veil.intersect(inner));
 
                 Self {
                     ui: content,
@@ -406,10 +411,16 @@ pub(super) fn heading(
     let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
     let mut left = header.left_center();
     if back {
-        if header_button(ui, left + vec2(10., 0.), true, english, ink) {
+        // CSS gives the 28-point button a negative eight-point left margin.
+        // Its full circle receives input, including the part over the padding.
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(Rect::from_min_max(clip.min - vec2(8., 0.), clip.max));
+        let clicked = header_button(ui, left + vec2(6., 0.), true, english, ink);
+        ui.set_clip_rect(clip);
+        if clicked {
             action = Some(Nav::Back);
         }
-        left.x += 34.;
+        left.x += 26.;
     }
     let mut job = egui::text::LayoutJob::default();
     job.append(
@@ -539,7 +550,12 @@ fn home(
     let mut destination = None;
     let width = ui.available_width();
     // Secondary links, footer and gaps reserve 172 points beneath the four primary rows.
-    let row_height = ((height - 172.) / 4.).clamp(76., 116.);
+    let min_row_height = if ui.ctx().content_rect().height() <= 600. {
+        64.
+    } else {
+        76.
+    };
+    let row_height = ((height - 172.) / 4.).clamp(min_row_height, 116.);
     let night = ui.visuals().dark_mode;
     let muted = ink.gamma_multiply(if night { 0.66 } else { 0.72 });
     let dim = ink.gamma_multiply(if night { 0.42 } else { 0.52 });

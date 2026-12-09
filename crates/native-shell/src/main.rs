@@ -2257,7 +2257,7 @@ impl eframe::App for App {
                             scene.night,
                             english,
                             &mut want_drawer,
-                            !scene.deep && !settings_modal && !self.voice_open,
+                            !scene.deep && self.guide.is_none() && !self.voice_open,
                         );
                     });
             }

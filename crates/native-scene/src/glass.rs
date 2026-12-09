@@ -42,13 +42,29 @@ out vec4 out_color;
 uniform sampler2D previous;
 uniform vec4 source_px;  // absolute bottom-left, sampled size
 uniform vec4 panel_px;   // absolute bottom-left, size
-uniform vec3 radius_sigma_weight;
+uniform vec4 radius_sigma_weight; // radius, blur sigma, blur weight, brightness
+uniform vec4 shadow_rgba;
+// Normal CDF, using the logistic approximation to erf. The CSS negative
+// spread exceeds the corner radius, so the shadow caster is a plain box.
+vec2 normal_cdf(vec2 x){
+  return 1./(1.+exp(clamp(-1.5976*x-.07056*x*x*x,vec2(-80.),vec2(80.))));
+}
 void main(){
   vec2 xy=gl_FragCoord.xy;
   float r=min(radius_sigma_weight.x, min(panel_px.z,panel_px.w)*.5);
   vec2 p=abs(xy-panel_px.xy-panel_px.zw*.5) - (panel_px.zw*.5-r);
   float dist=length(max(p,vec2(0.))) + min(max(p.x,p.y),0.) - r;
-  if (dist >= 1.) discard;
+  float coverage=1.-smoothstep(-.5,.5,dist);
+  vec4 shadow=vec4(0.);
+  if (coverage < 1. && shadow_rgba.a > 0.) {
+    float dpi=radius_sigma_weight.x/22.;
+    vec2 lo=panel_px.xy+vec2(30.,0.)*dpi;
+    vec2 hi=panel_px.xy+panel_px.zw-vec2(30.,60.)*dpi;
+    vec2 integral=normal_cdf((xy-lo)/(40.*dpi))-normal_cdf((xy-hi)/(40.*dpi));
+    float a=shadow_rgba.a*integral.x*integral.y*(1.-coverage);
+    shadow=vec4(shadow_rgba.rgb*a,a);
+  }
+  if (coverage==0.) {out_color=shadow;return;}
   const float weights[5]=float[5](1.,4.,6.,4.,1.);
   vec3 c=vec3(0.);
   float sigma=radius_sigma_weight.y;
@@ -57,8 +73,8 @@ void main(){
     vec2 uv=(xy+vec2(x,y)*sigma-source_px.xy)/source_px.zw;
     c+=weights[x+2]*weights[y+2]*textureLod(previous,uv,clamp(log2(sigma*.5),0.,5.)).rgb;
   }
-  float a=(1.-smoothstep(-.5,.5,dist))*radius_sigma_weight.z;
-  out_color=vec4(a*c/256.,a);
+  float a=coverage*radius_sigma_weight.z;
+  out_color=shadow+vec4(a*min(c*radius_sigma_weight.w/256.,vec3(1.)),a);
 }"#;
 fn copy_allowed(w: i32, h: i32, max_tex: i32) -> bool {
     w > 0 && h > 0 && w.max(h) <= max_tex.min(8192) && i64::from(w) * i64::from(h) <= 8_388_608
@@ -74,6 +90,7 @@ struct Resources {
     panel: Option<glow::UniformLocation>,
     radius: Option<glow::UniformLocation>,
     sampler: Option<glow::UniformLocation>,
+    shadow: Option<glow::UniformLocation>,
 }
 impl Resources {
     unsafe fn destroy(self, gl: &glow::Context) {
@@ -156,6 +173,7 @@ impl Resources {
                 panel: gl.get_uniform_location(prog, "panel_px"),
                 radius: gl.get_uniform_location(prog, "radius_sigma_weight"),
                 sampler: gl.get_uniform_location(prog, "previous"),
+                shadow: gl.get_uniform_location(prog, "shadow_rgba"),
             })
         }
     }
@@ -218,6 +236,14 @@ impl GlassBackdrop {
         self.paint_rounded_sheet(p, panel, night, 22);
     }
     pub fn paint_rounded_sheet(&self, p: &Painter, panel: Rect, night: bool, radius: u8) {
+        self.paint_material(p, panel, night, radius, false);
+    }
+
+    pub fn paint_settings_sheet(&self, p: &Painter, panel: Rect, night: bool) {
+        self.paint_material(p, panel, night, 22, true);
+    }
+
+    fn paint_material(&self, p: &Painter, panel: Rect, night: bool, radius: u8, settings: bool) {
         if !panel.is_positive() {
             return;
         }
@@ -228,7 +254,7 @@ impl GlassBackdrop {
         let blur_weight = opacity * (1. - tint_alpha) / (1. - opacity * tint_alpha);
         let state = self.0.clone();
         p.add(PaintCallback {
-            rect: panel,
+            rect: if settings { panel.expand(120.) } else { panel },
             callback: Arc::new(CallbackFn::new(move |info, paint| {
                 let Ok(mut guard) = state.lock() else { return };
                 let gl = paint.gl().as_ref();
@@ -252,15 +278,21 @@ impl GlassBackdrop {
                         return;
                     };
                     cache.last_blurred = false;
-                    let v = info.viewport_in_pixels();
+                    let scale = info.pixels_per_point;
                     let sw = info.screen_size_px[0] as i32;
                     let sh = info.screen_size_px[1] as i32;
                     let sigma = (24. * info.pixels_per_point).clamp(2., 96.);
                     let pad = (2.5 * sigma).ceil() as i32;
-                    let x = (v.left_px - pad).max(0);
-                    let y = (v.from_bottom_px - pad).max(0);
-                    let w = (v.left_px + v.width_px + pad).min(sw) - x;
-                    let h = (v.from_bottom_px + v.height_px + pad).min(sh) - y;
+                    // The callback viewport can be clipped at the window edge.
+                    // Keep the filter and border anchored to the original CSS box.
+                    let left = (panel.left() * scale).round() as i32;
+                    let bottom = sh - (panel.bottom() * scale).round() as i32;
+                    let right = (panel.right() * scale).round() as i32;
+                    let top = sh - (panel.top() * scale).round() as i32;
+                    let x = (left - pad).max(0);
+                    let y = (bottom - pad).max(0);
+                    let w = (right + pad).min(sw) - x;
+                    let h = (top + pad).min(sh) - y;
                     if !copy_allowed(w, h, cache.max_texture) {
                         return;
                     }
@@ -321,16 +353,29 @@ impl GlassBackdrop {
                     );
                     gl.uniform_4_f32(
                         cache.panel.as_ref(),
-                        v.left_px as f32,
-                        v.from_bottom_px as f32,
-                        v.width_px as f32,
-                        v.height_px as f32,
+                        left as f32,
+                        bottom as f32,
+                        (right - left) as f32,
+                        (top - bottom) as f32,
                     );
-                    gl.uniform_3_f32(
+                    let (brightness, shadow) = match (settings, night) {
+                        (true, true) => (0.7, [0., 0., 0., 0.9]),
+                        (true, false) => (1.04, [38. / 255., 24. / 255., 61. / 255., 0.35]),
+                        (false, _) => (1., [0.; 4]),
+                    };
+                    gl.uniform_4_f32(
+                        cache.shadow.as_ref(),
+                        shadow[0],
+                        shadow[1],
+                        shadow[2],
+                        shadow[3] * opacity,
+                    );
+                    gl.uniform_4_f32(
                         cache.radius.as_ref(),
                         f32::from(radius) * info.pixels_per_point,
                         sigma,
                         blur_weight,
+                        brightness,
                     );
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                     cache.last_blurred = gl.get_error() == glow::NO_ERROR;
@@ -350,6 +395,8 @@ impl GlassBackdrop {
                 1.,
                 if night {
                     Color32::from_white_alpha(31)
+                } else if settings {
+                    Color32::from_white_alpha(140)
                 } else {
                     rgb(0x2a2340, 0.1)
                 },
