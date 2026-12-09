@@ -78,6 +78,7 @@ pub struct VoicePanel {
 pub enum VoiceAction {
     Edit(String),
     NewDots(String),
+    Reference(String),
     Speech(bool),
     AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
@@ -368,6 +369,23 @@ impl VoicePanel {
                                     .clicked()
                             {
                                 action = Some(VoiceAction::Edit(row.id.clone()));
+                            }
+                            if row.service == Service::Dots
+                                && ui
+                                    .push_id(("dots-reference", &row.id), |ui| {
+                                        ui.add_enabled(
+                                            enabled,
+                                            egui::Button::new(if english {
+                                                "Reference audio"
+                                            } else {
+                                                "参考录音"
+                                            }),
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                            {
+                                action = Some(VoiceAction::Reference(row.id.clone()));
                             }
                             if row.selected {
                                 ui.strong(if english { "Default" } else { "默认" });

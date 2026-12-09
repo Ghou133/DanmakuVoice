@@ -1,6 +1,7 @@
 //! Bounded single-owner actor; the egui thread never opens the DB, joins an
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
+use danmakuvoice::preview_presets::DotsReference;
 use danmakuvoice::preview_restore::PreparedRestore;
 use danmakuvoice::preview_sounds::{AssetAudition, AuditionOutput, CancellationToken};
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
@@ -98,6 +99,8 @@ enum Command {
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
     ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
     ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
+    LoadDotsReference(u64, String),
+    SaveDotsReference(DotsReference, PathBuf, String),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
@@ -116,6 +119,11 @@ enum Reply {
     RestorePrepared(Result<Box<PreparedRestore>, String>),
     Restored(Result<Box<View>, String>),
     AddedDots(Result<Box<View>, String>),
+    DotsReference {
+        id: String,
+        result: Result<DotsReference, String>,
+        view: Option<Box<View>>,
+    },
     ViewerAlias {
         receipt: Result<(), String>,
         view: Result<Box<View>, String>,
@@ -141,6 +149,7 @@ pub struct Bridge {
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
+    pub reference_reply: Option<(String, Result<DotsReference, String>)>,
     pub dots_reply: Option<Result<(), String>>,
     pub preset_reply: Option<Result<(), String>>,
 }
@@ -341,6 +350,28 @@ impl Bridge {
                             .block_on(controller.edit_viewer_voice(edit))
                             .and_then(View::read),
                     )),
+                    Command::LoadDotsReference(revision, id) => {
+                        let result = controller.dots_reference(revision, &id);
+                        send(Reply::DotsReference {
+                            id,
+                            result,
+                            view: None,
+                        });
+                    }
+                    Command::SaveDotsReference(source, path, text) => {
+                        let id = source.id().to_owned();
+                        let saved = runtime
+                            .block_on(controller.update_dots_reference(source, path, text))
+                            .and_then(View::read);
+                        let (result, view) = match saved {
+                            Ok(view) => (controller.dots_reference(view.revision, &id), Some(view)),
+                            Err(err) => (
+                                Err(err),
+                                controller.snapshot_since(None).and_then(View::read).ok(),
+                            ),
+                        };
+                        send(Reply::DotsReference { id, result, view });
+                    }
                     Command::AddDots(edit) => send(Reply::AddedDots(
                         runtime
                             .block_on(controller.add_dots_voice(edit))
@@ -397,6 +428,7 @@ impl Bridge {
             restore_reply: None,
             preset_reply: None,
             dots_reply: None,
+            reference_reply: None,
             alias_reply: None,
         }
     }
@@ -433,6 +465,10 @@ impl Bridge {
             Reply::ViewerAlias { receipt, view } => {
                 self.alias_reply = Some(receipt);
                 view
+            }
+            Reply::DotsReference { id, result, view } => {
+                self.reference_reply = Some((id, result));
+                Ok(view?)
             }
             Reply::AddedDots(view) => {
                 self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
@@ -597,6 +633,26 @@ impl Bridge {
     pub fn edit_viewer_voice(&mut self, edit: danmakuvoice::preview_bindings::ViewerVoiceEdit) {
         self.queue_change(Command::ViewerVoice(edit));
     }
+    pub fn load_dots_reference(&mut self, revision: u64, id: String) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::LoadDotsReference(revision, id));
+        self.pending
+    }
+    pub fn save_dots_reference(
+        &mut self,
+        source: DotsReference,
+        path: PathBuf,
+        text: String,
+    ) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::SaveDotsReference(source, path, text));
+        self.pending
+    }
+
     pub fn add_dots_voice(&mut self, edit: danmakuvoice::preview_presets::NewDotsVoice) -> bool {
         if self.pending {
             return false;
@@ -1034,6 +1090,121 @@ mod tests {
                 .unwrap_err()
                 .contains("已更新")
         );
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn reference_editor_clicks_replace_only_the_selected_profile_and_keep_failed_edits() {
+        use crate::{reference_edit::Editor, voices::VoiceAction};
+        use danmakuvoice::preview_presets::{LocalServiceKind, NewDotsVoice};
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        bridge.add_local_connection(
+            bridge.view.as_ref().unwrap().revision,
+            LocalServiceKind::Dots,
+        );
+        await_reply(&mut bridge);
+        assert!(bridge.submit_backup());
+        await_reply(&mut bridge);
+        let export = bridge.backup_reply.take().unwrap().unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&export.path).unwrap()).unwrap();
+        let first = export.path.with_file_name("旧.wav");
+        let next = export.path.with_file_name("换文件不改文本.flac");
+        std::fs::write(&first, b"synthetic reference").unwrap();
+        let revision = bridge.view.as_ref().unwrap().revision;
+        assert!(bridge.add_dots_voice(NewDotsVoice {
+            revision,
+            connection_id: data["connections"][0]["id"].as_str().unwrap().into(),
+            name: "声音".into(),
+            audio_path: first.clone(),
+            reference_text: "原句".into()
+        }));
+        await_reply(&mut bridge);
+        bridge.dots_reply.take().unwrap().unwrap();
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let Some(VoiceAction::Reference(id)) = click(&ctx, "Reference audio", |ui| {
+            view.voices.ui(ui, true, true, false, revision)
+        }) else {
+            panic!("reference button")
+        };
+        assert!(bridge.load_dots_reference(revision, id.clone()));
+        await_reply(&mut bridge);
+        let (owner, loaded) = bridge.reference_reply.take().unwrap();
+        assert_eq!(owner, id);
+        let mut editor = Editor::new(id.clone());
+        editor.settle(loaded);
+        let pick = |editor: &mut Editor, rev, path: Option<PathBuf>| {
+            click(&ctx, "Replace reference audio", |ui| {
+                editor.show(ui, rev, true, true, || Ok(path.clone()))
+            })
+        };
+        assert!(pick(&mut editor, revision, None).is_none());
+        assert!(pick(&mut editor, revision + 1, Some(next.clone())).is_none());
+        let (source, path, text) = pick(&mut editor, revision, Some(next.clone())).unwrap();
+        assert_eq!(source.path(), Some(first.as_path()));
+        assert_eq!(text, "原句");
+        assert!(bridge.save_dots_reference(source, path, text));
+        await_reply(&mut bridge);
+        let (_, failed) = bridge.reference_reply.take().unwrap();
+        assert!(failed.is_err());
+        editor.settle(failed);
+        std::fs::write(&next, b"replacement fixture").unwrap();
+        let (source, path, text) = click(&ctx, "Save changes", |ui| {
+            editor.show(ui, revision, true, true, || unreachable!())
+        })
+        .unwrap();
+        assert_eq!(path, next);
+        assert!(bridge.save_dots_reference(source, path, text));
+        await_reply(&mut bridge);
+        let (_, loaded) = bridge.reference_reply.take().unwrap();
+        let source = loaded.unwrap();
+        assert_eq!(source.path(), Some(next.as_path()));
+        assert_eq!(source.text(), "原句");
+        let revision = source.revision();
+        editor.settle(Ok(source));
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("dots-reference-text", &id))));
+        let mut frame = |events| {
+            let mut req = None;
+            let mut result = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    req = editor.show(ui, revision, true, true, || unreachable!());
+                },
+            );
+            result.textures_delta.clear();
+            assert!(req.is_none());
+        };
+        frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "xing".into(),
+            active_range_chars: None,
+        })]);
+        frame(vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("星".into())),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let (source, path, text) = click(&ctx, "Save changes", |ui| {
+            editor.show(ui, revision, true, true, || unreachable!())
+        })
+        .unwrap();
+        assert_eq!(text, "原句星");
+        assert!(bridge.save_dots_reference(source, path, text));
+        await_reply(&mut bridge);
+        let (_, loaded) = bridge.reference_reply.take().unwrap();
+        assert_eq!(loaded.unwrap().text(), "原句星");
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

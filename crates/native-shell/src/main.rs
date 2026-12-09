@@ -40,6 +40,7 @@ mod onboarding;
 mod overlay_preview;
 mod pacing;
 mod readings;
+mod reference_edit;
 mod rule_toggles;
 mod settings;
 mod sound_file;
@@ -289,6 +290,7 @@ struct App {
     voice_open: bool,
     editing_preset: Option<String>,
     dots_form: Option<dots_form::Form>,
+    reference: Option<reference_edit::Editor>,
     aliases: viewer_alias::Editor,
     voice_editor: crate::voice_edit::Editor,
     #[cfg(feature = "qa-fixtures")]
@@ -758,6 +760,12 @@ impl eframe::App for App {
                 && let Some(view) = &b.view
             {
                 self.aliases.settle(result, view.revision);
+            }
+            if let Some((id, result)) = b.reference_reply.take()
+                && let Some(editor) = &mut self.reference
+                && editor.id == id
+            {
+                editor.settle(result);
             }
             if let Some(result) = b.dots_reply.take() {
                 match result {
@@ -1256,6 +1264,9 @@ impl eframe::App for App {
                     }
                 }
             }
+            if !self.voice_open {
+                self.reference = None;
+            }
             if self.voice_open
                 && !self.drawer
                 && let Some(b) = &mut self.bridge
@@ -1269,7 +1280,17 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(form) = &mut self.dots_form {
+                if let Some(editor) = &mut self.reference {
+                    if let Some((source, path, text)) =
+                        editor.show(&mut child, v.revision, english, !b.pending, || {
+                            sound_file::choose_reference(frame)
+                        })
+                        && !b.save_dots_reference(source, path, text)
+                    {
+                        editor
+                            .settle(Err(tr("未能提交修改", "Could not submit the change").into()));
+                    }
+                } else if let Some(form) = &mut self.dots_form {
                     if let Some(edit) =
                         form.show(&mut child, v.revision, english, !b.pending, || {
                             sound_file::choose_reference(frame)
@@ -1315,6 +1336,11 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::AddConnection(revision, kind)) => {
                             b.add_local_connection(revision, kind)
                         }
+                        Some(voices::VoiceAction::Reference(id)) => {
+                            if b.load_dots_reference(v.revision, id.clone()) {
+                                self.reference = Some(reference_edit::Editor::new(id));
+                            }
+                        }
                         Some(voices::VoiceAction::NewDots(id)) => {
                             self.dots_form = Some(dots_form::Form::new(id, v.revision))
                         }
@@ -1328,7 +1354,9 @@ impl eframe::App for App {
                 }
                 if child
                     .add_enabled(
-                        !self.voice_editor.saving() && !(self.dots_form.is_some() && b.pending),
+                        !self.voice_editor.saving()
+                            && !((self.dots_form.is_some() || self.reference.is_some())
+                                && b.pending),
                         egui::Button::new(tr("关闭", "Close")),
                     )
                     .clicked()
@@ -1336,6 +1364,7 @@ impl eframe::App for App {
                     self.editing_preset = None;
                     self.voice_editor = Default::default();
                     self.dots_form = None;
+                    self.reference = None;
                     self.voice_open = false;
                 }
             }
@@ -2077,6 +2106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 voice_open: false,
                 editing_preset: None,
                 dots_form: None,
+                reference: None,
                 aliases: Default::default(),
                 voice_editor: Default::default(),
                 #[cfg(feature = "qa-fixtures")]
@@ -2151,6 +2181,7 @@ mod navigation_tests {
             voice_open: false,
             editing_preset: None,
             dots_form: None,
+            reference: None,
             aliases: Default::default(),
             voice_editor: Default::default(),
             #[cfg(feature = "qa-fixtures")]

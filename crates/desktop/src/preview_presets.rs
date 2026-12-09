@@ -34,6 +34,70 @@ pub struct NewDotsVoice {
     pub reference_text: String,
 }
 
+/// A reference editor is opened for one saved row. The original owner and role
+/// stay private so a delayed file choice cannot redirect an edit.
+#[derive(Clone, Debug)]
+pub struct DotsReference {
+    revision: u64,
+    id: String,
+    connection: String,
+    role: danmakuvoice_engine::voice_library::ReferenceRole,
+    original: Option<super::ReferenceProfile>,
+}
+impl DotsReference {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.original
+            .as_ref()
+            .map(|p| std::path::Path::new(&p.audio_path))
+    }
+    pub fn text(&self) -> &str {
+        self.original
+            .as_ref()
+            .map_or("", |p| p.reference_text.as_str())
+    }
+}
+
+fn read_dots_reference(
+    state: &super::Controller,
+    revision: u64,
+    id: &str,
+) -> Result<(VoicePreset, DotsReference), String> {
+    if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+        return Err("当前无法编辑隔离音色".into());
+    }
+    if state.config_snapshot.is_none() || state.config_revision != revision {
+        return Err("声音设置已更新，请重新打开参考录音".into());
+    }
+    let preset = state
+        .store
+        .presets()
+        .map_err(display)?
+        .into_iter()
+        .find(|p| p.id == id && p.provider == Provider::Dots)
+        .ok_or("未找到选定的 dots.tts 音色")?;
+    let role = danmakuvoice_engine::voice_library::ReferenceRole::Dots {
+        role: preset.voice_id.clone(),
+    };
+    let original = state
+        .store
+        .reference_profile(&preset.connection_id, &role)
+        .map_err(display)?;
+    let reference = DotsReference {
+        revision,
+        id: preset.id.clone(),
+        connection: preset.connection_id.clone(),
+        role,
+        original,
+    };
+    Ok((preset, reference))
+}
+
 fn is_demo(preset: &VoicePreset) -> bool {
     preset.id == DEMO_PRESET_ID
         && preset.connection_id == DEMO_CONNECTION_ID
@@ -97,6 +161,44 @@ impl OfflinePreview {
                     super::Controller::ensure_first_default_in(store, None)
                 })
                 .map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
+    pub fn dots_reference(&self, revision: u64, id: &str) -> Result<DotsReference, String> {
+        let state = self.app.lock()?;
+        read_dots_reference(&state, revision, id).map(|(_, reference)| reference)
+    }
+
+    pub async fn update_dots_reference(
+        &self,
+        source: DotsReference,
+        path: std::path::PathBuf,
+        text: String,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            let (mut preset, current) = read_dots_reference(&state, source.revision, &source.id)?;
+            if current.connection != source.connection
+                || current.role != source.role
+                || current.original != source.original
+            {
+                return Err("参考录音或音色已更新，请重新打开".into());
+            }
+            let mut profile = current.original.unwrap_or_else(|| super::ReferenceProfile {
+                connection_id: current.connection,
+                role: current.role,
+                audio_path: String::new(),
+                reference_text: String::new(),
+                reference_language: String::new(),
+                text_language: String::new(),
+                text_free: false,
+            });
+            profile.audio_path = path.to_str().ok_or("无法保存录音路径")?.into();
+            profile.reference_text = text.trim().into();
+            state.save_dots_preset(&mut preset, &profile, false)?;
             state.config_snapshot = None;
         }
         self.app.snapshot()
@@ -248,6 +350,116 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn dots_reference_replacement_is_scoped_and_survives_reopen() {
+        let preview = OfflinePreview::open().unwrap();
+        let revision = |s: &Value| s["config_revision"].as_u64().unwrap();
+        let initial = preview.snapshot_since(None).unwrap();
+        let configured = preview
+            .add_local_connection(revision(&initial), LocalServiceKind::Dots)
+            .await
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("a.wav");
+        let next = tmp.path().join("b.flac");
+        std::fs::write(&first, b"fixture A").unwrap();
+        std::fs::write(&next, b"fixture B").unwrap();
+        let mut create = NewDotsVoice {
+            revision: revision(&configured),
+            connection_id: configured["connections"][0]["id"].as_str().unwrap().into(),
+            name: "同名".into(),
+            audio_path: first.clone(),
+            reference_text: "旧词".into(),
+        };
+        let one = preview.add_dots_voice(create.clone()).await.unwrap();
+        let id = one["presets"][0]["id"].as_str().unwrap();
+        create.revision = revision(&one);
+        let both = preview.add_dots_voice(create).await.unwrap();
+        // Simulate an older saved preset without a reference profile. Its
+        // remembered path must not be written back by an already-open editor.
+        let other_id = both["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] != id)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let other = preview.dots_reference(revision(&both), other_id).unwrap();
+        preview
+            .app
+            .lock()
+            .unwrap()
+            .store
+            .delete_reference_profile(&other.connection, &other.role)
+            .unwrap();
+        assert!(
+            preview
+                .update_dots_reference(other, first.clone(), "丢失的旧资料".into())
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        let empty = preview.dots_reference(revision(&both), other_id).unwrap();
+        assert!(empty.path().is_none());
+        let both = preview
+            .update_dots_reference(empty, first.clone(), "旧词".into())
+            .await
+            .unwrap();
+        let source = preview.dots_reference(revision(&both), id).unwrap();
+        assert_eq!(source.path(), Some(first.as_path()));
+        assert!(
+            preview
+                .update_dots_reference(
+                    source.clone(),
+                    tmp.path().join("missing.wav"),
+                    "失败".into()
+                )
+                .await
+                .is_err()
+        );
+        let replaced = preview
+            .update_dots_reference(source.clone(), next.clone(), source.text().into())
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .update_dots_reference(source, first.clone(), "过期".into())
+                .await
+                .is_err()
+        );
+        let current = preview.dots_reference(revision(&replaced), id).unwrap();
+        assert_eq!(current.text(), "旧词");
+        let final_view = preview
+            .update_dots_reference(current, next.clone(), " 新词 ".into())
+            .await
+            .unwrap();
+        for key in ["presets", "connections", "rules", "bindings", "queue"] {
+            assert_eq!(both[key], final_view[key]);
+        }
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let store = DataStore::open(_profile.path()).unwrap();
+        for p in store.presets().unwrap() {
+            let r = store
+                .reference_profile(
+                    &p.connection_id,
+                    &danmakuvoice_engine::voice_library::ReferenceRole::Dots { role: p.voice_id },
+                )
+                .unwrap()
+                .unwrap();
+            let expected = if p.id == id {
+                (&next, "新词")
+            } else {
+                (&first, "旧词")
+            };
+            assert_eq!(std::path::Path::new(&r.audio_path), expected.0);
+            assert_eq!(r.reference_text, expected.1);
+        }
+        assert_eq!(std::fs::read(first).unwrap(), b"fixture A");
+        assert_eq!(std::fs::read(next).unwrap(), b"fixture B");
+    }
 
     #[tokio::test]
     async fn dots_add_saves_reference_and_first_default_atomically() {
