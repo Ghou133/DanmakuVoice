@@ -1,8 +1,9 @@
-//! Moderation receipts and confirmations belong to the exact opened viewer card.
+//! The card owns its inspection. A mute receipt can outlive the card.
 use danmakuvoice::app::{ViewerAction as Action, ViewerTarget};
 use eframe::egui;
 use serde_json::Value;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 pub struct Request {
     pub target: ViewerTarget,
@@ -16,14 +17,74 @@ struct Pending {
     reply: Receiver<Result<Value, String>>,
 }
 
+impl Pending {
+    fn start(target: &ViewerTarget, action: Action, room: Option<u64>) -> (Self, Request) {
+        let (tx, reply) = mpsc::channel();
+        (
+            Self { action, reply },
+            Request {
+                target: target.clone(),
+                action,
+                room,
+                reply: tx,
+            },
+        )
+    }
+
+    fn result(&self, english: bool) -> Option<Result<Value, String>> {
+        match self.reply.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(if english {
+                "Request ended. Check permissions again."
+            } else {
+                "管理请求已结束，请重新检查权限"
+            }
+            .into())),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Controls {
     target: Option<ViewerTarget>,
     pending: Option<Pending>,
-    receipt: Option<(Action, f64)>,
     view: Option<Value>,
-    armed: Option<Action>,
+    block_armed: bool,
     error: Option<String>,
+}
+
+fn acknowledgement(action: Action, view: &Value, name: &str, english: bool) -> Option<String> {
+    let tr = |zh, en| if english { en } else { zh };
+    match action {
+        Action::MuteHour | Action::MuteDay if view["muted"] == true => {
+            let duration = if action == Action::MuteHour {
+                tr("1 小时", "1 hour")
+            } else {
+                tr("1 天", "1 day")
+            };
+            Some(format!(
+                "{} {name} · {duration}",
+                tr("已禁言", "User muted")
+            ))
+        }
+        Action::Unmute if view["muted"] == false => Some(tr("已解除禁言", "User unmuted").into()),
+        Action::Blacklist if view["blacklisted"] == true => {
+            Some(tr("已加入直播间黑名单", "User blocked in the room").into())
+        }
+        Action::Unblacklist if view["blacklisted"] == false => {
+            Some(tr("已解除直播间拉黑", "User unblocked in the room").into())
+        }
+        Action::Appoint if view["is_admin"] == true => Some(if english {
+            format!("Appointed {name} as a moderator")
+        } else {
+            format!("已任命 {name} 为房管")
+        }),
+        Action::Dismiss if view["is_admin"] == false => {
+            Some(tr("已撤销房管", "Moderator removed").into())
+        }
+        _ => None,
+    }
 }
 
 impl Controls {
@@ -31,8 +92,10 @@ impl Controls {
         &mut self,
         ui: &mut egui::Ui,
         target: ViewerTarget,
+        name: &str,
         english: bool,
         ready: bool,
+        toast: &mut Option<Toast>,
     ) -> Option<Request> {
         if self.target.as_ref() != Some(&target) {
             *self = Self {
@@ -41,192 +104,189 @@ impl Controls {
             };
         }
         let tr = |zh, en| if english { en } else { zh };
-        let now = ui.input(|i| i.time);
-        if let Some(pending) = &self.pending {
+        let ready = ready && !toast.as_ref().is_some_and(|t| t.pending.is_some());
+        if let Some(pending) = &self.pending
+            && let Some(result) = pending.result(english)
+        {
             let action = pending.action;
-            let result = match pending.reply.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(tr(
-                    "管理请求已结束，请重新检查权限",
-                    "Request ended. Check permissions again.",
-                )
-                .to_owned())),
-                Err(mpsc::TryRecvError::Empty) => None,
-            };
-            if let Some(result) = result {
-                self.pending = None;
-                match result {
-                    Ok(view) => {
-                        let acknowledged = match action {
-                            Action::MuteHour | Action::MuteDay => view["muted"] == true,
-                            Action::Unmute => view["muted"] == false,
-                            _ => false,
-                        };
-                        if acknowledged {
-                            self.receipt = Some((action, now + 3.6));
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(3600));
+            self.pending = None;
+            match result {
+                Ok(view) => {
+                    if let Some(message) = acknowledgement(action, &view, name, english) {
+                        let mut receipt = Toast::new(ui.ctx(), &target, message, false);
+                        if matches!(action, Action::MuteHour | Action::MuteDay)
+                            && view["can_moderate"] == true
+                        {
+                            receipt.undo_room = view["room_id"].as_u64();
                         }
-                        self.view = Some(view);
+                        *toast = Some(receipt);
                     }
-                    Err(message) => {
-                        self.view = None;
-                        self.error = Some(message);
+                    self.view = Some(view);
+                }
+                Err(message) => {
+                    if action != Action::Inspect {
+                        *toast = Some(Toast::new(ui.ctx(), &target, message.clone(), true));
                     }
+                    self.view = None;
+                    self.error = Some(message);
                 }
             }
         }
-        if target.account == target.uid || target.uid == 0 {
-            ui.weak(tr(
-                "仅能管理具有公开 UID 的其他观众",
-                "Only other viewers with a public UID can be managed",
-            ));
-            return None;
-        }
+        ui.add_space(7.);
+        ui.separator();
+        ui.strong(tr("直播间管理", "Room moderation"));
+        let public = target.uid != 0 && target.account != 0 && target.uid != target.account;
+        let v = self.view.as_ref().unwrap_or(&Value::Null);
+        let auto = public
+            && ready
+            && self.pending.is_none()
+            && self.view.is_none()
+            && self.error.is_none();
+        let enabled = public && ready && self.pending.is_none() && v["room_id"].as_u64().is_some();
+        let mut next = auto.then_some(Action::Inspect);
         if let Some(error) = &self.error {
             ui.label(error);
-        }
-        if self.pending.is_some() {
-            ui.weak(tr("正在核对直播间管理状态…", "Checking moderation status…"));
-        }
-        let ready = ready && self.pending.is_none();
-        let v = self.view.as_ref().unwrap_or(&Value::Null);
-        ui.strong(tr("直播间管理", "Room moderation"));
-        if self.pending.is_none()
-            && self.error.is_none()
-            && v["message"].as_str().is_none()
-            && !["can_moderate", "can_blacklist", "can_manage_admins"]
-                .iter()
-                .any(|field| v[field] == true)
-        {
-            ui.weak(tr(
-                "仅主播或获授权的房管可操作",
-                "Only the broadcaster or an authorized moderator can act",
-            ));
-        }
-        if let Some(message) = v["message"].as_str() {
-            ui.weak(message);
-        }
-        let mut next = None;
-        if let Some((action, until)) = self.receipt {
-            if now < until {
-                ui.horizontal(|ui| {
-                    ui.label(match action {
-                        Action::MuteHour => tr("已禁言 1 小时", "Muted for 1 hour"),
-                        Action::MuteDay => tr("已禁言 1 天", "Muted for 1 day"),
-                        _ => tr("已解除禁言", "Mute removed"),
-                    });
-                    if action != Action::Unmute
-                        && v["muted"] == true
-                        && v["can_moderate"] == true
-                        && ui
-                            .add_enabled(ready, egui::Button::new(tr("撤销", "Undo")))
-                            .clicked()
-                    {
-                        next = Some(Action::Unmute);
-                    }
-                });
-            } else {
-                self.receipt = None;
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    ready,
-                    egui::Button::new(tr("检查管理权限", "Check permissions")),
+                    public && ready,
+                    egui::Button::new(tr("重新检查权限", "Retry permission check")),
                 )
                 .clicked()
             {
                 next = Some(Action::Inspect);
             }
-            ui.add_enabled(false, egui::Button::new(tr("10 分钟", "10 minutes")))
-                .on_disabled_hover_text(tr(
-                    "平台仅支持按小时禁言",
-                    "The platform only supports whole hours",
-                ));
-            for (action, label, applicable, permitted) in [
-                (
-                    Action::MuteHour,
-                    tr("禁言 1 小时", "Mute 1 hour"),
-                    v["muted"] == false,
-                    v["can_moderate"] == true,
-                ),
-                (
-                    Action::MuteDay,
-                    tr("禁言 1 天", "Mute 1 day"),
-                    v["muted"] == false,
-                    v["can_moderate"] == true,
-                ),
-                (
-                    Action::Unmute,
-                    tr("解除禁言", "Unmute"),
-                    v["muted"] == true,
-                    v["can_moderate"] == true,
-                ),
-                (
-                    Action::Blacklist,
-                    tr("拉黑", "Blacklist"),
-                    v["blacklisted"] == false,
-                    v["can_blacklist"] == true,
-                ),
-                (
-                    Action::Unblacklist,
-                    tr("解除拉黑", "Remove blacklist"),
-                    v["blacklisted"] == true,
-                    v["can_blacklist"] == true,
-                ),
-                (
-                    Action::Appoint,
-                    tr("设为房管", "Appoint moderator"),
-                    v["is_admin"] == false,
-                    v["can_manage_admins"] == true,
-                ),
-                (
-                    Action::Dismiss,
-                    tr("撤销房管", "Dismiss moderator"),
-                    v["is_admin"] == true,
-                    v["can_manage_admins"] == true,
-                ),
-            ] {
-                if !applicable {
-                    continue;
-                }
-                let armed = self.armed == Some(action);
-                let caption = if armed {
-                    format!("{} · {label}", tr("确认", "Confirm"))
+        } else if !public {
+            ui.weak(if target.uid == 0 {
+                tr(
+                    "该用户没有公开 UID，无法管理。",
+                    "This user has no public UID and cannot be moderated.",
+                )
+            } else if target.account == 0 {
+                tr(
+                    "扫码登录后可管理直播间用户",
+                    "Sign in by QR code to moderate room users",
+                )
+            } else {
+                tr("不能禁言或拉黑自己", "You cannot mute or block yourself")
+            });
+        } else if auto || self.pending.is_some() {
+            ui.weak(tr("正在读取管理权限…", "Reading moderation permissions…"));
+        } else if !["can_moderate", "can_blacklist", "can_manage_admins"]
+            .iter()
+            .any(|k| v[k] == true)
+        {
+            ui.weak(v["message"].as_str().unwrap_or(tr(
+                "仅主播或获授权的房管可操作",
+                "Available to the streamer or authorized room moderators",
+            )));
+        }
+        let permitted = enabled && v["can_moderate"] == true;
+        let muted = v["muted"] == true;
+        ui.horizontal(|ui| {
+            ui.strong(tr("禁言", "Mute"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if muted {
+                    if ui
+                        .add_enabled(permitted, egui::Button::new(tr("解除禁言", "Unmute")))
+                        .clicked()
+                    {
+                        next = Some(Action::Unmute);
+                    }
                 } else {
-                    label.to_owned()
+                    for (action, label) in [
+                        (Action::MuteDay, tr("1 天", "1 day")),
+                        (Action::MuteHour, tr("1 小时", "1 hour")),
+                    ] {
+                        if ui
+                            .add_enabled(
+                                permitted && v["muted"] == false,
+                                egui::Button::new(label).corner_radius(12.),
+                            )
+                            .clicked()
+                        {
+                            next = Some(action);
+                        }
+                    }
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new(tr("10 分钟", "10 minutes")).corner_radius(12.),
+                    )
+                    .on_disabled_hover_text(tr(
+                        "B站目前只能按小时禁言",
+                        "Bilibili only supports whole-hour mutes",
+                    ));
+                }
+            });
+        });
+        if muted {
+            ui.small(tr("已禁言", "User muted"));
+        }
+        ui.separator();
+        let blocked = v["blacklisted"] == true;
+        ui.horizontal(|ui| {
+            ui.strong(tr("直播间拉黑", "Block in room"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if blocked {
+                    tr("解除拉黑", "Unblock")
+                } else if self.block_armed {
+                    tr("确认拉黑", "Confirm block")
+                } else {
+                    tr("拉黑", "Block")
                 };
                 if ui
-                    .add_enabled(ready && permitted, egui::Button::new(caption))
+                    .add_enabled(
+                        enabled && v["can_blacklist"] == true && v["blacklisted"].is_boolean(),
+                        egui::Button::new(label).corner_radius(12.),
+                    )
                     .clicked()
                 {
-                    if armed {
-                        next = Some(action);
+                    if blocked {
+                        next = Some(Action::Unblacklist);
+                    } else if self.block_armed {
+                        next = Some(Action::Blacklist);
                     } else {
-                        self.armed = Some(action);
+                        self.block_armed = true;
                     }
                 }
-            }
-            if self.armed.is_some() && ui.button(tr("取消", "Cancel")).clicked() {
-                self.armed = None;
-            }
+            });
+        });
+        ui.small(if blocked {
+            tr("已在直播间黑名单", "Blocked from this live room")
+        } else if self.block_armed {
+            tr("再点一次确认", "Select again to confirm")
+        } else {
+            tr("不能再进入你的直播间", "Cannot enter your live room again")
+        });
+        ui.separator();
+        let admin = v["is_admin"] == true;
+        if crate::settings::startup_switch(
+            ui,
+            tr("房管", "Moderator"),
+            admin,
+            enabled && v["can_manage_admins"] == true && v["is_admin"].is_boolean(),
+        ) {
+            next = Some(if admin {
+                Action::Dismiss
+            } else {
+                Action::Appoint
+            });
+        }
+        ui.small(if admin {
+            tr("可以帮你禁言", "Can help mute viewers")
+        } else {
+            tr("让 TA 帮你管理弹幕", "Let them help moderate chat")
         });
         let action = next?;
-        self.armed = None;
+        self.block_armed = false;
         self.error = None;
-        let (reply, rx) = mpsc::channel();
-        self.receipt = None;
-        self.pending = Some(Pending { action, reply: rx });
-        Some(Request {
-            target,
-            action,
-            room: v["room_id"].as_u64(),
-            reply,
-        })
+        let (pending, req) = Pending::start(&target, action, v["room_id"].as_u64());
+        self.pending = Some(pending);
+        Some(req)
     }
 }
+
+mod toast;
+pub(crate) use toast::{Toast, show_toast};
 
 #[cfg(all(test, feature = "qa-fixtures"))]
 mod tests;

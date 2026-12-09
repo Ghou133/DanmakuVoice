@@ -6,6 +6,9 @@ struct Panel {
     ctx: egui::Context,
     controls: Controls,
     target: ViewerTarget,
+    toast: Option<Toast>,
+    time: f64,
+    open: bool,
     labels: Vec<(String, Pos2)>,
     requests: Vec<Request>,
 }
@@ -23,6 +26,9 @@ impl Panel {
                 uid: 20,
             },
             labels: vec![],
+            toast: None,
+            time: 1.,
+            open: true,
             requests: vec![],
         };
         panel.frame(vec![]);
@@ -31,11 +37,40 @@ impl Panel {
     fn frame(&mut self, events: Vec<Event>) {
         let mut out = self.ctx.run_ui(
             egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(780., 580.),
+                )),
                 events,
                 ..Default::default()
             },
             |ui| {
-                if let Some(req) = self.controls.show(ui, self.target.clone(), true, true) {
+                if self.open
+                    && let Some(req) = self.controls.show(
+                        ui,
+                        self.target.clone(),
+                        "Viewer",
+                        true,
+                        true,
+                        &mut self.toast,
+                    )
+                {
+                    self.requests.push(req);
+                }
+                if let Some(req) = Toast::show(
+                    &mut self.toast,
+                    ui.ctx(),
+                    |t| {
+                        t.session == self.target.session
+                            && t.account == self.target.account
+                            && t.history == self.target.history
+                    },
+                    true,
+                    false,
+                    true,
+                ) {
+                    self.controls = Default::default();
                     self.requests.push(req);
                 }
             },
@@ -80,147 +115,204 @@ impl Panel {
         self.requests.pop().unwrap()
     }
     fn inspect(&mut self, state: Value) {
-        self.click("Check permissions");
         let req = self.take_request();
         assert_eq!(req.action, Action::Inspect);
         req.reply.send(Ok(state)).unwrap();
         self.frame(vec![]);
     }
-    fn confirm(&mut self, label: &str) -> Request {
-        self.click(label);
-        assert!(self.requests.is_empty());
-        self.click(&format!("Confirm · {label}"));
-        self.take_request()
-    }
 }
-
 fn state(permissions: [bool; 3], active: bool) -> Value {
-    json!({"room_id":77,"can_moderate":permissions[0],"can_blacklist":permissions[1],"can_manage_admins":permissions[2],"muted":active,"blacklisted":active,"is_admin":active})
+    json!({"user_id":"20","room_id":77,"can_moderate":permissions[0],"can_blacklist":permissions[1],"can_manage_admins":permissions[2],"muted":active,"blacklisted":active,"is_admin":active})
 }
-const ACTION_LABELS: [&str; 7] = [
-    "Mute 1 hour",
-    "Mute 1 day",
-    "Unmute",
-    "Blacklist",
-    "Remove blacklist",
-    "Appoint moderator",
-    "Dismiss moderator",
-];
 
 #[test]
-fn moderation_duration_confirmation_and_undo() {
+fn one_duration_click_issues_a_write() {
     let mut p = Panel::new();
     p.inspect(state([true; 3], false));
     p.click("10 minutes");
     assert!(p.requests.is_empty());
-    let req = p.confirm("Mute 1 hour");
-    assert_eq!(
-        (req.action, req.room, req.target.uid),
-        (Action::MuteHour, Some(77), 20)
-    );
+    p.click("1 hour");
+    let req = p.take_request();
+    assert_eq!((req.action, req.room), (Action::MuteHour, Some(77)));
     req.reply.send(Ok(state([true; 3], true))).unwrap();
     p.frame(vec![]);
+    p.open = false;
+    p.controls = Default::default();
+    p.frame(vec![]);
     p.click("Undo");
+    let inspect = p.take_request();
+    assert_eq!(
+        (inspect.target, inspect.action),
+        (req.target.clone(), Action::Inspect)
+    );
+    inspect.reply.send(Ok(state([true; 3], true))).unwrap();
+    p.frame(vec![]);
     let undo = p.take_request();
     assert_eq!(
-        (undo.action, undo.room, undo.target),
-        (Action::Unmute, Some(77), req.target)
+        (undo.target, undo.room, undo.action),
+        (req.target, Some(77), Action::Unmute)
     );
     undo.reply.send(Ok(state([true; 3], false))).unwrap();
     p.frame(vec![]);
-    assert!(p.position("Mute removed").is_some());
+    assert!(p.position("User unmuted").is_some());
     assert!(p.position("Undo").is_none());
 }
 
 #[test]
-fn moderation_blacklist_cancel_rearm_and_failure() {
+fn stale_and_expired_toasts_cannot_submit_undo() {
+    for change in 0..4 {
+        let mut p = Panel::new();
+        p.inspect(state([true; 3], false));
+        p.click("1 day");
+        p.take_request()
+            .reply
+            .send(Ok(state([true; 3], true)))
+            .unwrap();
+        p.frame(vec![]);
+        p.open = false;
+        p.frame(vec![]);
+        assert!(p.position("Undo").is_some());
+        match change {
+            0 => p.target.session = danmakuvoice::NativeRoomSession::fixture(2),
+            1 => p.target.account += 1,
+            2 => p.target.history.push('2'),
+            _ => p.time += 3.601,
+        }
+        p.frame(vec![]);
+        assert!(p.toast.is_none());
+        assert!(p.requests.is_empty());
+    }
+}
+
+#[test]
+fn epoch_change_retires_undo_even_if_the_same_account_and_room_return() {
+    for field in ["account_epoch", "epoch", "selected"] {
+        let mut p = Panel::new();
+        p.inspect(state([true; 3], false));
+        p.click("1 hour");
+        p.take_request()
+            .reply
+            .send(Ok(state([true; 3], true)))
+            .unwrap();
+        p.frame(vec![]);
+        p.open = false;
+        p.frame(vec![]);
+        p.click("Undo");
+        let req = p.take_request();
+        let mut scope = json!({"uid":10,"room":77,"selected":77,"epoch":1,"account_epoch":1});
+        let mut pane = crate::history::HistoryPane::default();
+        pane.observe_moderation_scope(Some(serde_json::from_value(scope.clone()).unwrap()));
+        pane.moderation_toast = p.toast.take();
+        scope[field] = json!(2);
+        pane.observe_moderation_scope(Some(serde_json::from_value(scope).unwrap()));
+        assert!(pane.moderation_toast.is_none());
+        assert!(req.reply.send(Ok(state([true; 3], true))).is_err());
+    }
+}
+
+#[test]
+fn undo_requires_fresh_permission_room_and_mute_status() {
+    for (permitted, active, room, uid) in [
+        (false, true, 77, "20"),
+        (true, false, 77, "20"),
+        (true, true, 78, "20"),
+        (true, true, 77, "21"),
+    ] {
+        let mut p = Panel::new();
+        p.inspect(state([true; 3], false));
+        p.click("1 hour");
+        p.take_request()
+            .reply
+            .send(Ok(state([true; 3], true)))
+            .unwrap();
+        p.frame(vec![]);
+        p.open = false;
+        p.frame(vec![]);
+        p.click("Undo");
+        let mut view = state([permitted; 3], active);
+        view["room_id"] = json!(room);
+        view["user_id"] = json!(uid);
+        p.take_request().reply.send(Ok(view)).unwrap();
+        p.frame(vec![]);
+        assert!(p.requests.is_empty());
+        assert!(
+            p.position("Room or moderation status changed. Undo unavailable.")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn blacklist_requires_second_click_and_failure_can_retry_inspection() {
     let mut p = Panel::new();
-    p.inspect(state([false, true, false], false));
-    p.click("Blacklist");
+    p.inspect(state([true; 3], false));
+    p.click("Block");
     assert!(p.requests.is_empty());
-    p.click("Cancel");
-    let req = p.confirm("Blacklist");
+    p.click("Confirm block");
+    let req = p.take_request();
     assert_eq!(req.action, Action::Blacklist);
     req.reply.send(Err("fixture failure".into())).unwrap();
-    for _ in 0..5 {
-        p.frame(vec![]);
-    }
-    assert!(p.position("fixture failure").is_some());
-    assert!(p.requests.is_empty());
-    assert!(p.position("Blacklist").is_none());
+    p.frame(vec![]);
+    p.time += 7.999;
+    p.frame(vec![]);
+    assert!(p.toast.is_some());
+    p.time += 0.002;
+    p.frame(vec![]);
+    assert!(p.toast.is_none());
+    p.click("Retry permission check");
+    assert_eq!(p.take_request().action, Action::Inspect);
 }
 
 #[test]
-fn moderation_late_reply_cannot_unlock_reconnected_card() {
+fn late_reply_cannot_unlock_reconnected_card_or_self() {
     let mut p = Panel::new();
-    p.click("Check permissions");
-    let old = p.take_request();
+    let stale = p.take_request();
     p.target.session = danmakuvoice::NativeRoomSession::fixture(2);
     p.frame(vec![]);
-    p.click("Check permissions");
     let current = p.take_request();
-    assert!(old.reply.send(Ok(state([true; 3], false))).is_err());
-    p.frame(vec![]);
-    assert!(
-        ACTION_LABELS
-            .iter()
-            .all(|label| p.position(label).is_none())
-    );
-    current
-        .reply
-        .send(Ok(state([false, true, false], false)))
-        .unwrap();
-    p.frame(vec![]);
-    assert!(p.position("Blacklist").is_some());
-}
-
-#[test]
-fn moderation_unknown_and_self_actions_are_unavailable() {
-    let mut p = Panel::new();
-    let mut unknown = state([true; 3], false);
-    for key in ["muted", "blacklisted", "is_admin"] {
-        unknown[key] = Value::Null;
-    }
-    p.inspect(unknown);
-    assert!(
-        ACTION_LABELS
-            .iter()
-            .all(|label| p.position(label).is_none())
-    );
+    assert!(stale.reply.send(Ok(state([true; 3], false))).is_err());
     p.target.uid = p.target.account;
     p.frame(vec![]);
-    assert!(p.position("Check permissions").is_none());
+    assert!(current.reply.send(Ok(state([true; 3], false))).is_err());
+    assert!(p.requests.is_empty());
 }
 
 #[test]
-fn moderation_permissions_and_current_status_control_each_action() {
+fn only_known_and_permitted_status_enables_each_action() {
     for mask in 0..8 {
         let flags = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
-        for active in [false, true] {
+        for (active, label, action, flag) in [
+            (false, "1 hour", Action::MuteHour, 0),
+            (false, "1 day", Action::MuteDay, 0),
+            (true, "Unmute", Action::Unmute, 0),
+            (false, "Block", Action::Blacklist, 1),
+            (true, "Unblock", Action::Unblacklist, 1),
+            (false, "Moderator", Action::Appoint, 2),
+            (true, "Moderator", Action::Dismiss, 2),
+        ] {
             let mut p = Panel::new();
             p.inspect(state(flags, active));
-            let [m, b, a] = flags;
-            for ((label, applies), permitted) in ACTION_LABELS
-                .into_iter()
-                .zip([!active, !active, active, !active, active, !active, active])
-                .zip([m, m, m, b, b, a, a])
-            {
-                assert_eq!(
-                    p.position(label).is_some(),
-                    applies,
-                    "{label} mask={mask} active={active}"
-                );
-                if applies {
-                    p.click(label);
-                    assert_eq!(p.controls.armed.is_some(), permitted, "{label} mask={mask}");
-                    assert!(p.requests.is_empty());
-                    if permitted {
-                        p.click("Cancel");
-                    }
-                }
+            p.click(label);
+            if action == Action::Blacklist && flags[flag] {
+                p.click("Confirm block");
+            }
+            if flags[flag] {
+                assert_eq!(p.take_request().action, action);
+            } else {
+                assert!(p.requests.is_empty());
             }
         }
     }
+    let mut p = Panel::new();
+    let mut unknown = state([true; 3], false);
+    for k in ["muted", "blacklisted", "is_admin"] {
+        unknown[k] = Value::Null;
+    }
+    p.inspect(unknown);
+    for label in ["1 hour", "Block", "Moderator"] {
+        p.click(label);
+    }
+    assert!(!p.controls.block_armed && p.requests.is_empty());
 }
 
 #[test]
@@ -245,7 +337,6 @@ fn moderation_clicked_card_reaches_worker_and_offline_controller_refuses() {
         }
     };
     wait(&mut bridge);
-    panel.click("Check permissions");
     bridge.moderate_viewer(panel.take_request());
     assert!(bridge.pending);
     wait(&mut bridge);

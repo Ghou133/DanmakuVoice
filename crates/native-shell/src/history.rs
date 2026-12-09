@@ -248,6 +248,8 @@ struct ViewerCard {
 
 #[derive(Default)]
 pub struct HistoryPane {
+    moderation_scope: Option<danmakuvoice::native_console::ConsoleScope>,
+    pub(crate) moderation_toast: Option<crate::viewer_moderation::Toast>,
     scroll_y: f32,
     reset_scroll: bool,
     pub(crate) assets: crate::emote_assets::Assets,
@@ -300,6 +302,7 @@ impl HistoryPane {
         if self.session != head.session {
             *self = Self {
                 assets: std::mem::take(&mut self.assets),
+                moderation_scope: self.moderation_scope,
                 session: head.session.clone(),
                 anchor: head.total,
                 revision: head.revision,
@@ -430,6 +433,17 @@ impl HistoryPane {
         let (_, name) = card.identity.as_ref()?;
         (!name.trim().is_empty()).then_some((card.origin_sequence, name))
     }
+    pub fn observe_moderation_scope(
+        &mut self,
+        scope: Option<danmakuvoice::native_console::ConsoleScope>,
+    ) {
+        if self.moderation_scope != scope {
+            self.clear_moderation();
+            self.moderation_toast = None;
+            self.moderation_scope = scope;
+        }
+    }
+
     pub fn clear_moderation(&mut self) {
         if let Some(card) = &mut self.viewer {
             card.moderation = Default::default();
@@ -450,7 +464,7 @@ impl HistoryPane {
             card.moderation = Default::default();
             return None;
         };
-        let (uid, _) = card.identity.as_ref()?;
+        let (uid, name) = card.identity.as_ref()?;
         card.moderation.show(
             ui,
             danmakuvoice::app::ViewerTarget {
@@ -460,8 +474,10 @@ impl HistoryPane {
                 account: frame.account_uid,
                 uid: uid.unwrap_or(0),
             },
+            name,
             english,
             ready,
+            &mut self.moderation_toast,
         )
     }
     pub fn cancel_mention(&mut self) {

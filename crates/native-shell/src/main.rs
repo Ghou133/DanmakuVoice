@@ -771,13 +771,6 @@ impl App {
             child.heading(format!("{} · {name}", tr("观众", "Viewer")));
             self.aliases.show(child, v, seq, name);
         }
-        let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open {
-            self.history
-                .moderation_controls(child, b.room.as_ref(), english, !b.pending)
-        } else {
-            self.history.clear_moderation();
-            None
-        };
         if !settings_modal
             && !self.voice_open
             && !self.options.setup
@@ -817,6 +810,19 @@ impl App {
                 )
             })
             .flatten();
+        let moderation = if v.moderation_enabled && visible {
+            self.history.moderation_controls(
+                child,
+                b.room
+                    .as_ref()
+                    .filter(|r| Some(r.account_uid) == v.console.scope.uid),
+                english,
+                !b.pending && action.is_none() && binding.is_none(),
+            )
+        } else {
+            self.history.clear_moderation();
+            None
+        };
         if action == Some(true) {
             self.drawer_page = drawer::Page::Voices;
             self.voice_open = true;
@@ -1010,6 +1016,12 @@ impl eframe::App for App {
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
             }
             b.refresh_room();
+            self.history.observe_moderation_scope(
+                b.view
+                    .as_ref()
+                    .filter(|v| v.moderation_enabled)
+                    .map(|v| v.console.scope),
+            );
             if std::mem::take(&mut b.entered) {
                 self.options.setup = false;
                 self.leave.request(Nav::CloseDrawer, Instant::now());
@@ -2793,6 +2805,16 @@ impl eframe::App for App {
             && !b.edit_viewer_alias(edit)
         {
             self.aliases.settle(Err("保存请求未送达".into()), 0);
+        }
+        if let Some(b) = &mut self.bridge {
+            viewer_moderation::show_toast(
+                &mut self.history,
+                b,
+                &ctx,
+                english,
+                scene.night,
+                !self.drawer && !self.voice_open && !self.options.setup,
+            );
         }
         let surface_moving = !scene.deep
             && !self.drawer
