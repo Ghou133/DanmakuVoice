@@ -235,7 +235,7 @@ fn same_gift(left: &LiveEvent, right: &LiveEvent) -> bool {
         && left.kind == EventKind::Gift
         && right.kind == EventKind::Gift
         && left.user_id == right.user_id
-        && (left.user_id.is_some() || left.user_name == right.user_name)
+        && left.user_id.is_some_and(|uid| uid > 0)
         && left.gift_name == right.gift_name
         && left.coin_type == right.coin_type
 }
