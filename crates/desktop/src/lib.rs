@@ -14,6 +14,7 @@ pub mod preview_backup;
 pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
+pub mod updates;
 #[cfg(windows)]
 pub use startup::NativeStartup;
 mod system_page;

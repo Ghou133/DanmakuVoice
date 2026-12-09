@@ -176,7 +176,7 @@ pub(super) fn general(
     use crate::backup::RestoreAction;
     let Some(v) = &bridge.view else { return false };
     let revision = v.revision;
-    let version = v.about.version.clone();
+    let info = v.about.clone();
     let top = ui.cursor().top();
     let tr = |zh, en| if english { en } else { zh };
     let spacious = height > 490.;
@@ -207,13 +207,28 @@ pub(super) fn general(
     ui.add_space(if spacious { 21. } else { 10. });
     #[cfg(windows)]
     bridge.startup_control(ui, english);
-    let section = |ui: &mut Ui, title| {
+    let section = |ui: &mut Ui, title, about_link| {
         ui.add_space(if spacious { 28. } else { 14. });
         ui.separator();
         ui.add_space(if spacious { 48. } else { 18. });
-        ui.weak(title);
+        ui.horizontal(|ui| {
+            ui.weak(title);
+            about_link
+                && ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(tr("关于", "About")).small().weak(),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    })
+                    .inner
+        })
+        .inner
     };
-    section(ui, tr("备份与迁移", "Backup and migration"));
+    section(ui, tr("备份与迁移", "Backup and migration"), false);
     ui.weak(tr(
         "登录和密钥不会导出。音效文件需要另行保留。",
         "Sign-in details and keys are excluded. Keep sound files separately.",
@@ -248,32 +263,11 @@ pub(super) fn general(
         }
         None => {}
     }
-    section(ui, tr("故障排查", "Troubleshooting"));
+    let about = section(ui, tr("故障排查", "Troubleshooting"), true);
     diagnostics(ui, bridge, english);
-    ui.add_space((top + height - ui.cursor().top() - 31.).max(18.));
-    let id = egui::Id::new("general-version-icon");
-    let cached = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
-    let icon = cached.unwrap_or_else(|| {
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [32, 32],
-            include_bytes!("../../desktop/icons/tray.rgba"),
-        );
-        let icon = ui
-            .ctx()
-            .load_texture("general-version-icon", image, Default::default());
-        ui.data_mut(|d| d.insert_temp(id, icon.clone()));
-        icon
-    });
-    let label = format!("{}  {version}", tr("超绝可爱弹幕姬", "DanmakuVoice"));
-    ui.add(
-        egui::Button::image_and_text(
-            (icon.id(), egui::vec2(28., 28.)),
-            egui::RichText::new(label).weak(),
-        )
-        .frame(false),
-    )
-    .on_hover_text(tr("关于", "About"))
-    .clicked()
+    ui.add_space((top + height - ui.cursor().top() - 40.).max(4.));
+    bridge.version_row.show(ui, &info, english, true);
+    about
 }
 
 pub(super) fn startup_switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
@@ -434,6 +428,8 @@ mod tests {
             chat: None,
             about: crate::about::AboutInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
+                checks: false,
+                store: false,
                 data_dir: String::new(),
             },
             day: None,

@@ -67,6 +67,7 @@ mod sovits_form;
 mod test_platform;
 #[cfg(windows)]
 mod tray;
+mod version_row;
 mod viewer_alias;
 mod viewer_moderation;
 mod voice_edit;

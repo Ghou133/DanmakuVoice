@@ -285,6 +285,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    pub version_row: crate::version_row::VersionRow,
     pub fish: Option<crate::fish_form::Form>,
     pub chat: crate::chat::Composer,
     pub(super) room_edit: Option<account_settings::RoomNumberEdit>,
@@ -538,6 +539,7 @@ impl Bridge {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
         let (tx, mut rx) = mpsc::channel(1);
+        let (version_row, mut updates) = crate::version_row::VersionRow::new();
         let result = Arc::new(Mutex::new(None));
         let out = result.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -589,6 +591,17 @@ impl Bridge {
                     return;
                 }
             }
+            let update_task = runtime.spawn({
+                let controller = controller.clone();
+                let wake = ctx.clone();
+                async move {
+                    let checker = danmakuvoice::updates::UpdateChecker::default();
+                    while let Some((action, reply)) = updates.recv().await {
+                        let _ = reply.send(controller.native_update(&checker, action).await);
+                        wake.request_repaint();
+                    }
+                }
+            });
             let login_task = login_worker.map(|worker| {
                 let wake = ctx.clone();
                 let notify = ctx.clone();
@@ -963,6 +976,7 @@ impl Bridge {
                     Command::History(h) => send(Reply::History(h.execute(&controller))),
                 };
             }
+            update_task.abort();
             if let Some(task) = overlay_feed {
                 task.abort();
                 let _ = runtime.block_on(task);
@@ -988,6 +1002,7 @@ impl Bridge {
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
+            version_row,
             tx: Some(tx),
             login,
             room_cancel: None,
@@ -2423,6 +2438,12 @@ mod tests {
         let import = parent.path().join("待恢复.json");
         let cleanup = Cleanup::default();
         let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::ITALIC.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
         let mut bridge =
             Bridge::open_saved(ctx.clone(), cleanup.clone(), Some(parent.path().into()));
         let mut pane = BackupPane::default();

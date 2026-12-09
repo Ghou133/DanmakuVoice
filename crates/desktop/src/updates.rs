@@ -1,13 +1,13 @@
 //! Checks only this project's public stable GitHub releases. No credentials,
 //! installation paths or account details leave the machine.
-use danmakuvoice_desktop_core::about::UpdateChannel;
+use crate::about::UpdateChannel;
 use reqwest::{Client, StatusCode};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-pub use danmakuvoice_desktop_core::about::{RELEASES, REPOSITORY, STORE_UPDATES};
+pub use crate::about::{RELEASES, REPOSITORY, STORE_UPDATES};
 const API: &str = "https://api.github.com/repos/Ghou133/DanmakuVoice/releases/latest";
 const MAX_RESPONSE: usize = 1024 * 1024;
 const CACHE_TIME: Duration = Duration::from_secs(60);
@@ -187,6 +187,44 @@ impl UpdateChecker {
     }
 }
 
+/// Native requests use the same cached, validated release asset as the legacy host.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum UpdateAction {
+    Check,
+    Download,
+}
+
+impl crate::OfflinePreview {
+    pub async fn native_update(
+        &self,
+        checker: &UpdateChecker,
+        action: UpdateAction,
+    ) -> Result<UpdateInfo, String> {
+        self.native_update_with(
+            action,
+            async || checker.check(false).await,
+            crate::system_page::open_official_page,
+        )
+        .await
+    }
+
+    async fn native_update_with(
+        &self,
+        action: UpdateAction,
+        check: impl AsyncFnOnce() -> Result<UpdateInfo, String>,
+        open: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<UpdateInfo, String> {
+        if !self.app.native_update_checks()? {
+            return Err("离线测试模式不检查更新".into());
+        }
+        let info = check().await?;
+        if action == UpdateAction::Download && info.status == "available" {
+            open(info.download_url.as_deref().ok_or("暂无可下载的新版")?)?;
+        }
+        Ok(info)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +338,55 @@ mod tests {
         assert_eq!(checker.check(false).await.unwrap().status, "no_release");
         *checker.0.lock().await = Some((Instant::now(), Err("cached error".into())));
         assert_eq!(checker.check(false).await.unwrap_err(), "cached error");
+    }
+
+    #[tokio::test]
+    async fn native_profile_gates_checks_and_download_revalidates_the_asset() {
+        let parent = tempfile::tempdir().unwrap();
+        let offline = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        for action in [UpdateAction::Check, UpdateAction::Download] {
+            assert!(
+                offline
+                    .native_update_with(
+                        action,
+                        async || panic!("unexpected check"),
+                        |_| panic!("unexpected open")
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        drop(offline);
+        let account = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let snapshot = account.snapshot_since(None).unwrap();
+        assert_eq!(snapshot["network_disabled"], true);
+        assert_eq!(snapshot["native_update_checks"], true);
+        let data = serde_json::to_vec(&release("v1.2.3")).unwrap();
+        let check = async || parse_release(&data, "0.3.8");
+        let info = account
+            .native_update_with(UpdateAction::Check, check, |_| panic!("unexpected open"))
+            .await
+            .unwrap();
+        let mut opened = None;
+        account
+            .native_update_with(UpdateAction::Download, check, |url| {
+                opened = Some(url.to_owned());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(opened, info.download_url);
+        assert!(opened.is_some());
+        assert!(
+            account
+                .native_update_with(
+                    UpdateAction::Download,
+                    async || Err("injected failure".into()),
+                    |_| panic!("stale download")
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

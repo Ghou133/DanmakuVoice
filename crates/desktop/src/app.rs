@@ -1026,6 +1026,10 @@ impl Application {
         state.preview_event(&sample.event())
     }
 
+    pub(crate) fn native_update_checks(&self) -> Result<bool, String> {
+        Ok(self.lock()?.saved_account_qr)
+    }
+
     pub fn network_disabled(&self) -> Result<bool, String> {
         Ok(self.lock()?.network_disabled)
     }
@@ -1080,10 +1084,11 @@ impl Application {
             let startup_enabled = false;
             state.config_snapshot = Some(json!({
                 "app_version": env!("CARGO_PKG_VERSION"),
-                "update_channel": if state.isolated_preview {
-                    "offline_preview"
-                } else if crate::package::installed_root()?.is_some() {
+                "native_update_checks": state.saved_account_qr,
+                "update_channel": if crate::package::installed_root()?.is_some() {
                     "store"
+                } else if state.isolated_preview && !state.saved_account_qr {
+                    "offline_preview"
                 } else {
                     "github"
                 },

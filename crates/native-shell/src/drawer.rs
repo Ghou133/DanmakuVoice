@@ -287,7 +287,7 @@ impl App {
         };
         match self.drawer_page {
             Page::Home => {
-                if let Some(next) = home(ui, v, english, ink, height) {
+                if let Some(next) = home(ui, v, &mut b.version_row, english, ink, height) {
                     match next {
                         Page::Voices => {
                             self.drawer_page = next;
@@ -305,10 +305,6 @@ impl App {
                                 b.overlay_pane.open(v);
                             }
                         }
-                        Page::About => {
-                            self.about.open();
-                            self.drawer_page = next;
-                        }
                         _ => self.drawer_page = next,
                     }
                 }
@@ -316,7 +312,7 @@ impl App {
             Page::About => {
                 self.about.show(ui, &v.about, english);
                 if !self.about.is_open() {
-                    self.drawer_page = Page::Home;
+                    self.drawer_page = Page::General;
                 }
             }
             Page::Room => {
@@ -522,7 +518,14 @@ fn header_button(ui: &Ui, center: Pos2, back: bool, english: bool, ink: Color32)
     response.on_hover_text(label).clicked()
 }
 
-fn home(ui: &mut Ui, v: &View, english: bool, ink: Color32, height: f32) -> Option<Page> {
+fn home(
+    ui: &mut Ui,
+    v: &View,
+    version_row: &mut crate::version_row::VersionRow,
+    english: bool,
+    ink: Color32,
+    height: f32,
+) -> Option<Page> {
     let tr = |zh, en| if english { en } else { zh };
     let room_label = if v.onboarding.account_uid().is_some() {
         v.console
@@ -706,32 +709,8 @@ fn home(ui: &mut Ui, v: &View, english: bool, ink: Color32, height: f32) -> Opti
             destination = Some(page);
         }
     }
-    ui.add_space(22.);
-    let (r, _) = ui.allocate_exact_size(vec2(width, 40.), Sense::hover());
-    let response = button(ui, r, Page::About.labels(english).0, Page::About)
-        .on_hover_text(Page::About.labels(english).0);
-    let color = ink.gamma_multiply(if response.hovered() || response.has_focus() {
-        0.85
-    } else {
-        0.48
-    });
-    let title = ui.painter().text(
-        r.left_center(),
-        Align2::LEFT_CENTER,
-        tr("超绝可爱弹幕姬", "DanmakuVoice"),
-        FontId::proportional(11.),
-        color,
-    );
-    ui.painter().text(
-        title.right_center() + vec2(8., 0.),
-        Align2::LEFT_CENTER,
-        &v.about.version,
-        italic(15.),
-        color,
-    );
-    if response.clicked() {
-        destination = Some(Page::About);
-    }
+    ui.add_space(25.);
+    version_row.show(ui, &v.about, english, false);
     destination
 }
 

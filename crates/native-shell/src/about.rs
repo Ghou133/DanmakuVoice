@@ -6,12 +6,16 @@ use eframe::egui;
 #[derive(Clone, Debug)]
 pub struct AboutInfo {
     pub version: String,
+    pub checks: bool,
+    pub store: bool,
     pub data_dir: String,
 }
 
 impl AboutInfo {
     pub fn read(snapshot: &serde_json::Value) -> Result<Self, String> {
         Ok(Self {
+            checks: snapshot["native_update_checks"] == true,
+            store: snapshot["update_channel"] == "store",
             version: snapshot["app_version"]
                 .as_str()
                 .ok_or("缺少版本号")?
@@ -101,14 +105,16 @@ impl AboutPane {
                 }
             }
             UpdateChannel::GitHub => {
-                ui.add_enabled(
-                    false,
-                    egui::Button::new(tr("检查更新", "Check for updates")),
-                );
-                ui.label(tr(
-                    "离线模式下无法检查更新。",
-                    "Update checks are unavailable offline.",
-                ));
+                if !info.checks {
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new(tr("检查更新", "Check for updates")),
+                    );
+                    ui.label(tr(
+                        "离线模式下无法检查更新。",
+                        "Update checks are unavailable offline.",
+                    ));
+                }
                 if ui.button(tr("发布页面", "Releases")).clicked() {
                     requested = Some(channel.updates_page());
                 }
