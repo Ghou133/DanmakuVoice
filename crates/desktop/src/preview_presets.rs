@@ -107,6 +107,23 @@ fn is_demo(preset: &VoicePreset) -> bool {
 }
 
 impl OfflinePreview {
+    pub async fn save_local_directory(
+        &self,
+        revision: u64,
+        kind: LocalServiceKind,
+        path: Option<std::path::PathBuf>,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        let directory = path
+            .as_deref()
+            .map(|path| crate::local_service::validate_directory(kind, path))
+            .transpose()?;
+        self.app
+            .apply_local_directory(kind, directory, Some(revision))
+            .await?;
+        self.app.snapshot()
+    }
+
     /// Register only the legacy loopback connection. Directory selection and
     /// starting or probing a service are separate user actions.
     pub async fn add_local_connection(
@@ -526,6 +543,88 @@ mod tests {
         assert_eq!(
             reopened.load_rules().unwrap().default_preset_id.as_deref(),
             Some(id)
+        );
+    }
+
+    #[tokio::test]
+    async fn local_directory_is_revision_checked_and_survives_reopen() {
+        let preview = OfflinePreview::open().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("合成模型");
+        for file in [
+            "api_v2.py",
+            "runtime/python.exe",
+            "GPT_SoVITS/configs/tts_infer.yaml",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let kind = LocalServiceKind::GptSovits;
+        let rev = |v: &Value| v["config_revision"].as_u64().unwrap();
+        let first = preview.snapshot_since(None).unwrap();
+        let revision = rev(&first);
+        assert!(
+            preview
+                .save_local_directory(revision, kind, Some(temp.path().into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            preview.snapshot_since(None).unwrap()["local_services"],
+            first["local_services"]
+        );
+        // An existing directory at the file destination forces the real atomic rename to fail.
+        let destination = preview._profile.path().join("desktop-paths.json");
+        std::fs::create_dir(&destination).unwrap();
+        assert!(
+            preview
+                .save_local_directory(revision, kind, Some(root.clone()))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            preview.snapshot_since(None).unwrap()["local_services"],
+            first["local_services"]
+        );
+        std::fs::remove_dir(destination).unwrap();
+        let saved = preview
+            .save_local_directory(revision, kind, Some(root.clone()))
+            .await
+            .unwrap();
+        assert!(rev(&saved) > revision);
+        assert_eq!(
+            saved["local_services"]["dots"],
+            first["local_services"]["dots"]
+        );
+        let slot = &saved["local_services"]["gpt_sovits"];
+        assert_eq!(slot["directory"], root.to_str().unwrap());
+        assert_eq!(slot["owned"], false);
+        assert_eq!(slot["state"], "unknown");
+        assert_eq!(saved["queue"], first["queue"]);
+        assert!(
+            preview
+                .save_local_directory(revision, kind, None)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        let reopened =
+            super::super::Application::new_isolated_preview(preview._profile.path().into())
+                .unwrap();
+        assert_eq!(
+            reopened.snapshot().unwrap()["local_services"]["gpt_sovits"]["directory"],
+            slot["directory"]
+        );
+        drop(reopened);
+        let cleared = preview
+            .save_local_directory(rev(&saved), kind, None)
+            .await
+            .unwrap();
+        assert!(cleared["local_services"]["gpt_sovits"]["directory"].is_null());
+        assert_eq!(
+            cleared["local_services"]["gpt_sovits"]["state"],
+            "unconfigured"
         );
     }
 

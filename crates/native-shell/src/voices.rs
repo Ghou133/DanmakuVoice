@@ -72,6 +72,7 @@ struct Row {
 pub struct VoicePanel {
     rows: Vec<Row>,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
+    local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
 }
 
@@ -80,6 +81,8 @@ pub enum VoiceAction {
     NewDots(String),
     Reference(String),
     Speech(bool),
+    ChooseDirectory(u64, LocalServiceKind),
+    ClearDirectory(u64, LocalServiceKind),
     AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
 }
@@ -197,6 +200,11 @@ impl VoicePanel {
         Ok(Self {
             bindings,
             rows,
+            local_directories: ["dots", "gpt_sovits"].map(|key| {
+                s["local_services"][key]["directory"]
+                    .as_str()
+                    .map(str::to_owned)
+            }),
             local_connections,
         })
     }
@@ -335,6 +343,48 @@ impl VoicePanel {
                 }
             }
         });
+        for ((kind, label), (connection, directory)) in [
+            (LocalServiceKind::Dots, "dots.tts"),
+            (LocalServiceKind::GptSovits, "GPT-SoVITS"),
+        ]
+        .into_iter()
+        .zip(self.local_connections.iter().zip(&self.local_directories))
+        {
+            if connection.is_none() {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                let button = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        format!("Choose {label} folder")
+                    } else {
+                        format!("选择 {label} 目录")
+                    }),
+                );
+                witness(&format!("directory-{label}"), &button);
+                if button.clicked() {
+                    action = Some(VoiceAction::ChooseDirectory(revision, kind));
+                }
+                if let Some(path) = directory {
+                    ui.add(egui::Label::new(egui::RichText::new(path).small()).truncate())
+                        .on_hover_text(path);
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(if english {
+                                "Clear folder"
+                            } else {
+                                "清除目录"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        action = Some(VoiceAction::ClearDirectory(revision, kind));
+                    }
+                }
+            });
+        }
         ui.separator();
         if self.rows.is_empty() {
             ui.label(if english {

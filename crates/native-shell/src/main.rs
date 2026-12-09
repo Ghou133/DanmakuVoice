@@ -1333,6 +1333,13 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::Speech(value)) => {
                             b.submit(danmakuvoice::PreviewAction::Speech(value))
                         }
+                        Some(voices::VoiceAction::ChooseDirectory(revision, kind)) => b
+                            .choose_local_directory(revision, kind, || {
+                                sound_file::choose_directory(frame)
+                            }),
+                        Some(voices::VoiceAction::ClearDirectory(revision, kind)) => {
+                            b.clear_local_directory(revision, kind)
+                        }
                         Some(voices::VoiceAction::AddConnection(revision, kind)) => {
                             b.add_local_connection(revision, kind)
                         }

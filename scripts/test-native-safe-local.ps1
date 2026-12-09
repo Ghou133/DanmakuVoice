@@ -51,6 +51,7 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'app::preview_presets::tests::local_directory_is_revision_checked_and_survives_reopen'
     'app::preview_presets::tests::dots_reference_replacement_is_scoped_and_survives_reopen'
     'app::preview_bindings::tests::viewer_alias_is_an_ordered_name_rule_and_rejects_stale_drafts'
     'app::preview_bindings::tests::viewer_card_saves_exact_identity_and_rejects_retired_cards'

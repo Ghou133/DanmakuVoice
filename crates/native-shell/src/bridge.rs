@@ -102,6 +102,11 @@ enum Command {
     LoadDotsReference(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
+    LocalDirectory(
+        u64,
+        danmakuvoice::preview_presets::LocalServiceKind,
+        Option<PathBuf>,
+    ),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
@@ -375,6 +380,11 @@ impl Bridge {
                     Command::AddDots(edit) => send(Reply::AddedDots(
                         runtime
                             .block_on(controller.add_dots_voice(edit))
+                            .and_then(View::read),
+                    )),
+                    Command::LocalDirectory(revision, kind, path) => send(Reply::View(
+                        runtime
+                            .block_on(controller.save_local_directory(revision, kind, path))
                             .and_then(View::read),
                     )),
                     Command::AddConnection(revision, kind) => send(Reply::View(
@@ -660,6 +670,32 @@ impl Bridge {
         self.queue_change(Command::AddDots(edit));
         self.pending
     }
+    pub fn choose_local_directory(
+        &mut self,
+        revision: u64,
+        kind: danmakuvoice::preview_presets::LocalServiceKind,
+        choose: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    ) {
+        if self.pending {
+            return;
+        }
+        match choose() {
+            Ok(Some(path)) => {
+                self.queue_change(Command::LocalDirectory(revision, kind, Some(path)))
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub fn clear_local_directory(
+        &mut self,
+        revision: u64,
+        kind: danmakuvoice::preview_presets::LocalServiceKind,
+    ) {
+        self.queue_change(Command::LocalDirectory(revision, kind, None));
+    }
+
     pub fn add_local_connection(
         &mut self,
         revision: u64,
@@ -998,6 +1034,64 @@ mod tests {
                 assert_eq!(bindings[0]["user_id"], u64::MAX);
             }
         }
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn service_directory_buttons_save_cancel_and_clear_the_chosen_folder() {
+        use crate::voices::VoiceAction;
+        use danmakuvoice::preview_presets::LocalServiceKind;
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        bridge.add_local_connection(
+            bridge.view.as_ref().unwrap().revision,
+            LocalServiceKind::GptSovits,
+        );
+        await_reply(&mut bridge);
+        let view = bridge.view.as_ref().unwrap();
+        let Some(VoiceAction::ChooseDirectory(revision, kind)) =
+            click(&ctx, "Choose GPT-SoVITS folder", |ui| {
+                view.voices.ui(ui, true, true, false, view.revision)
+            })
+        else {
+            panic!("directory button")
+        };
+        assert_eq!(kind, LocalServiceKind::GptSovits);
+        bridge.choose_local_directory(revision, kind, || Ok(None));
+        assert!(!bridge.pending);
+        let fixture = tempfile::tempdir().unwrap();
+        bridge.choose_local_directory(revision, kind, || Ok(Some(fixture.path().into())));
+        await_reply(&mut bridge);
+        assert!(bridge.error.as_ref().unwrap().contains("缺少"));
+        for file in [
+            "api_v2.py",
+            "runtime/python.exe",
+            "GPT_SoVITS/configs/tts_infer.yaml",
+        ] {
+            let path = fixture.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        bridge.choose_local_directory(revision, kind, || Ok(Some(fixture.path().into())));
+        await_reply(&mut bridge);
+        assert!(bridge.error.is_none());
+        let view = bridge.view.as_ref().unwrap();
+        let Some(VoiceAction::ClearDirectory(ticket, selected)) =
+            click(&ctx, "Clear folder", |ui| {
+                view.voices.ui(ui, true, true, false, view.revision)
+            })
+        else {
+            panic!("saved folder")
+        };
+        assert_eq!(selected, kind);
+        assert!(ticket > revision);
+        bridge.clear_local_directory(ticket, selected);
+        await_reply(&mut bridge);
+        assert!(bridge.error.is_none());
+        assert!(bridge.view.as_ref().unwrap().revision > ticket);
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

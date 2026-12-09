@@ -3799,9 +3799,29 @@ impl Application {
                 &absolute_path(value)?,
             )?)
         };
+        self.apply_local_directory(kind, directory, None).await
+    }
+
+    async fn apply_local_directory(
+        &self,
+        kind: Kind,
+        directory: Option<PathBuf>,
+        preview_revision: Option<u64>,
+    ) -> Result<(), String> {
         let _transition = self.begin_reconfiguration()?;
-        let retired = {
+        let (retired, auto_start) = {
             let mut state = self.lock()?;
+            if let Some(revision) = preview_revision {
+                if !state.isolated_preview
+                    || !state.network_disabled
+                    || state.shutdown.is_cancelled()
+                {
+                    return Err("当前无法修改隔离服务目录".into());
+                }
+                if state.config_snapshot.is_none() || state.config_revision != revision {
+                    return Err("服务设置已更新，请重新选择目录".into());
+                }
+            }
             if state.connecting || state.live.as_ref().is_some_and(|l| l.snapshot().running) {
                 return Err("请先断开直播再更改本地 TTS 目录".into());
             }
@@ -3836,11 +3856,14 @@ impl Application {
                     "尚未配置本地服务目录"
                 },
             );
-            retired
+            state.config_snapshot = None;
+            (retired, !state.network_disabled)
         };
         retired.reap().await;
-        let app = self.clone();
-        tokio::spawn(async move { app.auto_start_preferred_service().await });
+        if auto_start {
+            let app = self.clone();
+            tokio::spawn(async move { app.auto_start_preferred_service().await });
+        }
         Ok(())
     }
 
