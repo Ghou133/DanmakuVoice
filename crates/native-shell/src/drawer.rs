@@ -62,6 +62,10 @@ impl Surface {
             .fixed_pos(veil.min)
             .default_size(veil.size())
             .show(parent.ctx(), |ui| {
+                if ui.is_sizing_pass() {
+                    ui.ctx()
+                        .request_discard("measure settings surface before presenting its editor");
+                }
                 ui.set_min_size(veil.size());
                 ui.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
                 let p = ui.painter();

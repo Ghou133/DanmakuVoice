@@ -1142,6 +1142,9 @@ impl eframe::App for App {
         };
         if setup.is_some() {
             self.show_onboarding(ui, r, l.orb, scene.night, english, now);
+            if self.leave.dest == Some(Nav::CloseDrawer) {
+                self.navigate(&ctx);
+            }
         } else if !self.options.scene_only {
             let ink = if scene.night {
                 Color32::from_rgb(231, 227, 249)
@@ -1160,8 +1163,15 @@ impl eframe::App for App {
             };
             let serif = |s| FontId::new(s, FontFamily::Name(fonts::DISPLAY.into()));
             let body = |s| FontId::proportional(s);
-            let settings_modal =
-                self.drawer || self.drawer_motion.blocks_lake(ctx.input(|i| i.time));
+            let settings_modal = self.drawer
+                || (self.voice_open
+                    && matches!(
+                        self.drawer_page,
+                        drawer::Page::Voices | drawer::Page::AddVoice
+                    ))
+                || (!self.reduced
+                    && active
+                    && self.drawer_motion.blocks_lake(ctx.input(|i| i.time)));
             let orb_clicked = !settings_modal && {
                 let response = ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
