@@ -100,6 +100,16 @@ impl ConsolePane {
         next: &ConsoleView,
         result: Result<ConsoleOutcome, String>,
     ) {
+        let stale = !scope.same_account_room(next.scope)
+            || scope.room.is_some() && scope.room != next.scope.room;
+        if stale
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.0 == next.scope)
+        {
+            return;
+        }
         if matches!(result, Ok(ConsoleOutcome::Forgotten)) {
             self.clear_face();
             self.revealed = None;
@@ -109,10 +119,7 @@ impl ConsolePane {
             }
             return;
         }
-        if !self.open
-            || !scope.same_account_room(next.scope)
-            || scope.room.is_some() && scope.room != next.scope.room
-        {
+        if !self.open || stale {
             self.close();
             return;
         }
@@ -447,6 +454,27 @@ impl ConsolePane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_room_receipts_leave_the_current_rooms_draft_open() {
+        let mut next = ConsoleView::default();
+        next.scope.uid = Some(42);
+        next.scope.selected = Some(234);
+        next.scope.room = Some(234);
+        let mut old = next.scope;
+        old.selected = Some(123);
+        old.room = Some(123);
+        for receipt in [Ok(ConsoleOutcome::Forgotten), Err("late".into())] {
+            let mut pane = ConsolePane {
+                open: true,
+                draft: Some((next.scope, "new draft".into(), 86)),
+                ..Default::default()
+            };
+            pane.settle(old, &next, receipt);
+            assert!(pane.is_open());
+            assert_eq!(pane.draft.unwrap().1, "new draft");
+        }
+    }
 
     #[test]
     fn c19_console_pending_language_and_outcome_frames() {
