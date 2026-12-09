@@ -224,18 +224,17 @@ fn ordinary_lake_continuity() {
             let request = read_visible(&mut app, &ctx);
             let delayed = request.clone().execute(&profile);
             app.history.accept(request.execute(&profile));
-            scene_frame(
-                &mut app,
-                &ctx,
-                vec![egui::Event::Key {
-                    key: egui::Key::PageDown,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            );
+            click_settings_control(&mut app, &ctx, "129 句沉在湖里");
             scene_frame(&mut app, &ctx, vec![]);
+            assert!(
+                app.options.deep,
+                "the count must remain clickable over the water preview"
+            );
+            for (key, deep) in [(egui::Key::PageUp, false), (egui::Key::Enter, true)] {
+                scene_frame(&mut app, &ctx, vec![super::depth_keys::press(key)]);
+                scene_frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.options.deep, deep, "{key:?}");
+            }
             let mut bottom = false;
             for _ in 0..100 {
                 let labels = scene_frame(

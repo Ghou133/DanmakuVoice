@@ -196,7 +196,22 @@ fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
     lake.frame(vec![]);
     lake.button("试听称呼", false);
     assert!(lake.result().unwrap_err().contains("声音预设"));
-    lake.button("同名", false);
+    // The background archive also contains this name. Click the card editor.
+    let session = lake
+        .app
+        .bridge
+        .as_ref()
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .history
+        .session();
+    let alias = lake
+        .ctx
+        .read_response(egui::Id::new((session, "viewer-alias", 2_u64)))
+        .unwrap();
+    lake.click(alias.interact_rect.center());
     lake.frame(vec![Event::Text("小星".into())]);
     assert!(lake.app.aliases.has_drafts());
     lake.button("管理声音", false);

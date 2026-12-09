@@ -11,10 +11,16 @@ pub struct Request {
     pub reply: Sender<Result<Value, String>>,
 }
 
+struct Pending {
+    action: Action,
+    reply: Receiver<Result<Value, String>>,
+}
+
 #[derive(Default)]
 pub struct Controls {
     target: Option<ViewerTarget>,
-    pending: Option<Receiver<Result<Value, String>>>,
+    pending: Option<Pending>,
+    receipt: Option<(Action, f64)>,
     view: Option<Value>,
     armed: Option<Action>,
     error: Option<String>,
@@ -35,8 +41,10 @@ impl Controls {
             };
         }
         let tr = |zh, en| if english { en } else { zh };
-        if let Some(rx) = &self.pending {
-            let result = match rx.try_recv() {
+        let now = ui.input(|i| i.time);
+        if let Some(pending) = &self.pending {
+            let action = pending.action;
+            let result = match pending.reply.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err(tr(
                     "管理请求已结束，请重新检查权限",
@@ -48,7 +56,19 @@ impl Controls {
             if let Some(result) = result {
                 self.pending = None;
                 match result {
-                    Ok(view) => self.view = Some(view),
+                    Ok(view) => {
+                        let acknowledged = match action {
+                            Action::MuteHour | Action::MuteDay => view["muted"] == true,
+                            Action::Unmute => view["muted"] == false,
+                            _ => false,
+                        };
+                        if acknowledged {
+                            self.receipt = Some((action, now + 3.6));
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(3600));
+                        }
+                        self.view = Some(view);
+                    }
                     Err(message) => {
                         self.view = None;
                         self.error = Some(message);
@@ -71,10 +91,45 @@ impl Controls {
         }
         let ready = ready && self.pending.is_none();
         let v = self.view.as_ref().unwrap_or(&Value::Null);
+        ui.strong(tr("直播间管理", "Room moderation"));
+        if self.pending.is_none()
+            && self.error.is_none()
+            && v["message"].as_str().is_none()
+            && !["can_moderate", "can_blacklist", "can_manage_admins"]
+                .iter()
+                .any(|field| v[field] == true)
+        {
+            ui.weak(tr(
+                "仅主播或获授权的房管可操作",
+                "Only the broadcaster or an authorized moderator can act",
+            ));
+        }
         if let Some(message) = v["message"].as_str() {
             ui.weak(message);
         }
         let mut next = None;
+        if let Some((action, until)) = self.receipt {
+            if now < until {
+                ui.horizontal(|ui| {
+                    ui.label(match action {
+                        Action::MuteHour => tr("已禁言 1 小时", "Muted for 1 hour"),
+                        Action::MuteDay => tr("已禁言 1 天", "Muted for 1 day"),
+                        _ => tr("已解除禁言", "Mute removed"),
+                    });
+                    if action != Action::Unmute
+                        && v["muted"] == true
+                        && v["can_moderate"] == true
+                        && ui
+                            .add_enabled(ready, egui::Button::new(tr("撤销", "Undo")))
+                            .clicked()
+                    {
+                        next = Some(Action::Unmute);
+                    }
+                });
+            } else {
+                self.receipt = None;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
@@ -90,44 +145,51 @@ impl Controls {
                     "平台仅支持按小时禁言",
                     "The platform only supports whole hours",
                 ));
-            for (action, label, permitted) in [
+            for (action, label, applicable, permitted) in [
                 (
                     Action::MuteHour,
                     tr("禁言 1 小时", "Mute 1 hour"),
-                    v["can_moderate"] == true && v["muted"] == false,
+                    v["muted"] == false,
+                    v["can_moderate"] == true,
                 ),
                 (
                     Action::MuteDay,
                     tr("禁言 1 天", "Mute 1 day"),
-                    v["can_moderate"] == true && v["muted"] == false,
+                    v["muted"] == false,
+                    v["can_moderate"] == true,
                 ),
                 (
                     Action::Unmute,
                     tr("解除禁言", "Unmute"),
-                    v["can_moderate"] == true && v["muted"] == true,
+                    v["muted"] == true,
+                    v["can_moderate"] == true,
                 ),
                 (
                     Action::Blacklist,
                     tr("拉黑", "Blacklist"),
-                    v["can_blacklist"] == true && v["blacklisted"] == false,
+                    v["blacklisted"] == false,
+                    v["can_blacklist"] == true,
                 ),
                 (
                     Action::Unblacklist,
                     tr("解除拉黑", "Remove blacklist"),
-                    v["can_blacklist"] == true && v["blacklisted"] == true,
+                    v["blacklisted"] == true,
+                    v["can_blacklist"] == true,
                 ),
                 (
                     Action::Appoint,
                     tr("设为房管", "Appoint moderator"),
-                    v["can_manage_admins"] == true && v["is_admin"] == false,
+                    v["is_admin"] == false,
+                    v["can_manage_admins"] == true,
                 ),
                 (
                     Action::Dismiss,
                     tr("撤销房管", "Dismiss moderator"),
-                    v["can_manage_admins"] == true && v["is_admin"] == true,
+                    v["is_admin"] == true,
+                    v["can_manage_admins"] == true,
                 ),
             ] {
-                if !permitted {
+                if !applicable {
                     continue;
                 }
                 let armed = self.armed == Some(action);
@@ -136,7 +198,10 @@ impl Controls {
                 } else {
                     label.to_owned()
                 };
-                if ui.add_enabled(ready, egui::Button::new(caption)).clicked() {
+                if ui
+                    .add_enabled(ready && permitted, egui::Button::new(caption))
+                    .clicked()
+                {
                     if armed {
                         next = Some(action);
                     } else {
@@ -152,7 +217,8 @@ impl Controls {
         self.armed = None;
         self.error = None;
         let (reply, rx) = mpsc::channel();
-        self.pending = Some(rx);
+        self.receipt = None;
+        self.pending = Some(Pending { action, reply: rx });
         Some(Request {
             target,
             action,

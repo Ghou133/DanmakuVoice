@@ -233,6 +233,7 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
+    opened_at: Option<f64>,
     settings_requested: bool,
     voice_action: Option<bool>,
     moderation: crate::viewer_moderation::Controls,
@@ -247,6 +248,8 @@ struct ViewerCard {
 
 #[derive(Default)]
 pub struct HistoryPane {
+    scroll_y: f32,
+    reset_scroll: bool,
     pub(crate) assets: crate::emote_assets::Assets,
     session: String,
     anchor: u64,
@@ -259,11 +262,41 @@ pub struct HistoryPane {
 }
 
 impl HistoryPane {
+    pub fn reopen_archive(&mut self, head: &HistoryHead) {
+        if self.anchor != head.total {
+            self.anchor = head.total;
+            self.pages.clear();
+            self.pending = None;
+            self.error = None;
+        }
+        self.reset_scroll = true;
+        self.scroll_y = 0.;
+    }
+
+    pub fn at_top(&self) -> bool {
+        self.scroll_y <= 1.
+    }
+
+    pub(super) fn card_entrance(&mut self, now: f64, reduced: bool) -> f32 {
+        let Some(card) = &mut self.viewer else {
+            return 1.;
+        };
+        let start = card.opened_at.get_or_insert(now);
+        if reduced {
+            *start = f64::NEG_INFINITY;
+        }
+        crate::drawer_motion::ease(
+            ((now - *start) / 0.45).clamp(0., 1.) as f32,
+            (0.2, 0.8),
+            (0.2, 1.),
+        )
+    }
+
     pub(super) fn viewer_open(&self) -> bool {
         self.viewer.is_some()
     }
 
-    fn observe(&mut self, head: &HistoryHead) {
+    pub(super) fn observe(&mut self, head: &HistoryHead) {
         if self.session != head.session {
             *self = Self {
                 assets: std::mem::take(&mut self.assets),
@@ -373,6 +406,7 @@ impl HistoryPane {
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
+            opened_at: None,
             settings_requested: false,
             voice_action: None,
             moderation: Default::default(),
@@ -643,6 +677,18 @@ impl HistoryPane {
             }
             return None;
         }
+        self.show_archive(ui, head, english, night, ready)
+    }
+
+    pub(super) fn show_archive(
+        &mut self,
+        ui: &mut egui::Ui,
+        head: &HistoryHead,
+        english: bool,
+        night: bool,
+        ready: bool,
+    ) -> Option<HistoryRead> {
+        let tr = |zh, en| if english { en } else { zh };
         if head.total > self.anchor
             && ui
                 .button(format!(
@@ -652,10 +698,7 @@ impl HistoryPane {
                 ))
                 .clicked()
         {
-            self.anchor = head.total;
-            self.pages.clear();
-            self.error = None;
-            self.pending = None;
+            self.reopen_archive(head);
         }
         // Restore by the archived event, not a position-dependent widget id. A changed
         // room clears this state in observe(). If its page has been invalidated, wait
@@ -689,90 +732,94 @@ impl HistoryPane {
             if leading > 0. {
                 ui.add_space(leading);
             }
-            egui::ScrollArea::vertical()
-                .id_salt(("lake-history", &self.session, self.anchor))
-                .show_rows(
-                    ui,
-                    row_height,
-                    self.anchor.try_into().unwrap_or(usize::MAX),
-                    |ui, range| {
-                        for index in range {
-                            let upper = self.page_upper(index);
-                            let item = self
-                                .pages
-                                .iter()
-                                .find(|(k, _)| *k == upper)
-                                .and_then(|(_, p)| p.items.get(index % PAGE));
-                            if let Some(item) = item {
-                                let body = event_text(item, english);
-                                let runs = if self.assets.archive == self.session {
-                                    self.assets.runs(ui.ctx(), &item.event)
-                                } else {
-                                    Vec::new()
-                                };
-                                let clock = observed_clock(ui, item);
-                                // This amount is the normalized event total, not the per-unit price.
-                                let price = archive_price(item.event.price_yuan);
-                                let response = ui
-                                    .push_id((&self.session, item.sequence), |ui| {
-                                        compact_history_entry(
-                                            ui,
-                                            &HistoryEntry {
-                                                viewer: &item.event.user_name,
-                                                body: &body,
-                                                timestamp: &clock,
-                                                avatar: None,
-                                                fallback_color: avatar_fallback_color(
-                                                    item.event.user_id,
-                                                    &item.event.user_name,
-                                                ),
-                                                gold: matches!(
-                                                    item.event.kind,
-                                                    EventKind::Gift
-                                                        | EventKind::Guard
-                                                        | EventKind::SuperChat
-                                                ),
-                                            },
-                                            index,
-                                            night,
-                                            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
-                                            price.as_deref().map(|label| {
-                                                (
-                                                    label,
-                                                    egui::FontFamily::Name(
-                                                        crate::fonts::ITALIC.into(),
-                                                    ),
-                                                )
-                                            }),
-                                            &runs,
-                                        )
-                                    })
-                                    .inner;
-                                if restore == Some(item.sequence) {
-                                    response.request_focus();
-                                }
-                                if response
-                                    .on_hover_ui(|ui| {
-                                        ui.set_max_width(ui.spacing().tooltip_width);
-                                        ui.label(body.as_ref());
-                                        if let Some(price) = &price {
-                                            ui.label(price);
-                                        }
-                                    })
-                                    .clicked()
-                                {
-                                    viewer = viewer_key(item).map(|key| (key, item.sequence));
-                                }
+            let scroll =
+                egui::ScrollArea::vertical().id_salt(("lake-history", &self.session, self.anchor));
+            let scroll = if std::mem::take(&mut self.reset_scroll) {
+                scroll.vertical_scroll_offset(0.)
+            } else {
+                scroll
+            };
+            let scroll = scroll.show_rows(
+                ui,
+                row_height,
+                self.anchor.try_into().unwrap_or(usize::MAX),
+                |ui, range| {
+                    for index in range {
+                        let upper = self.page_upper(index);
+                        let item = self
+                            .pages
+                            .iter()
+                            .find(|(k, _)| *k == upper)
+                            .and_then(|(_, p)| p.items.get(index % PAGE));
+                        if let Some(item) = item {
+                            let body = event_text(item, english);
+                            let runs = if self.assets.archive == self.session {
+                                self.assets.runs(ui.ctx(), &item.event)
                             } else {
-                                if restore == self.anchor.checked_sub(index as u64) {
-                                    self.return_focus = restore;
-                                }
-                                missing.get_or_insert(upper);
-                                ui.allocate_space(egui::vec2(ui.available_width(), row_height));
+                                Vec::new()
+                            };
+                            let clock = observed_clock(ui, item);
+                            // This amount is the normalized event total, not the per-unit price.
+                            let price = archive_price(item.event.price_yuan);
+                            let response = ui
+                                .push_id((&self.session, item.sequence), |ui| {
+                                    compact_history_entry(
+                                        ui,
+                                        &HistoryEntry {
+                                            viewer: &item.event.user_name,
+                                            body: &body,
+                                            timestamp: &clock,
+                                            avatar: None,
+                                            fallback_color: avatar_fallback_color(
+                                                item.event.user_id,
+                                                &item.event.user_name,
+                                            ),
+                                            gold: matches!(
+                                                item.event.kind,
+                                                EventKind::Gift
+                                                    | EventKind::Guard
+                                                    | EventKind::SuperChat
+                                            ),
+                                        },
+                                        index,
+                                        night,
+                                        egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+                                        price.as_deref().map(|label| {
+                                            (
+                                                label,
+                                                egui::FontFamily::Name(crate::fonts::ITALIC.into()),
+                                            )
+                                        }),
+                                        &runs,
+                                    )
+                                })
+                                .inner;
+                            if restore == Some(item.sequence) {
+                                response.request_focus();
                             }
+                            if response
+                                .on_hover_ui(|ui| {
+                                    ui.set_max_width(ui.spacing().tooltip_width);
+                                    ui.label(body.as_ref());
+                                    if let Some(price) = &price {
+                                        ui.label(price);
+                                    }
+                                })
+                                .clicked()
+                            {
+                                viewer = viewer_key(item).map(|key| (key, item.sequence));
+                            }
+                        } else {
+                            if restore == self.anchor.checked_sub(index as u64) {
+                                self.return_focus = restore;
+                            }
+                            missing.get_or_insert(upper);
+                            ui.allocate_space(egui::vec2(ui.available_width(), row_height));
                         }
-                    },
-                );
+                    }
+                },
+            );
+            self.scroll_y = scroll.state.offset.y;
         }
         if let Some((key, sequence)) = viewer {
             self.select_viewer(key.clone(), sequence);
@@ -2011,6 +2058,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 1]
         );
+        p.reopen_archive(&head("a", 221));
+        assert_eq!(p.page_upper(0), 221);
+        assert!(p.pages.is_empty() && p.at_top());
     }
     #[test]
     fn stale_session_even_after_aba_and_corrupt_page_are_rejected() {

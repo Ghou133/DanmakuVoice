@@ -251,7 +251,17 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
     assert!(settle(&mut app, &ctx).iter().any(|s| s == "绑定样例"));
     click_settings_control(&mut app, &ctx, "绑定样例");
     settle(&mut app, &ctx);
-    click_settings_control(&mut app, &ctx, "同名");
+    let session = app
+        .bridge
+        .as_ref()
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .history
+        .session();
+    let alias = egui::Id::new((session, "viewer-alias", 2_u64));
+    click_control(&mut app, &ctx, alias, true);
     scene_frame(&mut app, &ctx, vec![Event::Text("小星".into())]);
     assert!(app.aliases.has_drafts());
     click_settings_control(&mut app, &ctx, "@ TA");

@@ -130,15 +130,45 @@ impl Pane {
             return None;
         }
         let ctx = ui.ctx();
-        let mut open = true;
+        let mut close = false;
+        let style = ui.style().clone();
+        let fill = if style.visuals.dark_mode {
+            egui::Color32::from_rgb(27, 25, 44)
+        } else {
+            egui::Color32::from_rgb(250, 245, 249)
+        };
         let mut request = None;
+        let bounds = ctx.content_rect();
+        let pos = bounds.min
+            + egui::vec2(
+                (bounds.width() - 362.).clamp(12., 92.),
+                (bounds.height() - 200.).clamp(52., 190.),
+            );
+        let width = (bounds.width() - 54.).clamp(1., 320.);
         let panel = egui::Window::new(tr("在看的观众", "Watching now"))
             .id(egui::Id::new(("audience", session)))
-            .open(&mut open)
-            .default_pos(anchor.left_bottom())
-            .default_width(280.)
+            .title_bar(false)
+            .fixed_pos(pos)
+            .resizable(false)
+            .auto_sized()
+            .frame(
+                egui::Frame::window(ui.style())
+                    .fill(fill)
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .corner_radius(20),
+            )
             .collapsible(false)
             .show(ctx, |ui| {
+                ui.set_style(style);
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.weak("WATCHING NOW");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.small_button(tr("关闭", "Close")).clicked();
+                        ui.label(tr("人在看", "watching"));
+                        ui.label(egui::RichText::new(total.as_deref().unwrap_or("—")).size(36.));
+                    });
+                });
                 if data.error.is_some() || self.error {
                     ui.label(tr("观众数据获取失败", "Could not fetch audience data"));
                     if data.updated_at_ms.is_some() {
@@ -171,16 +201,27 @@ impl Pane {
                         tr("暂时没有公开的在线观众", "No public viewers yet")
                     });
                 }
-                let row_height = ui.text_style_height(&egui::TextStyle::Body);
+                let row_height = 38.;
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt(("audience-list", session))
-                    .max_height(265.)
+                    .max_height((bounds.bottom() - pos.y - 195.).clamp(36., 265.))
                     .show_rows(ui, row_height, users.len(), |ui, range| {
                         for user in &users[range] {
                             ui.horizontal(|ui| {
+                                ui.set_min_height(row_height);
                                 if let Some(rank) = user.rank {
                                     ui.weak(rank.to_string());
                                 }
+                                let (avatar, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(26.),
+                                    egui::Sense::hover(),
+                                );
+                                let uid = user.user_id.filter(|_| !user.mystery);
+                                ui.painter().circle_filled(
+                                    avatar.center(),
+                                    13.,
+                                    crate::history::avatar_fallback_color(uid, &user.user_name),
+                                );
                                 let name = ui.label(&user.user_name);
                                 if !user.mystery
                                     && let Some(id) = user.user_id
@@ -194,7 +235,12 @@ impl Pane {
                                     _ => user.medal_name.as_deref(),
                                 };
                                 if let Some(tag) = tag {
-                                    ui.weak(tag);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.weak(tag);
+                                        },
+                                    );
                                 }
                             });
                         }
@@ -224,10 +270,11 @@ impl Pane {
                 .is_some_and(|pos| p.response.rect.union(anchor).contains(pos))
         });
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if !open || escape || (!self.pinned && !hover) {
+        let outside = ctx.input(|i| i.pointer.any_pressed()) && !hover;
+        if close || escape || outside || (!self.pinned && !hover) {
             self.clear();
             self.anchor_hovered = hovered;
-            if escape || !open {
+            if escape || close {
                 button.request_focus();
             }
             return None;
