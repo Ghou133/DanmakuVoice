@@ -117,7 +117,9 @@ impl Window {
                 context.clone(),
                 cleanup.clone(),
                 false,
-                danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+                danmakuvoice::preview_sounds::AuditionOutput::Memory(
+                    danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 32768),
+                ),
                 true,
                 move || {
                     let profile =
@@ -165,6 +167,7 @@ impl Window {
         window.wait();
         assert_eq!(window.bridge.view.as_ref().unwrap().obs_settings.port, port);
         window.click("OBS settings");
+        window.click("Advanced");
         window
     }
 
@@ -270,6 +273,32 @@ impl Window {
         drop(self.bridge);
         self.cleanup.finish(Duration::from_secs(5)).unwrap();
     }
+}
+
+#[test]
+fn connect_opens_the_preview_without_adding_a_source_or_enabling_the_feed() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || serve(listener, vec![Exchange::Simple]));
+    let mut w = Window::open(port);
+    w.click("Advanced");
+    w.click("Connect");
+    w.wait();
+    w.frame(vec![]);
+    assert!(!w.pane.is_open());
+    w.overlay = true;
+    w.frame(vec![]);
+    assert!(w.bridge.overlay_pane.is_open());
+    assert!(w.locate("waiting for the first word…").is_some());
+    assert!(!w.bridge.pending && !w.bridge.view.as_ref().unwrap().overlay.running);
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|(kind, _)| kind.starts_with("Get"))
+    );
+    w.finish();
 }
 
 #[test]
@@ -472,13 +501,22 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     let mut w = Window::open(port);
     w.overlay = true;
     w.click("网页叠加层");
+    w.click("高级");
     let view = || "启用网页叠加层";
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     w.click(view());
     w.click("保存叠加层设置");
     w.wait();
     assert!(w.bridge.view.as_ref().unwrap().overlay.running);
-    w.click("今晚的弹幕");
+    // Both the canvas and the advanced text field display the current title.
+    let field = w
+        .frame(vec![])
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|s| super::tests::position(&s.shape, "今晚的弹幕"))
+        .unwrap();
+    w.click_at(field);
     w.frame(vec![
         Event::Key {
             key: Key::A,
@@ -524,6 +562,12 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         w.click(button);
         assert!(w.bridge.pending, "{button}");
         w.wait();
+        if button == "预览弹幕" {
+            assert!(
+                w.locate("这是一条测试弹幕，OBS 里看到它就说明已经连好了")
+                    .is_some()
+            );
+        }
         assert!(
             w.bridge.overlay_pane.error.is_none(),
             "{:?}",
@@ -584,6 +628,11 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
         window.bridge.submit(PreviewAction::Language(language));
         window.wait();
         window.click(entry);
+        window.click(if language == LanguagePreference::English {
+            "Advanced"
+        } else {
+            "高级"
+        });
         window.click(control);
         window.click(save);
         assert!(window.bridge.pending);
@@ -644,12 +693,20 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     let mut w = Window::open(1);
     w.overlay = true;
     w.click("网页叠加层");
+    w.click("高级");
     fn block(w: &mut Window) -> egui::Rect {
         w.frame(vec![])
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_gray(52) => {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.width == 1.
+                        && [
+                            egui::Color32::from_white_alpha(115),
+                            egui::Color32::from_rgb(200, 182, 240),
+                        ]
+                        .contains(&rect.stroke.color) =>
+                {
                     Some(rect.rect)
                 }
                 _ => None,
@@ -691,7 +748,7 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     for _ in 0..40 {
         w.frame(vec![]);
     }
-    let title = scaled.min + egui::vec2(10., 3.);
+    let title = w.locate("今晚的弹幕").unwrap();
     w.click_at(title);
     w.click_at(title);
     w.frame(vec![
@@ -745,10 +802,9 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     for label in ["暗角", "历史清晰度"] {
         let pos = w.locate(label).unwrap();
         w.click_at(egui::pos2(43., pos.y));
+        assert!(w.bridge.pending, "appearance saves on release");
+        w.wait();
     }
-    w.click("保存叠加层设置");
-    assert!(w.bridge.pending);
-    w.wait();
     let overlay = &w.bridge.view.as_ref().unwrap().overlay;
     assert!(!overlay.running);
     assert_eq!(overlay.settings.title, "星光");
@@ -766,7 +822,7 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     for _ in 0..40 {
         w.frame(vec![]);
     }
-    let subtitle = smaller.left_center() + egui::vec2(9., 2.);
+    let subtitle = w.locate("say a word — it'll be read aloud.").unwrap();
     w.click_at(subtitle);
     w.click_at(subtitle);
     w.frame(vec![
@@ -789,7 +845,9 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_gray(31) => Some(rect.rect),
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() == 21 * 13 + 36 => {
+                Some(mesh.calc_bounds())
+            }
             _ => None,
         })
         .unwrap();
@@ -821,6 +879,143 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     let saved = crate::overlay_settings::OverlayView::read(&snapshot).unwrap();
     assert_eq!(saved.settings, expected);
     assert!(!saved.running);
+}
+
+#[test]
+fn retry_after_sqlite_failure_only_writes_the_failed_placement() {
+    let mut w = Window::open(1);
+    w.overlay = true;
+    w.click("网页叠加层");
+    w.click("高级");
+    w.click("礼物");
+    let db = rusqlite::Connection::open_with_flags(
+        w._profile
+            .path()
+            .join("DanmakuVoice-native-internal/danmakuvoice.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    db.execute_batch("CREATE TRIGGER fail_placement BEFORE INSERT ON settings WHEN new.key='overlay' BEGIN SELECT RAISE(ABORT,'injected save failure'); END;").unwrap();
+    let block = w
+        .frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.color == egui::Color32::from_white_alpha(115) => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    w.drag(block.center(), egui::vec2(31., 13.));
+    w.wait();
+    assert!(w.bridge.overlay_pane.error.is_some());
+    assert_eq!(w.bridge.view.as_ref().unwrap().overlay.settings, initial);
+    let failed_block = w
+        .frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if [
+                    egui::Color32::from_white_alpha(115),
+                    egui::Color32::from_rgb(200, 182, 240),
+                ]
+                .contains(&r.stroke.color) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        failed_block.left() > block.left() + 20.,
+        "keep the failed position visible"
+    );
+    db.execute_batch("DROP TRIGGER fail_placement").unwrap();
+    w.click("重试保存");
+    assert!(w.bridge.pending);
+    w.wait();
+    let raw: String = db
+        .query_row("SELECT json FROM settings WHERE key='overlay'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_ne!(saved["offset_x"], initial.offset_x);
+    assert_eq!(saved["show_gift"], initial.show_gift);
+    assert!(w.bridge.overlay_pane.error.is_none());
+    assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
+    drop(db);
+    w.finish();
+}
+
+#[test]
+fn canvas_keyboard_nudges_and_resize_persist_in_source_units() {
+    let mut w = Window::open(1);
+    w.overlay = true;
+    w.click("网页叠加层");
+    let block = w
+        .frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.color == egui::Color32::from_white_alpha(115) => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .unwrap();
+    w.click_at(block.left_center() + egui::vec2(3., -2.));
+    let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    for (key, modifiers) in [
+        (Key::ArrowLeft, Modifiers::NONE),
+        (Key::ArrowUp, Modifiers::SHIFT),
+        (Key::Equals, Modifiers::NONE),
+    ] {
+        w.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        assert!(w.bridge.pending, "{key:?} should save a placement");
+        w.wait();
+        let settings = &w.bridge.view.as_ref().unwrap().overlay.settings;
+        if key == Key::ArrowLeft {
+            assert_eq!(settings.offset_x, initial.offset_x - 1);
+        }
+        if key == Key::ArrowUp {
+            assert_eq!(settings.offset_y, initial.offset_y - 10);
+        }
+        if key == Key::Equals {
+            assert_eq!(settings.scale, initial.scale + 0.05);
+        }
+        w.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }]);
+    }
+    let expected = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    let Window {
+        bridge,
+        cleanup,
+        _profile,
+        ..
+    } = w;
+    drop(bridge);
+    cleanup.finish(Duration::from_secs(5)).unwrap();
+    let reopened =
+        danmakuvoice::OfflinePreview::open_account_profile(Some(_profile.path())).unwrap();
+    let snapshot = reopened.snapshot_since(None).unwrap();
+    let overlay = crate::overlay_settings::OverlayView::read(&snapshot).unwrap();
+    assert_eq!(overlay.settings, expected);
+    assert!(!overlay.running);
 }
 
 #[cfg(feature = "qa-fixtures")]

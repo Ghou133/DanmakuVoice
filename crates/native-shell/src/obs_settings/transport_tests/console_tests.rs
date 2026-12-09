@@ -72,8 +72,8 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
         },
         Event::Text("Edited".into()),
     ]);
-    w.click("Fixtures / First");
-    w.click("Fixtures / Second");
+    w.click("First");
+    w.click("Second");
     w.click("保存标题与分区");
     w.wait();
     assert!(w.locate("Edited").is_some());
@@ -108,6 +108,57 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
             "/room/v1/Room/stopLive"
         ]
     );
+}
+
+#[test]
+fn selecting_a_parent_stages_its_first_child_and_cancel_preserves_the_room() {
+    let platform = Platform::open(|path, _| {
+        if path == "/room/v1/Area/getList" {
+            json!({"code":0,"data":[{"id":"2","name":"Music","list":[{"id":"86","name":"First","lock_status":"0"}]},
+                {"id":"3","name":"Games","list":[{"id":"91","name":"Second","lock_status":"0"}]}]})
+        } else {
+            common(path, false)
+        }
+    });
+    let mut w = enter_console(platform.port, 1);
+    w.click("Music");
+    w.click("Games");
+    assert!(w.locate("Second").is_some());
+    w.click("取消更改");
+    assert!(w.locate("First").is_some());
+    w.finish();
+    assert!(platform.finish().is_empty());
+}
+
+#[test]
+fn dismissing_verification_with_escape_or_language_change_cannot_resume() {
+    for language in [false, true] {
+        let platform = Platform::open(|path, _| match path {
+            "/room/v1/Room/startLive" => face_response(60024, false),
+            p => common(p, false),
+        });
+        let mut w = enter_console(platform.port, 1);
+        w.click("开播");
+        w.wait();
+        assert!(w.locate("请使用哔哩哔哩完成本人验证").is_some());
+        if language {
+            w.bridge.view.as_mut().unwrap().english = true;
+            w.frame(vec![]);
+        } else {
+            w.frame(vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert!(w.bridge.pending);
+        w.wait();
+        assert!(w.locate("FACE CHECK").is_none());
+        w.finish();
+        assert_eq!(platform.finish(), ["/room/v1/Room/startLive"]);
+    }
 }
 
 fn face_response(code: u64, voucher: bool) -> Value {

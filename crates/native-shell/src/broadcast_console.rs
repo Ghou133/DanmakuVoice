@@ -4,13 +4,19 @@ use eframe::egui;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Debug)]
+struct AreaGroup {
+    name: String,
+    children: Vec<(u64, String)>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct ConsoleView {
     pub lake_room: String,
     pub scope: ConsoleScope,
     title: String,
     area: u64,
-    areas: Vec<(u64, String)>,
+    areas: Vec<AreaGroup>,
     live: bool,
     has_key: bool,
 }
@@ -27,13 +33,19 @@ impl ConsoleView {
         };
         let mut areas = vec![];
         for parent in v["areas"].as_array().into_iter().flatten() {
-            for child in parent["children"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(name)) = (child["id"].as_u64(), child["name"].as_str()) {
-                    areas.push((
-                        id,
-                        format!("{} / {name}", parent["name"].as_str().unwrap_or("")),
-                    ));
-                }
+            let children: Vec<_> = parent["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|child| {
+                    Some((child["id"].as_u64()?, child["name"].as_str()?.to_owned()))
+                })
+                .collect();
+            if !children.is_empty() {
+                areas.push(AreaGroup {
+                    name: parent["name"].as_str().unwrap_or_default().to_owned(),
+                    children,
+                });
             }
         }
         Ok(Self {
@@ -78,6 +90,8 @@ impl Status {
 #[derive(Default)]
 pub struct ConsolePane {
     open: bool,
+    english: Option<bool>,
+    forget_face: bool,
     draft: Option<(ConsoleScope, String, u64)>,
     title_composing: bool,
     message: Status,
@@ -258,6 +272,24 @@ impl ConsolePane {
         {
             self.clear_face();
         }
+        let language_changed = self
+            .english
+            .replace(english)
+            .is_some_and(|previous| previous != english);
+        if self.face.is_some()
+            && (language_changed
+                || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.clear_face();
+            self.forget_face = true;
+        }
+        if self.forget_face {
+            if enabled {
+                self.forget_face = false;
+                return (true, Some(ConsoleAction::Forget));
+            }
+            return (true, None);
+        }
         if self.expired && enabled {
             self.expired = false;
             return (true, Some(ConsoleAction::Forget));
@@ -278,6 +310,9 @@ impl ConsolePane {
                     egui::TextureOptions::NEAREST,
                 )
             });
+            ui.add_space(14.);
+            ui.weak("FACE CHECK");
+            ui.heading(tr("开播前需要验证本人", "Verify before going live"));
             ui.label(tr(
                 "请使用哔哩哔哩完成本人验证",
                 "Verify your identity with Bilibili",
@@ -345,6 +380,12 @@ impl ConsolePane {
                         action = Some(ConsoleAction::Refresh);
                     }
                     if let Some(room) = view.scope.room {
+                        ui.add_space(12.);
+                        ui.weak(if view.live {
+                            "●  ON AIR"
+                        } else {
+                            "○  OFF AIR"
+                        });
                         ui.label(format!(
                             "{} {room} · {}",
                             tr("本人直播间", "My room"),
@@ -357,6 +398,8 @@ impl ConsolePane {
                         ui.label(tr("直播标题", "Broadcast title"));
                         let title_field = ui.add(
                             egui::TextEdit::singleline(title)
+                                .font(egui::FontId::proportional(23.))
+                                .desired_width(ui.available_width())
                                 .char_limit(40)
                                 .id(egui::Id::new((
                                     "broadcast-title",
@@ -390,27 +433,56 @@ impl ConsolePane {
                             self.title_composing = false;
                         }
                         ui.label(format!("{} / 40", title.chars().count()));
-                        egui::ComboBox::new("broadcast-category", tr("分区", "Category"))
+                        let group_for = |id| {
+                            view.areas
+                                .iter()
+                                .find(|g| g.children.iter().any(|(child, _)| *child == id))
+                        };
+                        let selected = group_for(*area);
+                        egui::ComboBox::new("broadcast-parent", tr("分区", "Category"))
                             .selected_text(
-                                view.areas
-                                    .iter()
-                                    .find(|(id, _)| id == area)
-                                    .map(|(_, n)| n.as_str())
-                                    .unwrap_or(tr("请选择", "Select a category")),
+                                selected.map_or(tr("请选择", "Select a category"), |g| {
+                                    g.name.as_str()
+                                }),
                             )
                             .show_ui(ui, |ui| {
-                                for (id, name) in &view.areas {
-                                    ui.selectable_value(area, *id, name);
+                                for group in &view.areas {
+                                    let current = group.children.iter().any(|(id, _)| id == area);
+                                    if ui.selectable_label(current, &group.name).clicked()
+                                        && !current
+                                    {
+                                        *area = group.children[0].0;
+                                    }
                                 }
                             });
+                        if let Some(group) = group_for(*area) {
+                            egui::ComboBox::new("broadcast-category", tr("子分区", "Subcategory"))
+                                .selected_text(
+                                    group
+                                        .children
+                                        .iter()
+                                        .find(|(id, _)| id == area)
+                                        .map_or("", |(_, name)| name.as_str()),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (id, name) in &group.children {
+                                        ui.selectable_value(area, *id, name);
+                                    }
+                                });
+                        }
                         let dirty = *title != view.title || *area != view.area;
-                        if ui
+                        let valid =
+                            *area > 0 && !title.trim().is_empty() && !ime && !self.title_composing;
+                        if dirty && ui.button(tr("取消更改", "Cancel changes")).clicked() {
+                            title.clone_from(&view.title);
+                            *area = view.area;
+                        } else if ui
                             .add_enabled(
-                                dirty && !ime && !self.title_composing,
+                                dirty && valid,
                                 egui::Button::new(tr("保存标题与分区", "Save title and category")),
                             )
                             .clicked()
-                            || dirty && enter
+                            || dirty && valid && enter
                         {
                             action = Some(ConsoleAction::Update {
                                 title: title.clone(),
@@ -422,7 +494,10 @@ impl ConsolePane {
                                 action = Some(ConsoleAction::Stop);
                             }
                         } else if ui
-                            .add_enabled(*area > 0, egui::Button::new(tr("开播", "Go live")))
+                            .add_enabled(
+                                *area > 0 && (!dirty || valid),
+                                egui::Button::new(tr("开播", "Go live")),
+                            )
                             .clicked()
                         {
                             action = Some(if dirty {
