@@ -3,6 +3,8 @@ use danmakuvoice::preview_presets::{DefaultPresetEdit, LocalServiceKind};
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
+mod picker;
+pub(crate) use picker::{PickerMotion, dock, picker_rect, water_ink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Service {
@@ -119,13 +121,6 @@ pub enum VoiceAction {
     ClearDirectory(u64, LocalServiceKind),
     AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
-}
-
-pub(crate) fn picker_rect(window: egui::Rect, dock: egui::Rect, rows: usize) -> egui::Rect {
-    let mut panel = danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Voice);
-    panel.max.y = dock.top() - 8.;
-    panel.min.y = (panel.bottom() - (170. + 28. * rows.min(6) as f32)).max(window.top() + 48.);
-    panel
 }
 
 pub(crate) fn audition_status(ui: &mut egui::Ui, bridge: &crate::bridge::Bridge, english: bool) {
@@ -517,6 +512,12 @@ impl VoicePanel {
     pub fn service_starting(&self) -> bool {
         self.service_status.iter().any(|(_, _, starting)| *starting)
     }
+    pub fn current_service(&self, english: bool) -> Option<&'static str> {
+        self.rows
+            .iter()
+            .find(|row| row.selected)
+            .map(|row| row.service.label(english))
+    }
     pub fn current_name(&self) -> Option<&str> {
         self.rows
             .iter()
@@ -640,45 +641,6 @@ impl VoicePanel {
 
         ui.separator();
         changed.then_some(VoiceAction::Speech(value))
-    }
-
-    pub fn picker(
-        &self,
-        ui: &mut egui::Ui,
-        english: bool,
-        enabled: bool,
-        speech: bool,
-        revision: u64,
-    ) -> Option<VoiceAction> {
-        let mut action = Self::speech_toggle(ui, english, enabled, speech);
-        let height = (ui.clip_rect().bottom() - ui.cursor().top() - 56.).max(36.);
-        let choice = egui::ScrollArea::vertical()
-            .id_salt("saved-picker")
-            .max_height(height)
-            .show(ui, |ui| {
-                self.rows_ui(ui, english, enabled, revision, false, |_, _| {})
-            })
-            .inner;
-        action = choice.or(action);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if english {
-                    "Manage voices"
-                } else {
-                    "管理声音"
-                })
-                .clicked()
-            {
-                action = Some(VoiceAction::Manage);
-            }
-            if ui
-                .button(if english { "Add voice" } else { "添加声音" })
-                .clicked()
-            {
-                action = Some(VoiceAction::Add);
-            }
-        });
-        action
     }
 
     fn rows_ui(

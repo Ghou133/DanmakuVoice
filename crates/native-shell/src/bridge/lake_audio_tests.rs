@@ -228,12 +228,12 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
     let parent = tempfile::tempdir().unwrap();
     let path = setup(parent.path());
     let mut lake = Lake::new(parent.path().to_owned());
-    lake.button("100%", false);
+    lake.click(pos2(586., 645.));
     lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().muted);
-    lake.button("还没有声音", false);
+    lake.button("选择声音", false);
     lake.button("播放测试音", false);
     assert!(lake.result().unwrap_err().contains("静音"));
-    lake.button("关闭", true);
+    lake.click(pos2(100., 170.));
     // Middle of the waterline in ff2747b's 1040 x 740 lake footer.
     let pos = pos2(586., 645.);
     let wheel = Event::MouseWheel {
@@ -245,7 +245,7 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
     lake.frame(vec![Event::PointerMoved(pos), wheel.clone(), wheel]);
     lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().volume == 10);
     assert!(!lake.app.options.deep);
-    lake.button("还没有声音", false);
+    lake.button("选择声音", false);
     lake.button("播放测试音", false);
     assert!(lake.audio().iter().any(|x| x.abs() > 0.001));
     lake.button("播放测试音", false);
@@ -262,6 +262,45 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
         .unwrap();
     assert!(!prefs.muted);
     assert!((prefs.master_volume - 0.1).abs() < 0.00001);
+}
+
+#[test]
+fn ordinary_picker_interruptions_disable_the_exiting_menu() {
+    let parent = tempfile::tempdir().unwrap();
+    setup(parent.path());
+    let mut lake = Lake::new(parent.path().into());
+    lake.app.reduced = false;
+    let switch = lake
+        .frame(vec![])
+        .into_iter()
+        .find(|(s, _)| s == "选择声音")
+        .unwrap()
+        .1;
+    lake.click(switch);
+    for _ in 0..5 {
+        lake.frame(vec![]);
+    }
+    let speech = lake
+        .app
+        .bridge
+        .as_ref()
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .speech;
+    lake.button("播报", false);
+    lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().speech != speech);
+    lake.click(switch);
+    assert!(!lake.app.voice_open);
+    assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "NOW READING"));
+    lake.click(switch);
+    assert!(lake.app.voice_open);
+    lake.click(pos2(100., 170.));
+    assert!(!lake.app.voice_open);
+    lake.app.reduced = true;
+    assert!(!lake.frame(vec![]).iter().any(|(s, _)| s == "NOW READING"));
+    lake.finish();
 }
 
 // The only endpoint in this temporary profile belongs to this test. Consume
@@ -368,12 +407,9 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     // Pick the Preview button on the same row as the nondefault voice.
     let labels = lake.frame(vec![]);
     let y = labels.iter().find(|(s, _)| s == "second").unwrap().1.y;
-    let pos = labels
-        .iter()
-        .filter(|(s, _)| s == "试听")
-        .min_by(|a, b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs()))
-        .unwrap()
-        .1;
+    let panel = crate::voices::picker_rect(lake.ctx.content_rect(), 2, false);
+    let pos = pos2(panel.right() - 40., y);
+    lake.frame(vec![Event::PointerMoved(pos)]);
     lake.click(pos);
     let samples = lake.audio();
     assert!(samples.iter().any(|s| s.abs() > 0.01), "silent PCM");
@@ -457,7 +493,7 @@ fn ordinary_doubao_scan_click_reaches_confirmed_sqlite_after_retry() {
     });
     let mut lake = Lake::new(parent.path().into());
     lake.app.bridge.as_mut().unwrap().doubao_scan.fixture_port = Some(port);
-    lake.button("还没有声音", false);
+    lake.button("选择声音", false);
     lake.button("添加声音", false);
     for retry in [false, true] {
         lake.button("豆包扫码登录", false);
@@ -510,7 +546,7 @@ fn ordinary_official_doubao_window_handles_refusal_close_and_confirmed_retry() {
     let parent = tempfile::tempdir().unwrap();
     let path = setup(parent.path());
     let mut lake = Lake::new(parent.path().into());
-    lake.button("还没有声音", false);
+    lake.button("选择声音", false);
     lake.button("添加声音", false);
     for (host, success) in [
         (

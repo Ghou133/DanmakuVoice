@@ -44,31 +44,45 @@ fn c10_dock_input() {
     ));
     settle(&mut app, &ctx);
     let view = app.bridge.as_ref().unwrap().view.as_ref().unwrap();
-    let gain = format!("{}%", view.volume);
-    let voice = view
-        .voices
-        .current_name()
-        .unwrap_or("还没有声音")
-        .to_owned();
-    click_settings_control(&mut app, &ctx, &gain);
-    assert!(settle(&mut app, &ctx).iter().any(|s| s == "已静音 · 0%"));
-    assert!(app.bridge.as_ref().unwrap().view.as_ref().unwrap().muted);
-    click_settings_control(&mut app, &ctx, "已静音 · 0%");
-    assert!(settle(&mut app, &ctx).contains(&gain));
+    let gain = view.volume;
+    let voice = view.voices.current_name().unwrap_or("选择声音").to_owned();
+    let line = egui::pos2(586., 645.);
+    for pressed in [true, false] {
+        scene_frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(line),
+                egui::Event::PointerButton {
+                    pos: line,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    assert!(settle(&mut app, &ctx).iter().any(|s| s == "已静音"));
+    click_settings_control(&mut app, &ctx, "已静音");
+    settle(&mut app, &ctx);
     key(&mut app, &ctx, egui::Key::Home);
-    assert!(settle(&mut app, &ctx).iter().any(|s| s == "已静音 · 0%"));
+    assert!(settle(&mut app, &ctx).iter().any(|s| s == "0"));
     assert_eq!(
         app.bridge.as_ref().unwrap().view.as_ref().unwrap().volume,
         0
     );
-    click_settings_control(&mut app, &ctx, "已静音 · 0%");
-    assert!(settle(&mut app, &ctx).contains(&gain));
+    key(&mut app, &ctx, egui::Key::End);
+    settle(&mut app, &ctx);
+    assert_eq!(
+        app.bridge.as_ref().unwrap().view.as_ref().unwrap().volume,
+        gain
+    );
     click_settings_control(&mut app, &ctx, &voice);
     assert!(app.voice_open);
-    click_settings_control(&mut app, &ctx, "关闭");
+    key(&mut app, &ctx, egui::Key::Escape);
     assert!(!app.voice_open);
     key(&mut app, &ctx, egui::Key::Enter);
-    assert!(app.voice_open, "Enter must reactivate the dock after Close");
+    assert!(app.voice_open);
     drop(app);
     cleanup.finish(Duration::from_secs(3)).unwrap();
 }
