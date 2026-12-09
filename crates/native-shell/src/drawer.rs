@@ -41,6 +41,8 @@ impl App {
         night: bool,
         now: Instant,
     ) {
+        // Leaving the sound controls cancels their audition in the app update.
+        self.rule_toggles_open = false;
         let origin = panel.min + vec2(25., 21.);
         let size = panel.size() - vec2(50., 40.);
         egui::Area::new("settings-drawer".into())
@@ -56,7 +58,6 @@ impl App {
                 let ink = style(ui, night);
                 // Nested editors own their own save, discard and back controls.
                 let nested = self.guide.is_some()
-                    || self.rule_toggles_open
                     || self.backup_open
                     || self.obs_pane.is_open()
                     || self.bridge.as_ref().is_some_and(|b| {
@@ -304,35 +305,6 @@ impl App {
                 b.startup_control(ui, english);
             }
             Page::Advanced => {
-                if self.rule_toggles_open {
-                    if let Some(cancel) = &b.audition_cancel {
-                        if ui.button(tr("停止试听", "Stop sound preview")).clicked() {
-                            cancel.cancel();
-                        }
-                    } else if let Some(result) = &b.audition_result {
-                        match result {
-                            Ok(()) => ui.label(tr("试听完成", "Sound preview finished")),
-                            Err(err) => ui.label(err),
-                        };
-                    }
-                    let edit = egui::ScrollArea::vertical()
-                        .id_salt("preview-announcement-rules")
-                        .show(ui, |ui| {
-                            let edit = v.rule_toggles.show(ui, v.revision, english, !b.pending);
-                            if ui
-                                .button(tr("返回高级设置", "Back to advanced settings"))
-                                .clicked()
-                            {
-                                self.rule_toggles_open = false;
-                            }
-                            edit
-                        })
-                        .inner;
-                    if let Some(edit) = edit {
-                        b.edit_rule_toggle(edit, || sound_file::choose(frame));
-                    }
-                    return;
-                }
                 if self.backup_open {
                     let revision = v.revision;
                     if self.backup_pane.show(ui, english, !b.pending) && b.submit_backup() {
@@ -373,8 +345,23 @@ impl App {
                     return;
                 }
 
-                if ui.button(tr("播报规则", "Announcement rules")).clicked() {
-                    self.rule_toggles_open = true;
+                let (edit, sounds_open) =
+                    v.rule_toggles
+                        .show(ui, v.revision, english, !b.pending, |ui| {
+                            if let Some(cancel) = &b.audition_cancel {
+                                if ui.button(tr("停止试听", "Stop sound preview")).clicked() {
+                                    cancel.cancel();
+                                }
+                            } else if let Some(result) = &b.audition_result {
+                                match result {
+                                    Ok(()) => ui.label(tr("试听完成", "Sound preview finished")),
+                                    Err(err) => ui.label(err),
+                                };
+                            }
+                        });
+                self.rule_toggles_open = sounds_open;
+                if let Some(edit) = edit {
+                    b.edit_rule_toggle(edit, || sound_file::choose(frame));
                 }
                 if ui.button(tr("配置备份", "Configuration backup")).clicked() {
                     self.backup_open = true;
