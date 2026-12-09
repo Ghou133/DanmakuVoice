@@ -1073,16 +1073,16 @@ impl Bridge {
                 }
                 match result {
                     Ok((view, title)) => {
-                        if let Some(form) = &mut self.fish {
-                            if form.binding.as_ref().is_none_or(|(scope, connection)| {
+                        if let Some(form) = &mut self.fish
+                            && form.binding.as_ref().is_none_or(|(scope, connection)| {
                                 *scope == view.console.scope
                                     && (connection.is_none()
                                         || *connection == view.voices.fish_connection)
-                            }) {
-                                form.binding =
-                                    Some((view.console.scope, view.voices.fish_connection.clone()));
-                                form.settle(view.revision, title);
-                            }
+                            })
+                        {
+                            form.binding =
+                                Some((view.console.scope, view.voices.fish_connection.clone()));
+                            form.settle(view.revision, title);
                         }
                         Ok(view)
                     }
@@ -1929,11 +1929,12 @@ mod tests {
             )),
             Some(crate::voices::VoiceAction::Fish)
         ));
-        let mut form = crate::fish_form::Form::default();
-        form.revision = view.revision;
-        form.model = model.into();
-        form.name = "My draft".into();
-        bridge.fish = Some(form);
+        bridge.fish = Some(crate::fish_form::Form {
+            revision: view.revision,
+            model: model.into(),
+            name: "My draft".into(),
+            ..Default::default()
+        });
         let submit = |bridge: &mut Bridge, label: &str| {
             let view = bridge.view.as_ref().unwrap();
             let form = bridge.fish.as_mut().unwrap();

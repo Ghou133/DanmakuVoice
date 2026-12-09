@@ -956,7 +956,7 @@ mod tests {
                     .shrink(16.)
                     .size();
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, content);
-            let mut frame = |events: Vec<egui::Event>| {
+            let frame = |events: Vec<egui::Event>| {
                 let mut hit = None;
                 let mut action = None;
                 let mut output = ctx.run_ui(
