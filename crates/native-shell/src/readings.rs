@@ -378,6 +378,11 @@ fn editor(
                         if let egui::Event::Ime(e) = event {
                             ime_event = true;
                             match e {
+                                // egui TextEdit ignores these single newline
+                                // events without removing provisional text.
+                                egui::ImeEvent::Preedit { text, .. }
+                                | egui::ImeEvent::Commit(text)
+                                    if matches!(text.as_str(), "\n" | "\r") => {}
                                 egui::ImeEvent::Preedit { text, .. } => {
                                     d.composing = !text.is_empty()
                                 }
@@ -536,6 +541,57 @@ mod tests {
         let (save, close) = frame(&ctx, &mut d, vec![key(Key::Escape)]);
         assert!(save.is_none() && close);
     }
+    #[test]
+    fn ignored_ime_newline_does_not_authorize_saving_preedit() {
+        for newline in ["\n", "\r"] {
+            let ctx = Context::default();
+            let mut d = new_draft();
+            frame(&ctx, &mut d, vec![]);
+            frame(
+                &ctx,
+                &mut d,
+                vec![Event::Ime(ImeEvent::Preedit {
+                    text: "候选".into(),
+                    active_range_chars: None,
+                })],
+            );
+            assert!(d.composing && d.value.to.contains("候选"));
+            let (save, close) = frame(
+                &ctx,
+                &mut d,
+                vec![Event::Ime(ImeEvent::Commit(newline.into()))],
+            );
+            assert!(save.is_none() && !close);
+            assert!(
+                d.value.to.contains("候选"),
+                "TextEdit ignored the newline commit"
+            );
+            let (save, close) = frame(&ctx, &mut d, vec![key(Key::Enter)]);
+            assert!(
+                save.is_none() && !close,
+                "an unconfirmed preedit must not be saved"
+            );
+            assert!(d.composing);
+
+            let (save, close) = frame(
+                &ctx,
+                &mut d,
+                vec![Event::Ime(ImeEvent::Commit(String::new()))],
+            );
+            assert!(save.is_none() && !close);
+            assert!(!d.composing && !d.value.to.contains("候选"));
+            let (save, close) = frame(
+                &ctx,
+                &mut d,
+                vec![Event::Ime(ImeEvent::Preedit {
+                    text: newline.into(),
+                    active_range_chars: None,
+                })],
+            );
+            assert!(save.is_none() && !close && !d.composing);
+        }
+    }
+
     #[test]
     fn explicit_enter_saves_trimmed_row_and_rejects_partial_insert() {
         let ctx = Context::default();
