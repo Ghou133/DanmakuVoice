@@ -415,16 +415,15 @@ impl App {
                             }
                         });
                 self.rule_toggles_open = sounds_open;
-                if let Some(edit) = edit {
-                    b.edit_rule_toggle(edit, || sound_file::choose(frame));
-                }
-                if let Some(action) = ui
+                let preference = ui
                     .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
                         settings::controls(ui, v, !b.pending)
                     })
                     .body_returned
-                    .flatten()
-                {
+                    .flatten();
+                if let Some(edit) = edit {
+                    b.edit_rule_toggle(edit, || sound_file::choose(frame));
+                } else if let Some(action) = preference {
                     b.submit(action);
                 }
                 b.profile_clear_control(ui, english);
