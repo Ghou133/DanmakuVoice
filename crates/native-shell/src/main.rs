@@ -44,6 +44,7 @@ mod reference_edit;
 mod rule_toggles;
 mod settings;
 mod sound_file;
+mod sovits_catalog;
 #[cfg(windows)]
 mod tray;
 mod viewer_alias;
@@ -289,6 +290,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
     editing_preset: Option<String>,
+    model_connection: Option<String>,
     dots_form: Option<dots_form::Form>,
     reference: Option<reference_edit::Editor>,
     aliases: viewer_alias::Editor,
@@ -1265,6 +1267,7 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                self.model_connection = None;
                 self.reference = None;
             }
             if self.voice_open
@@ -1280,7 +1283,22 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(editor) = &mut self.reference {
+                if let Some(connection) = self.model_connection.as_deref() {
+                    let revision = v.revision;
+                    match sovits_catalog::show(
+                        &mut child,
+                        b.models.as_ref(),
+                        revision,
+                        english,
+                        !b.pending,
+                    ) {
+                        Some(sovits_catalog::Action::Refresh) => {
+                            b.scan_models(revision, connection)
+                        }
+                        Some(sovits_catalog::Action::Back) => self.model_connection = None,
+                        None => {}
+                    }
+                } else if let Some(editor) = &mut self.reference {
                     if let Some((source, path, text)) =
                         editor.show(&mut child, v.revision, english, !b.pending, || {
                             sound_file::choose_reference(frame)
@@ -1347,6 +1365,10 @@ impl eframe::App for App {
                             if b.load_dots_reference(v.revision, id.clone()) {
                                 self.reference = Some(reference_edit::Editor::new(id));
                             }
+                        }
+                        Some(voices::VoiceAction::ScanModels(id)) => {
+                            b.scan_models(v.revision, &id);
+                            self.model_connection = Some(id);
                         }
                         Some(voices::VoiceAction::NewDots(id)) => {
                             self.dots_form = Some(dots_form::Form::new(id, v.revision))
@@ -2112,6 +2134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 glass: Default::default(),
                 voice_open: false,
                 editing_preset: None,
+                model_connection: None,
                 dots_form: None,
                 reference: None,
                 aliases: Default::default(),
@@ -2187,6 +2210,7 @@ mod navigation_tests {
             glass: Default::default(),
             voice_open: false,
             editing_preset: None,
+            model_connection: None,
             dots_form: None,
             reference: None,
             aliases: Default::default(),

@@ -79,6 +79,7 @@ pub struct VoicePanel {
 pub enum VoiceAction {
     Edit(String),
     NewDots(String),
+    ScanModels(String),
     Reference(String),
     Speech(bool),
     ChooseDirectory(u64, LocalServiceKind),
@@ -317,12 +318,20 @@ impl VoicePanel {
                     if add.clicked() {
                         action = Some(VoiceAction::NewDots(id.clone()));
                     }
-                } else if configured.is_some() {
-                    ui.label(if english {
-                        format!("{label} configured")
-                    } else {
-                        format!("{label} 已配置")
-                    });
+                } else if let Some(id) = configured {
+                    if ui
+                        .add_enabled(
+                            enabled && self.local_directories[1].is_some(),
+                            egui::Button::new(if english {
+                                "Browse GPT-SoVITS models"
+                            } else {
+                                "查看 GPT-SoVITS 模型"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        action = Some(VoiceAction::ScanModels(id.clone()));
+                    }
                 } else {
                     let text = if english {
                         format!("Add {label} connection")

@@ -100,6 +100,7 @@ enum Command {
     ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
     ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
     LoadDotsReference(u64, String),
+    ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
     LocalDirectory(
@@ -123,6 +124,7 @@ enum Reply {
     Backup(Result<BackupReceipt, String>),
     RestorePrepared(Result<Box<PreparedRestore>, String>),
     Restored(Result<Box<View>, String>),
+    Models(u64, Result<danmakuvoice::preview_models::ModelScan, String>),
     AddedDots(Result<Box<View>, String>),
     DotsReference {
         id: String,
@@ -155,6 +157,7 @@ pub struct Bridge {
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
+    pub models: Option<(u64, Result<danmakuvoice::preview_models::ModelScan, String>)>,
     pub dots_reply: Option<Result<(), String>>,
     pub preset_reply: Option<Result<(), String>>,
 }
@@ -377,6 +380,10 @@ impl Bridge {
                         };
                         send(Reply::DotsReference { id, result, view });
                     }
+                    Command::ScanModels(revision, id) => send(Reply::Models(
+                        revision,
+                        controller.scan_models(revision, &id),
+                    )),
                     Command::AddDots(edit) => send(Reply::AddedDots(
                         runtime
                             .block_on(controller.add_dots_voice(edit))
@@ -437,6 +444,7 @@ impl Bridge {
             diagnostics: None,
             restore_reply: None,
             preset_reply: None,
+            models: None,
             dots_reply: None,
             reference_reply: None,
             alias_reply: None,
@@ -479,6 +487,10 @@ impl Bridge {
             Reply::DotsReference { id, result, view } => {
                 self.reference_reply = Some((id, result));
                 Ok(view?)
+            }
+            Reply::Models(revision, result) => {
+                self.models = Some((revision, result));
+                return None;
             }
             Reply::AddedDots(view) => {
                 self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
@@ -669,6 +681,12 @@ impl Bridge {
         }
         self.queue_change(Command::AddDots(edit));
         self.pending
+    }
+    pub fn scan_models(&mut self, revision: u64, connection: &str) {
+        if !self.pending {
+            self.models = None;
+            self.queue_change(Command::ScanModels(revision, connection.into()));
+        }
     }
     pub fn choose_local_directory(
         &mut self,
@@ -1092,6 +1110,102 @@ mod tests {
         await_reply(&mut bridge);
         assert!(bridge.error.is_none());
         assert!(bridge.view.as_ref().unwrap().revision > ticket);
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn native_model_catalog_reads_only_the_selected_directory_and_refreshes() {
+        use crate::voices::VoiceAction;
+        use danmakuvoice::{preview_models::ModelIssueKind, preview_presets::LocalServiceKind};
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let kind = LocalServiceKind::GptSovits;
+        bridge.add_local_connection(bridge.view.as_ref().unwrap().revision, kind);
+        await_reply(&mut bridge);
+        let temp = tempfile::tempdir().unwrap();
+        for file in [
+            "api_v2.py",
+            "runtime/python.exe",
+            "GPT_SoVITS/configs/tts_infer.yaml",
+            "GPT_weights/小鱼.ckpt",
+            "SoVITS_weights/小鱼.pth",
+            "GPT_weights/missing.ckpt",
+        ] {
+            let path = temp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let before = bridge.view.as_ref().unwrap().revision;
+        bridge.choose_local_directory(before, kind, || Ok(Some(temp.path().into())));
+        await_reply(&mut bridge);
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let Some(VoiceAction::ScanModels(id)) = click(&ctx, "Browse GPT-SoVITS models", |ui| {
+            view.voices.ui(ui, true, true, false, revision)
+        }) else {
+            panic!("missing model scanner")
+        };
+        bridge.scan_models(revision, &id);
+        await_reply(&mut bridge);
+        let (ticket, scan) = bridge.models.as_ref().unwrap();
+        assert_eq!(*ticket, revision);
+        let scan = scan.as_ref().unwrap();
+        assert_eq!(scan.pairs.len(), 1);
+        assert_eq!(scan.pairs[0].name, "小鱼");
+        assert!(
+            scan.issues.iter().any(
+                |i| i.kind == ModelIssueKind::MissingSovits && i.path.ends_with("missing.ckpt")
+            )
+        );
+        std::fs::remove_file(temp.path().join("SoVITS_weights/小鱼.pth")).unwrap();
+        let action = click(&ctx, "Refresh models", |ui| {
+            crate::sovits_catalog::show(ui, bridge.models.as_ref(), revision, true, true)
+        });
+        assert!(matches!(
+            action,
+            Some(crate::sovits_catalog::Action::Refresh)
+        ));
+        bridge.scan_models(revision, &id);
+        await_reply(&mut bridge);
+        assert!(
+            bridge
+                .models
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .pairs
+                .is_empty()
+        );
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        bridge.scan_models(before, &id);
+        await_reply(&mut bridge);
+        assert!(
+            bridge
+                .models
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("已更新")
+        );
+        bridge.scan_models(revision, "absent");
+        await_reply(&mut bridge);
+        assert!(
+            bridge
+                .models
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("未找到")
+        );
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
