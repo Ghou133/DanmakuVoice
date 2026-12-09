@@ -408,13 +408,14 @@ mod tests {
                 assert!(action.is_none());
             }
         }
+        let samples = wait(&mut bridge);
+        assert_eq!(bridge.audition_result, Some(Ok(())));
         assert_eq!(
-            wait(&mut bridge),
+            samples,
             pcm.iter()
                 .map(|v| f32::from(*v) / 32768.0)
                 .collect::<Vec<_>>()
         );
-        assert_eq!(bridge.audition_result, Some(Ok(())));
         assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
         for (rev, id) in [
             (before, asset_id.clone()),
