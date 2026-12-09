@@ -1687,6 +1687,12 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::ClearDirectory(revision, kind)) => {
                             b.clear_local_directory(revision, kind)
                         }
+                        Some(voices::VoiceAction::AddCatalog(revision, connection, voice)) => {
+                            b.add_catalog(revision, connection, voice)
+                        }
+                        Some(voices::VoiceAction::EditConnection(revision, id, name, timeout)) => {
+                            b.edit_saved_connection(revision, id, name, timeout)
+                        }
                         Some(voices::VoiceAction::AddConnection(revision, kind)) => {
                             b.add_local_connection(revision, kind)
                         }

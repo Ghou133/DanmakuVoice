@@ -69,8 +69,20 @@ struct Row {
     fields: Option<crate::voice_edit::Fields>,
 }
 
+#[derive(Clone, Debug)]
+struct SavedConnection {
+    id: String,
+    provider: String,
+    name: String,
+    timeout: u64,
+    catalog_available: bool,
+    saved_voices: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
+    catalog: Vec<(String, String)>,
+    connections: Vec<SavedConnection>,
     rows: Vec<Row>,
     doubao_resume: bool,
     doubao_sign_in: bool,
@@ -81,6 +93,8 @@ pub struct VoicePanel {
 }
 
 pub enum VoiceAction {
+    AddCatalog(u64, String, String),
+    EditConnection(u64, String, String, u64),
     ResumeDoubao(u64),
     BeginDoubao(u64),
     WebDoubao(u64),
@@ -323,6 +337,42 @@ impl VoicePanel {
             .map_err(|_| "观众声音绑定格式无效")?
             .unwrap_or_default();
         Ok(Self {
+            catalog: s["doubao_voices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|voice| {
+                    Some((
+                        voice["id"].as_str()?.to_owned(),
+                        voice["name"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect(),
+            connections: conns
+                .iter()
+                .filter_map(|entry| {
+                    let provider = entry["settings"]["provider"].as_str()?;
+                    let id = entry["id"].as_str()?;
+                    matches!(provider, "dots" | "gpt_sovits" | "doubao").then_some(
+                        SavedConnection {
+                            id: id.to_owned(),
+                            provider: provider.to_owned(),
+                            name: entry["name"].as_str()?.to_owned(),
+                            timeout: entry["settings"]["timeout_secs"].as_u64()?,
+                            saved_voices: presets
+                                .iter()
+                                .filter(|preset| {
+                                    preset["connection_id"] == id && preset["provider"] == "doubao"
+                                })
+                                .filter_map(|preset| Some(preset["voice_id"].as_str()?.to_owned()))
+                                .collect(),
+                            catalog_available: provider == "doubao"
+                                && entry["has_credential"] == true
+                                && s["doubao_login_expired"] != true,
+                        },
+                    )
+                })
+                .collect(),
             bindings,
             doubao_sign_in: s["native_doubao_sign_in"].as_bool() == Some(true),
             doubao_resume: matches!(
@@ -414,6 +464,119 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        for SavedConnection {
+            id,
+            provider,
+            name,
+            timeout,
+            catalog_available,
+            saved_voices,
+        } in &self.connections
+        {
+            ui.push_id(("connection", id), |ui| {
+                ui.collapsing(format!("{provider} · {name}"), |ui| {
+                    let key = ui.id().with(("draft", revision));
+                    let mut draft = ui
+                        .data(|data| data.get_temp::<(String, u64)>(key))
+                        .unwrap_or_else(|| (name.clone(), *timeout));
+                    ui.label(if english {
+                        "Connection name"
+                    } else {
+                        "连接名称"
+                    });
+                    ui.text_edit_singleline(&mut draft.0);
+                    ui.label(if english {
+                        "Timeout (seconds)"
+                    } else {
+                        "超时（秒）"
+                    });
+                    ui.add(
+                        egui::DragValue::new(&mut draft.1).range(if provider == "doubao" {
+                            1..=120
+                        } else {
+                            5..=600
+                        }),
+                    );
+                    if ui
+                        .add_enabled(
+                            enabled
+                                && !draft.0.trim().is_empty()
+                                && (&draft.0 != name || draft.1 != *timeout),
+                            egui::Button::new(if english {
+                                "Save connection"
+                            } else {
+                                "保存连接"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        action = Some(VoiceAction::EditConnection(
+                            revision,
+                            id.clone(),
+                            draft.0.clone(),
+                            draft.1,
+                        ));
+                    }
+                    ui.data_mut(|data| data.insert_temp(key, draft));
+                    if *catalog_available {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.collapsing(
+                                if english {
+                                    "Add catalog voice"
+                                } else {
+                                    "添加目录音色"
+                                },
+                                |ui| {
+                                    let search_key = ui.id().with("catalog-search");
+                                    let mut search = ui
+                                        .data(|data| data.get_temp::<String>(search_key))
+                                        .unwrap_or_default();
+                                    ui.add(egui::TextEdit::singleline(&mut search).hint_text(
+                                        if english {
+                                            "Search voices"
+                                        } else {
+                                            "搜索声音"
+                                        },
+                                    ));
+                                    let query = search.trim().to_lowercase();
+                                    ui.data_mut(|data| data.insert_temp(search_key, search));
+                                    egui::ScrollArea::vertical()
+                                        .max_height(240.0)
+                                        .show(ui, |ui| {
+                                            for (voice, label) in &self.catalog {
+                                                if !label.to_lowercase().contains(&query)
+                                                    && !voice.to_lowercase().contains(&query)
+                                                {
+                                                    continue;
+                                                }
+                                                let added = saved_voices.contains(voice);
+                                                let caption = if added {
+                                                    format!(
+                                                        "{label} · {}",
+                                                        if english { "Added" } else { "已添加" }
+                                                    )
+                                                } else {
+                                                    label.clone()
+                                                };
+                                                if ui
+                                                    .add_enabled(!added, egui::Button::new(caption))
+                                                    .clicked()
+                                                {
+                                                    action = Some(VoiceAction::AddCatalog(
+                                                        revision,
+                                                        id.clone(),
+                                                        voice.clone(),
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                    }
+                });
+            });
+        }
         if self.doubao_sign_in {
             let button = ui.add_enabled(
                 enabled,
@@ -744,6 +907,46 @@ mod tests {
             output.textures_delta.clear();
             action
         }
+    }
+
+    #[test]
+    fn catalog_controls_follow_the_exact_saved_connection() {
+        let mut snapshot = json!({"connections":[],"presets":[{"id":"voice","connection_id":"first","provider":"doubao","voice_id":"a"}],"doubao_voices":[{"id":"a","name":"Same"},{"id":"b","name":"Same"}]});
+        for (id, provider, authorized) in [
+            ("first", "doubao", true),
+            ("second", "doubao", false),
+            ("third", "dots", false),
+            ("fourth", "gpt_sovits", false),
+            ("fish", "fish_audio", true),
+        ] {
+            snapshot["connections"].as_array_mut().unwrap().push(json!({"id":id,"name":"Same","settings":{"provider":provider,"timeout_secs":15},"has_credential":authorized}));
+        }
+        let view = VoicePanel::read(&snapshot).unwrap();
+        assert_eq!(view.catalog.len(), 2);
+        assert_eq!(
+            view.connections
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second", "third", "fourth"]
+        );
+        assert_eq!(
+            view.connections
+                .iter()
+                .map(|entry| entry.catalog_available)
+                .collect::<Vec<_>>(),
+            [true, false, false, false]
+        );
+        assert_eq!(view.connections[0].saved_voices, ["a"]);
+        assert!(view.connections[1].saved_voices.is_empty());
+        snapshot["doubao_login_expired"] = json!(true);
+        assert!(
+            VoicePanel::read(&snapshot)
+                .unwrap()
+                .connections
+                .iter()
+                .all(|entry| !entry.catalog_available)
+        );
     }
 
     #[test]

@@ -161,6 +161,8 @@ enum Command {
         Option<PathBuf>,
     ),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
+    EditConnection(u64, String, String, u64),
+    AddCatalog(u64, String, String),
     RemovePreset(u64, String),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
@@ -669,6 +671,22 @@ impl Bridge {
                     Command::LocalDirectory(revision, kind, path) => send(Reply::View(
                         runtime
                             .block_on(controller.save_local_directory(revision, kind, path))
+                            .and_then(View::read),
+                    )),
+                    Command::AddCatalog(revision, connection, voice) => send(Reply::View(
+                        runtime
+                            .block_on(controller.add_doubao_catalog_voice(
+                                revision,
+                                &connection,
+                                &voice,
+                            ))
+                            .and_then(View::read),
+                    )),
+                    Command::EditConnection(revision, id, name, timeout) => send(Reply::View(
+                        runtime
+                            .block_on(
+                                controller.edit_saved_connection(revision, &id, &name, timeout),
+                            )
                             .and_then(View::read),
                     )),
                     Command::AddConnection(revision, kind) => send(Reply::View(
@@ -1401,6 +1419,14 @@ impl Bridge {
         kind: danmakuvoice::preview_presets::LocalServiceKind,
     ) {
         self.queue_change(Command::LocalDirectory(revision, kind, None));
+    }
+
+    pub fn edit_saved_connection(&mut self, revision: u64, id: String, name: String, timeout: u64) {
+        self.queue_change(Command::EditConnection(revision, id, name, timeout));
+    }
+
+    pub fn add_catalog(&mut self, revision: u64, connection: String, voice: String) {
+        self.queue_change(Command::AddCatalog(revision, connection, voice));
     }
 
     pub fn add_local_connection(
