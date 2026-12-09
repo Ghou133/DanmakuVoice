@@ -8,6 +8,83 @@ use danmakuvoice_engine::{
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeChatScope {
+    pub uid: Option<u64>,
+    pub selected_room: Option<u64>,
+    account_epoch: u64,
+    chat_epoch: u64,
+}
+
+impl NativeChatScope {
+    pub(super) fn new(state: &super::Controller, selected_room: Option<u64>) -> Self {
+        Self {
+            uid: state.bili_user_id,
+            selected_room,
+            account_epoch: state.bili_profile_epoch,
+            chat_epoch: state.chat_send.epoch,
+        }
+    }
+
+    fn check(self, state: &super::Controller) -> Result<(), String> {
+        if !state.saved_account_qr
+            || state.shutdown.is_cancelled()
+            || state.reconfiguring
+            || self.uid.is_none()
+            || self
+                != Self::new(
+                    state,
+                    state.store.load_live_settings().map_err(display)?.room_id,
+                )
+        {
+            return Err("账号或房间已变化，请重新打开发送区".into());
+        }
+        Ok(())
+    }
+}
+
+pub enum NativeChatAction {
+    Refresh,
+    SendText(String),
+    SendEmoticon(String),
+}
+
+impl crate::OfflinePreview {
+    pub async fn account_chat(
+        &self,
+        scope: NativeChatScope,
+        action: NativeChatAction,
+    ) -> Result<Value, String> {
+        let (name, payload) = match action {
+            NativeChatAction::Refresh => ("bili.chat.emoticons.refresh", json!({})),
+            NativeChatAction::SendText(text) => {
+                ("bili.chat.send", json!({"message":text,"confirmed":true}))
+            }
+            NativeChatAction::SendEmoticon(key) => (
+                "bili.chat.emoticon.send",
+                json!({"emoticon_unique":key,"confirmed":true}),
+            ),
+        };
+        self.app.chat_scoped(name, &payload, Some(scope)).await
+    }
+
+    #[cfg(feature = "qa-native-chat")]
+    pub fn seed_chat_fixture(&self, port: u16) -> Result<(), String> {
+        let mut state = self.app.lock()?;
+        if !state.saved_account_qr || state.bili_user_id.is_some() {
+            return Err("需要新的合成账号档案".into());
+        }
+        let session = BiliSession::from_secret_payload(
+            br#"{"user_id":42,"sessdata":"fixture-only","bili_jct":"mock-csrf"}"#,
+        )
+        .map_err(display)?;
+        state.store.save_bili_session(&session).map_err(display)?;
+        state.bili_user_id = Some(session.user_id());
+        state.chat_fixture = Some((port, state.bili_profile_epoch));
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ChatSendState {
     view: Option<ChatSendView>,
@@ -95,6 +172,7 @@ impl<'a> Action<'a> {
 }
 
 struct Operation {
+    native_scope: Option<NativeChatScope>,
     session: BiliSession,
     epoch: u64,
     account_epoch: u64,
@@ -126,15 +204,30 @@ impl Application {
         action_name: &str,
         payload: &Value,
     ) -> Result<Value, String> {
+        self.chat_scoped(action_name, payload, None).await
+    }
+
+    async fn chat_scoped(
+        &self,
+        action_name: &str,
+        payload: &Value,
+        scope: Option<NativeChatScope>,
+    ) -> Result<Value, String> {
         let epoch = {
             let state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             state.chat_send.epoch
         };
-        let result = self.chat_send_command_inner(action_name, payload).await;
+        let result = self
+            .chat_send_command_inner(action_name, payload, scope)
+            .await;
         if let Err(message) = &result
             && let Ok(mut state) = self.lock()
             && state.chat_send.epoch == epoch
             && !state.chat_send.busy
+            && scope.is_none_or(|s| s.check(&state).is_ok())
         {
             state.chat_send.error = Some(message.clone());
         }
@@ -145,11 +238,17 @@ impl Application {
         &self,
         action_name: &str,
         payload: &Value,
+        scope: Option<NativeChatScope>,
     ) -> Result<Value, String> {
         let action = Action::parse(action_name, payload)?;
-        self.require_network()?;
-        let operation = {
+        if scope.is_none() {
+            self.require_network()?;
+        }
+        let (operation, client) = {
             let mut state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             if state.chat_send.busy {
                 return Err("弹幕发送正在处理请求，请稍候".into());
             }
@@ -170,20 +269,42 @@ impl Application {
             {
                 return Err("这个表情当前不可用，请刷新表情列表".into());
             }
+            #[cfg(feature = "qa-native-chat")]
+            let client = if let Some((port, epoch)) = state.chat_fixture {
+                if scope.is_none() || session.user_id() != 42 || state.bili_profile_epoch != epoch {
+                    return Err("合成账号已变化".into());
+                }
+                ChatSendClient::loopback_fixture(port)
+            } else {
+                ChatSendClient::new()
+            };
+            #[cfg(not(feature = "qa-native-chat"))]
+            let client = ChatSendClient::new();
+            let client = client.map_err(display)?;
             state.chat_send.error = None;
             state.chat_send.busy = true;
-            Operation {
-                session,
-                epoch: state.chat_send.epoch,
-                account_epoch: state.bili_profile_epoch,
-                cancel: state.chat_send.cancel.clone(),
-            }
+            (
+                Operation {
+                    native_scope: scope,
+                    session,
+                    epoch: state.chat_send.epoch,
+                    account_epoch: state.bili_profile_epoch,
+                    cancel: state.chat_send.cancel.clone(),
+                },
+                client,
+            )
         };
         let _guard = ChatSendGuard(self.clone(), operation.epoch);
         let result = tokio::select! {
             biased;
             _ = operation.cancel.cancelled() => return Err("账号或网络设置已变更，弹幕请求已取消；请核对发送结果".into()),
-            result = perform(&action, &operation.session) => result,
+            result = perform(&action, &operation.session, &client, || {
+                if let Some(scope) = scope {
+                    let state = self.lock().map_err(|_| BiliError::Protocol(NOT_SENT))?;
+                    scope.check(&state).map_err(|_| BiliError::Protocol("发送前账号或房间已变化，弹幕未发送"))?;
+                }
+                Ok(())
+            }) => result,
         };
         self.complete_chat_send(&operation, result)
     }
@@ -194,6 +315,9 @@ impl Application {
         result: Result<Outcome, BiliError>,
     ) -> Result<Value, String> {
         let mut state = self.lock()?;
+        if let Some(scope) = operation.native_scope {
+            scope.check(&state)?;
+        }
         if state.chat_send.epoch != operation.epoch
             || state.bili_profile_epoch != operation.account_epoch
             || state.bili_user_id != Some(operation.session.user_id())
@@ -272,8 +396,16 @@ where
     write(prepared).await
 }
 
-async fn perform(action: &Action<'_>, session: &BiliSession) -> Result<Outcome, BiliError> {
-    let client = ChatSendClient::new()?;
+async fn perform(
+    action: &Action<'_>,
+    session: &BiliSession,
+    client: &ChatSendClient,
+    before_write: impl FnOnce() -> Result<(), BiliError>,
+) -> Result<Outcome, BiliError> {
+    let submit = |prepared| async move {
+        before_write()?;
+        client.submit(session, prepared).await
+    };
     match action {
         Action::Refresh => tokio::time::timeout(CHECK_LIMIT, client.refresh(session))
             .await
@@ -283,7 +415,7 @@ async fn perform(action: &Action<'_>, session: &BiliSession) -> Result<Outcome, 
             CHECK_LIMIT,
             client.prepare_text(session, message),
             NOT_SENT,
-            |prepared| client.submit(session, prepared),
+            submit,
         )
         .await
         .map(Outcome::Sent),
@@ -291,7 +423,7 @@ async fn perform(action: &Action<'_>, session: &BiliSession) -> Result<Outcome, 
             CHECK_LIMIT,
             client.prepare_emoticon(session, token),
             NOT_SENT,
-            |prepared| client.submit(session, prepared),
+            submit,
         )
         .await
         .map(Outcome::Sent),
@@ -308,6 +440,86 @@ mod tests {
             br#"{"user_id":42,"sessdata":"fictional-session","bili_jct":"fictional-csrf"}"#,
         )
         .unwrap()
+    }
+
+    #[cfg(feature = "qa-native-chat")]
+    #[tokio::test]
+    async fn native_chat_rechecks_room_before_post_and_discards_a_late_acceptance() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for hold_write_reply in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            profile
+                .seed_chat_fixture(listener.local_addr().unwrap().port())
+                .unwrap();
+            let scope = serde_json::from_value(
+                profile.snapshot_since(None).unwrap()["chat_send"]["scope"].clone(),
+            )
+            .unwrap();
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let done = CancellationToken::new();
+            let server = {
+                let (reached, release, done) = (reached.clone(), release.clone(), done.clone());
+                tokio::spawn(async move {
+                    let mut writes = 0;
+                    loop {
+                        let (mut socket, _) = tokio::select! {
+                            result = listener.accept() => result.unwrap(),
+                            _ = done.cancelled() => break,
+                        };
+                        let mut data = vec![];
+                        let mut buf = [0; 4096];
+                        while !data.windows(4).any(|v| v == b"\r\n\r\n") {
+                            let n = socket.read(&mut buf).await.unwrap();
+                            assert!(n > 0);
+                            data.extend_from_slice(&buf[..n]);
+                        }
+                        let first = std::str::from_utf8(&data).unwrap().lines().next().unwrap();
+                        let body = if first.contains("/x/web-interface/nav") {
+                            json!({"code":0,"data":{"mid":42,"isLogin":true,"wbi_img":{
+                                "img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                                "sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}})
+                        } else if first.contains("room_id_by_uid") {json!({"code":0,"data":{"room_id":123}})}
+                        else if first.contains("get_info") {json!({"code":0,"data":{"room_id":123,"uid":42,"live_status":0}})}
+                        else if first.contains("getInfoByUser") {json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":20}}}})}
+                        else {
+                            assert!(first.starts_with("POST /msg/send?"));
+                            writes += 1;
+                            json!({"code":0,"data":{"msg":""}})
+                        }.to_string();
+                        if (hold_write_reply && first.starts_with("POST "))
+                            || (!hold_write_reply && first.contains("getInfoByUser"))
+                        {
+                            reached.notify_one();
+                            release.notified().await;
+                        }
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                    }
+                    writes
+                })
+            };
+            let send = profile.account_chat(scope, NativeChatAction::SendText("合成".into()));
+            let switch_room = async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), reached.notified())
+                    .await
+                    .unwrap();
+                let mut state = profile.app.lock().unwrap();
+                let mut live = state.store.load_live_settings().unwrap();
+                live.room_id = Some(999);
+                state.store.save_live_settings(&live).unwrap();
+                release.notify_one();
+            };
+            let (result, ()) = tokio::join!(send, switch_room);
+            assert!(result.is_err());
+            done.cancel();
+            assert_eq!(server.await.unwrap(), usize::from(hold_write_reply));
+            assert!(profile.app.lock().unwrap().chat_send.error.is_none());
+        }
     }
 
     fn isolated(network_disabled: bool) -> (tempfile::TempDir, Application) {
@@ -348,6 +560,7 @@ mod tests {
         state.chat_send.view = Some(view());
         state.chat_send.account_id = Some(session.user_id());
         Operation {
+            native_scope: None,
             session,
             epoch: state.chat_send.epoch,
             account_epoch: state.bili_profile_epoch,

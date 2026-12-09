@@ -39,6 +39,7 @@ pub use app::preview_obs;
 pub use app::preview_presets;
 pub use app::preview_restore;
 pub use app::preview_sounds;
+pub use app::{NativeChatAction, NativeChatScope};
 pub use danmakuvoice_engine::audience::{AudienceFeed, AudienceSnapshot, AudienceUser};
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};
