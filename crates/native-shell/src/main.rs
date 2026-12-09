@@ -781,9 +781,9 @@ impl App {
         english: bool,
         settings_modal: bool,
         active: bool,
-        open: bool,
     ) {
         use panel_motion::Panel;
+        let open = self.history.viewer_open();
         let ctx = parent.ctx();
         let now = ctx.input(|i| i.time);
         let reduced = self.reduced || !active;
@@ -2113,15 +2113,7 @@ impl eframe::App for App {
                             scene.night,
                         );
                     }
-                    self.show_viewer_panel(
-                        ui,
-                        r,
-                        scene.night,
-                        english,
-                        settings_modal,
-                        active,
-                        card_open,
-                    );
+                    self.show_viewer_panel(ui, r, scene.night, english, settings_modal, active);
                 } else if !self.options.fixture
                     && !self.options.synthetic_feed
                     && !self.options.controller_qa()
