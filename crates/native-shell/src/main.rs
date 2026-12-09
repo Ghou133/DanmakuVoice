@@ -1476,9 +1476,10 @@ impl eframe::App for App {
                     .filter(|(room, view)| {
                         room.history.session_id == view.history.session()
                             && active
-                            && !self.bridge.as_ref().is_some_and(|b| {
-                                b.chat.owns_keyboard() || b.console_pane.is_open()
-                            })
+                            && !self
+                                .bridge
+                                .as_ref()
+                                .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
                             && !egui::Popup::is_any_open(&ctx)
                             && ctx.memory(|m| m.top_modal_layer().is_none())
                             && !self.options.deep
@@ -1490,9 +1491,7 @@ impl eframe::App for App {
                     .and_then(|(room, view)| {
                         lake_peek::show(
                             ui,
-                            rect(0., 476., 1040., 264.),
-                            rect(52., 584., 395., 27.),
-                            voice_dock,
+                            lake_peek::Layout::new(r, l.horizon_y, voice_dock),
                             room,
                             english,
                             ink,
