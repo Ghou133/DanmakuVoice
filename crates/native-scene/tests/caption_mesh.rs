@@ -44,9 +44,10 @@ fn one_cached_galley_is_mirrored_on_the_other_side_of_the_horizon() {
             _ => None,
         })
         .collect();
-    assert_eq!(pieces.len(), 2);
-    let upper = pieces[0];
-    let lower = pieces[1];
+    assert_eq!(pieces.len(), 3);
+    assert!(pieces[0].galley.mesh_bounds.width() > pieces[1].galley.mesh_bounds.width());
+    let upper = pieces[1];
+    let lower = pieces[2];
     let a = &upper.galley.rows[0].visuals.mesh;
     let b = &lower.galley.rows[0].visuals.mesh;
     assert!(a.is_valid() && b.is_valid());
@@ -133,7 +134,12 @@ fn progress_frame(night: bool, progress: Option<f32>) -> [Vec<Vertex>; 2] {
             _ => None,
         })
         .collect();
-    meshes.try_into().expect("surface and reflection")
+    meshes
+        .into_iter()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("surface and reflection following the shadow")
 }
 
 #[test]
@@ -226,6 +232,7 @@ fn arriving_glyph_softens_only_on_the_surface_and_reduced_motion_settles_immedia
                 Shape::Text(t) => Some(t.galley.rows[0].visuals.mesh.vertices.clone()),
                 _ => None,
             })
+            .skip(1) // surface and reflection following the shadow
             .collect::<Vec<_>>()
             .try_into()
             .expect("two caption passes")
