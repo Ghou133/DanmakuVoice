@@ -73,9 +73,19 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
         ctx.send_viewport_cmd(V::StartDrag);
     }
     let labels = if en {
-        ["Settings", "Minimize", "Maximize or restore", "Close"]
+        [
+            "Settings",
+            "Minimize",
+            if max { "Restore" } else { "Maximize" },
+            "Close",
+        ]
     } else {
-        ["设置", "最小化", "最大化或还原", "关闭"]
+        [
+            "设置",
+            "最小化",
+            if max { "还原" } else { "最大化" },
+            "关闭",
+        ]
     };
     for (i, name) in labels.iter().enumerate() {
         let x = if i == 0 {
@@ -116,6 +126,18 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
             }
             1 => {
                 p.line_segment([c + vec2(-5., 0.), c + vec2(5., 0.)], st);
+            }
+            2 if max => {
+                let front = Rect::from_center_size(c + vec2(-1., 1.), vec2(8., 7.));
+                let back = front.translate(vec2(2., -2.));
+                p.line_segment([front.left_top() + vec2(2., 0.), back.left_top()], st);
+                p.line_segment([back.left_top(), back.right_top()], st);
+                p.line_segment([back.right_top(), back.right_bottom()], st);
+                p.line_segment(
+                    [back.right_bottom(), front.right_bottom() - vec2(0., 2.)],
+                    st,
+                );
+                p.rect_stroke(front, 0, st, egui::StrokeKind::Inside);
             }
             2 => {
                 p.rect_stroke(

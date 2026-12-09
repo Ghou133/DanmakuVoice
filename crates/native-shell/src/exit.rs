@@ -123,10 +123,6 @@ impl App {
                 "保存未确认。可以返回编辑器重试，或放弃草稿后退出。",
                 "Save not confirmed. Return to the editor to retry, or discard the draft and exit.",
             ));
-            if ui.button(tr("放弃并退出", "Discard and exit")).clicked() {
-                self.finish_exit(ui.ctx());
-                return;
-            }
         } else if self.leave.timed_out(Instant::now()) {
             ui.label(tr(
                 "仍在等待保存回执…",
@@ -135,13 +131,29 @@ impl App {
         } else {
             ui.label(tr("正在保存…", "Saving…"));
         }
-        if ui.button(tr("取消退出", "Cancel exit")).clicked() {
-            self.leave = Default::default();
-        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            let cancel = ui.button(tr("取消退出", "Cancel exit"));
+            if std::mem::take(&mut self.leave.focus_cancel) {
+                cancel.request_focus();
+            }
+            if cancel.clicked()
+                || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                if let Some(page) = &mut self.readings {
+                    page.focus_draft();
+                }
+                self.leave = Default::default();
+                ui.ctx().request_repaint();
+            } else if self.leave.review && ui.button(tr("放弃并退出", "Discard and exit")).clicked()
+            {
+                self.finish_exit(ui.ctx());
+            }
+        });
     }
 }
 
-fn restore_for_exit(ctx: &egui::Context) {
+pub(super) fn restore_for_exit(ctx: &egui::Context) {
     ctx.send_viewport_cmd(V::Visible(true));
     ctx.send_viewport_cmd(V::Minimized(false));
     ctx.send_viewport_cmd(V::Focus);

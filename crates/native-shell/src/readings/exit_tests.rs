@@ -88,7 +88,7 @@ fn saved_profile_exit_waits_for_sqlite_retry_discard_and_late_receipts() {
             .unwrap()
             .events
             .push(egui::ViewportEvent::Close);
-        let mut out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input.clone(), |ui| {
             eframe::App::logic(&mut app, ui.ctx(), &mut eframe::Frame::_new_kittest())
         });
         out.textures_delta.clear();
@@ -105,7 +105,38 @@ fn saved_profile_exit_waits_for_sqlite_retry_discard_and_late_receipts() {
         assert_eq!(app.leave.exit_since, deadline);
         if scenario == "retry" {
             assert!(app.leave.review);
-            click(&ctx, "取消退出", |ui| app.exit_controls(ui));
+            // The user can hide the restored review and select Exit again.
+            let mut out = ctx.run_ui(input, |ui| {
+                eframe::App::logic(&mut app, ui.ctx(), &mut eframe::Frame::_new_kittest());
+            });
+            out.textures_delta.clear();
+            use egui::ViewportCommand as V;
+            assert_eq!(
+                out.viewport_output[&egui::ViewportId::ROOT].commands,
+                [
+                    V::CancelClose,
+                    V::Visible(true),
+                    V::Minimized(false),
+                    V::Focus
+                ]
+            );
+            assert_eq!(app.leave.exit_since, deadline);
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![escape],
+                    ..Default::default()
+                },
+                |ui| app.exit_controls(ui),
+            )
+            .textures_delta
+            .clear();
             assert!(app.leave.dest.is_none() && !app.exit_authorized);
             let b = app.bridge.as_mut().unwrap();
             let view = &b.view.as_ref().unwrap().readings;

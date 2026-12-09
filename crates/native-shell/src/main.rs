@@ -331,6 +331,7 @@ struct LeaveQueue {
     exit_since: Option<Instant>,
     review: bool,
     wait_shown: bool,
+    focus_cancel: bool,
 }
 impl LeaveQueue {
     fn request(&mut self, n: Nav, now: Instant) {
@@ -340,6 +341,7 @@ impl LeaveQueue {
         self.dest = Some(n);
         if n == Nav::Exit {
             self.exit_since = Some(now);
+            self.focus_cancel = true;
         }
     }
     fn timed_out(&self, now: Instant) -> bool {
@@ -768,6 +770,9 @@ impl eframe::App for App {
             && (self.leave.dest == Some(Nav::Exit) || self.needs_exit_flush())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.leave.review || self.leave.wait_shown {
+                exit::restore_for_exit(ctx);
+            }
             self.leave.request(Nav::Exit, Instant::now());
         }
         // Minimized windows can receive a tray close without a visible ui()
@@ -832,7 +837,16 @@ impl eframe::App for App {
             return;
         }
         if self.leave.dest == Some(Nav::Exit) {
-            self.exit_controls(ui);
+            let night = !self.options.day;
+            drawer::style(ui, night);
+            let frame = egui::Frame::window(ui.style()).inner_margin(20);
+            egui::Modal::new("exit-review".into())
+                .frame(frame)
+                .show(&ctx, |ui| {
+                    drawer::style(ui, night);
+                    ui.set_width(360.);
+                    self.exit_controls(ui);
+                });
             return;
         }
         if let Some(b) = self.bridge.as_mut() {
