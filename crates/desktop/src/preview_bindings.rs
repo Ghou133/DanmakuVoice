@@ -51,7 +51,9 @@ pub fn viewer_record<'a>(
 impl OfflinePreview {
     /// The native voice fixture gets three deterministic rows in its empty history.
     #[cfg(feature = "qa-viewer-history")]
-    pub fn seed_viewer_fixture(&self) -> Result<(), String> {
+    pub fn seed_viewer_fixture(
+        &self,
+    ) -> Result<danmakuvoice_engine::live_history::LiveHistory, String> {
         let mut state = self.app.lock()?;
         if !state.isolated_preview
             || !state.network_disabled
@@ -61,7 +63,7 @@ impl OfflinePreview {
         }
         state.live_history =
             danmakuvoice_engine::live_history::LiveHistory::viewer_binding_fixture();
-        Ok(())
+        Ok(state.live_history.clone())
     }
 
     /// Dictionary rows can outlive the session in which a viewer was seen.

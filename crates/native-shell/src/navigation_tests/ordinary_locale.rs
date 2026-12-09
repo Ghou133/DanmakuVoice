@@ -23,6 +23,32 @@ fn drawer_language_change_preserves_scrolled_event_anchor() {
 }
 
 fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
+    exercise(with_viewer, long_history, edit_alias, None);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Retry,
+    Discard,
+    SwitchRoom,
+}
+
+#[test]
+fn ordinary_settings_alias_failure_retry() {
+    exercise(true, false, true, Some(Recovery::Retry));
+}
+
+#[test]
+fn ordinary_settings_alias_failure_discard() {
+    exercise(true, false, true, Some(Recovery::Discard));
+}
+
+#[test]
+fn ordinary_settings_alias_failure_room_switch() {
+    exercise(true, false, true, Some(Recovery::SwitchRoom));
+}
+
+fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: Option<Recovery>) {
     let parent = tempfile::tempdir().unwrap();
     let home = parent.path().to_owned();
     let db_path = home.join("DanmakuVoice-native-internal");
@@ -47,6 +73,7 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
     let port = platform.port;
     let preview = OfflinePreview::open_account_profile(Some(&home)).unwrap();
     preview.seed_chat_fixture(port).unwrap();
+    let mut history_fixture = None;
     if long_history {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -99,7 +126,7 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
             .unwrap();
         });
     } else {
-        preview.seed_viewer_fixture().unwrap();
+        history_fixture = Some(preview.seed_viewer_fixture().unwrap());
     }
     let ctx = egui::Context::default();
     fonts::install(&ctx, true).unwrap();
@@ -208,8 +235,80 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
     } else {
         None
     };
+    let sql = recovery.map(|_| {
+        let sql = rusqlite::Connection::open(db_path.join("danmakuvoice.sqlite3")).unwrap();
+        sql.execute_batch("CREATE TRIGGER reject_alias BEFORE INSERT ON settings WHEN NEW.key='rules' BEGIN SELECT RAISE(ABORT,'alias fault'); END;").unwrap();
+        sql
+    });
     toggle(&mut app);
-    if edit_alias {
+    if recovery == Some(Recovery::SwitchRoom) {
+        let bridge = app.bridge.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while bridge.pending {
+            bridge.receive();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let receipt = bridge.alias_reply.take().expect("SQLite worker receipt");
+        assert!(receipt.as_ref().unwrap_err().contains("alias fault"));
+        history_fixture.unwrap().seed_viewer_room(88, 42, "另一位");
+        bridge.submit(danmakuvoice::PreviewAction::Muted(true));
+        ready(&mut app, "绑定样例");
+        assert!(!app.aliases.has_drafts());
+        if app.drawer {
+            toggle(&mut app);
+        }
+        click_settings_control(&mut app, &ctx, "绑定样例");
+        ready(&mut app, "读作");
+        let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
+        assert_eq!(app.history.alias_target(head), Some((2, "另一位")));
+        sql.as_ref()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_alias")
+            .unwrap();
+        app.bridge.as_mut().unwrap().alias_reply = Some(receipt);
+        let labels = scene_frame(&mut app, &ctx, vec![]).0;
+        assert!(
+            !labels
+                .iter()
+                .any(|text| text == "星岸" || text == "重试保存")
+        );
+        assert!(!app.aliases.has_drafts());
+        toggle(&mut app);
+    } else if let Some(recovery) = recovery {
+        ready(&mut app, "观众读法尚未保存，请回到观众卡核对。");
+        assert!(app.drawer && !app.history.viewer_open());
+        assert!(
+            DataStore::open(&db_path)
+                .unwrap()
+                .load_rules()
+                .unwrap()
+                .user_words
+                .iter()
+                .all(|row| row.to != "星岸")
+        );
+        sql.as_ref()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_alias")
+            .unwrap();
+        toggle(&mut app);
+        ready(&mut app, "绑定样例");
+        click_settings_control(&mut app, &ctx, "绑定样例");
+        ready(&mut app, "重试保存");
+        ready(&mut app, "星岸");
+        click_settings_control(
+            &mut app,
+            &ctx,
+            if recovery == Recovery::Retry {
+                "重试保存"
+            } else {
+                "放弃草稿"
+            },
+        );
+        ready(&mut app, "绑定样例");
+        assert!(!app.aliases.has_drafts());
+        toggle(&mut app);
+    } else if edit_alias {
         ready(&mut app, "界面语言");
         assert!(!app.aliases.has_drafts());
     }
@@ -241,7 +340,11 @@ fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
             .filter(|row| row.to == "星岸")
             .map(|row| row.from.as_str())
             .collect();
-        assert_eq!(names, ["同名"]);
+        if matches!(recovery, Some(Recovery::Discard | Recovery::SwitchRoom)) {
+            assert!(names.is_empty());
+        } else {
+            assert_eq!(names, ["同名"]);
+        }
     }
     assert_eq!(
         store.load_desktop_preferences().unwrap().language,

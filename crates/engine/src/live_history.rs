@@ -334,6 +334,14 @@ impl LiveHistory {
     }
 
     #[cfg(feature = "qa-fixtures")]
+    pub fn seed_viewer_room(&self, room: u64, uid: u64, name: &str) {
+        self.begin_room(room);
+        for text in ["匿名样例", "绑定样例"] {
+            self.push(LiveEvent::danmaku(room, Some(uid), name, text));
+        }
+    }
+
+    #[cfg(feature = "qa-fixtures")]
     pub fn viewer_binding_fixture() -> Self {
         let h = Self::default();
         h.begin_room(77);

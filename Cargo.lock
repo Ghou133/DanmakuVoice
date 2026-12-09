@@ -1236,6 +1236,7 @@ dependencies = [
  "png 0.18.1",
  "raw-window-handle",
  "reqwest 0.12.28",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
