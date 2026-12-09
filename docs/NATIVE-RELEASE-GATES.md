@@ -3,6 +3,22 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 独立配置、字幕分行与观众末页的内部构建 279175e
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/lake-audience-09e7e46`，构建提交 `279175ea2b4f7304bb8ddace6616b0ade3329730`。
+
+| 产物 | 证据目录内的位置 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 普通 Release | `preview/DanmakuVoice-native-preview.exe` | `337f07af6ce4bd57415fae695b73f1882fd292b60a39691951df393257aaacbc` |
+| 对应源码 | `DanmakuVoice-native-279175e-source.zip` | `81664d211c9bbf603084928bc48e428153f2bd5e7ec43381606929cd7b40715a` |
+| 空 Cargo 缓存离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `0e0e3b5f3cc070d25c79da6d9dec03c1dd7a0c0cf10f42dce58afebb7fc059d4` |
+
+- 双击同目录的“使用独立配置.cmd”可保留试用设置；直接打开 EXE 使用临时空档案。本人可用 `--local-profile --setup` 重新打开引导。测试始终传入新建的临时父目录。
+- 交付件与重建件分别接受 UI Automation 操作，首次保存、重开到湖面、显式重开欢迎页均退出 0，SQLite 的启动页标志为 true、账号引导完成为 false。两份 EXE 的无参数启动均读到隔离引擎快照，smoke 修订 1，临时目录零残留。交付件还验证了同目录双开会显示占用原因，以及一次已入队保存遇写锁、关窗后释放写锁仍能保留选择。
+- 普通件 PE、运行依赖图、两份 EXE 的嵌入素材均已核对。源码核对 390 个 Git 文件、677 个锁定归档及 3 份 FFmpeg 材料。重建哈希单列。许可核查 248 包，15 项材料仍缺。
+- fmt、工作区严格 Clippy、原生组合特性严格 Clippy 通过。15 组隔离回归 359 通过、0 失败、5 忽略；全仓 882 通过、4 失败、14 忽略。FFmpeg 缓存、本地服务日志、诊断日志、音色库四项均在建立符号链接时遇到 Win32 1314。
+- 先前 UI Automation 探针首次选错进程窗口，另一次未读到重开后的控件；最终脚本按 PID 和标题定位，等待首帧并读取实际控件。原始日志在相邻的 `saved-profile-gate-09e7e46`。独立配置只记本地启动页，真实登录、普通接收至朗读以及真实设备和 OBS 验收仍在队列。
+
 ## 同房间切换朗读内部构建 5fe35f2
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/speech-preference-1796823041837`。普通 Windows x64 内部件 `preview/DanmakuVoice-native-preview.exe` SHA-256 为 `03c0a23319d9467fa5eafdb9dab11743e8d3289090a534185f5ea31a2f0c7a10`，对应源码包 `DanmakuVoice-native-5fe35f2-source.zip` 为 `df9ca81103b6d7ad12f68ad51b4ecbdfd5be26d688ffa1054b09c9b74b66aec0`，空 Cargo 缓存离线重建 EXE 为 `08fc8883e63c8bef648ef2d259f9821da4785cde42702f544136f6cc1ab1eeed`。普通件通过 PE、导入和依赖图检查。两个 EXE 均核对嵌入素材，无参数启动读到隔离引擎，退出码 0；另跑空配置 smoke，修订 1、TEMP 零残留。源码核对 389 个 Git 文件、677 个锁定归档、3 份 FFmpeg 材料。许可清单 248 包，15 项材料待补。
