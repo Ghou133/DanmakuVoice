@@ -1458,6 +1458,8 @@ impl eframe::App for App {
                 if let Some(b) = &mut self.bridge
                     && let Some(v) = &b.view
                 {
+                    v.history
+                        .paint_stats(ui, history::stats_rect(r), english, active, ink, muted);
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
                             .id_salt("history")

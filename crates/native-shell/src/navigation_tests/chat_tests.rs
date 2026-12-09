@@ -26,6 +26,38 @@ fn enter() -> Event {
 }
 
 #[test]
+fn normal_archive_panel_displays_complete_session_stats() {
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let cleanup = bridge::Cleanup::default();
+    let mut app = scene_harness(true);
+    app.bridge = Some(bridge::Bridge::open_with_output(
+        ctx.clone(),
+        cleanup.clone(),
+        true,
+        danmakuvoice::preview_sounds::AuditionOutput::Memory(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(48_000, 480),
+        ),
+    ));
+    let labels = settle(&mut app, &ctx);
+    assert_eq!(
+        app.bridge
+            .as_ref()
+            .unwrap()
+            .view
+            .as_ref()
+            .unwrap()
+            .history
+            .total(),
+        3
+    );
+    assert!(labels.iter().any(|s| s == "句弹幕沉在湖里"), "{labels:?}");
+    assert!(labels.iter().any(|s| s == "3 位朋友说过话"), "{labels:?}");
+    drop(app);
+    cleanup.finish(Duration::from_secs(3)).unwrap();
+}
+
+#[test]
 fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
     let mut writes = 0;
     let platform = Platform::open(move |path, body| match path {

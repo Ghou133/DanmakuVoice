@@ -977,7 +977,7 @@ impl Bridge {
             self.room = Some(rx.borrow_and_update().clone());
         }
         if let (Some(view), Some(room)) = (&mut self.view, &self.room) {
-            view.history = crate::history::HistoryHead::from_stats(&room.history);
+            view.history.update_complete_stats(&room.history);
         }
     }
     pub fn close_console(&mut self) {

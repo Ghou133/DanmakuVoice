@@ -13,6 +13,9 @@ const MAX_PAGES: usize = 4;
 pub struct HistoryHead {
     session: String,
     total: u64,
+    people: Option<u64>,
+    since_ms: Option<u64>,
+    platform_since_ms: Option<u64>,
     revision: u64,
 }
 
@@ -21,6 +24,9 @@ impl HistoryHead {
         Self {
             session: stats.session_id.clone(),
             total: stats.messages,
+            people: Some(stats.unique_viewers),
+            platform_since_ms: None,
+            since_ms: Some(stats.started_at_ms).filter(|ms| *ms > 0),
             revision: stats.metadata_revision,
         }
     }
@@ -41,8 +47,141 @@ impl HistoryHead {
                 .ok_or("历史会话未就绪")?
                 .into(),
             total: h["messages"].as_u64().ok_or("历史统计未就绪")?,
+            people: h["unique_viewers"].as_u64(),
+            since_ms: snapshot_start_ms(s),
+            platform_since_ms: platform_start_ms(s),
             revision: h["metadata_revision"].as_u64().ok_or("历史版本未就绪")?,
         })
+    }
+}
+
+fn epoch_ms(seconds: &serde_json::Value) -> Option<u64> {
+    seconds.as_u64().filter(|s| *s > 0)?.checked_mul(1000)
+}
+
+fn platform_start_ms(snapshot: &serde_json::Value) -> Option<u64> {
+    let id = snapshot["live_history"]["room_id"].as_u64()?;
+    let room = &snapshot["broadcast"]["room"];
+    (room["room_id"].as_u64() == Some(id))
+        .then(|| epoch_ms(&room["live_since"]))
+        .flatten()
+}
+
+fn snapshot_start_ms(snapshot: &serde_json::Value) -> Option<u64> {
+    let head = &snapshot["live_history"];
+    head["started_at_ms"]
+        .as_u64()
+        .filter(|ms| *ms > 0)
+        .or_else(|| {
+            let id = head["room_id"].as_u64()?;
+            (snapshot["live"]["room_id"].as_u64() == Some(id))
+                .then(|| epoch_ms(&snapshot["live"]["started_at"]))
+                .flatten()
+        })
+}
+
+pub(crate) fn stats_rect(window: egui::Rect) -> egui::Rect {
+    let narrow = window.width() <= 820.;
+    let left = if narrow { 0.68 } else { 720. / 1040. };
+    let right = if narrow {
+        20.
+    } else {
+        window.width() * 52. / 1040.
+    };
+    egui::Rect::from_min_max(
+        window.min + egui::vec2(window.width() * left, window.height() * 172. / 740.),
+        window.max - egui::vec2(right, 16.),
+    )
+}
+
+fn duration_line(elapsed_ms: u64, english: bool) -> String {
+    let hours = elapsed_ms / 3_600_000;
+    let minutes = elapsed_ms / 60_000 % 60;
+    if english {
+        format!(
+            "Tonight {hours} hour{} {minutes} minute{}",
+            if hours == 1 { "" } else { "s" },
+            if minutes == 1 { "" } else { "s" }
+        )
+    } else {
+        format!("今晚 {hours} 小时 {minutes} 分")
+    }
+}
+
+impl HistoryHead {
+    pub(crate) fn update_complete_stats(&mut self, stats: &danmakuvoice::HistoryStats) {
+        let mut next = Self::from_stats(stats);
+        if self.session == next.session {
+            next.platform_since_ms = self.platform_since_ms;
+            next.since_ms = next.since_ms.or(self.since_ms);
+        }
+        *self = next;
+    }
+
+    pub(crate) fn paint_stats(
+        &self,
+        ui: &mut egui::Ui,
+        area: egui::Rect,
+        english: bool,
+        active: bool,
+        ink: egui::Color32,
+        secondary: egui::Color32,
+    ) {
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("archive-stats")
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        pane.set_clip_rect(area.intersect(ui.clip_rect()));
+        pane.spacing_mut().item_spacing.y = 8.;
+        let digits = self.total.to_string();
+        let count_size = (area.width() / (digits.len() as f32 * 0.68)).min(76.);
+        pane.label(
+            egui::RichText::new(digits)
+                .font(egui::FontId::new(
+                    count_size,
+                    egui::FontFamily::Name(crate::fonts::ITALIC.into()),
+                ))
+                .color(ink),
+        );
+        let label = if !english {
+            "句弹幕沉在湖里"
+        } else if self.total == 1 {
+            "message rests in the lake"
+        } else {
+            "messages rest in the lake"
+        };
+        pane.label(egui::RichText::new(label).size(15.).color(secondary));
+        pane.add_space(6.);
+        if let Some(start) = self.platform_since_ms.or(self.since_ms)
+            && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        {
+            let now = now.as_millis() as u64;
+            let elapsed = now.saturating_sub(start);
+            pane.label(
+                egui::RichText::new(duration_line(elapsed, english))
+                    .size(12.)
+                    .color(secondary),
+            );
+            if active {
+                pane.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(
+                        60_000 - elapsed % 60_000,
+                    ));
+            }
+        }
+        if let Some(people) = self.people {
+            let line = if english {
+                format!(
+                    "{people} friend{} joined the conversation",
+                    if people == 1 { "" } else { "s" }
+                )
+            } else {
+                format!("{people} 位朋友说过话")
+            };
+            pane.label(egui::RichText::new(line).size(12.).color(secondary));
+        }
     }
 }
 
@@ -828,8 +967,82 @@ mod tests {
         HistoryHead {
             session: id.into(),
             total,
-            revision: 0,
+            ..Default::default()
         }
+    }
+    #[test]
+    fn archive_totals_without_loaded_rows() {
+        let snapshot = serde_json::json!({"live_history":{"session_id":"ordinary","messages":902,"room_id":44,"unique_viewers":137,"metadata_revision":2,"started_at_ms":7801},"broadcast":{"room":{"room_id":44,"live_since":3}},"live":{"started_at":1}});
+        let head = HistoryHead::read(&snapshot).unwrap();
+        assert_eq!(
+            (
+                head.total(),
+                head.people,
+                head.platform_since_ms.or(head.since_ms)
+            ),
+            (902, Some(137), Some(3000))
+        );
+        assert_eq!(duration_line(3_660_000, true), "Tonight 1 hour 1 minute");
+        assert_eq!(duration_line(120_000, true), "Tonight 0 hours 2 minutes");
+        assert_eq!(duration_line(120_000, false), "今晚 0 小时 2 分");
+    }
+    #[test]
+    fn switching_archives_drops_the_previous_broadcast_clock_and_people() {
+        let snapshot = serde_json::json!({
+            "live_history": {"session_id":"a","room_id":44,"messages":20,"unique_viewers":4,"metadata_revision":0,"started_at_ms":2000},
+            "broadcast":{"room":{"room_id":44,"live_since":1}}
+        });
+        let mut head = HistoryHead::read(&snapshot).unwrap();
+        let mut stats = HistoryStats {
+            session_id: "a".into(),
+            room_id: Some(44),
+            messages: 21,
+            unique_viewers: 5,
+            started_at_ms: 2000,
+            metadata_revision: 0,
+        };
+        head.update_complete_stats(&stats);
+        assert_eq!(
+            (head.platform_since_ms, head.total(), head.people),
+            (Some(1000), 21, Some(5))
+        );
+        stats.session_id = "b".into();
+        stats.room_id = Some(45);
+        stats.started_at_ms = 32000;
+        stats.messages = 1;
+        stats.unique_viewers = 1;
+        head.update_complete_stats(&stats);
+        assert_eq!(
+            (
+                head.platform_since_ms,
+                head.since_ms,
+                head.total(),
+                head.people
+            ),
+            (None, Some(32000), 1, Some(1))
+        );
+        let mut stale = snapshot;
+        stale["broadcast"]["room"]["room_id"] = serde_json::json!(45);
+        assert!(
+            HistoryHead::read(&stale)
+                .unwrap()
+                .platform_since_ms
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn minimum_window_stats_stay_beside_list() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(780., 580.));
+        let column = stats_rect(screen);
+        assert!(screen.contains_rect(column));
+        assert!(danmaku_native_scene::history_list_rect(screen).right() <= column.left());
+        assert_eq!(
+            snapshot_start_ms(
+                &serde_json::json!({"broadcast":{"room":{"live_since":0}},"live_history":{"started_at_ms":7801},"live":{"started_at":1}})
+            ),
+            Some(7801)
+        );
     }
     fn item(n: u64, uid: u64) -> HistoryItem {
         HistoryItem {
