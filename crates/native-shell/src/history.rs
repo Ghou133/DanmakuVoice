@@ -1786,10 +1786,7 @@ mod tests {
         assert_eq!(sequences[0].galley.job.text, "#100003");
         assert_eq!(sequences[1].galley.job.text, "#100002");
         let stride = sequences[1].pos.y - sequences[0].pos.y;
-        assert_eq!(
-            stride,
-            COMPACT_ROW_HEIGHT + ctx.global_style().spacing.item_spacing.y
-        );
+        assert_eq!(stride, COMPACT_ROW_HEIGHT + 6.);
         // Click the body (not the old name-only label) and verify one session-scoped UID request.
         let pos = body.pos + egui::vec2(6., 7.);
         frame(vec![egui::Event::PointerMoved(pos)]);
