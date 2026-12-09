@@ -58,6 +58,24 @@ impl Draft {
             return;
         };
         self.feedback = match receipt.result {
+            Ok(ObsObservation::PasswordStored) => {
+                self.password = ObsPassword::default();
+                if english {
+                    "Saved OBS password updated."
+                } else {
+                    "已更新联动使用的 OBS 密码。"
+                }
+                .into()
+            }
+            Ok(ObsObservation::Launched(started, probe)) => {
+                let message = match (started, english) {
+                    (true, true) => "OBS launched and connected",
+                    (false, true) => "OBS already running and connected",
+                    (true, false) => "OBS 已启动并连接",
+                    (false, false) => "OBS 已在运行并连接",
+                };
+                format!("{message} · {}", probe.obs_version)
+            }
             Ok(ObsObservation::Connection(probe)) => {
                 let state = match (probe.streaming, english) {
                     (true, true) => "Streaming",
@@ -269,8 +287,8 @@ impl Draft {
         let action = ui
             .add_enabled_ui(enabled && clean, |ui| {
                 ui.label(tr(
-                    "WebSocket password (this panel only)",
-                    "WebSocket 密码（仅本次面板使用）",
+                    "WebSocket password (save separately for linking)",
+                    "WebSocket 密码（联动需单独保存）",
                 ));
                 if ui
                     .add(
@@ -285,6 +303,31 @@ impl Draft {
                     self.feedback.clear();
                 }
                 let mut action = None;
+                if ui
+                    .button(if self.password.is_empty() {
+                        tr("Remove saved OBS password", "清除已保存的 OBS 密码")
+                    } else {
+                        tr("Save password for OBS link", "为 OBS 联动保存密码")
+                    })
+                    .clicked()
+                {
+                    action = Some(ObsAction::StorePassword);
+                }
+                if ui
+                    .add_enabled(
+                        self.original.is_local(),
+                        egui::Button::new(tr("Launch local OBS", "启动本机 OBS")),
+                    )
+                    .clicked()
+                {
+                    action = Some(ObsAction::Launch);
+                }
+                if !self.original.is_local() {
+                    ui.label(tr(
+                        "Start OBS on the remote computer.",
+                        "请在远端电脑启动 OBS。",
+                    ));
+                }
                 ui.horizontal(|ui| {
                     if ui.button(tr("Test connection", "测试连接")).clicked() {
                         action = Some(ObsAction::Probe);

@@ -19,6 +19,15 @@ pub enum OverlayAction {
 }
 
 impl OfflinePreview {
+    #[cfg(feature = "qa-native-login")]
+    pub fn inject_obs_process(
+        &self,
+        operation: fn(&ObsSettings) -> Result<bool, danmakuvoice_engine::obs::ObsError>,
+    ) -> Result<(), String> {
+        self.app.lock()?.obs_activity.process = super::broadcast::ObsProcess(operation);
+        Ok(())
+    }
+
     pub async fn start_native_overlay(&self) {
         if self.app.lock().is_ok_and(|s| s.saved_account_qr) {
             self.app
@@ -78,6 +87,8 @@ pub type ObsPassword = zeroize::Zeroizing<String>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObsAction {
     Probe,
+    Launch,
+    StorePassword,
     ReadBitrate,
     SaveBitrate(u32),
 }
@@ -85,12 +96,16 @@ pub enum ObsAction {
 #[derive(Debug)]
 pub enum ObsObservation {
     Connection(ObsProbe),
+    Launched(bool, ObsProbe),
+    PasswordStored,
     Bitrate(ObsBitrate),
 }
 
 impl ObsObservation {
     pub(super) fn into_json(self) -> Value {
         match self {
+            Self::PasswordStored => Value::Null,
+            Self::Launched(started, found) => serde_json::json!({"launched":started,"probe":found}),
             Self::Connection(found) => serde_json::json!(found),
             Self::Bitrate(found) => serde_json::json!(found),
         }
@@ -113,6 +128,32 @@ pub struct ObsSettingsEdit {
 
 impl OfflinePreview {
     pub async fn run_obs_control(&self, request: ObsControl) -> Result<ObsObservation, String> {
+        if request.action == ObsAction::Launch {
+            return self
+                .app
+                .launch_obs_scoped(Some((request.revision, request.password)))
+                .await
+                .map(|(started, found)| ObsObservation::Launched(started, found));
+        }
+        if request.action == ObsAction::StorePassword {
+            let _serial = self.changes.lock().await;
+            let mut state = self.app.lock()?;
+            if !state.saved_account_qr
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != request.revision
+            {
+                return Err("OBS 设置已变更，请重读后重试".into());
+            }
+            let password = request.password.unwrap_or_default();
+            state
+                .store
+                .save_obs_password(&password)
+                .map_err(super::display)?;
+            state.obs_has_password = !password.is_empty();
+            state.invalidate_obs_activity(true);
+            return Ok(ObsObservation::PasswordStored);
+        }
         self.app
             .obs_control(request.action, Some((request.revision, request.password)))
             .await

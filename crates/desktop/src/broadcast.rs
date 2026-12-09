@@ -58,6 +58,7 @@ type ObsLink = (ObsSettings, Option<Zeroizing<String>>);
 /// cancel their old network work; request numbers reject older probe results.
 #[derive(Default)]
 pub(super) struct ObsActivity {
+    pub(super) process: ObsProcess,
     epoch: u64,
     probe_request: u64,
     cancel: CancellationToken,
@@ -65,6 +66,19 @@ pub(super) struct ObsActivity {
     recovery: ObsRecovery,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ObsProcess(pub(super) fn(&ObsSettings) -> Result<bool, ObsError>);
+impl Default for ObsProcess {
+    fn default() -> Self {
+        Self(|settings| {
+            if obs_process::is_running() {
+                return Ok(false);
+            }
+            obs_process::launch(&obs_process::resolve(settings.executable.as_deref())?)?;
+            Ok(true)
+        })
+    }
+}
 #[derive(Default)]
 struct ObsRecovery {
     in_flight: bool,
@@ -437,7 +451,10 @@ impl Application {
                     {
                         Some(Err(OBS_ACTIVITY_CANCELLED.to_owned()))
                     } else {
-                        Some(launch_obs_if_needed(&settings).map_err(|error| error.to_string()))
+                        Some(
+                            launch_obs_if_needed(&settings, state.obs_activity.process)
+                                .map_err(|error| error.to_string()),
+                        )
                     }
                 }
                 _ => None,
@@ -598,6 +615,7 @@ impl Application {
         Ok((state.obs_settings.clone(), password))
     }
 
+    #[cfg(test)]
     fn begin_obs_probe(&self) -> Result<(ObsRequest, ObsLink), String> {
         let mut state = self.lock()?;
         Self::begin_obs_probe_in(&mut state)
@@ -775,27 +793,39 @@ impl Application {
     /// WebSocket answers, then report like the connection test.
     pub(super) async fn launch_obs(&self) -> Result<Value, String> {
         self.require_network()?;
-        let (request, (settings, password)) = self.begin_obs_probe()?;
-        if !settings.is_local() {
-            return Err("OBS 设在其他电脑上，弹幕姬只能启动本机的 OBS [DV-X18]".into());
-        }
-        let started = (|| -> Result<bool, ObsError> {
-            if obs_process::is_running() {
-                return Ok(false);
-            }
-            let executable = obs_process::resolve(settings.executable.as_deref())?;
-            // Path detection can take time; check ownership immediately before
-            // launch while holding the same lock used by shutdown.
-            let state = self.lock().map_err(|_| ObsError::Protocol("应用状态"))?;
-            if state.shutdown.is_cancelled()
-                || request.cancel.is_cancelled()
-                || state.obs_activity.epoch != request.epoch
+        self.launch_obs_scoped(None).await.map(|(started, probe)| {
+            let mut value = json!(probe);
+            value["launched"] = json!(started);
+            value
+        })
+    }
+
+    pub(super) async fn launch_obs_scoped(
+        &self,
+        native: Option<(u64, Option<ObsPassword>)>,
+    ) -> Result<(bool, obs::ObsProbe), String> {
+        let (request, settings, password, started) = {
+            let mut state = self.lock()?;
+            let revision = native.as_ref().map(|(rev, _)| *rev);
+            if let Some(rev) = revision
+                && (!state.saved_account_qr
+                    || state.config_revision != rev
+                    || state.config_snapshot.is_none())
             {
-                return Err(ObsError::Protocol(OBS_ACTIVITY_CANCELLED));
+                return Err(OBS_ACTIVITY_CANCELLED.into());
             }
-            obs_process::launch(&executable)?;
-            Ok(true)
-        })();
+            if state.shutdown.is_cancelled() {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
+            if !state.obs_settings.is_local() {
+                return Err("OBS 设在其他电脑上，弹幕姬只能启动本机的 OBS [DV-X18]".into());
+            }
+            let (mut request, (settings, saved)) = Self::begin_obs_probe_in(&mut state)?;
+            request.native_revision = revision;
+            let password = native.and_then(|(_, password)| password).or(saved);
+            let started = (state.obs_activity.process.0)(&settings);
+            (request, settings, password, started)
+        };
         let operation = async {
             match started {
                 Ok(started) => {
@@ -819,13 +849,7 @@ impl Application {
         if result.is_ok() && !request.cancel.is_cancelled() {
             self.schedule_existing_obs_overlay();
         }
-        result
-            .map(|(started, found)| {
-                let mut value = json!(found);
-                value["launched"] = json!(started);
-                value
-            })
-            .map_err(|error| error.to_string())
+        result.map_err(display)
     }
 
     /// Put the overlay into OBS's current scene as a browser source (or
@@ -1043,6 +1067,9 @@ impl Application {
             };
             let cancel = state.obs_activity.cancel.clone();
             let operation = match action {
+                ObsAction::Launch | ObsAction::StorePassword => {
+                    return Err("无效的 OBS 操作".into());
+                }
                 ObsAction::Probe => {
                     let mut ticket = Self::next_obs_probe(&mut state);
                     ticket.native_revision = revision;
@@ -1091,12 +1118,11 @@ fn obs_outcome(result: Result<Value, String>, launched: bool) -> Value {
 
 /// `Ok(true)` when OBS was started now; `Ok(false)` when it was not needed
 /// (switched off, OBS on another computer, or already running).
-fn launch_obs_if_needed(settings: &ObsSettings) -> Result<bool, ObsError> {
-    if !settings.auto_launch || !settings.is_local() || obs_process::is_running() {
+fn launch_obs_if_needed(settings: &ObsSettings, process: ObsProcess) -> Result<bool, ObsError> {
+    if !settings.auto_launch || !settings.is_local() {
         return Ok(false);
     }
-    obs_process::launch(&obs_process::resolve(settings.executable.as_deref())?)?;
-    Ok(true)
+    (process.0)(settings)
 }
 
 /// Installed OBS for display in settings, as a plain path string.
@@ -2572,11 +2598,11 @@ mod tests {
             auto_launch: false,
             ..ObsSettings::default()
         };
-        assert!(!launch_obs_if_needed(&off).unwrap());
+        assert!(!launch_obs_if_needed(&off, ObsProcess::default()).unwrap());
         let remote = ObsSettings {
             host: "obs-pc.lan".into(),
             ..ObsSettings::default()
         };
-        assert!(!launch_obs_if_needed(&remote).unwrap());
+        assert!(!launch_obs_if_needed(&remote, ObsProcess::default()).unwrap());
     }
 }

@@ -106,6 +106,27 @@ impl Window {
         let profile = tempfile::tempdir().unwrap();
         let cleanup = Cleanup::default();
         let context = Context::default();
+        #[cfg(feature = "qa-fixtures")]
+        let bridge = {
+            let parent = profile.path().to_owned();
+            Bridge::open_worker(
+                context.clone(),
+                cleanup.clone(),
+                false,
+                danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+                true,
+                move || {
+                    let profile =
+                        danmakuvoice::OfflinePreview::open_account_profile(Some(&parent))?;
+                    profile.inject_obs_process(|_| {
+                        LAUNCH_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(true)
+                    })?;
+                    Ok(profile)
+                },
+            )
+        };
+        #[cfg(not(feature = "qa-fixtures"))]
         let bridge = Bridge::open_account(
             context.clone(),
             cleanup.clone(),
@@ -483,4 +504,60 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     done.store(true, Ordering::Release);
     assert_eq!(server.join().unwrap(), 1);
     w.finish();
+}
+
+#[cfg(feature = "qa-fixtures")]
+static LAUNCH_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "qa-fixtures")]
+#[test]
+fn explicit_local_launch_and_password_are_separate_from_read_only_probe() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        serve(
+            listener,
+            vec![
+                Exchange::PasswordProbe,
+                Exchange::PasswordProbe,
+                Exchange::PasswordProbe,
+            ],
+        )
+    });
+    let mut window = Window::open(port);
+    *window.pane.draft.as_mut().unwrap().password = "fixture-password".into();
+    window.run("Save password for OBS link");
+    let before = LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst);
+    window.run("Test connection");
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before
+    );
+    window.run("Launch local OBS");
+    assert!(
+        window
+            .locate("OBS launched and connected · 31.fixture")
+            .is_some()
+    );
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    server.join().unwrap();
+    let v = window.bridge.view.as_ref().unwrap();
+    window.bridge.save_obs(ObsSettingsEdit {
+        revision: v.revision,
+        settings: ObsSettings {
+            host: "fixture.invalid".into(),
+            ..v.obs_settings.clone()
+        },
+    });
+    window.wait();
+    window.click("Launch local OBS");
+    assert!(!window.bridge.pending);
+    assert_eq!(
+        LAUNCH_REQUESTS.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    window.finish();
 }
