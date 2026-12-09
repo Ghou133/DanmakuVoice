@@ -1959,3 +1959,6 @@ fmt、clippy（`--offline --locked --workspace --all-targets -D warnings`）通�
 - Partner Center 确认 Submission 7 已上架；新建 Submission 8（`1152921505702496138`），保存中英文 0.3.7 更新说明与审核测试说明。用户手动选择上述 CI MSIX 上传；后台识别 1.3.7.0、x64、Windows Desktop，保存后显示 Validated / Updated。后台未显示文件哈希，上传来源依用户确认。
 - 已提交认证，后台显示 **Update in certification**：Submission 完成，Pre-processing 进行中，Certification 和 Publishing 尚未开始；通过认证后自动发布。尚未证实 1.3.7.0 认证通过或上架，也未完成商店签名安装升级、真实账号、在线语音、实际听音或 OBS 验收。
 
+
+
+2026-12-10：原生组合至 5bef212。旧版普通离线窗口复验设置→通用→首页→湖面，并确认版本行禁用。候选 6d6e6ba 该行可点击，C28 仍开放。已整合引导、直播间、表情、湖底、词典、声音服务和托盘修复。safe-7bb2d1c 的新增接收用例通过，但脚本用例名单未登记，整套结果未通过。普通窗口、离屏输入和控制器证据逐项记录在 docs/NATIVE-REFACTOR.md 的当前开发队列。

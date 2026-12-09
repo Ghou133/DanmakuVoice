@@ -5,7 +5,13 @@
 
 ## 当前开发队列
 
-**当前工单 D01/C19 · 核对组合后的普通设置首页、通用页及返回。** 下一项具体动作：在 6d6e6ba 上从临时账号档案的普通主窗进入，复测 General → About → General → Home，检查抽屉转场是否保持返回目的地；用 ff2747b 相同点击对照。F01 的快速截短待可控键鼠环境或本人操作复验；继续处理其余本地工单。
+**当前工单 C01/C05–09/C16 · 组合回归。** 下一项具体动作：以 5bef212 的页面实现和补登记后的脚本在独立源码目录运行 native-mixed、scene、desktop-receive、desktop-chat，修复组合失败。随后整合其余工位；D01/C28 等版本行修复返回后复验。
+
+D01/C19：普通账号候选 6d6e6ba 的 general-account-6d6e6ba-zh、-en 保存了进入通用、返回首页和关闭后的 HWND、UIA、PNG。ff2747b 的 baseline-general-return-zh 在同一中文夜幕 1040×740、192 DPI 走完同一路径。旧版离线版本按钮禁用、候选可点击，故版本行不能作为旧版进入关于页的验收路径。C28 继续在 version-row 工位修复。快速焦点截短沿用 F01 记录。
+
+组合至 5bef212。C02/C03 056e772 的 room-flow/target/evidence/REPORT.md 涵盖模拟扫码、切房和迟到响应；普通入口的自动重连仍有差异。C20 c3f1b93 的 tray-flow/target/c20/REPORT.md 记录窗口恢复及未存草稿退出；Explorer 图标和系统休眠待实机。C11–15 91d8723 的 voice-forms/target/forms/REPORT.md 有四十对离屏图及保存回读。C09 c77aa98 的 emote-surface/target/c09/review.html 有 24 组合及普通表情按钮的离屏帧。C01 8b410b5 见 onboard-finish/target/c01/review.html，实窗覆盖 200%，另外两种比例的中间态用受控时钟核对。C05–08 989bef2 见 deep-panels/target/proof/review.html。C16 9906aba 有 16 对普通实窗和 SQLite 重开记录，见 readings-rows/target/c16/paired-windows.json、sqlite-roundtrip.json；输入框宽度仍有 4–5 点差异。
+
+safe-7bb2d1c/result.json：297 项主窗通过、2 忽略，33 项场景、18 项接收和 13 项发言通过。脚本因新增一条接收用例未入名单判未通过；保留失败原貌。7bb2d1c 与 61b60ac 的主窗严格 Clippy 通过，分别见 gate-7bb2d1c-1.log、deep-merged-clippy-1.log。
 
 最新交付范围：桌面全流程完成后实施 O01，将原生透明叠加层与普通设置启停、网页/窗口输出切换、主窗失焦/最小化/托盘连续绘制一并收入同一 x64 内部包。可解压运行、配置、向 OBS 添加来源；既有网页配置继续可用。真实捕获/透明通道及遮挡后出画待授权，不以性能对照或优化作为交付前置。
 
