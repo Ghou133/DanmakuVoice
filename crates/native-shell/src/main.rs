@@ -353,6 +353,7 @@ struct App {
     transition: Option<(Instant, egui::Pos2)>,
     click_origin: Option<egui::Pos2>,
     frame: usize,
+    previous_focus: Option<egui::Id>,
     anim_until: Option<Instant>,
     #[cfg(windows)]
     tray: Option<tray::Tray>,
@@ -1237,6 +1238,56 @@ impl eframe::App for App {
                 b.submit(action);
             }
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            if active
+                && !self.drawer
+                && !self.options.setup
+                && !self.voice_open
+                && !self.audience.open()
+                && !(scene.deep && self.history.viewer_open())
+                && !self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|b| b.chat.owns_keyboard() || b.console_pane.is_open())
+                && !egui::Popup::is_any_open(&ctx)
+                && ctx.memory(|m| {
+                    m.focused().is_none()
+                        && m.top_modal_layer().is_none()
+                        && !self
+                            .previous_focus
+                            .is_some_and(|id| m.had_focus_last_frame(id))
+                })
+            {
+                let has_messages = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .is_some_and(|view| view.history.total() > 0);
+                let navigate = ctx.input_mut(|input| {
+                    if input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Ime(_)))
+                    {
+                        return false;
+                    }
+                    let mut take = |key| {
+                        input.events.iter().any(|event| {
+                            matches!(event, egui::Event::Key {
+                        key: pressed_key, pressed: true, repeat: false, modifiers, ..
+                    } if *pressed_key == key && modifiers.is_none())
+                        }) && input.consume_key(egui::Modifiers::NONE, key)
+                    };
+                    if scene.deep {
+                        take(egui::Key::PageUp) || take(egui::Key::Escape)
+                    } else {
+                        has_messages && take(egui::Key::PageDown)
+                    }
+                });
+                if navigate {
+                    self.options.deep = !scene.deep;
+                    ctx.request_repaint();
+                }
+            }
             if active
                 && !self.drawer
                 && !self.voice_open
@@ -2333,6 +2384,7 @@ impl eframe::App for App {
             );
         }
         self.frame += 1;
+        self.previous_focus = ctx.memory(|memory| memory.focused());
         if self.options.capture.is_some() && !self.capture_requested && ready {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             self.capture_requested = true;
@@ -2821,6 +2873,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 transition: None,
                 click_origin: None,
                 frame: 0,
+                previous_focus: None,
                 anim_until: None,
                 #[cfg(windows)]
                 tray,
@@ -2904,6 +2957,7 @@ mod navigation_tests {
             transition: None,
             click_origin: None,
             frame: 1,
+            previous_focus: None,
             anim_until: None,
             #[cfg(windows)]
             tray: None,

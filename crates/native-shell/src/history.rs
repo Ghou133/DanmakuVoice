@@ -250,6 +250,10 @@ pub struct HistoryPane {
 }
 
 impl HistoryPane {
+    pub(super) fn viewer_open(&self) -> bool {
+        self.viewer.is_some()
+    }
+
     fn observe(&mut self, head: &HistoryHead) {
         if self.session != head.session {
             *self = Self {
