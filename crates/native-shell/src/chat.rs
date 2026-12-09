@@ -4,6 +4,55 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+pub(super) const SEND_ID: &str = "lake-compose-send";
+pub(super) const EMOTICONS_ID: &str = "lake-compose-emoticons";
+
+fn compose_button(
+    ui: &mut Ui,
+    id: &str,
+    rect: egui::Rect,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.allocate_rect(rect, egui::Sense::hover());
+        let res = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
+        res.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        let ink = if selected || res.hovered() {
+            ui.visuals().hyperlink_color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let stroke = egui::Stroke::new(1.4, ink);
+        let c = rect.center();
+        let p = |x, y| c + egui::vec2(x, y);
+        let painter = ui.painter();
+        if id == EMOTICONS_ID {
+            painter.circle_stroke(c, 6.4, stroke);
+            painter.circle_filled(p(-2.1, -1.5), 0.9, ink);
+            painter.circle_filled(p(2.1, -1.5), 0.9, ink);
+            painter.add(egui::Shape::line(
+                vec![p(-2.6, 1.6), p(-1.2, 2.7), p(1.2, 2.7), p(2.6, 1.6)],
+                stroke,
+            ));
+        } else {
+            painter.line_segment([p(-6., 0.), p(6., 0.)], stroke);
+            painter.add(egui::Shape::line(
+                vec![p(1., -5.), p(6., 0.), p(1., 5.)],
+                stroke,
+            ));
+        }
+        if res.has_focus() {
+            painter.rect_stroke(rect.expand(1.), 2., stroke, egui::StrokeKind::Outside);
+        }
+        res.on_hover_text(label)
+    })
+    .inner
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ChatView {
     pub scope: NativeChatScope,
@@ -195,103 +244,158 @@ impl Composer {
         let available = enabled && view.scope.uid.is_some();
         let mut action = None;
         let mut ime = self.composing;
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 158.).max(48.);
-            let id = ui.make_persistent_id("message");
-            if available && std::mem::take(&mut self.focus_mention) {
-                ui.memory_mut(|memory| memory.request_focus(id));
-                let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-                let end = egui::text::CCursor::new(self.draft.chars().count());
-                state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                state.store(ui.ctx(), id);
-                self.restore_focus = false;
-            }
-            let field = ui.add_enabled(
-                available,
-                TextEdit::singleline(&mut self.draft)
-                    .id(id)
-                    .return_key(None)
-                    .desired_width(width)
-                    .hint_text(tr("说点什么…", "Say something…")),
-            );
-            field.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::TextEdit,
+        let row = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 42.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.;
+                let right = ui.max_rect().right();
+                let center_y = ui.max_rect().center().y;
+                let button_rect = |inset| {
+                    egui::Rect::from_center_size(
+                        egui::pos2(right - inset, center_y),
+                        egui::vec2(18., 24.),
+                    )
+                };
+                let count_space = if self.draft.is_empty() {
+                    0.
+                } else {
+                    let counter = format!(
+                        "{}/{}",
+                        self.draft.encode_utf16().count(),
+                        view.message_limit
+                    );
+                    ui.painter()
+                        .layout_no_wrap(
+                            counter,
+                            egui::FontId::proportional(13.),
+                            ui.visuals().text_color(),
+                        )
+                        .size()
+                        .x
+                        + 12.
+                };
+                let width = (ui.available_width() - 60. - count_space).max(48.);
+                let id = ui.make_persistent_id("message");
+                if available && std::mem::take(&mut self.focus_mention) {
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    let end = egui::text::CCursor::new(self.draft.chars().count());
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), id);
+                    self.restore_focus = false;
+                }
+                let field = ui.add_enabled(
                     available,
-                    tr("发送弹幕", "Chat message"),
+                    TextEdit::singleline(&mut self.draft)
+                        .id(id)
+                        .return_key(None)
+                        .frame(egui::Frame::NONE)
+                        .font(egui::FontId::proportional(14.5))
+                        .margin(egui::Margin::symmetric(2, 1))
+                        .desired_width(width)
+                        .hint_text(tr("说点什么…", "Say something…")),
+                );
+                field.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::TextEdit,
+                        available,
+                        tr("发送弹幕", "Chat message"),
+                    )
+                });
+                if view.scope.uid.is_none() {
+                    field.clone().on_disabled_hover_text(tr(
+                        "请先扫码登录 B站账号",
+                        "Sign in to Bilibili by QR code first",
+                    ));
+                }
+                if available
+                    && std::mem::take(&mut self.restore_focus)
+                    && ui.memory(|m| m.focused().is_none())
+                {
+                    field.request_focus();
+                }
+                ime |= crate::rule_toggles::ime_state(ui, &field, &mut self.composing);
+                if field.lost_focus() {
+                    self.composing = false;
+                }
+                let count = self.draft.encode_utf16().count();
+                if count != 0 {
+                    ui.label(format!("{count}/{}", view.message_limit));
+                }
+                let valid = available
+                    && !ime
+                    && !self.draft.trim().is_empty()
+                    && count <= view.message_limit
+                    && !self.draft.chars().any(char::is_control);
+                if compose_button(
+                    ui,
+                    EMOTICONS_ID,
+                    button_rect(39.),
+                    tr("表情包", "Emoticons"),
+                    available && !ime,
+                    self.picker,
                 )
-            });
-            if available
-                && std::mem::take(&mut self.restore_focus)
-                && ui.memory(|m| m.focused().is_none())
-            {
-                field.request_focus();
-            }
-            ime |= crate::rule_toggles::ime_state(ui, &field, &mut self.composing);
-            if field.lost_focus() {
-                self.composing = false;
-            }
-            let count = self.draft.encode_utf16().count();
-            if count != 0 {
-                ui.label(format!("{count}/{}", view.message_limit));
-            }
-            let valid = available
-                && !ime
-                && !self.draft.trim().is_empty()
-                && count <= view.message_limit
-                && !self.draft.chars().any(char::is_control);
-            if ui
-                .add_enabled(available && !ime, Button::new(tr("表情包", "Emoticons")))
                 .clicked()
-            {
-                self.picker = !self.picker;
-                if self.picker {
+                {
+                    self.picker = !self.picker;
+                    if self.picker {
+                        action = Some(NativeChatAction::Refresh);
+                    }
+                }
+                let enter = field.has_focus()
+                    && ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                Event::Key {
+                                    key: Key::Enter,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                if compose_button(
+                    ui,
+                    SEND_ID,
+                    button_rect(9.),
+                    tr("发送", "Send"),
+                    valid,
+                    false,
+                )
+                .clicked()
+                    || (valid && enter)
+                {
+                    self.sent_text = Some(self.draft.clone());
+                    self.sending = true;
+                    action = Some(NativeChatAction::SendText(self.draft.trim().to_owned()));
+                } else if available
+                    && !ime
+                    && !self.metadata_requested
+                    && (view.account_id != view.scope.uid || view.room_id.is_none())
+                    && view.error.is_none()
+                    && action.is_none()
+                {
                     action = Some(NativeChatAction::Refresh);
                 }
-            }
-            let enter = field.has_focus()
-                && ui.input(|i| {
-                    i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            Event::Key {
-                                key: Key::Enter,
-                                pressed: true,
-                                repeat: false,
-                                ..
-                            }
-                        )
-                    })
-                });
-            if ui
-                .add_enabled(valid, Button::new(tr("发送", "Send")))
-                .clicked()
-                || (valid && enter)
-            {
-                self.sent_text = Some(self.draft.clone());
-                self.sending = true;
-                action = Some(NativeChatAction::SendText(self.draft.trim().to_owned()));
-            } else if available
-                && !ime
-                && !self.metadata_requested
-                && (view.account_id != view.scope.uid || view.room_id.is_none())
-                && view.error.is_none()
-                && action.is_none()
-            {
-                action = Some(NativeChatAction::Refresh);
-            }
-            if action.is_some() && field.has_focus() {
-                self.restore_focus = true;
-            }
-        });
-        if view.scope.uid.is_none() {
-            ui.weak(tr(
-                "请先扫码登录 B站账号",
-                "Sign in to Bilibili to send a message",
-            ));
-        }
+                if action.is_some() && field.has_focus() {
+                    self.restore_focus = true;
+                }
+                field.has_focus()
+            },
+        );
+        let line = row.response.rect;
+        let stroke = if row.inner {
+            ui.visuals().selection.stroke
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
+        ui.painter()
+            .line_segment([line.left_bottom(), line.right_bottom()], stroke);
         if let Some(status) = &self.status {
             ui.label(match status {
                 Ok(()) => tr("已发送", "Sent"),

@@ -15,6 +15,29 @@ fn settle(app: &mut App, ctx: &egui::Context) -> Vec<String> {
     }
 }
 
+fn click_composer_button(app: &mut App, ctx: &egui::Context, id: &str) {
+    scene_frame(app, ctx, vec![]);
+    let response = ctx
+        .read_response(egui::Id::new(id))
+        .expect("ordinary composer button");
+    assert!(response.enabled());
+    let pos = response.interact_rect.center();
+    for pressed in [true, false] {
+        scene_frame(
+            app,
+            ctx,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
 fn enter() -> Event {
     Event::Key {
         key: Key::Enter,
@@ -115,7 +138,8 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
             Ok(preview)
         },
     ));
-    assert!(settle(&mut app, &ctx).iter().any(|s| s == "发送"));
+    settle(&mut app, &ctx);
+    assert!(ctx.read_response(egui::Id::new(chat::SEND_ID)).is_some());
     click_settings_control(&mut app, &ctx, "说点什么…");
     settle(&mut app, &ctx);
     click_settings_control(&mut app, &ctx, "说点什么…");
@@ -136,15 +160,15 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
     scene_frame(&mut app, &ctx, vec![Event::Text("🙂".into())]);
     assert_eq!(app.bridge.as_ref().unwrap().chat.draft(), "星🙂");
     assert!(settle(&mut app, &ctx).iter().any(|s| s == "3/8"));
-    click_settings_control(&mut app, &ctx, "发送");
+    click_composer_button(&mut app, &ctx, chat::SEND_ID);
     settle(&mut app, &ctx);
     assert_eq!(app.bridge.as_ref().unwrap().chat.draft(), "星🙂");
-    click_settings_control(&mut app, &ctx, "发送");
+    click_composer_button(&mut app, &ctx, chat::SEND_ID);
     assert!(settle(&mut app, &ctx).iter().any(|s| s == "已发送"));
     assert!(app.bridge.as_ref().unwrap().chat.draft().is_empty());
     click_settings_control(&mut app, &ctx, "说点什么…");
     scene_frame(&mut app, &ctx, vec![Event::Text("草稿".into())]);
-    click_settings_control(&mut app, &ctx, "表情包");
+    click_composer_button(&mut app, &ctx, chat::EMOTICONS_ID);
     settle(&mut app, &ctx);
     click_settings_control(&mut app, &ctx, "受限表情 · 受限");
     assert!(!app.bridge.as_ref().unwrap().pending);

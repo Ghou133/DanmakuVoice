@@ -1255,8 +1255,19 @@ impl eframe::App for App {
             } else {
                 self.audience.clear();
             }
-            let voice_button = rect(785., 634., 160., 35.);
-            let volume_bounds = rect(785., 673., 160., 29.);
+            let foot_width = lake_peek::footer_width(r.width());
+            let foot_left = r.right() - 96. * sx - foot_width;
+            let foot_bottom = r.bottom() - if r.width() <= 780. { 24. } else { 36. };
+            let composer_bounds = Rect::from_min_size(
+                egui::pos2(foot_left, foot_bottom - 43.),
+                vec2(foot_width, 43.),
+            );
+            let voice_button = Rect::from_min_size(
+                egui::pos2(foot_left - 16., foot_bottom - 98.),
+                vec2(145., 32.),
+            );
+            let volume_bounds =
+                Rect::from_min_size(egui::pos2(foot_left, foot_bottom - 65.), vec2(85., 12.));
             let voice_dock = voice_button.union(volume_bounds);
             let dock_active = !self.drawer
                 && !self.voice_open
@@ -1705,7 +1716,7 @@ impl eframe::App for App {
                 let mut composer = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("account-chat")
-                        .max_rect(rect(85., 626., 615., 48.)),
+                        .max_rect(composer_bounds),
                 );
                 b.show_chat(&mut composer, english);
                 self.fallback.ensure(&ctx, b.chat.draft());
@@ -2965,9 +2976,9 @@ mod navigation_tests {
             assert!(b.room.is_none() && b.room_cancel.is_none());
             if account && visible {
                 app.drawer = false;
-                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                scene_frame(&mut app, &ctx, vec![]);
                 assert!(
-                    labels.iter().any(|s| s == "发送"),
+                    ctx.read_response(egui::Id::new(chat::SEND_ID)).is_some(),
                     "lake chat composer missing"
                 );
                 app.drawer = true;

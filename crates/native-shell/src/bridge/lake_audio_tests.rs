@@ -214,7 +214,8 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
     lake.button("播放测试音", false);
     assert!(lake.result().unwrap_err().contains("静音"));
     lake.button("关闭", true);
-    let pos = pos2(860., 686.);
+    // Middle of the waterline in ff2747b's 1040 x 740 lake footer.
+    let pos = pos2(586., 645.);
     let wheel = Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
         phase: egui::TouchPhase::Move,

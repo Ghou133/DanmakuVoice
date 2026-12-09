@@ -38,11 +38,15 @@ pub(crate) struct Layout {
     dock: egui::Rect,
 }
 
+pub(crate) fn footer_width(width: f32) -> f32 {
+    if width <= 780. { width * 0.42 } else { 400. }
+}
+
 impl Layout {
     pub(crate) fn new(surface: egui::Rect, horizon: f32, dock: egui::Rect) -> Self {
         let width = surface.width();
         let left = width * 96. / 1040.;
-        let foot = if width <= 780. { width * 0.42 } else { 400. };
+        let foot = footer_width(width);
         Self {
             water: egui::Rect::from_min_max(egui::pos2(surface.left(), horizon), surface.max),
             first: egui::Rect::from_min_size(
