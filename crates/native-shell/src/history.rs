@@ -353,7 +353,7 @@ impl HistoryPane {
     }
 
     fn close_viewer(&mut self) {
-        self.return_focus = self.viewer.take().map(|card| card.origin_sequence);
+        self.viewer = None;
         self.pending = None;
         self.error = None;
     }
@@ -416,6 +416,7 @@ impl HistoryPane {
                 back.request_focus();
             }
             if back.clicked() {
+                self.return_focus = Some(card.origin_sequence);
                 self.close_viewer();
                 return None;
             }
@@ -1583,6 +1584,46 @@ mod tests {
             frame(&next, None).1.is_none(),
             "do not restore old focus in a new archive"
         );
+    }
+
+    #[test]
+    fn closing_for_a_viewer_action_does_not_arm_row_focus() {
+        let mut pane = HistoryPane::default();
+        pane.observe(&head("action-exit", 32));
+        pane.select_viewer("uid:2".into(), 31);
+        let read = pane.fetch(Key::Viewer("uid:2".into())).unwrap();
+        pane.close_viewer();
+        pane.accept(read.fail("late viewer failure".into()));
+        assert!(pane.viewer.is_none());
+        assert!(pane.pending.is_none());
+        assert!(pane.error.is_none());
+        assert_eq!(pane.return_focus, None);
+    }
+
+    #[test]
+    fn tab_aborts_back_focus_while_the_visible_row_is_loading() {
+        let ctx = egui::Context::default();
+        let history = head("delayed-back", 32);
+        let mut pane = HistoryPane::default();
+        pane.observe(&history);
+        pane.return_focus = Some(31);
+        let size = [780., 580.];
+        let (_, request) = viewer_frame(&ctx, &mut pane, &history, size, true, true);
+        assert_eq!(request.unwrap().key, Key::Feed(32));
+        assert_eq!(pane.return_focus, Some(31));
+
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, duplicate) =
+            viewer_frame_with_events(&ctx, &mut pane, &history, size, true, true, vec![tab]);
+        assert!(duplicate.is_none());
+        assert!(pane.pending.is_some());
+        assert_eq!(pane.return_focus, None);
     }
 
     #[test]
