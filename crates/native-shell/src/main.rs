@@ -697,7 +697,7 @@ impl App {
             login.dismiss();
         }
         if let Some(b) = &mut self.bridge {
-            b.console_pane.close();
+            b.close_console();
         }
         self.guide = None;
         self.options.setup = false;
@@ -1889,6 +1889,8 @@ impl eframe::App for App {
         }
         if !self.drawer {
             if let Some(b) = &mut self.bridge {
+                b.close_console();
+                b.overlay_pane = Default::default();
                 b.diagnostics = None;
             }
             self.about = Default::default();

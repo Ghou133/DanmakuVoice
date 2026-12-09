@@ -144,7 +144,7 @@ enum Command {
 enum Reply {
     Console(
         danmakuvoice::native_console::ConsoleScope,
-        Result<serde_json::Value, String>,
+        Result<danmakuvoice::native_console::ConsoleOutcome, String>,
         Result<Box<View>, String>,
     ),
     Overlay(Result<Box<View>, String>, Option<String>),
@@ -195,6 +195,7 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    forget_console: Option<danmakuvoice::native_console::ConsoleScope>,
     pub console_pane: crate::broadcast_console::ConsolePane,
     pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
@@ -663,6 +664,7 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            forget_console: None,
             console_pane: Default::default(),
             overlay_pane: Default::default(),
             obs_reply: None,
@@ -702,7 +704,29 @@ impl Bridge {
             view.history = crate::history::HistoryHead::from_stats(&room.history);
         }
     }
+    pub fn close_console(&mut self) {
+        if self.console_pane.is_open() {
+            self.forget_console = self
+                .view
+                .as_ref()
+                .map(|v| v.console.scope)
+                .filter(|s| s.room.is_some());
+            self.console_pane.close();
+        }
+        self.flush_console_close();
+    }
+    fn flush_console_close(&mut self) {
+        if !self.pending
+            && let Some(scope) = self.forget_console.take()
+        {
+            self.queue_change(Command::Console(
+                scope,
+                danmakuvoice::native_console::ConsoleAction::Forget,
+            ));
+        }
+    }
     pub(crate) fn refresh_account(&mut self) {
+        self.flush_console_close();
         if !self.pending
             && self
                 .account_changed
@@ -726,7 +750,12 @@ impl Bridge {
                 return None;
             }
             Reply::Console(scope, result, view) => {
-                if let Ok(v) = &view {
+                if self
+                    .account_changed
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    self.console_pane.close();
+                } else if let Ok(v) = &view {
                     self.console_pane.settle(scope, &v.console, result);
                 }
                 view
@@ -953,7 +982,13 @@ impl Bridge {
         if self.login.is_none() {
             return false;
         }
+        let was_open = self.console_pane.is_open();
         let (open, action) = self.console_pane.show(ui, &view.console, !self.pending);
+        if was_open && !self.console_pane.is_open() {
+            self.forget_console = Some(view.console.scope).filter(|s| s.room.is_some());
+            self.flush_console_close();
+            return true;
+        }
         if let Some(action) = action {
             self.queue_change(Command::Console(view.console.scope, action));
         }

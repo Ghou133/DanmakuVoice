@@ -236,6 +236,8 @@ struct Controller {
     bili_user_id: Option<u64>,
     bili_profile: Option<BiliAccountProfile>,
     bili_profile_epoch: u64,
+    #[cfg(feature = "qa-broadcast")]
+    broadcast_fixture: Option<(u16, u64)>,
     broadcast: broadcast::BroadcastState,
     broadcast_session: broadcast_sessions::BroadcastSessionTracker,
     broadcast_receiver_epoch: u64,
@@ -438,6 +440,8 @@ impl Application {
             bili_user_id,
             bili_profile,
             bili_profile_epoch: 0,
+            #[cfg(feature = "qa-broadcast")]
+            broadcast_fixture: None,
             broadcast: broadcast::BroadcastState::default(),
             broadcast_session: broadcast_sessions::BroadcastSessionTracker::default(),
             broadcast_receiver_epoch: 0,
@@ -1142,6 +1146,10 @@ impl Application {
             "overlay":state.overlay_view(),
             "obs":{"settings":state.obs_settings,"has_password":state.obs_has_password,"status":state.obs_view_status(),"detected":state.obs_detected,"local":state.obs_settings.is_local()}
         });
+        if state.saved_account_qr {
+            let scope = native_console::ConsoleScope::new(&state, room);
+            state.broadcast.discard_stale_private(scope);
+        }
         snapshot["broadcast"] = state.broadcast.view();
         if state.saved_account_qr {
             snapshot["broadcast"]["scope"] = json!(native_console::ConsoleScope::new(&state, room));
