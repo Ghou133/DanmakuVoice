@@ -64,21 +64,25 @@ pub fn lake_avatar(
         }
         ui.painter().add(Shape::mesh(m));
     } else {
-        ui.painter()
-            .circle_filled(center, radius, fallback.gamma_multiply(opacity));
-        let ink = rgb(0x493a59, 0.68 * opacity);
-        for x in [-3., 3.] {
-            ui.painter().circle_filled(center + vec2(x, -1.), 1., ink);
-        }
-        ui.painter().line_segment(
-            [center + vec2(-2., 3.), center + vec2(0., 4.)],
-            Stroke::new(1., ink),
-        );
-        ui.painter().line_segment(
-            [center + vec2(0., 4.), center + vec2(2., 3.)],
-            Stroke::new(1., ink),
-        );
+        fallback_avatar(ui.painter(), center, radius, fallback, opacity);
     }
+}
+
+pub fn fallback_avatar(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, opacity: f32) {
+    let unit = radius / 10.;
+    p.circle_filled(center, radius, color.gamma_multiply(opacity));
+    let ink = rgb(0x493a59, 0.68 * opacity);
+    for x in [-3., 3.] {
+        p.circle_filled(center + vec2(x, -1.) * unit, unit, ink);
+    }
+    p.add(Shape::line(
+        vec![
+            center + vec2(-2., 3.) * unit,
+            center + vec2(0., 4.) * unit,
+            center + vec2(2., 3.) * unit,
+        ],
+        Stroke::new(unit, ink),
+    ));
 }
 /// Use a stable per-session event key in the parent's ui.push_id, not a viewport index.
 pub fn history_entry(

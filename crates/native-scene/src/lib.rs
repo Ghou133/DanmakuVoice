@@ -6,8 +6,8 @@ mod motion;
 pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
 pub use history::{
-    COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry, history_entry, history_list_rect,
-    lake_avatar,
+    COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry, fallback_avatar, history_entry,
+    history_list_rect, lake_avatar,
 };
 mod typography;
 pub use typography::{CaptionFormat, format_caption, layout_caption, matched_progress};

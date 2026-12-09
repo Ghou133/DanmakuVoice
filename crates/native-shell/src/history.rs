@@ -233,7 +233,6 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
-    opened_at: Option<f64>,
     settings_requested: bool,
     voice_action: Option<bool>,
     moderation: crate::viewer_moderation::Controls,
@@ -257,6 +256,8 @@ pub struct HistoryPane {
     pending: Option<Arc<()>>,
     pages: VecDeque<(u64, HistoryPage)>,
     viewer: Option<ViewerCard>,
+    pub(super) motion: crate::panel_motion::Motion,
+    pub(super) exit: crate::panel_motion::Exit,
     return_focus: Option<u64>,
     error: Option<String>,
 }
@@ -277,19 +278,33 @@ impl HistoryPane {
         self.scroll_y <= 1.
     }
 
-    pub(super) fn card_entrance(&mut self, now: f64, reduced: bool) -> f32 {
-        let Some(card) = &mut self.viewer else {
-            return 1.;
+    pub(super) fn dismiss(&mut self) {
+        self.return_focus = self.viewer.as_ref().map(|card| card.origin_sequence);
+        self.close_viewer();
+    }
+
+    pub(super) fn card_header(&self, ui: &mut egui::Ui) {
+        let Some((uid, name)) = self.viewer.as_ref().and_then(|c| c.identity.as_ref()) else {
+            return;
         };
-        let start = card.opened_at.get_or_insert(now);
-        if reduced {
-            *start = f64::NEG_INFINITY;
-        }
-        crate::drawer_motion::ease(
-            ((now - *start) / 0.45).clamp(0., 1.) as f32,
-            (0.2, 0.8),
-            (0.2, 1.),
-        )
+        ui.horizontal(|ui| {
+            let (avatar, _) = ui.allocate_exact_size(egui::Vec2::splat(44.), egui::Sense::hover());
+            danmaku_native_scene::fallback_avatar(
+                ui.painter(),
+                avatar.center(),
+                22.,
+                avatar_fallback_color(*uid, name),
+                1.,
+            );
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(name).size(20.).strong());
+                if let Some(uid) = uid {
+                    ui.weak(format!("UID {uid}"));
+                }
+            });
+        });
+        ui.add_space(12.);
+        ui.separator();
     }
 
     pub(super) fn viewer_open(&self) -> bool {
@@ -406,7 +421,6 @@ impl HistoryPane {
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
-            opened_at: None,
             settings_requested: false,
             voice_action: None,
             moderation: Default::default(),
@@ -601,7 +615,7 @@ impl HistoryPane {
         let (uid, name) = card.identity.as_ref()?;
         let choice = ui
             .push_id((&self.session, card.origin_sequence), |ui| {
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     ui.label(if view.english {
                         "Viewer voice"
                     } else {
@@ -620,7 +634,46 @@ impl HistoryPane {
             preset: choice,
         })
     }
+    pub(super) fn back_control(&mut self, ui: &mut egui::Ui, english: bool) -> bool {
+        let Some(card) = &mut self.viewer else {
+            return false;
+        };
+        let tr = |zh, en| if english { en } else { zh };
+        let back = ui
+            .push_id(("history-viewer-back", &self.session), |ui| {
+                ui.button(tr("返回本场历史", "Back to this session"))
+            })
+            .inner;
+        if std::mem::take(&mut card.focus_back) {
+            back.request_focus();
+            let body = ui.make_persistent_id(egui::IdSalt::new("viewer-body"));
+            egui::scroll_area::State::default().store(ui.ctx(), body);
+        }
+        let escape = ui.is_enabled()
+            && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        back.clicked() || escape
+    }
+    #[cfg(test)]
     pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        head: &HistoryHead,
+        english: bool,
+        night: bool,
+        ready: bool,
+    ) -> Option<HistoryRead> {
+        self.observe(head);
+        let dismiss = self.back_control(ui, english);
+        let read = self.show_page(ui, head, english, night, ready && !dismiss);
+        if dismiss {
+            self.dismiss();
+        }
+        read
+    }
+
+    pub(super) fn show_page(
         &mut self,
         ui: &mut egui::Ui,
         head: &HistoryHead,
@@ -637,24 +690,6 @@ impl HistoryPane {
             }
         }
         if let Some(card) = &mut self.viewer {
-            let back = ui
-                .push_id(("history-viewer-back", &self.session), |ui| {
-                    ui.button(tr("返回本场历史", "Back to this session"))
-                })
-                .inner;
-            if std::mem::take(&mut card.focus_back) {
-                back.request_focus();
-            }
-            let escape = ui.is_enabled()
-                && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
-                && !egui::Popup::is_any_open(ui.ctx())
-                && ui
-                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            if back.clicked() || escape {
-                self.return_focus = Some(card.origin_sequence);
-                self.close_viewer();
-                return None;
-            }
             ui.strong(tr("这位观众最近三句", "This viewer’s last three messages"));
             if let Some(page) = &card.page {
                 if let Some(n) = page.viewer_messages {

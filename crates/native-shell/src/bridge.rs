@@ -520,7 +520,7 @@ impl Bridge {
                         scheduler.clone(),
                         dials.clone(),
                     ))
-                    .map(|updates| updates.with_memory_clock(clock.clone()))
+                    .map(|(updates, notice)| (updates.with_memory_clock(clock.clone()), notice))
             },
         );
         bridge.login = Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0);
