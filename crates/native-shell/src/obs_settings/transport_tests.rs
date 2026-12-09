@@ -695,7 +695,48 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     assert_ne!(overlay.settings.offset_x, initial.offset_x);
     assert_ne!(overlay.settings.vignette, initial.vignette);
     assert_ne!(overlay.settings.history_opacity, initial.history_opacity);
-    w.finish();
+    let grown = block(&mut w);
+    w.drag(grown.max - egui::vec2(4., 4.), egui::vec2(-15., -5.));
+    let smaller = block(&mut w);
+    assert!(smaller.width() < grown.width());
+    w.click("保存叠加层设置");
+    w.wait();
+    let mut expected = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    for _ in 0..40 {
+        w.frame(vec![]);
+    }
+    let subtitle = smaller.left_center() + egui::vec2(9., 2.);
+    w.click_at(subtitle);
+    w.click_at(subtitle);
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Text("Subtitle fixture".into()),
+    ]);
+    w.click("保存叠加层设置");
+    assert!(w.bridge.pending);
+    w.wait();
+    expected.tagline = "Subtitle fixture".into();
+    assert_eq!(w.bridge.view.as_ref().unwrap().overlay.settings, expected);
+    let Window {
+        bridge,
+        cleanup,
+        _profile: profile,
+        ..
+    } = w;
+    drop(bridge);
+    cleanup.finish(Duration::from_secs(5)).unwrap();
+    let reopened =
+        danmakuvoice::OfflinePreview::open_account_profile(Some(profile.path())).unwrap();
+    let snapshot = reopened.snapshot_since(None).unwrap();
+    let saved = crate::overlay_settings::OverlayView::read(&snapshot).unwrap();
+    assert_eq!(saved.settings, expected);
+    assert!(!saved.running);
 }
 
 #[cfg(feature = "qa-fixtures")]
