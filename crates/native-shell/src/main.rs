@@ -28,6 +28,7 @@ mod dots_form;
 mod doubao_scan;
 mod doubao_web;
 mod drawer;
+mod drawer_motion;
 mod exit;
 mod fish_form;
 #[cfg(feature = "qa-fixtures")]
@@ -391,6 +392,8 @@ struct App {
     reduced: bool,
     motion: motion::Preference,
     drawer: bool,
+    drawer_motion: drawer_motion::Motion,
+    drawer_exit: drawer::ExitPaint,
     drawer_page: drawer::Page,
     bridge: Option<bridge::Bridge>,
     #[cfg(feature = "qa-fixtures")]
@@ -981,7 +984,10 @@ impl eframe::App for App {
                 self.controller_status = format!("隔离引擎错误：{e}");
             }
         }
-        if self.leave.dest.is_some() {
+        // A close can arrive with a worker receipt at the start of the pass.
+        // Paint the last live page before an approved close retires its editor.
+        if self.leave.dest.is_some() && !(self.drawer && self.leave.dest == Some(Nav::CloseDrawer))
+        {
             self.navigate(&ctx);
         }
         let ready = self.bridge.as_ref().is_none_or(|b| !b.pending);
@@ -1154,7 +1160,9 @@ impl eframe::App for App {
             };
             let serif = |s| FontId::new(s, FontFamily::Name(fonts::DISPLAY.into()));
             let body = |s| FontId::proportional(s);
-            let orb_clicked = !self.drawer && {
+            let settings_modal =
+                self.drawer || self.drawer_motion.blocks_lake(ctx.input(|i| i.time));
+            let orb_clicked = !settings_modal && {
                 let response = ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
                     .on_hover_text(tr("晨雾 / 夜幕", "Morning mist / Nightfall"));
@@ -1252,7 +1260,7 @@ impl eframe::App for App {
                 .and_then(|b| b.room.as_ref().zip(b.audience.as_ref()))
                 && room.running
                 && !scene.deep
-                && !self.drawer
+                && !settings_modal
                 && !self.voice_open
             {
                 self.audience.show_feed(
@@ -1283,7 +1291,7 @@ impl eframe::App for App {
             let volume_bounds =
                 Rect::from_min_size(egui::pos2(foot_left, foot_bottom - 65.), vec2(85., 12.));
             let voice_dock = voice_button.union(volume_bounds);
-            let dock_active = !self.drawer
+            let dock_active = !settings_modal
                 && !self.voice_open
                 && !self.audience.open()
                 && self.bridge.as_ref().is_some_and(|b| b.view.is_some());
@@ -1298,7 +1306,7 @@ impl eframe::App for App {
             }
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if active
-                && !self.drawer
+                && !settings_modal
                 && !self.options.setup
                 && !self.voice_open
                 && !self.audience.open()
@@ -1348,7 +1356,7 @@ impl eframe::App for App {
                 }
             }
             if active
-                && !self.drawer
+                && !settings_modal
                 && !self.voice_open
                 && !self.audience.open()
                 && (!scene.deep
@@ -1369,7 +1377,7 @@ impl eframe::App for App {
             let p = ui.painter().clone();
             if !scene.deep {
                 let view = self.bridge.as_ref().and_then(|b| b.view.as_ref());
-                if !self.drawer
+                if !settings_modal
                     && !self.voice_open
                     && !self.audience.open()
                     && self
@@ -1462,7 +1470,7 @@ impl eframe::App for App {
                 let caption_progress = room
                     .filter(|room| !self.options.fixture && room.caption_speaking())
                     .and_then(|room| {
-                        if active && !self.reduced && !self.drawer && !self.voice_open {
+                        if active && !self.reduced && !settings_modal && !self.voice_open {
                             ctx.request_repaint_after(Duration::from_millis(33));
                         }
                         room.caption_fraction()
@@ -1546,7 +1554,7 @@ impl eframe::App for App {
                             && ctx.memory(|m| m.top_modal_layer().is_none())
                             && !self.options.deep
                             && !self.options.setup
-                            && !self.drawer
+                            && !settings_modal
                             && !self.voice_open
                             && !self.audience.open()
                     })
@@ -1617,7 +1625,8 @@ impl eframe::App for App {
                     if let Some((seq, name)) = self.history.alias_target(&v.history) {
                         self.aliases.show(&mut child, v, seq, name);
                     }
-                    let moderation = if v.moderation_enabled && !self.drawer && !self.voice_open {
+                    let moderation = if v.moderation_enabled && !settings_modal && !self.voice_open
+                    {
                         self.history.moderation_controls(
                             &mut child,
                             b.room.as_ref(),
@@ -1628,7 +1637,7 @@ impl eframe::App for App {
                         self.history.clear_moderation();
                         None
                     };
-                    if !self.drawer
+                    if !settings_modal
                         && !self.voice_open
                         && !self.options.setup
                         && b.login.is_some()
@@ -1646,7 +1655,7 @@ impl eframe::App for App {
                     }
                     let binding = self.history.binding_control(&mut child, v, !b.pending);
                     let scope = self.history.voice_scope(&v.history);
-                    let visible = !self.drawer && !self.voice_open && !self.options.setup;
+                    let visible = !settings_modal && !self.voice_open && !self.options.setup;
                     if visible && scope.is_some() && scope == b.viewer_playback {
                         if let Some(cancel) = &b.lake_cancel {
                             if child.button(tr("取消试听", "Cancel preview")).clicked() {
@@ -1717,11 +1726,17 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
             }
-            let mut want_drawer = self.drawer;
+            let settings_voice = self.voice_open
+                && matches!(
+                    self.drawer_page,
+                    drawer::Page::Voices | drawer::Page::AddVoice
+                );
+            let mut want_drawer = self.drawer || settings_voice;
+            let mut close_voice = false;
             if !self.options.deep || self.drawer || self.voice_open || self.options.setup {
                 self.history.cancel_mention();
             }
-            if !self.drawer
+            if !settings_modal
                 && !self.voice_open
                 && !scene.deep
                 && !self.options.setup
@@ -1737,10 +1752,21 @@ impl eframe::App for App {
                 self.fallback.ensure(&ctx, b.chat.draft());
             }
             if !self.options.qa_controller_receive {
-                chrome::show(ui, r, scene.night, english, &mut want_drawer);
+                egui::Area::new("window-chrome".into())
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(r.min)
+                    .movable(false)
+                    .fade_in(false)
+                    .constrain(false)
+                    .show(&ctx, |ui| {
+                        ui.set_min_size(vec2(r.width(), 40.));
+                        chrome::show(ui, r, scene.night, english, &mut want_drawer);
+                    });
             }
             if self.drawer && !want_drawer {
                 self.leave.request(Nav::CloseDrawer, now);
+            } else if settings_voice {
+                close_voice = !want_drawer;
             } else if !self.drawer
                 && self
                     .bridge
@@ -1808,6 +1834,50 @@ impl eframe::App for App {
                 self.model_connection = None;
                 self.reference = None;
             }
+            let settings_open = self.drawer || settings_voice;
+            // A dismissed login or provider editor must retire its ticket and
+            // texture immediately, including during the decorative sheet exit.
+            let retain_contents = self.guide.is_none()
+                && !self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|b| b.doubao_scan.active() || b.fish.is_some());
+            let depth = u8::from(self.drawer_page != drawer::Page::Home)
+                + u8::from(self.nested_drawer_editor());
+            let pose = self.drawer_motion.frame(
+                ctx.input(|i| i.time),
+                settings_open.then_some((self.drawer_page, depth)),
+                self.reduced || !active,
+            );
+            if pose.sheet != u8::from(settings_open) as f32
+                || pose.scrim != u8::from(settings_open) as f32
+                || pose.page_alpha < 1. && settings_open
+            {
+                ctx.request_repaint();
+            }
+            let mut surface = (settings_open || pose.sheet > 0.).then(|| {
+                drawer::Surface::new(
+                    ui,
+                    r,
+                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings),
+                    scene.night,
+                    pose,
+                    &self.glass,
+                )
+            });
+            if let Some(surface) = &surface {
+                if !settings_open {
+                    self.drawer_exit.show(surface, pose.sheet);
+                } else if surface.outside {
+                    if settings_voice {
+                        close_voice = true;
+                    } else {
+                        self.leave.request(Nav::CloseDrawer, now);
+                    }
+                }
+            } else {
+                self.drawer_exit = Default::default();
+            }
             if self.voice_open
                 && !self.drawer
                 && let Some(b) = &mut self.bridge
@@ -1820,14 +1890,19 @@ impl eframe::App for App {
                 } else {
                     voices::picker_rect(r, voice_button, view.voices.count())
                 };
-                let content = if from_settings {
-                    self.glass.paint(ui.painter(), r, panel, scene.night);
-                    panel.shrink2(vec2(25., 21.))
+                let voice_ui = if let Some(surface) = surface.as_mut().filter(|_| from_settings) {
+                    &mut surface.ui
                 } else {
-                    self.glass.paint_sheet(ui.painter(), panel, scene.night);
+                    ui
+                };
+                let content = if from_settings {
+                    voice_ui.max_rect()
+                } else {
+                    self.glass
+                        .paint_sheet(voice_ui.painter(), panel, scene.night);
                     panel.shrink(16.)
                 };
-                let mut child = ui.new_child(
+                let mut child = voice_ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt(("voices", page))
                         .max_rect(content),
@@ -1841,9 +1916,10 @@ impl eframe::App for App {
                             && b.pending);
                     child
                         .add_enabled_ui(can_leave, |ui| {
-                            drawer::heading(ui, page, true, english, ink)
+                            drawer::heading(ui, page, true, english, ink, pose)
                         })
                         .inner
+                        .or((can_leave && close_voice).then_some(Nav::CloseDrawer))
                 } else {
                     drawer::style(&mut child, scene.night);
                     child
@@ -1858,6 +1934,13 @@ impl eframe::App for App {
                         })
                         .inner
                 };
+                let mut page_body;
+                let child = if from_settings {
+                    page_body = drawer::page_body(&mut child, pose);
+                    &mut page_body
+                } else {
+                    &mut child
+                };
                 let inventory = !b.doubao_scan.active()
                     && b.fish.is_none()
                     && self.model_form.is_none()
@@ -1866,9 +1949,9 @@ impl eframe::App for App {
                     && self.dots_form.is_none()
                     && self.editing_preset.is_none();
                 if inventory {
-                    voices::audition_status(&mut child, b, english);
+                    voices::audition_status(child, b, english);
                 }
-                voices::sheet_body(&mut child, |child| {
+                voices::sheet_body(child, |child| {
                     let Some(v) = &b.view else { return };
                     if b.fish
                         .as_ref()
@@ -2144,14 +2227,30 @@ impl eframe::App for App {
                     }
                 });
             }
-            if self.drawer {
-                let panel =
-                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings);
-                self.glass.paint(ui.painter(), r, panel, scene.night);
-                self.show_drawer(&ctx, frame, panel, english, scene.night, now);
+            if let Some(surface) = &mut surface {
+                if self.drawer && !settings_voice {
+                    self.show_drawer(&mut surface.ui, frame, english, scene.night, now, pose);
+                }
+                if self.drawer && self.leave.dest == Some(Nav::CloseDrawer) {
+                    self.navigate(&ctx);
+                }
+                if settings_open
+                    && !self.voice_open
+                    && !self.drawer
+                    && !self.reduced
+                    && retain_contents
+                {
+                    self.drawer_exit.remember(surface);
+                    ctx.request_repaint();
+                } else if settings_open {
+                    self.drawer_exit = Default::default();
+                }
+                if settings_open {
+                    surface.fade_contents(pose.sheet);
+                }
             }
         }
-        if self.leave.dest.is_some() {
+        if self.leave.dest.is_some() && self.leave.dest != Some(Nav::CloseDrawer) {
             self.navigate(&ctx);
         }
         if !self.drawer {
@@ -2751,6 +2850,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 motion,
                 drawer,
                 drawer_page: Default::default(),
+                drawer_motion: Default::default(),
+                drawer_exit: Default::default(),
                 bridge,
                 #[cfg(feature = "qa-fixtures")]
                 synthetic_feed,
@@ -2837,6 +2938,8 @@ mod navigation_tests {
             motion: motion::Preference::simulated(),
             drawer: false,
             drawer_page: Default::default(),
+            drawer_motion: Default::default(),
+            drawer_exit: Default::default(),
             bridge: None,
             #[cfg(feature = "qa-fixtures")]
             synthetic_feed: None,

@@ -42,22 +42,22 @@ out vec4 out_color;
 uniform sampler2D previous;
 uniform vec4 source_px;  // absolute bottom-left, sampled size
 uniform vec4 panel_px;   // absolute bottom-left, size
-uniform vec2 radius_sigma;
+uniform vec3 radius_sigma_weight;
 void main(){
   vec2 xy=gl_FragCoord.xy;
-  float r=min(radius_sigma.x, min(panel_px.z,panel_px.w)*.5);
+  float r=min(radius_sigma_weight.x, min(panel_px.z,panel_px.w)*.5);
   vec2 p=abs(xy-panel_px.xy-panel_px.zw*.5) - (panel_px.zw*.5-r);
   float dist=length(max(p,vec2(0.))) + min(max(p.x,p.y),0.) - r;
   if (dist >= 1.) discard;
   const float weights[5]=float[5](1.,4.,6.,4.,1.);
   vec3 c=vec3(0.);
-  float sigma=radius_sigma.y;
+  float sigma=radius_sigma_weight.y;
   // 25 taps from a prefiltered mip level, independent of DPI or blur radius.
   for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++){
     vec2 uv=(xy+vec2(x,y)*sigma-source_px.xy)/source_px.zw;
     c+=weights[x+2]*weights[y+2]*textureLod(previous,uv,clamp(log2(sigma*.5),0.,5.)).rgb;
   }
-  float a=1.-smoothstep(-.5,.5,dist);
+  float a=(1.-smoothstep(-.5,.5,dist))*radius_sigma_weight.z;
   out_color=vec4(a*c/256.,a);
 }"#;
 fn copy_allowed(w: i32, h: i32, max_tex: i32) -> bool {
@@ -154,7 +154,7 @@ impl Resources {
                 last_blurred: false,
                 source: gl.get_uniform_location(prog, "source_px"),
                 panel: gl.get_uniform_location(prog, "panel_px"),
-                radius: gl.get_uniform_location(prog, "radius_sigma"),
+                radius: gl.get_uniform_location(prog, "radius_sigma_weight"),
                 sampler: gl.get_uniform_location(prog, "previous"),
             })
         }
@@ -218,6 +218,11 @@ impl GlassBackdrop {
         if !panel.is_positive() {
             return;
         }
+        // The tint is composited after the callback. After that tint, the
+        // blurred background should contribute opacity * (1 - tint_alpha).
+        let opacity = p.opacity();
+        let tint_alpha = if night { 0.82 } else { 0.86 };
+        let blur_weight = opacity * (1. - tint_alpha) / (1. - opacity * tint_alpha);
         let state = self.0.clone();
         p.add(PaintCallback {
             rect: panel,
@@ -318,7 +323,12 @@ impl GlassBackdrop {
                         v.width_px as f32,
                         v.height_px as f32,
                     );
-                    gl.uniform_2_f32(cache.radius.as_ref(), 22. * info.pixels_per_point, sigma);
+                    gl.uniform_3_f32(
+                        cache.radius.as_ref(),
+                        22. * info.pixels_per_point,
+                        sigma,
+                        blur_weight,
+                    );
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                     cache.last_blurred = gl.get_error() == glow::NO_ERROR;
                     gl.bind_texture(glow::TEXTURE_2D, None);
@@ -328,10 +338,7 @@ impl GlassBackdrop {
         p.rect_filled(
             panel,
             22,
-            rgb(
-                if night { 0x141322 } else { 0xf0ecf8 },
-                if night { 0.82 } else { 0.86 },
-            ),
+            rgb(if night { 0x141322 } else { 0xf0ecf8 }, tint_alpha),
         );
         p.rect_stroke(
             panel,
