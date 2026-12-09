@@ -469,6 +469,51 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "qa-fixtures")]
+    fn late_room_page_cannot_replace_new_rooms_empty_list() {
+        let mut screen = Screen {
+            ctx: Default::default(),
+            pane: Default::default(),
+            texts: Vec::new(),
+        };
+        let (old, late, mut requests) = danmakuvoice::AudienceFeed::test_channel(sample());
+        let old_data = old.snapshot().unwrap().clone();
+        screen.frame("A", &old_data, vec![]);
+        for more in screen.click("99+ 人在看", &old_data) {
+            old.request(more).unwrap();
+        }
+        assert_eq!(requests.try_recv(), Ok(true));
+        let mut empty = sample();
+        empty.users.clear();
+        empty.has_more = false;
+        let (new, _, _incoming) = danmakuvoice::AudienceFeed::test_channel(empty);
+        screen.frame("B", &new.snapshot().unwrap(), vec![Event::PointerGone]);
+        let anchor = screen.point("100+ 人在看");
+        for pressed in [true, false] {
+            screen.frame(
+                "B",
+                &new.snapshot().unwrap(),
+                vec![
+                    Event::PointerMoved(anchor),
+                    Event::PointerButton {
+                        pos: anchor,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        late.send_modify(|state| {
+            state.users.push(viewer(444, "迟到的观众", false));
+            state.page = 2;
+        });
+        assert_eq!(screen.frame("B", &new.snapshot().unwrap(), vec![]), None);
+        screen.point("暂时没有公开的在线观众");
+        assert!(!screen.texts.iter().any(|(s, _)| s == "迟到的观众"));
+    }
+
+    #[test]
     fn native_rank_button_search_paging_failure_and_room_switch() {
         let mut screen = Screen {
             ctx: Default::default(),
