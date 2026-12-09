@@ -6,10 +6,8 @@ use danmakuvoice::preview_restore::PreparedRestore;
 use danmakuvoice::preview_sounds::{AssetAudition, AuditionOutput, CancellationToken};
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
 use std::path::PathBuf;
-use std::sync::{
-    Arc, Mutex,
-    mpsc::{self, SyncSender},
-};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub struct View {
@@ -94,6 +92,8 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    #[cfg(test)]
+    RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
     LoadModelReference(u64, String),
     SelectModel(u64, String, ModelPair),
     SaveModel(Box<ModelVoice>),
@@ -155,7 +155,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
-    tx: Option<SyncSender<Command>>,
+    tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     pub pending: bool,
@@ -291,7 +291,7 @@ impl Bridge {
     ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, mut rx) = mpsc::channel(1);
         let result = Arc::new(Mutex::new(None));
         let out = result.clone();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -335,7 +335,8 @@ impl Bridge {
             }
             // The metadata sent to the GUI neither owns nor extends this lease.
             let mut backup_lease = None;
-            while let Ok(action) = rx.recv() {
+            // Keep the controller runtime polling while the window awaits user input.
+            while let Some(action) = runtime.block_on(rx.recv()) {
                 // Disconnect drains the one accepted operation in a saved profile.
                 // Auditions have their own cancellation token on window close.
                 if closing.load(std::sync::atomic::Ordering::Acquire)
@@ -344,6 +345,10 @@ impl Bridge {
                     break;
                 }
                 match action {
+                    #[cfg(test)]
+                    Command::RuntimeHandle(out) => {
+                        out.send(runtime.handle().clone()).unwrap();
+                    }
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
                     )),
@@ -648,8 +653,8 @@ impl Bridge {
             match tx.try_send(Command::History(h)) {
                 Ok(()) => self.pending = true,
                 Err(
-                    mpsc::TrySendError::Disconnected(Command::History(h))
-                    | mpsc::TrySendError::Full(Command::History(h)),
+                    mpsc::error::TrySendError::Closed(Command::History(h))
+                    | mpsc::error::TrySendError::Full(Command::History(h)),
                 ) => self.history_reply = Some(h.fail("历史暂不可用".into())),
                 Err(_) => unreachable!(),
             }
@@ -1022,11 +1027,41 @@ mod tests {
     }
 
     #[test]
+    fn idle_saved_window_drives_its_controller_without_a_gui_command() {
+        use std::time::Duration;
+        let parent = tempfile::tempdir().unwrap();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open_saved(
+            egui::Context::default(),
+            cleanup.clone(),
+            Some(parent.path().into()),
+        );
+        await_reply(&mut bridge);
+        assert!(bridge.view.is_some());
+        let (handles, handle) = std::sync::mpsc::channel();
+        bridge
+            .tx
+            .as_ref()
+            .unwrap()
+            .try_send(Command::RuntimeHandle(handles))
+            .unwrap();
+        let handle = handle.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (ack, received) = std::sync::mpsc::channel();
+        handle.spawn(async move {
+            let _ = ack.send(());
+        });
+        let delivered = received.recv_timeout(Duration::from_secs(3));
+        drop(bridge);
+        cleanup.finish(Duration::from_secs(3)).unwrap();
+        delivered.expect("idle controller did not poll a ready task");
+    }
+
+    #[test]
     fn saved_profile_accepted_write_survives_close_before_worker_receives_it() {
         let parent = tempfile::tempdir().unwrap();
         let path = parent.path().to_owned();
         let cleanup = Cleanup::default();
-        let (release, gate) = mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
         let bridge = Bridge::open_worker(
             egui::Context::default(),
             cleanup.clone(),
@@ -2067,7 +2102,7 @@ mod tests {
     fn slow_worker_cannot_block_window_teardown_and_can_be_reaped() {
         use std::time::{Duration, Instant};
         let c = Cleanup::default();
-        let (release, rx) = mpsc::channel::<()>();
+        let (release, rx) = std::sync::mpsc::channel::<()>();
         *c.0.lock().unwrap() = Some(std::thread::spawn(move || rx.recv().unwrap()));
         let now = Instant::now();
         assert!(c.finish(Duration::from_millis(25)).is_err());
