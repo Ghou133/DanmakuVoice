@@ -73,6 +73,7 @@ struct Options {
     qa_core_flow: bool,
     qa_controller_login: bool,
     qa_controller_receive: bool,
+    #[cfg(any(test, feature = "native-login-trial"))]
     native_login_trial: bool,
     #[cfg(feature = "native-receive-trial")]
     native_receive_trial: bool,
