@@ -225,6 +225,111 @@ impl OfflinePreview {
         self.app.snapshot()
     }
 
+    pub async fn edit_saved_connection(
+        &self,
+        revision: u64,
+        id: &str,
+        name: &str,
+        timeout: u64,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法编辑连接".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("服务设置已更新，请核对后重试".into());
+            }
+            let mut connection = state
+                .store
+                .connections()
+                .map_err(display)?
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .ok_or("未找到选定的连接")?;
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control) {
+                return Err("连接名称无效".into());
+            }
+            match &mut connection.settings {
+                ConnectionSettings::Dots { timeout_secs, .. }
+                | ConnectionSettings::GptSovits { timeout_secs, .. }
+                | ConnectionSettings::Doubao { timeout_secs } => *timeout_secs = timeout,
+                ConnectionSettings::FishAudio { .. } => return Err("不支持编辑此服务连接".into()),
+            }
+            connection.name = name.to_owned();
+            state.store.save_connection(&connection).map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
+    pub async fn add_doubao_catalog_voice(
+        &self,
+        revision: u64,
+        connection_id: &str,
+        voice_id: &str,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法添加目录音色".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("声音设置已更新，请核对后重试".into());
+            }
+            if !state
+                .store
+                .connections()
+                .map_err(display)?
+                .iter()
+                .any(|entry| {
+                    entry.id == connection_id
+                        && entry.settings.provider() == Provider::Doubao
+                        && entry.has_credential
+                })
+            {
+                return Err("请先登录选定的豆包连接".into());
+            }
+            if state.saved_account_qr && super::dobao::DoubaoClient::login_rejected() {
+                return Err("请重新登录豆包".into());
+            }
+            let voice = super::dobao::voice_catalog()
+                .iter()
+                .find(|entry| entry.id == voice_id)
+                .ok_or("未找到目录音色")?;
+            if state
+                .store
+                .presets()
+                .map_err(display)?
+                .iter()
+                .any(|preset| {
+                    preset.connection_id == connection_id
+                        && super::dobao::normalize_voice_id(&preset.voice_id)
+                            .ok()
+                            .as_deref()
+                            == Some(voice_id)
+                })
+            {
+                return Err("已添加此音色".into());
+            }
+            state.save_preset(&mut VoicePreset {
+                id: super::Uuid::new_v4().to_string(),
+                provider: Provider::Doubao,
+                connection_id: connection_id.into(),
+                voice_id: voice.id.clone(),
+                name: voice.name.clone(),
+                speed: 1.0,
+                volume: 1.0,
+                sovits: None,
+            })?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
     pub fn dots_reference(&self, revision: u64, id: &str) -> Result<DotsReference, String> {
         let state = self.app.lock()?;
         read_dots_reference(&state, revision, id).map(|(_, reference)| reference)
@@ -425,6 +530,142 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn connection_edits_and_catalog_adds_are_scoped_and_durable() {
+        let parent = tempfile::tempdir().unwrap();
+        let preview = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        {
+            let mut state = preview.app.lock().unwrap();
+            for (id, settings) in [
+                ("cloud", ConnectionSettings::Doubao { timeout_secs: 30 }),
+                ("other", ConnectionSettings::Doubao { timeout_secs: 30 }),
+                ("fish", ConnectionSettings::FishAudio { timeout_secs: 30 }),
+                (
+                    "local",
+                    ConnectionSettings::Dots {
+                        endpoint: "http://127.0.0.1:9881".into(),
+                        timeout_secs: 30,
+                    },
+                ),
+            ] {
+                state
+                    .store
+                    .save_connection(&ServiceConnection {
+                        id: id.into(),
+                        name: "same".into(),
+                        settings,
+                        has_credential: false,
+                    })
+                    .unwrap();
+            }
+            state
+                .store
+                .set_connection_credential("cloud", b"fictional-c15")
+                .unwrap();
+            let mut rules = state.store.load_rules().unwrap();
+            rules.default_preset_explicitly_cleared = true;
+            state.store.save_rules(&rules).unwrap();
+            state.config_snapshot = None;
+        }
+        let before = preview.snapshot_since(None).unwrap();
+        let revision = |snapshot: &Value| snapshot["config_revision"].as_u64().unwrap();
+        let ticket = revision(&before);
+        let voice = before["doubao_voices"][0]["id"].as_str().unwrap();
+        for (id, name, timeout) in [
+            ("fish", "new", 10),
+            ("missing", "new", 10),
+            ("cloud", " ", 10),
+            ("cloud", "new", 121),
+        ] {
+            assert!(
+                preview
+                    .edit_saved_connection(ticket, id, name, timeout)
+                    .await
+                    .is_err()
+            );
+        }
+        for (id, key) in [
+            ("other", voice),
+            ("local", voice),
+            ("missing", voice),
+            ("cloud", "unknown"),
+        ] {
+            assert!(
+                preview
+                    .add_doubao_catalog_voice(ticket, id, key)
+                    .await
+                    .is_err()
+            );
+        }
+        let edited = preview
+            .edit_saved_connection(ticket, "cloud", " 新连接 ", 12)
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .add_doubao_catalog_voice(ticket, "cloud", voice)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        assert!(
+            preview
+                .edit_saved_connection(ticket, "cloud", "late", 5)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        let added = preview
+            .add_doubao_catalog_voice(revision(&edited), "cloud", voice)
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .add_doubao_catalog_voice(revision(&added), "cloud", voice)
+                .await
+                .unwrap_err()
+                .contains("已添加")
+        );
+        assert_eq!(added["presets"].as_array().unwrap().len(), 1);
+        let preset = &added["presets"][0];
+        assert_eq!(preset["name"], before["doubao_voices"][0]["name"]);
+        assert_eq!(added["rules"], before["rules"]);
+        assert_eq!(added["queue"], before["queue"]);
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let store = DataStore::open(_profile.path()).unwrap();
+        let entries = store.connections().unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            store
+                .connection_credential("cloud")
+                .unwrap()
+                .unwrap()
+                .as_bytes(),
+            b"fictional-c15"
+        );
+        for entry in entries {
+            assert_eq!(entry.has_credential, entry.id == "cloud");
+            assert_eq!(
+                entry.name,
+                if entry.id == "cloud" {
+                    "新连接"
+                } else {
+                    "same"
+                }
+            );
+            assert_eq!(
+                serde_json::to_value(entry.settings).unwrap()["timeout_secs"],
+                if entry.id == "cloud" { 12 } else { 30 }
+            );
+        }
+        let persisted = store.presets().unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].connection_id, "cloud");
+        assert_eq!(persisted[0].voice_id, voice);
+        assert_eq!(persisted[0].id, preset["id"].as_str().unwrap());
+    }
 
     #[tokio::test]
     async fn dots_reference_replacement_is_scoped_and_survives_reopen() {
