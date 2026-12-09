@@ -5,7 +5,10 @@
 
 ## 当前开发队列
 
-**当前工单 C01/C05–09/C16 · 组合回归。** 下一项具体动作：以 5bef212 的页面实现和补登记后的脚本在独立源码目录运行 native-mixed、scene、desktop-receive、desktop-chat，修复组合失败。随后整合其余工位；D01/C28 等版本行修复返回后复验。
+**当前工单 Q01/D01 · 用组合 Release 复验普通窗口。** 下一项具体动作：在 release-window-b54a610 的冻结提交运行 17 组隔离回归；用同提交普通 Release 从空临时档案进入湖面、通用、关于并返回。比对版本行和语言保存、整理两种程序的静态与前后台证据。继续核对 preset-inline、preview-art 的提交及其测试，再整合待修差异。
+
+72bc0b1 的普通未启用 QA 功能的程序已在 ordinary-general-72bc0b1 走通账号主窗 → 设置 → 通用 → 关于 → 通用 → English → 首页。返回后 UIA 列出通用页的备份、关于控件与首页的 Live room、General 两组不同内容；程序退出后重新打开临时 SQLite 读得 en。旧版普通窗口关闭后回到湖面的对照为 general-return-paired.jpg。safe-9701f04 复跑四组通过。safe-72bc0b1 的六组共 409 项通过、2 忽略；b54a610 的严格主窗 Clippy 通过。组合编译失败以房间、版本行、声音表单与开播台为主，见 room-tray-integrated-1、combined-new-clippy.log、forms-clippy.log；保留原结果。当前独立工位为 drawer-finish、general-finish、caption-finish、dictionary-detail、room-reconnect、card-motion；结果写在各自 target 与证据根目录同名 next-report.txt。
+
 
 D01/C19：普通账号候选 6d6e6ba 的 general-account-6d6e6ba-zh、-en 保存了进入通用、返回首页和关闭后的 HWND、UIA、PNG。ff2747b 的 baseline-general-return-zh 在同一中文夜幕 1040×740、192 DPI 走完同一路径。旧版离线版本按钮禁用、候选可点击，故版本行不能作为旧版进入关于页的验收路径。C28 继续在 version-row 工位修复。快速焦点截短沿用 F01 记录。
 
@@ -46,34 +49,34 @@ F01 检查点（2026-12-10）：证据根目录为 E:/AITTS/DanmakuVoice-next-ev
 | --- | --- | --- | --- |
 | F01 设置切窗 | 单次切换已对齐；快速切换发现草稿截短 | 本页 F01 检查点的 legacy-ui-d、focus-i、并排图 | 用连续帧复验快速切换；若需特定 IME/多屏，按相同编辑步骤记录环境和第一次异常 |
 | D01 设置首页/子页导航 | 首页和转场已合入；最终普通窗口逐帧待验 | dd0e39f、3bd5def、motion/target/motion-proof/commit-review，drawer/dist/drawer-evidence/comparison-night.png 及 comparison-day.png | 对照进退、返回、关闭与快速反向操作的连续帧 |
-| C01 首次欢迎、引导汇总与重开 | 全窗布局已修；最终动效待验 | ca57b6b、onboard/target/onboarding-evidence； [功能矩阵](native-feature-matrix.md) C01（含分项提交与证据） | 空档案逐步走完中英文引导，逐帧核对欢迎与汇总转场 |
-| C02 B站扫码、换号与房间 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C02（含分项提交与证据） | 从直播间设置逐项比对房间编辑、二维码等待/过期/取消、换号与登出确认 |
-| C03 接收、断开、重连与单独关闭朗读 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C03（含分项提交与证据） | 在普通主窗模拟断线、切房和迟到回复，对照连接中、错误及恢复提示 |
-| C04 湖面/倒影、主题、后台恢复 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C04（含分项提交与证据） | 测晨雾、夜幕、主题揭示、字幕逐字与倒影、悬停和后台恢复的连续帧 |
-| C05 下潜、游标与本场历史 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C05（含分项提交与证据） | 录制下潜与上浮（包括快速反向），核对湖底历史滚动与键盘焦点 |
-| C06 观众列表/搜索与脱敏 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C06（含分项提交与证据） | 对照观众面板打开/关闭、搜索、分页及空态 |
-| C07 观众卡片与专属声音 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C07（含分项提交与证据） | 从消息打开观众卡，比较进退动画、称呼草稿与专属声音选择 |
-| C08 本房管理权限与撤销 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C08（含分项提交与证据） | 对照本房管理菜单、权限禁用态与撤销反馈 |
-| C09 发文字、表情包与输入法 | 底栏坐标已对照；表情浮层待验 | 7f59608、footer-coordinates.json； [功能矩阵](native-feature-matrix.md) C09（含分项提交与证据） | 比较发言框、表情选择和焦点返回，用组合输入覆盖发言及撤回 |
-| C10 声音面板、静音与试听 | 管理和添加入口已修；转场待验 | 78120f7、voice-path-evidence； [功能矩阵](native-feature-matrix.md) C10（含分项提交与证据） | 从声音按钮录制面板进退，检查静音、试听反馈及内存 PCM |
-| C11 豆包连接、限流与回退授权 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C11（含分项提交与证据） | 从服务页对照豆包授权入口、取消和限流反馈 |
-| C12 Fish 账户、目录与自定义声音 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C12（含分项提交与证据） | 对照 Fish 目录、账户、自定义声音与异常反馈 |
-| C13 本地服务路径、起停与所有权 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C13（含分项提交与证据） | 从设置比较本地服务路径、启动与停止反馈（注入） |
-| C14 dots 与 GPT-SoVITS 模型、参考音频 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C14（含分项提交与证据） | 检查 dots、GPT-SoVITS 模型切换、参考音频和输入状态 |
-| C15 通用连接、预设编辑与目录试听 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C15（含分项提交与证据） | 比较服务详情、声音预设编辑、目录试听与保存回读 |
-| C16 名字/正文词/表情词的读法 | 空态普通入口四组对照；非空态及剩余 DPI 待验 | 2cdc082 的 dictionary-2cdc082.json； [功能矩阵](native-feature-matrix.md) C16（含分项提交与证据） | 从词典页对照名字、词语、表情词编辑和回读 |
-| C17 消息筛选、门槛、入场及模板 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C17（含分项提交与证据） | 分别进入筛选、五种模板编辑，测折行、选区、保存和回退 |
-| C18 关键词音效与素材 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C18（含分项提交与证据） | 比较关键词音效列表、空态和素材编辑（内存音频） |
-| C19 语言、草稿、保存重试 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C19（含分项提交与证据） | 比较通用设置、语言切换及未保存返回与重试 |
-| C20 托盘、标题栏、DPI、前后台 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C20（含分项提交与证据） | 测标题栏、托盘显示、退出确认、取消与焦点回归 |
-| C21 自启动、配置导出/恢复、旧版导入 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C21（含分项提交与证据） | 比较备份、替换恢复、导入确认与自启动操作（临时档案） |
-| C22 隐私、清除与诊断 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C22（含分项提交与证据） | 逐页对照隐私、清除与诊断空态、失败提示 |
-| C23 开播、下播、标题/分区和状态 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C23（含分项提交与证据） | 从开播台入口对照标题/分区编辑、开播与停播确认 |
-| C24 人脸验证与推流信息临时显示 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C24（含分项提交与证据） | 对照模拟验证、推流信息展开与收起 |
-| C25 OBS 配置、连接、码率、联动 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C25（含分项提交与证据） | 从 OBS 设置对照连接、码率及联动开关（注入） |
-| C26 OBS 叠加层、同步、预览 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C26（含分项提交与证据） | 比较桌面预览和画布编辑页的拖放、缩放、保存反馈 |
-| C27 队列与旧命令的兼容边界 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C27（含分项提交与证据） | 从湖面核对播报队列实际入口、取消及空态 |
-| C28 版本/官方地址与系统对话框 | 待普通入口对照 | [功能矩阵](native-feature-matrix.md) C28（含分项提交与证据） | 对照关于页、版本与外部链接反馈和对话框返回 |
+| C01 首次欢迎、引导汇总与重开 | 首次引导和重开已对照；时钟帧与实窗分开记录 | 8b410b5 · onboard-finish/target/c01/review.html | 在最终组合的空档案启动复查关闭、重开及首次进入湖面 |
+| C02 B站扫码、换号与房间 | 账号页和迟到响应已修；换房后重连方式有差异 | 056e772 · room-flow/target/evidence/REPORT.md | 在 room-reconnect 工位复验旧版主动换房行为，保持已验证账号和迟到事件隔离 |
+| C03 接收、断开、重连与单独关闭朗读 | 账号页和迟到响应已修；换房后重连方式有差异 | 056e772 · room-flow/target/evidence/REPORT.md | 在 room-reconnect 工位复验旧版主动换房行为，保持已验证账号和迟到事件隔离 |
+| C04 湖面/倒影、主题、后台恢复 | 字幕、倒影、主题过渡已有 88 对帧；光晕与合成仍有差异 | 680fa4b · ambient/target/c04/index.html | 由 caption-finish 按同样时点复核字形、倒影和主题揭示 |
+| C05 下潜、游标与本场历史 | 普通窗下潜及键盘返回已走通；还需组合测试 | 989bef2 · deep-panels/target/proof/report.md | 组合验收下潜、上浮、快速反向以及焦点 |
+| C06 观众列表/搜索与脱敏 | 搜索、历史观众卡已对照；观众面板和卡片材质、转场有差异 | 989bef2 · deep-panels/target/proof/review.html | card-motion 对照各面板开关与返回焦点；复核仅排行榜出现的观众入口 |
+| C07 观众卡片与专属声音 | 搜索、历史观众卡已对照；观众面板和卡片材质、转场有差异 | 989bef2 · deep-panels/target/proof/review.html | card-motion 对照各面板开关与返回焦点；复核仅排行榜出现的观众入口 |
+| C08 本房管理权限与撤销 | 模拟禁言、撤销已验；确认与反馈位置仍有差异 | 989bef2 · deep-panels/target/proof/report.md | 比对旧版管理动作的确认、撤销浮层和失败状态；实际房管权限待授权 |
+| C09 发文字、表情包与输入法 | 表情浮层已对照；系统 IME 待外部验收 | c77aa98 · emote-surface/target/c09/review.html | 组合验收发言草稿、长列表和拒发后返回焦点；系统候选留实机 |
+| C10 声音面板、静音与试听 | 声音浮层转场和当前朗读已对照；旧队列快捷键在基线裁切 | 276adc7 · sound-queue/target/proof/review.html | 在组合 Release 复核可见声音按钮、隐藏队列与历史中的当前作业 |
+| C11 豆包连接、限流与回退授权 | 服务表单、保存和试听已修；内联编辑和参考录音布局待整合 | 91d8723 · voice-forms/target/forms/REPORT.md | 合入 preset-inline 后定向复核预设自动保存、取消、试听和服务详情 |
+| C12 Fish 账户、目录与自定义声音 | 服务表单、保存和试听已修；内联编辑和参考录音布局待整合 | 91d8723 · voice-forms/target/forms/REPORT.md | 合入 preset-inline 后定向复核预设自动保存、取消、试听和服务详情 |
+| C13 本地服务路径、起停与所有权 | 服务表单、保存和试听已修；内联编辑和参考录音布局待整合 | 91d8723 · voice-forms/target/forms/REPORT.md | 合入 preset-inline 后定向复核预设自动保存、取消、试听和服务详情 |
+| C14 dots 与 GPT-SoVITS 模型、参考音频 | 服务表单、保存和试听已修；内联编辑和参考录音布局待整合 | 91d8723 · voice-forms/target/forms/REPORT.md | 合入 preset-inline 后定向复核预设自动保存、取消、试听和服务详情 |
+| C15 通用连接、预设编辑与目录试听 | 服务表单、保存和试听已修；内联编辑和参考录音布局待整合 | 91d8723 · voice-forms/target/forms/REPORT.md | 合入 preset-inline 后定向复核预设自动保存、取消、试听和服务详情 |
+| C16 名字/正文词/表情词的读法 | 16 对普通实窗及 SQLite 重开已验；编辑框与图标有差异 | 9906aba · readings-rows/target/c16/paired-windows.json | dictionary-detail 补 150% 及选区、图标、非空表情对应素材 |
+| C17 消息筛选、门槛、入场及模板 | 高级页与恢复默认已验；SQLite 回滚和重试有证据 | 37bba89 · advanced-reset/target/evidence/RESULTS.md | 组合复核模板、阈值及音效操作；核对跳出后恢复的选择 |
+| C18 关键词音效与素材 | 高级页与恢复默认已验；SQLite 回滚和重试有证据 | 37bba89 · advanced-reset/target/evidence/RESULTS.md | 组合复核模板、阈值及音效操作；核对跳出后恢复的选择 |
+| C19 语言、草稿、保存重试 | 通用页普通入口已验；文件选择、剪贴板和启动项使用注入 | a19b601、72bc0b1 · ordinary-general-72bc0b1、general-qa-final-verified.log | general-finish 补视觉、禁用/失败及状态反馈，并在临时档案复核 |
+| C20 托盘、标题栏、DPI、前后台 | 托盘回调、最小化还原和退出草稿确认已验；Explorer 与休眠待外部验收 | c3f1b93 · tray-flow/target/c20/REPORT.md | 在最终组合验证窗口生命周期；人工图标选中、跨屏、休眠使用报告步骤 |
+| C21 自启动、配置导出/恢复、旧版导入 | 通用页普通入口已验；文件选择、剪贴板和启动项使用注入 | a19b601、72bc0b1 · ordinary-general-72bc0b1、general-qa-final-verified.log | general-finish 补视觉、禁用/失败及状态反馈，并在临时档案复核 |
+| C22 隐私、清除与诊断 | 通用页普通入口已验；文件选择、剪贴板和启动项使用注入 | a19b601、72bc0b1 · ordinary-general-72bc0b1、general-qa-final-verified.log | general-finish 补视觉、禁用/失败及状态反馈，并在临时档案复核 |
+| C23 开播、下播、标题/分区和状态 | 湖面内联标题编辑与取消后迟到回复已修 | 1734484 · console-inline/evidence/c23-c24/verification.md | 复测普通窗的编辑区域、开播取消、回收敏感信息；实服务待授权 |
+| C24 人脸验证与推流信息临时显示 | 湖面内联标题编辑与取消后迟到回复已修 | 1734484 · console-inline/evidence/c23-c24/verification.md | 复测普通窗的编辑区域、开播取消、回收敏感信息；实服务待授权 |
+| C25 OBS 配置、连接、码率、联动 | 宽预览已修；预览内容、底栏及素材仍有差异 | 00d4a6f · wide-obs/target/proof/report.md | 整合 preview-art 后从设置逐页复测连接、拖放、保存重开与失败反馈 |
+| C26 OBS 叠加层、同步、预览 | 宽预览已修；预览内容、底栏及素材仍有差异 | 00d4a6f · wide-obs/target/proof/report.md | 整合 preview-art 后从设置逐页复测连接、拖放、保存重开与失败反馈 |
+| C27 队列与旧命令的兼容边界 | 声音浮层转场和当前朗读已对照；旧队列快捷键在基线裁切 | 276adc7 · sound-queue/target/proof/review.html | 在组合 Release 复核可见声音按钮、隐藏队列与历史中的当前作业 |
+| C28 版本/官方地址与系统对话框 | 版本行和关于返回目的地已修；更新响应使用注入 | 72b548f、72bc0b1 · version-row/target/c28/version-rows.png、ordinary-general-72bc0b1 | 组合 Release 检查离线禁用和普通账号路径；不实际打开外部目标 |
 | Q01 桌面组合交互 | 待组合回归 | docs/NATIVE-RELEASE-GATES.md 中的历史运行 | 从普通窗口组合键鼠、IME、焦点、前后台与减少动效，补齐页面证据 |
 | O01 可直接采集的原生透明叠加层 | 待桌面全流程验收 | C26 网页输出与预览基线 | 复用真实配置和事件，普通设置切换网页与具名原生透明窗口；两种输出并存兼容。预览与原生输出共享绘制，验证透明度、阴影、动画、位置、缩放、后台生命周期，附 OBS 添加来源操作 |
 | R01 内部发行 | 待桌面及 O01 整合 | 78301ba 的包、哈希及空缓存重建记录 | 同一干净提交制作 x64 EXE、便携和源码包，空档案启动、离线重建、哈希与实机验收步骤 |
