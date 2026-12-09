@@ -223,6 +223,7 @@ struct Controller {
     prefs: DesktopPreferences,
     local_services: LocalServices,
     network_disabled: bool,
+    saved_account_qr: bool,
     isolated_preview: bool,
     #[cfg(feature = "native-login-trial")]
     native_login_trial: bool,
@@ -348,6 +349,12 @@ impl Application {
         Self::open_profile(data_dir, true, true, false)
     }
 
+    pub(crate) fn new_saved_account_profile(data_dir: PathBuf) -> Result<Self, String> {
+        let app = Self::new_isolated_preview(data_dir)?;
+        app.lock()?.saved_account_qr = true;
+        Ok(app)
+    }
+
     #[cfg(feature = "native-login-trial")]
     fn new_native_login_trial(data_dir: PathBuf) -> Result<Self, String> {
         // Keep the entire shared controller offline. Only the typed native
@@ -418,6 +425,7 @@ impl Application {
             prefs,
             local_services,
             network_disabled,
+            saved_account_qr: false,
             isolated_preview,
             #[cfg(feature = "native-login-trial")]
             native_login_trial,

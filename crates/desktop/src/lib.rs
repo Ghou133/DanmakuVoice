@@ -63,17 +63,48 @@ pub struct OfflinePreview {
     instance_id: uuid::Uuid,
 }
 
+/// QR operations borrow the window's controller and cannot outlive its profile lock.
+pub struct NativeAccountQr<'a>(&'a app::Application);
+
+impl NativeAccountQr<'_> {
+    pub fn start(&self) -> Result<NativeBiliQrAttempt, NativeBiliQrError> {
+        self.0.start_native_bili_qr()
+    }
+    pub fn status(&self, ticket: &NativeBiliQrAttempt) -> Option<NativeBiliQrStatus> {
+        self.0.native_bili_qr_status(ticket)
+    }
+    pub fn cancel(&self, ticket: &NativeBiliQrAttempt) -> bool {
+        self.0.cancel_native_bili_qr(ticket)
+    }
+    pub async fn advance(&self, ticket: &NativeBiliQrAttempt) -> Result<(), NativeBiliQrError> {
+        self.0.advance_native_bili_qr(ticket).await
+    }
+}
+
 impl OfflinePreview {
     pub fn open() -> Result<Self, String> {
         let profile = tempfile::Builder::new()
             .prefix("danmakuvoice-native-preview-")
             .tempdir()
             .map_err(|_| "无法创建独立预览目录 [DV-X13]".to_string())?;
-        Self::from_profile(native_profile::Profile::Temporary(profile))
+        Self::from_profile(native_profile::Profile::Temporary(profile), false)
     }
 
     /// User-selected persistent offline mode, separate from the legacy application.
     pub fn open_saved(parent: Option<&std::path::Path>) -> Result<Self, String> {
+        Self::open_saved_mode(parent, false)
+    }
+
+    /// Opens the same isolated, single-writer directory. No login starts at open.
+    pub fn open_account_profile(parent: Option<&std::path::Path>) -> Result<Self, String> {
+        Self::open_saved_mode(parent, true)
+    }
+
+    pub fn account_qr(&self) -> NativeAccountQr<'_> {
+        NativeAccountQr(&self.app)
+    }
+
+    fn open_saved_mode(parent: Option<&std::path::Path>, sign_in: bool) -> Result<Self, String> {
         let system;
         let parent = match parent {
             Some(parent) if parent.is_absolute() => parent,
@@ -83,15 +114,20 @@ impl OfflinePreview {
                 &system
             }
         };
-        Self::from_profile(native_profile::Profile::saved(parent)?)
+        Self::from_profile(native_profile::Profile::saved(parent)?, sign_in)
     }
 
     pub fn is_saved_profile(&self) -> bool {
         matches!(self._profile, native_profile::Profile::Saved { .. })
     }
 
-    fn from_profile(profile: native_profile::Profile) -> Result<Self, String> {
-        let app = app::Application::new_isolated_preview(profile.path().to_path_buf())?;
+    fn from_profile(profile: native_profile::Profile, sign_in: bool) -> Result<Self, String> {
+        let path = profile.path().to_path_buf();
+        let app = if sign_in {
+            app::Application::new_saved_account_profile(path)?
+        } else {
+            app::Application::new_isolated_preview(path)?
+        };
         Ok(Self {
             app,
             _profile: profile,

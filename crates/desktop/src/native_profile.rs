@@ -109,6 +109,31 @@ mod tests {
     use crate::preview_readings::{ReadingEdit, ReadingGroup, ReadingPair};
     use crate::{OfflinePreview, PreviewAction};
 
+    #[test]
+    fn saved_account_window_holds_the_writer_during_qr() {
+        let parent = tempfile::tempdir().unwrap();
+        let saved = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        assert!(saved.app.start_native_bili_qr().is_err());
+        drop(saved);
+        let account = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let qr = account.account_qr();
+        let ticket = qr.start().expect("reserve without network");
+        assert!(matches!(
+            qr.status(&ticket),
+            Some(crate::NativeBiliQrStatus::Preparing)
+        ));
+        assert!(OfflinePreview::open_saved(Some(parent.path())).is_err());
+        assert!(qr.cancel(&ticket));
+        assert!(matches!(
+            qr.status(&ticket),
+            Some(crate::NativeBiliQrStatus::Canceled)
+        ));
+        drop(account);
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        assert!(reopened.app.native_bili_qr_status(&ticket).is_none());
+        assert!(reopened.app.start_native_bili_qr().is_err());
+    }
+
     #[tokio::test]
     async fn saved_native_profile_reopens_settings_and_retires_restore_confirmations() {
         let parent = tempfile::tempdir().unwrap();

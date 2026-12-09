@@ -12,6 +12,10 @@ pub struct NativeLoginTrial {
 }
 
 impl NativeLoginTrial {
+    pub fn account_qr(&self) -> crate::NativeAccountQr<'_> {
+        crate::NativeAccountQr(&self.app)
+    }
+
     #[cfg(feature = "native-receive-trial")]
     pub(super) fn receive_application(&self) -> &Application {
         &self.app
