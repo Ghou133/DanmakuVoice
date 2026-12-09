@@ -72,18 +72,30 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
+    doubao_resume: bool,
+    doubao_sign_in: bool,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
+    service_status: [(String, bool, bool); 2],
     local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
 }
 
 pub enum VoiceAction {
+    ResumeDoubao(u64),
+    BeginDoubao(u64),
+    Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
     NewDots(String),
     ScanModels(String),
     Reference(String),
     ModelReference(String),
     Speech(bool),
+    Service(
+        u64,
+        LocalServiceKind,
+        String,
+        danmakuvoice::preview_presets::LocalServiceAction,
+    ),
     ChooseDirectory(u64, LocalServiceKind),
     ClearDirectory(u64, LocalServiceKind),
     AddConnection(u64, LocalServiceKind),
@@ -289,9 +301,17 @@ impl VoicePanel {
             });
         }
         let local_connections = ["dots", "gpt_sovits"].map(|provider| {
-            conns
-                .iter()
-                .find(|conn| conn["settings"]["provider"].as_str() == Some(provider))
+            let preferred = s["rules"]["preferred_presets"][provider].as_str();
+            let candidates = || presets.iter().filter(|p| p["provider"] == provider);
+            let chosen = candidates()
+                .find(|p| preferred == p["id"].as_str())
+                .or_else(|| candidates().find(|p| selected == p["id"].as_str()))
+                .or_else(|| candidates().next())
+                .and_then(|p| p["connection_id"].as_str())
+                .and_then(|id| index.get(id).copied())
+                .filter(|c| c["settings"]["provider"] == provider);
+            chosen
+                .or_else(|| conns.iter().find(|c| c["settings"]["provider"] == provider))
                 .and_then(|c| c["id"].as_str())
                 .map(str::to_owned)
         });
@@ -303,7 +323,23 @@ impl VoicePanel {
             .unwrap_or_default();
         Ok(Self {
             bindings,
+            doubao_sign_in: s["native_doubao_sign_in"].as_bool() == Some(true),
+            doubao_resume: matches!(
+                s["doubao_pause_reason"].as_str(),
+                Some("rate_limited" | "account_blocked")
+            ) && s["doubao_login_expired"].as_bool() != Some(true)
+                && conns
+                    .iter()
+                    .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true),
             rows,
+            service_status: ["dots", "gpt_sovits"].map(|key| {
+                let slot = &s["local_services"][key];
+                (
+                    slot["message"].as_str().unwrap_or_default().to_owned(),
+                    slot["owned"] == true,
+                    matches!(slot["state"].as_str(), Some("starting" | "checking")),
+                )
+            }),
             local_directories: ["dots", "gpt_sovits"].map(|key| {
                 s["local_services"][key]["directory"]
                     .as_str()
@@ -332,6 +368,9 @@ impl VoicePanel {
             english,
             ready,
         )
+    }
+    pub fn service_starting(&self) -> bool {
+        self.service_status.iter().any(|(_, _, starting)| *starting)
     }
     pub fn current_name(&self) -> Option<&str> {
         self.rows
@@ -374,6 +413,34 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        if self.doubao_sign_in {
+            let button = ui.add_enabled(
+                enabled,
+                egui::Button::new(if english {
+                    "Sign in to Doubao"
+                } else {
+                    "豆包扫码登录"
+                }),
+            );
+            witness("doubao-sign-in", &button);
+            if button.clicked() {
+                action = Some(VoiceAction::BeginDoubao(revision));
+            }
+        }
+        if self.doubao_resume {
+            let resume = ui.add_enabled(
+                enabled,
+                egui::Button::new(if english {
+                    "Resume Doubao speech"
+                } else {
+                    "恢复豆包播报"
+                }),
+            );
+            witness("resume-doubao", &resume);
+            if resume.clicked() {
+                action = Some(VoiceAction::ResumeDoubao(revision));
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             for ((kind, label), configured) in [
                 (LocalServiceKind::Dots, "dots.tts"),
@@ -438,9 +505,29 @@ impl VoicePanel {
         .into_iter()
         .zip(self.local_connections.iter().zip(&self.local_directories))
         {
-            if connection.is_none() {
+            let Some(id) = connection else {
                 continue;
-            }
+            };
+            let (message, owned, starting) =
+                &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
+            ui.horizontal_wrapped(|ui| {
+                use danmakuvoice::preview_presets::LocalServiceAction::*;
+                ui.label(label);
+                for (op, zh, en, available) in [
+                    (Check, "检查", "Check", true),
+                    (Start, "启动", "Start", !owned && !starting),
+                    (Stop, "停止", "Stop", *owned),
+                ] {
+                    let button = ui.add_enabled(
+                        enabled && available,
+                        egui::Button::new(if english { en } else { zh }),
+                    );
+                    if button.clicked() {
+                        action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
+                    }
+                }
+                ui.weak(message);
+            });
             ui.horizontal_wrapped(|ui| {
                 let button = ui.add_enabled(
                     enabled,
@@ -475,6 +562,21 @@ impl VoicePanel {
         }
         ui.separator();
         if self.rows.is_empty() {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Play test tone"
+                    } else {
+                        "播放测试音"
+                    }),
+                )
+                .clicked()
+            {
+                action = Some(VoiceAction::Audition(
+                    danmakuvoice::preview_sounds::LakeAudition::Tone,
+                ));
+            }
             ui.label(if english {
                 "No saved voices"
             } else {
@@ -491,6 +593,26 @@ impl VoicePanel {
                 .show(ui, |ui| {
                     for row in &self.rows {
                         ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .push_id(("audition", &row.id), |ui| {
+                                    ui.add_enabled(
+                                        enabled,
+                                        egui::Button::new(if english {
+                                            "Preview"
+                                        } else {
+                                            "试听"
+                                        }),
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = Some(VoiceAction::Audition(
+                                    danmakuvoice::preview_sounds::LakeAudition::Preset(
+                                        row.id.clone(),
+                                    ),
+                                ));
+                            }
                             if row.fields.is_some()
                                 && ui
                                     .push_id(("edit", &row.id), |ui| {
@@ -607,6 +729,31 @@ mod tests {
             );
             output.textures_delta.clear();
             action
+        }
+    }
+
+    #[test]
+    fn only_recoverable_doubao_pauses_offer_a_revision_bound_resume() {
+        for (reason, expired, authorized, expected) in [
+            ("rate_limited", false, true, true),
+            ("account_blocked", false, true, true),
+            ("authentication", true, true, false),
+            ("rate_limited", false, false, false),
+        ] {
+            let snapshot = json!({"presets":[], "connections":[{"settings":{"provider":"doubao"},"has_credential":authorized}],
+                "doubao_pause_reason":reason,"doubao_login_expired":expired});
+            let model = VoicePanel::read(&snapshot).unwrap();
+            assert_eq!(model.doubao_resume, expected);
+            let mut click = click_frames("resume-doubao", 57);
+            click(&model, true, None);
+            click(&model, true, Some(true));
+            assert_eq!(
+                matches!(
+                    click(&model, true, Some(false)),
+                    Some(VoiceAction::ResumeDoubao(57))
+                ),
+                expected
+            );
         }
     }
 

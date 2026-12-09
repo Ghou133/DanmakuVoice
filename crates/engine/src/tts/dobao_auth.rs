@@ -146,6 +146,11 @@ impl DoubaoQrAuth {
         Self::with_origin(Url::parse(ORIGIN).expect("fixed Doubao origin is valid"))
     }
 
+    #[cfg(feature = "qa-fixtures")]
+    pub fn loopback_fixture(port: u16) -> Result<Self, TtsError> {
+        Self::with_origin(Url::parse(&format!("http://127.0.0.1:{port}")).expect("loopback origin"))
+    }
+
     fn with_origin(origin: Url) -> Result<Self, TtsError> {
         if !matches!(origin.scheme(), "https" | "http") || origin.host_str().is_none() {
             return Err(configuration("登录服务地址无效"));

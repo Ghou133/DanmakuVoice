@@ -24,11 +24,13 @@ mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
 mod dots_form;
+mod doubao_scan;
 mod exit;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
 mod history;
+mod lake_volume;
 #[cfg(feature = "qa-fixtures")]
 mod live_fixture;
 #[cfg(feature = "qa-fixtures")]
@@ -351,6 +353,7 @@ struct App {
     fallback: fonts::SystemFallback,
     history: history::HistoryPane,
     glass: danmaku_native_scene::GlassBackdrop,
+    lake_volume: lake_volume::LakeVolume,
     voice_open: bool,
     audience: audience::Pane,
     editing_preset: Option<String>,
@@ -807,7 +810,12 @@ impl eframe::App for App {
             return;
         }
         if let Some(b) = self.bridge.as_mut() {
+            b.poll_doubao(&ctx);
+            b.poll_lake_audition();
             b.refresh_account();
+            if self.voice_open {
+                b.refresh_services(&ctx);
+            }
             let was_pending = b.pending;
             if let Some(v) = b.receive() {
                 if self
@@ -1172,6 +1180,22 @@ impl eframe::App for App {
             } else {
                 self.audience.clear();
             }
+            let voice_button = rect(785., 634., 160., 35.);
+            let volume_bounds = rect(785., 673., 160., 29.);
+            let voice_dock = voice_button.union(volume_bounds);
+            let dock_active = !self.drawer
+                && !self.voice_open
+                && !self.audience.open()
+                && self.bridge.as_ref().is_some_and(|b| b.view.is_some());
+            if dock_active
+                && let Some(b) = &mut self.bridge
+                && let Some(v) = &b.view
+                && let Some(action) =
+                    self.lake_volume
+                        .show(ui, volume_bounds, voice_dock, v, b.pending)
+            {
+                b.submit(action);
+            }
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if active
                 && !self.drawer
@@ -1181,6 +1205,7 @@ impl eframe::App for App {
                     || !ctx
                         .pointer_hover_pos()
                         .is_some_and(|p| danmaku_native_scene::history_list_rect(r).contains(p)))
+                && !(dock_active && ui.rect_contains_pointer(voice_dock))
                 && scroll.abs() > 1.
             {
                 let deep = scroll < 0.;
@@ -1449,10 +1474,7 @@ impl eframe::App for App {
                     .voices
                     .current_name()
                     .unwrap_or(tr("还没有声音", "No voices yet"));
-                if ui
-                    .put(rect(785., 634., 160., 35.), egui::Button::new(name))
-                    .clicked()
-                {
+                if ui.put(voice_button, egui::Button::new(name)).clicked() {
                     if self.drawer {
                         self.leave.request(Nav::Voice, now);
                     } else {
@@ -1461,6 +1483,12 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                if let Some(b) = &mut self.bridge {
+                    b.doubao_scan.retire();
+                }
+                if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.lake_cancel.as_ref()) {
+                    cancel.cancel();
+                }
                 self.voice_editor.cancel_removal();
                 self.awaiting_reference = None;
                 self.model_form = None;
@@ -1480,7 +1508,11 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                if let Some(form) = &mut self.model_form {
+                let show_scan = b.doubao_scan.active();
+                b.doubao_scan.show(&mut child, english);
+                if show_scan {
+                    // The challenge and cancel action occupy the voice sheet.
+                } else if let Some(form) = &mut self.model_form {
                     match form.show(&mut child, v.revision, english, !b.pending, || {
                         sound_file::choose_reference(frame)
                     }) {
@@ -1566,12 +1598,37 @@ impl eframe::App for App {
                         self.voice_editor = Default::default();
                     }
                 } else {
-                    match v
-                        .voices
-                        .ui(&mut child, v.english, !b.pending, v.speech, v.revision)
-                    {
+                    if let Some(cancel) = &b.lake_cancel {
+                        if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                            cancel.cancel();
+                        }
+                    } else if let Some(result) = &b.lake_result {
+                        child.label(match result {
+                            Ok(()) => tr("试听完成", "Preview finished"),
+                            Err(error) => error.as_str(),
+                        });
+                    }
+                    match v.voices.ui(
+                        &mut child,
+                        v.english,
+                        !b.pending && b.lake_cancel.is_none(),
+                        v.speech,
+                        v.revision,
+                    ) {
+                        Some(voices::VoiceAction::BeginDoubao(revision)) => {
+                            b.begin_doubao(revision)
+                        }
+                        Some(voices::VoiceAction::ResumeDoubao(revision)) => {
+                            b.resume_doubao(revision)
+                        }
+                        Some(voices::VoiceAction::Audition(target)) => {
+                            b.audition_lake(target, v.revision)
+                        }
                         Some(voices::VoiceAction::Speech(value)) => {
                             b.submit(danmakuvoice::PreviewAction::Speech(value))
+                        }
+                        Some(voices::VoiceAction::Service(rev, kind, id, action)) => {
+                            b.control_local_service(rev, kind, id, action)
                         }
                         Some(voices::VoiceAction::ChooseDirectory(revision, kind)) => b
                             .choose_local_directory(revision, kind, || {
@@ -2508,6 +2565,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 fallback: Default::default(),
                 history: Default::default(),
                 glass: Default::default(),
+                lake_volume: Default::default(),
                 voice_open: false,
                 audience: Default::default(),
                 editing_preset: None,
@@ -2588,6 +2646,7 @@ mod navigation_tests {
             fallback: Default::default(),
             history: Default::default(),
             glass: Default::default(),
+            lake_volume: Default::default(),
             voice_open: false,
             audience: Default::default(),
             editing_preset: None,

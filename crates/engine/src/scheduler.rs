@@ -97,6 +97,7 @@ enum Command {
         prepared: Option<Arc<PreparedPlayback>>,
         reply: oneshot::Sender<Result<u64, SubmitError>>,
     },
+    CancelJob(u64, oneshot::Sender<()>),
     SkipCurrent(oneshot::Sender<()>),
     ClearPending(oneshot::Sender<()>),
     JumpTo(u64, oneshot::Sender<bool>),
@@ -160,6 +161,11 @@ impl SchedulerHandle {
         rx.await.map_err(|_| SubmitError::Stopped)?
     }
 
+    /// Cancel exactly the supplied job, preserving other producers and FIFO order.
+    pub async fn cancel_job(&self, id: u64) -> Result<(), &'static str> {
+        self.send_unit(|reply| Command::CancelJob(id, reply)).await
+    }
+
     pub async fn skip_current(&self) -> Result<(), &'static str> {
         self.send_unit(Command::SkipCurrent).await
     }
@@ -197,7 +203,7 @@ impl SchedulerHandle {
 
     async fn send_unit(
         &self,
-        make: fn(oneshot::Sender<()>) -> Command,
+        make: impl FnOnce(oneshot::Sender<()>) -> Command,
     ) -> Result<(), &'static str> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(make(tx)).await.map_err(|_| "调度器已关闭")?;
@@ -317,6 +323,17 @@ impl Scheduler {
                                     Ok(id)
                                 };
                             let _ = reply.send(result);
+                        }
+                        Command::CancelJob(id, reply) => {
+                            if self.current.as_ref().is_some_and(|current| current.job.id == id) {
+                                self.cancel_current(JobState::Skipped, "已取消");
+                                self.start_next();
+                            } else if let Some(i) = self.pending.iter().position(|job| job.id == id) {
+                                self.pending.remove(i);
+                                self.record(id, JobState::Cleared, "已取消");
+                            }
+                            self.publish();
+                            let _ = reply.send(());
                         }
                         Command::SkipCurrent(reply) => {
                             self.cancel_current(JobState::Skipped, "已跳过当前整条播报");
@@ -494,6 +511,25 @@ mod tests {
         handle.skip_current().await.unwrap();
         assert!(observed.load(Ordering::Acquire));
         assert!(handle.state.borrow().current.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelling_one_preview_preserves_other_producers_fifo() {
+        let (started, mut starts) = mpsc::channel(4);
+        let queue = spawn(Arc::new(WaitingExecutor { started }));
+        queue.start().await.unwrap();
+        let current = queue.submit(preview(), JobOrigin::Audition).await.unwrap();
+        assert_eq!(starts.recv().await, Some(current));
+        let first = queue.submit(preview(), JobOrigin::Live).await.unwrap();
+        let removed = queue.submit(preview(), JobOrigin::Audition).await.unwrap();
+        let second = queue.submit(preview(), JobOrigin::Live).await.unwrap();
+        queue.cancel_job(removed).await.unwrap();
+        queue.cancel_job(current).await.unwrap();
+        assert_eq!(starts.recv().await, Some(first));
+        queue.cancel_job(removed).await.unwrap();
+        queue.skip_current().await.unwrap();
+        assert_eq!(starts.recv().await, Some(second));
+        queue.stop_all().await.unwrap();
     }
 
     #[tokio::test]

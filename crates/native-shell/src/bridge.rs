@@ -3,7 +3,9 @@
 //! explicitly offline facade can be invoked from this window.
 use danmakuvoice::preview_presets::DotsReference;
 use danmakuvoice::preview_restore::PreparedRestore;
-use danmakuvoice::preview_sounds::{AssetAudition, AuditionOutput, CancellationToken};
+use danmakuvoice::preview_sounds::{
+    AssetAudition, AuditionOutput, CancellationToken, LakeAudition,
+};
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -115,11 +117,19 @@ enum Command {
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
+    ResumeDoubao(u64),
+    DoubaoQr(crate::doubao_scan::Request),
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
     LoadModelReference(u64, String),
     SelectModel(u64, String, ModelPair),
     SaveModel(Box<ModelVoice>),
+    LakeAudition(
+        LakeAudition,
+        u64,
+        CancellationToken,
+        std::sync::mpsc::Sender<Result<(), String>>,
+    ),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
     Overlay(u64, danmakuvoice::preview_obs::OverlayAction),
@@ -136,6 +146,12 @@ enum Command {
     ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
     AddDots(danmakuvoice::preview_presets::NewDotsVoice),
+    Service(
+        u64,
+        danmakuvoice::preview_presets::LocalServiceKind,
+        String,
+        danmakuvoice::preview_presets::LocalServiceAction,
+    ),
     LocalDirectory(
         u64,
         danmakuvoice::preview_presets::LocalServiceKind,
@@ -250,8 +266,13 @@ pub struct Bridge {
     tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    service_poll: std::time::Instant,
     pub pending: bool,
+    pub(crate) doubao_scan: crate::doubao_scan::Scan,
     pub audition_cancel: Option<CancellationToken>,
+    lake_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub lake_cancel: Option<CancellationToken>,
+    pub lake_result: Option<Result<(), String>>,
     pub audition_result: Option<Result<(), String>>,
     pub view: Option<View>,
     pub error: Option<String>,
@@ -477,6 +498,7 @@ impl Bridge {
                 ))
             });
             // The metadata sent to the GUI neither owns nor extends this lease.
+            let output = Arc::new(output);
             let mut backup_lease = None;
             let mut room_task: Option<tokio::task::JoinHandle<()>> = None;
             // Keep the controller runtime polling while the window awaits user input.
@@ -492,6 +514,18 @@ impl Bridge {
                     #[cfg(test)]
                     Command::RuntimeHandle(out) => {
                         out.send(runtime.handle().clone()).unwrap();
+                    }
+                    Command::LakeAudition(request, revision, cancel, tx) => {
+                        let controller = controller.clone();
+                        let output = output.clone();
+                        let wake = ctx.clone();
+                        runtime.spawn(async move {
+                            let result = controller
+                                .audition_lake(request, revision, &output, cancel)
+                                .await;
+                            let _ = tx.send(result);
+                            wake.request_repaint();
+                        });
                     }
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
@@ -614,6 +648,11 @@ impl Bridge {
                             .block_on(controller.add_dots_voice(edit))
                             .and_then(View::read),
                     )),
+                    Command::Service(rev, kind, id, action) => send(Reply::View(
+                        runtime
+                            .block_on(controller.control_local_service(rev, kind, &id, action))
+                            .and_then(View::read),
+                    )),
                     Command::LocalDirectory(revision, kind, path) => send(Reply::View(
                         runtime
                             .block_on(controller.save_local_directory(revision, kind, path))
@@ -725,6 +764,18 @@ impl Bridge {
                             controller.snapshot_since(None).and_then(View::read),
                         ));
                     }
+                    Command::DoubaoQr(request) => {
+                        let profile = controller.clone();
+                        let wake = ctx.clone();
+                        runtime.spawn(async move {
+                            request.run(&profile, &wake).await;
+                        });
+                    }
+                    Command::ResumeDoubao(revision) => send(Reply::View(
+                        runtime
+                            .block_on(controller.resume_doubao(revision))
+                            .and_then(View::read),
+                    )),
                     Command::Refresh => send(Reply::View(
                         controller.snapshot_since(None).and_then(View::read),
                     )),
@@ -739,6 +790,7 @@ impl Bridge {
                 task.abort();
                 let _ = runtime.block_on(controller.stop_account_room());
             }
+            runtime.block_on(controller.close_native_services());
             if let Some(task) = login_task {
                 runtime.block_on(task).expect("saved account worker failed");
             }
@@ -757,8 +809,13 @@ impl Bridge {
             account_changed,
             result,
             stop,
+            service_poll: std::time::Instant::now(),
             pending: true,
+            doubao_scan: Default::default(),
             audition_cancel: None,
+            lake_reply: None,
+            lake_cancel: None,
+            lake_result: None,
             audition_result: None,
             view: None,
             error: None,
@@ -794,6 +851,30 @@ impl Bridge {
     pub(crate) fn stop_room(&mut self) {
         if let Some(room) = &self.room {
             self.queue_change(Command::StopRoom(room.session));
+        }
+    }
+    pub fn control_local_service(
+        &mut self,
+        revision: u64,
+        kind: danmakuvoice::preview_presets::LocalServiceKind,
+        id: String,
+        action: danmakuvoice::preview_presets::LocalServiceAction,
+    ) {
+        self.queue_change(Command::Service(revision, kind, id, action));
+    }
+    pub fn refresh_services(&mut self, ctx: &eframe::egui::Context) {
+        if !self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.voices.service_starting())
+        {
+            return;
+        }
+        let interval = std::time::Duration::from_millis(500);
+        ctx.request_repaint_after(interval);
+        if !self.pending && self.service_poll.elapsed() >= interval {
+            self.service_poll = std::time::Instant::now();
+            self.queue_change(Command::Refresh);
         }
     }
     pub(crate) fn refresh_room(&mut self) {
@@ -1367,6 +1448,62 @@ impl Bridge {
     ) {
         self.queue_change(Command::DictionaryVoice(edit));
     }
+    pub(crate) fn poll_doubao(&mut self, ctx: &eframe::egui::Context) {
+        if self.doubao_scan.poll(ctx) {
+            self.account_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn begin_doubao(&mut self, revision: u64) {
+        if self.pending || self.doubao_scan.active() {
+            return;
+        }
+        let request = self.doubao_scan.start(revision);
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(Command::DoubaoQr(request));
+        }
+    }
+
+    pub fn resume_doubao(&mut self, revision: u64) {
+        self.queue_change(Command::ResumeDoubao(revision));
+    }
+
+    pub fn audition_lake(&mut self, target: LakeAudition, revision: u64) {
+        if self.lake_cancel.is_some() || self.pending {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancellationToken::new();
+        self.lake_result = None;
+        if self.tx.as_ref().is_some_and(|q| {
+            q.try_send(Command::LakeAudition(target, revision, cancel.clone(), tx))
+                .is_ok()
+        }) {
+            self.lake_reply = Some(rx);
+            self.lake_cancel = Some(cancel);
+        } else {
+            self.lake_result = Some(Err("试听请求未送达 / Preview request not accepted".into()));
+        }
+    }
+
+    pub fn poll_lake_audition(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.lake_reply else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("试听已中断 / Preview interrupted".into()),
+        };
+        self.lake_reply = None;
+        self.lake_cancel = None;
+        if result.is_err() {
+            // A provider rejection may have changed the runtime pause status.
+            self.account_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.lake_result = Some(result);
+    }
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
     }
@@ -1383,6 +1520,9 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.lake_cancel {
+            cancel.cancel();
+        }
         if let Some(cancel) = &self.audition_cancel {
             cancel.cancel();
         }
@@ -2767,3 +2907,6 @@ fn voice_fixture_is_opt_in_and_bridge_waits_for_validated_receipt() {
     demo_cleanup.finish(Duration::from_secs(2)).unwrap();
     normal_cleanup.finish(Duration::from_secs(2)).unwrap();
 }
+
+#[cfg(all(test, windows, feature = "qa-fixtures"))]
+mod lake_audio_tests;

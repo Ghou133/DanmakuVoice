@@ -38,8 +38,16 @@ fn require_revision(state: &Controller, revision: u64) -> Result<(), String> {
         || state.reconfiguring
         || state.connecting
         || state.live.is_some()
-        || state.scheduler.is_some()
-        || state.audio.is_some()
+        || state.stopping
+        || state.scheduler.as_ref().is_some_and(|scheduler| {
+            let updates = scheduler.state();
+            let queue = updates.borrow();
+            queue.current.is_some() || !queue.pending.is_empty()
+        })
+        || state
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.writer.queued_samples() > 0)
     {
         return Err("只能在未接收或播放的隔离预览中恢复配置".into());
     }
@@ -114,6 +122,57 @@ mod tests {
         preview.snapshot_since(None).unwrap()["config_revision"]
             .as_u64()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn restore_checks_playback_activity_at_review_and_confirmation() {
+        use danmakuvoice_engine::{
+            audio::AudioWriter,
+            playback::{PlaybackExecutor, PreparedPlayback},
+            scheduler::{self, JobOrigin},
+        };
+        use std::{sync::Arc, time::Duration};
+
+        let preview = OfflinePreview::open().unwrap();
+        let file = preview.export_configuration_preview().await.unwrap();
+        let rev = revision(&preview);
+        let reviewed = preview.prepare_restore(rev, file.path()).await.unwrap();
+        let pcm = AudioWriter::memory_fixture(48_000, 65_536);
+        let ffmpeg = crate::embedded_ffmpeg::ensure(preview._profile.path()).unwrap();
+        let actor = scheduler::spawn(Arc::new(
+            PlaybackExecutor::new(pcm.clone(), &ffmpeg).unwrap(),
+        ));
+        preview.app.lock().unwrap().scheduler = Some(actor.clone());
+        actor.start().await.unwrap();
+        let (sample, plan) = PreparedPlayback::output_test();
+        actor
+            .submit_prepared(sample, JobOrigin::Audition, plan)
+            .await
+            .unwrap();
+
+        assert!(preview.prepare_restore(rev, file.path()).await.is_err());
+        assert!(preview.restore_prepared(reviewed).await.is_err());
+
+        let mut heard = false;
+        let updates = actor.state();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while updates.borrow().current.is_some() {
+                let mut frame = vec![0.; pcm.queued_samples()];
+                if !frame.is_empty() {
+                    pcm.fill_fixture_output(&mut frame);
+                    heard |= frame.iter().any(|s| s.abs() > 0.001);
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(heard);
+        let reviewed = preview
+            .prepare_restore(revision(&preview), file.path())
+            .await
+            .unwrap();
+        preview.restore_prepared(reviewed).await.unwrap();
     }
 
     #[tokio::test]

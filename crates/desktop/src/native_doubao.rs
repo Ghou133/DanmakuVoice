@@ -1,0 +1,228 @@
+//! One explicit native QR attempt. The controller owns the session, credential
+//! and SQLite writes. The window receives only the current visual and status.
+use super::*;
+use crate::OfflinePreview;
+
+pub enum ScanUpdate {
+    Issued {
+        png: Zeroizing<Vec<u8>>,
+        expires_at: Instant,
+    },
+    Scanned,
+}
+
+struct Attempt<'a> {
+    app: &'a Application,
+    generation: u64,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.app.lock()
+            && state.qr_generation == self.generation
+        {
+            state.cancel_qr();
+        }
+    }
+}
+
+impl OfflinePreview {
+    pub async fn scan_doubao(
+        &self,
+        revision: u64,
+        cancel: CancellationToken,
+        update: impl FnMut(ScanUpdate) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let auth = DoubaoQrAuth::new().map_err(display)?;
+        self.scan_doubao_with(&auth, revision, cancel, update).await
+    }
+
+    #[cfg(feature = "qa-native-login")]
+    pub async fn scan_doubao_fixture(
+        &self,
+        auth: &DoubaoQrAuth,
+        revision: u64,
+        cancel: CancellationToken,
+        update: impl FnMut(ScanUpdate) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.scan_doubao_with(auth, revision, cancel, update).await
+    }
+
+    async fn scan_doubao_with(
+        &self,
+        auth: &DoubaoQrAuth,
+        revision: u64,
+        cancel: CancellationToken,
+        mut update: impl FnMut(ScanUpdate) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err("扫码已取消 / Sign-in cancelled".into());
+        }
+        let (generation, retired) = self.app.reserve_doubao(None, Some((revision, &cancel)))?;
+        let _attempt = Attempt {
+            app: &self.app,
+            generation,
+        };
+        let run = async {
+            self.app
+                .issue_doubao(auth, generation, retired.clone())
+                .await?;
+            let (session, png) = {
+                let state = self.app.lock()?;
+                if state.qr_generation != generation {
+                    return Err("扫码已取消".into());
+                }
+                let png = state
+                    .qr
+                    .image_data_url
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix("data:image/png;base64,"))
+                    .ok_or("二维码不可用")?;
+                let png = Zeroizing::new(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(png)
+                        .map_err(display)?,
+                );
+                (state.doubao_qr.clone().ok_or("二维码不可用")?, png)
+            };
+            let expires_at = Instant::now() + session.lock().await.expires_in();
+            drop(session);
+            update(ScanUpdate::Issued { png, expires_at })?;
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if Instant::now() >= expires_at {
+                    return Err("二维码已过期 / QR code expired".into());
+                }
+                self.app
+                    .poll_doubao_with(auth, Some((generation, revision)))
+                    .await?;
+                let state = self.app.lock()?;
+                if state.qr_generation != generation {
+                    return Err("扫码已取消".into());
+                }
+                match state.qr.status {
+                    "complete" => return Ok(()),
+                    "expired" => return Err("二维码已过期 / QR code expired".into()),
+                    "scanned" => update(ScanUpdate::Scanned)?,
+                    _ => {}
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err("扫码已取消 / Sign-in cancelled".into()),
+            _ = retired.cancelled() => Err("扫码已取消 / Sign-in cancelled".into()),
+            result = run => result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    async fn fixture(outcomes: &[&'static str]) -> (DoubaoQrAuth, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let auth = DoubaoQrAuth::loopback_fixture(listener.local_addr().unwrap().port()).unwrap();
+        let outcomes = outcomes.to_vec();
+        let server = tokio::spawn(async move {
+            for state in outcomes {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                let route = lines.next_line().await.unwrap().unwrap();
+                let (path, body) = if state == "issue" {
+                    (
+                        "get_qrcode",
+                        serde_json::json!({"data":{"token":"invented","qrcode_index_url":"https://example.invalid/fixture"}}),
+                    )
+                } else {
+                    (
+                        "check_qrconnect",
+                        serde_json::json!({"data":{"status":state}}),
+                    )
+                };
+                assert!(route.starts_with(&format!("GET /passport/web/{path}/?")));
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let cookie = if state == "confirmed" {
+                    "Set-Cookie: sessionid=fixture-only; Path=/\r\n"
+                } else {
+                    ""
+                };
+                let body = body.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        (auth, server)
+    }
+
+    #[tokio::test]
+    async fn native_doubao_denial_expiry_cancel_and_retry_reopen_the_expected_profile() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let snapshot = profile.snapshot_since(None).unwrap();
+        let rev = snapshot["config_revision"].as_u64().unwrap();
+        for outcome in ["cancel", "refused", "expired", "confirmed"] {
+            let routes = if outcome == "cancel" {
+                vec!["issue"]
+            } else {
+                vec!["issue", outcome]
+            };
+            let (auth, server) = fixture(&routes).await;
+            let cancel = CancellationToken::new();
+            let mut issued = 0;
+            let result = profile
+                .scan_doubao_with(&auth, rev, cancel.clone(), |event| {
+                    if let ScanUpdate::Issued { png, expires_at } = event {
+                        assert!(png.starts_with(b"\x89PNG") && expires_at > Instant::now());
+                        issued += 1;
+                        if outcome == "cancel" {
+                            cancel.cancel();
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+            server.await.unwrap();
+            assert_eq!(issued, 1);
+            assert_eq!(
+                result.is_ok(),
+                outcome == "confirmed",
+                "{outcome}: {result:?}"
+            );
+            let snapshot = profile.snapshot_since(None).unwrap();
+            let connected = snapshot["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true);
+            assert_eq!(connected, outcome == "confirmed");
+        }
+        drop(profile);
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let view = reopened.snapshot_since(None).unwrap();
+        assert!(view["presets"].as_array().unwrap().iter().any(|p| p["provider"] == "doubao" && p["id"] == view["rules"]["default_preset_id"]));
+        let (auth, server) = fixture(&[]).await;
+        assert!(
+            reopened
+                .scan_doubao_with(
+                    &auth,
+                    view["config_revision"].as_u64().unwrap(),
+                    CancellationToken::new(),
+                    |_| panic!("offline profile issued QR")
+                )
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
+    }
+}
