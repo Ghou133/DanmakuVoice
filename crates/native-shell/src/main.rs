@@ -641,6 +641,9 @@ impl App {
         let Some(dest) = self.leave.dest else {
             return;
         };
+        if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.room_cancel.as_ref()) {
+            cancel.cancel();
+        }
         let timed_out = self.leave.timed_out(Instant::now());
         if !timed_out
             && dest == Nav::Exit
@@ -837,6 +840,11 @@ impl eframe::App for App {
                     self.options.day = day;
                 }
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
+            }
+            b.refresh_room();
+            if std::mem::take(&mut b.entered) {
+                self.options.setup = false;
+                self.leave.request(Nav::CloseDrawer, Instant::now());
             }
             if let Some(result) = b.alias_reply.take()
                 && let Some(view) = &b.view
@@ -1229,6 +1237,16 @@ impl eframe::App for App {
                         #[cfg(not(feature = "qa-fixtures"))]
                         let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
                         label
+                    } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_ref()) {
+                        match room.status {
+                            "connected" => tr("正在接收", "Receiving"),
+                            "connecting" => tr("正在连接直播间", "Connecting"),
+                            "reconnecting" => tr("正在重连", "Reconnecting"),
+                            "session_expired" => tr("登录已失效", "Sign-in expired"),
+                            "room_not_found" => tr("未找到直播间", "Room not found"),
+                            _ if room.running => tr("等待直播间", "Waiting for room"),
+                            _ => tr("接收已停止", "Reception stopped"),
+                        }
                     } else if self.options.fixture {
                         tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
                     } else {
@@ -1239,7 +1257,16 @@ impl eframe::App for App {
                 );
             }
             if !scene.deep {
-                let (spoken, progress) = ("waiting for the first word…", None);
+                let incoming = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.room.as_ref())
+                    .and_then(|room| room.latest.as_ref())
+                    .map(|event| history::lake_event_text(event, english));
+                let (spoken, progress) = (
+                    incoming.as_deref().unwrap_or("waiting for the first word…"),
+                    None,
+                );
                 #[cfg(feature = "qa-fixtures")]
                 let (spoken, progress) = if self.options.fixture {
                     let (s, f) = fixture::line(sec);
@@ -1254,7 +1281,7 @@ impl eframe::App for App {
                 } else {
                     (spoken, progress)
                 };
-                let galley = if self.options.fixture {
+                let galley = if self.options.fixture || incoming.is_some() {
                     danmaku_native_scene::layout_caption(
                         &p,
                         spoken,
@@ -1577,6 +1604,25 @@ impl eframe::App for App {
                     .resizable(false)
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
+                        if let Some(b) = &mut self.bridge {
+                            if let Some(cancel) = &b.room_cancel {
+                                if ui.button(tr("取消连接", "Cancel connection")).clicked() {
+                                    cancel.cancel();
+                                }
+                                return;
+                            }
+                            if b.room.is_some()
+                                && ui
+                                    .add_enabled(
+                                        !b.pending,
+                                        egui::Button::new(tr("停止接收", "Stop receiving")),
+                                    )
+                                    .clicked()
+                            {
+                                b.stop_room();
+                                return;
+                            }
+                        }
                         #[cfg(feature = "qa-fixtures")]
                         if self.options.overlay_preview_fixture {
                             settings::overlay_controls(
@@ -1613,7 +1659,12 @@ impl eframe::App for App {
                             && let Some(v) = &b.view
                         {
                             if let Some(login) = &b.login {
-                                g.show_account(ui, &v.onboarding, english, login);
+                                if let Some(entry) =
+                                    g.show_account(ui, &v.onboarding, english, login, v.revision)
+                                {
+                                    b.enter_room(entry);
+                                    return;
+                                }
                             } else {
                                 g.show(ui, &v.onboarding, english);
                             }

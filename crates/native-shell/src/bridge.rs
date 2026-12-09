@@ -92,6 +92,8 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
+    StopRoom,
     Refresh,
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
@@ -128,6 +130,8 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    RoomStarted(Result<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>, String>),
+    RoomStopped(Result<Box<View>, String>),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
     SavedModel(Result<Box<View>, String>),
@@ -157,6 +161,10 @@ enum Reply {
 }
 pub struct Bridge {
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
+    pub(crate) room_cancel: Option<CancellationToken>,
+    room_frames: Option<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>>,
+    pub(crate) room: Option<danmakuvoice::NativeRoomFrame>,
+    pub(crate) entered: bool,
     account_changed: Arc<std::sync::atomic::AtomicBool>,
     tx: Option<mpsc::Sender<Command>>,
     result: Arc<Mutex<Option<Reply>>>,
@@ -380,6 +388,7 @@ impl Bridge {
             });
             // The metadata sent to the GUI neither owns nor extends this lease.
             let mut backup_lease = None;
+            let mut room_task: Option<tokio::task::JoinHandle<()>> = None;
             // Keep the controller runtime polling while the window awaits user input.
             while let Some(action) = runtime.block_on(rx.recv()) {
                 // Disconnect drains the one accepted operation in a saved profile.
@@ -541,11 +550,51 @@ impl Bridge {
                     Command::Setting(a) => send(Reply::View(
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
+                    Command::EnterRoom(entry, cancel) => {
+                        let result = runtime
+                            .block_on(controller.enter_account_room(entry, &cancel))
+                            .map(|mut updates| {
+                                let (tx, rx) = tokio::sync::watch::channel(updates.frame());
+                                let wake = ctx.clone();
+                                room_task = Some(runtime.spawn(async move {
+                                    while updates.changed().await {
+                                        let frame = updates.frame();
+                                        let running = frame.running;
+                                        if tx.send(frame).is_err() {
+                                            break;
+                                        }
+                                        wake.request_repaint();
+                                        if !running {
+                                            break;
+                                        }
+                                    }
+                                }));
+                                rx
+                            });
+                        send(Reply::RoomStarted(result));
+                    }
+                    Command::StopRoom => {
+                        let result = runtime.block_on(controller.stop_account_room());
+                        if result.is_ok()
+                            && let Some(task) = room_task.take()
+                        {
+                            task.abort();
+                        }
+                        send(Reply::RoomStopped(
+                            result
+                                .and_then(|_| controller.snapshot_since(None))
+                                .and_then(View::read),
+                        ));
+                    }
                     Command::Refresh => send(Reply::View(
                         controller.snapshot_since(None).and_then(View::read),
                     )),
                     Command::History(h) => send(Reply::History(h.execute(&controller))),
                 };
+            }
+            if let Some(task) = room_task {
+                task.abort();
+                let _ = runtime.block_on(controller.stop_account_room());
             }
             if let Some(task) = login_task {
                 runtime.block_on(task).expect("saved account worker failed");
@@ -555,6 +604,10 @@ impl Bridge {
         Self {
             tx: Some(tx),
             login,
+            room_cancel: None,
+            room_frames: None,
+            room: None,
+            entered: false,
             account_changed,
             result,
             stop,
@@ -575,6 +628,30 @@ impl Bridge {
             dots_reply: None,
             reference_reply: None,
             alias_reply: None,
+        }
+    }
+    pub(crate) fn enter_room(&mut self, entry: danmakuvoice::NativeRoomEntry) {
+        if self.pending || self.login.is_none() || self.room_cancel.is_some() || self.room.is_some()
+        {
+            return;
+        }
+        let token = CancellationToken::new();
+        self.queue_change(Command::EnterRoom(entry, token.clone()));
+        if self.pending {
+            self.room_cancel = Some(token);
+        }
+    }
+    pub(crate) fn stop_room(&mut self) {
+        self.queue_change(Command::StopRoom);
+    }
+    pub(crate) fn refresh_room(&mut self) {
+        if let Some(rx) = &mut self.room_frames
+            && rx.borrow().has_changed()
+        {
+            self.room = Some(rx.borrow_and_update().clone());
+        }
+        if let (Some(view), Some(room)) = (&mut self.view, &self.room) {
+            view.history = crate::history::HistoryHead::from_stats(&room.history);
         }
     }
     pub(crate) fn refresh_account(&mut self) {
@@ -644,6 +721,28 @@ impl Bridge {
             Reply::AddedDots(view) => {
                 self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
                 view
+            }
+            Reply::RoomStarted(result) => {
+                self.room_cancel = None;
+                match result {
+                    Ok(mut rx) => {
+                        self.room = Some(rx.borrow_and_update().clone());
+                        self.room_frames = Some(rx);
+                        self.entered = true;
+                        self.error = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+                self.account_changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return None;
+            }
+            Reply::RoomStopped(result) => {
+                if result.is_ok() {
+                    self.room = None;
+                    self.room_frames = None;
+                }
+                result
             }
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
@@ -956,6 +1055,9 @@ impl Drop for Bridge {
             cancel.cancel();
         }
         self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(token) = self.room_cancel.take() {
+            token.cancel();
+        }
         drop(self.login.take());
         drop(self.tx.take());
     }
@@ -1030,6 +1132,51 @@ mod tests {
     }
 
     #[test]
+    fn summary_click_binds_room_revision_and_voice_and_rejects_stale_controller_settings() {
+        use crate::onboarding::{Guide, OnboardingView};
+        let ctx = egui::Context::default();
+        let parent = tempfile::tempdir().unwrap();
+        let cleanup = Cleanup::default();
+        let mut bridge =
+            Bridge::open_account(ctx.clone(), cleanup.clone(), Some(parent.path().into()));
+        await_reply(&mut bridge);
+        for speech in [true, false] {
+            let data = serde_json::json!({"network_disabled":true,"onboarding_done":false,
+                "account":{"user_id":11},"setup":{"mode":"account","uid":11,"room_id":77,"tts_enabled":speech},
+                "rules":{"default_preset_id":"sample"}});
+            let view = OnboardingView::read(&data, Some("测试音色")).unwrap();
+            let mut guide = Guide::resume(&view);
+            let login = bridge.login.as_ref().unwrap();
+            let revision = bridge.view.as_ref().unwrap().revision;
+            if !speech {
+                click(&ctx, "暂时只看弹幕", |ui| {
+                    guide.show_account(ui, &view, false, login, revision)
+                });
+            }
+            let entry = click(&ctx, "进入直播间", |ui| {
+                guide.show_account(ui, &view, false, login, revision)
+            })
+            .unwrap();
+            assert_eq!(
+                entry,
+                danmakuvoice::NativeRoomEntry {
+                    uid: 11,
+                    room: 77,
+                    revision,
+                    speech
+                }
+            );
+            bridge.enter_room(entry);
+            assert!(bridge.room_cancel.is_some());
+            await_reply(&mut bridge);
+            assert!(bridge.error.as_deref().unwrap().contains("重新确认"));
+            assert!(!bridge.entered && bridge.room.is_none() && bridge.room_cancel.is_none());
+        }
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(3)).unwrap();
+    }
+
+    #[test]
     fn saved_account_guide_requests_login_only_on_the_explicit_button() {
         use crate::native_login_trial_host::{NativeLoginTrialHost, Phase};
         let parent = tempfile::tempdir().unwrap();
@@ -1048,7 +1195,7 @@ mod tests {
         let mut guide = crate::onboarding::Guide::default();
         let mut press = |label| {
             click::<()>(&ctx, label, |ui| {
-                guide.show_account(ui, view, false, &host);
+                guide.show_account(ui, view, false, &host, 1);
                 None
             });
         };

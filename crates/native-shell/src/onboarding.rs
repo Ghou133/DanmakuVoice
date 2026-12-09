@@ -390,7 +390,8 @@ impl Guide {
         v: &OnboardingView,
         english: bool,
         login: &crate::native_login_trial_host::NativeLoginTrialHost,
-    ) {
+        revision: u64,
+    ) -> Option<danmakuvoice::NativeRoomEntry> {
         use crate::native_login_trial_view::{LoginTrialAction, NativeLoginTrialView};
         self.guard_room(v);
         let t = |zh, en| if english { en } else { zh };
@@ -399,7 +400,7 @@ impl Guide {
                 login.dismiss();
                 self.account_view = None;
                 self.page(Step::Welcome);
-                return;
+                return None;
             }
             ui.heading(t("连接直播间", "Connect a room"));
             let snapshot = login.snapshot();
@@ -414,7 +415,7 @@ impl Guide {
                     self.account_view = None;
                     self.room = Some(target);
                     self.page(Step::Voice);
-                    return;
+                    return None;
                 }
             }
             let view = self
@@ -429,6 +430,23 @@ impl Guide {
                 }
                 None => {}
             }
+        } else if self.step == Step::Summary {
+            if ui.button(t("返回", "Back")).clicked() {
+                self.page(Step::Voice);
+                return None;
+            }
+            self.summary(ui, v, english);
+            if let Some((uid, room)) = self.room
+                && v.target() == self.room
+                && ui.button(t("进入直播间", "Enter room")).clicked()
+            {
+                return Some(danmakuvoice::NativeRoomEntry {
+                    uid,
+                    room,
+                    revision,
+                    speech: self.speech,
+                });
+            }
         } else if self.step == Step::Welcome {
             ui.heading(t("超绝可爱弹幕姬", "DanmakuVoice"));
             ui.label(t(
@@ -440,6 +458,25 @@ impl Guide {
             }
         } else {
             self.show(ui, v, english);
+        }
+        None
+    }
+
+    fn summary(&self, ui: &mut egui::Ui, v: &OnboardingView, english: bool) {
+        let t = |zh, en| if english { en } else { zh };
+        ui.weak("03 / 03");
+        ui.heading(t("准备好了", "Ready"));
+        if let Some((_, room)) = self.room {
+            ui.label(format!("{}: {room}", t("直播间", "Room")));
+        }
+        if self.speech {
+            let name = v
+                .default_voice
+                .as_ref()
+                .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
+            ui.label(format!("{}{name}", t("声音：", "Voice: ")));
+        } else {
+            ui.label(t("暂时只看弹幕", "Just show messages"));
         }
     }
 
@@ -556,20 +593,7 @@ impl Guide {
                 }
             }
             Step::Summary => {
-                ui.weak("03 / 03");
-                ui.heading(t("准备好了", "Ready"));
-                if let Some((_, room)) = self.room {
-                    ui.label(format!("{}: {room}", t("直播间", "Room")));
-                }
-                if self.speech {
-                    let name = v
-                        .default_voice
-                        .as_ref()
-                        .map_or(t("豆包", "Doubao"), |(_, name)| name.as_str());
-                    ui.label(format!("{}{name}", t("声音：", "Voice: ")));
-                } else {
-                    ui.label(t("暂时只看弹幕", "Just show messages"));
-                }
+                self.summary(ui, v, english);
                 ui.add_enabled(false, egui::Button::new(t("进入直播间", "Enter room")));
             }
         }

@@ -17,6 +17,14 @@ pub struct HistoryHead {
 }
 
 impl HistoryHead {
+    pub(crate) fn from_stats(stats: &danmakuvoice::HistoryStats) -> Self {
+        Self {
+            session: stats.session_id.clone(),
+            total: stats.messages,
+            revision: stats.metadata_revision,
+        }
+    }
+
     pub fn session(&self) -> &str {
         &self.session
     }
@@ -650,7 +658,9 @@ fn viewer_key(item: &HistoryItem) -> Option<String> {
         })
 }
 fn event_text(item: &HistoryItem, english: bool) -> Cow<'_, str> {
-    let e = &item.event;
+    lake_event_text(&item.event, english)
+}
+pub(crate) fn lake_event_text(e: &danmakuvoice::LiveEvent, english: bool) -> Cow<'_, str> {
     match e.kind {
         EventKind::Gift => format!(
             "{} {} ×{}",
