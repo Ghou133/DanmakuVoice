@@ -3135,14 +3135,14 @@ mod navigation_tests {
         drop(danmakuvoice::OfflinePreview::open_saved(Some(parent.path())).unwrap());
         let path = parent.path().join("DanmakuVoice-native-internal");
         for (owner, finished, account, visible) in [
-            (11, true, true, true),
+            (42, true, true, true),
             (22, true, true, false),
-            (11, false, true, false),
-            (11, true, false, false),
+            (42, false, true, false),
+            (42, true, false, false),
         ] {
             let mut store = DataStore::open(&path).unwrap();
             let session = BiliSession::from_secret_payload(
-                br#"{"user_id":11,"sessdata":"reconnect-test-only","bili_jct":"local-only"}"#,
+                br#"{"user_id":42,"sessdata":"reconnect-test-only","bili_jct":"local-only"}"#,
             )
             .unwrap();
             store.save_bili_session(&session).unwrap();
@@ -3163,15 +3163,31 @@ mod navigation_tests {
             app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
             app.options.account_profile = account;
             let cleanup = bridge::Cleanup::default();
-            let open = if account {
-                bridge::Bridge::open_account
-            } else {
-                bridge::Bridge::open_saved
-            };
-            app.bridge = Some(open(
+            let platform = test_platform::Platform::open(|path, _| match path {
+                "/x/web-interface/nav" => serde_json::json!({"code":-400}),
+                "/x/emote/user/panel/web" => serde_json::json!({"code":0,"data":{"packages":[]}}),
+                other => panic!("unexpected request {other}"),
+            });
+            let port = platform.port;
+            let home = parent.path().to_owned();
+            app.bridge = Some(bridge::Bridge::open_worker(
                 ctx.clone(),
                 cleanup.clone(),
-                Some(parent.path().into()),
+                false,
+                danmakuvoice::preview_sounds::AuditionOutput::Memory(
+                    danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 32768),
+                ),
+                account,
+                move || {
+                    if account {
+                        let preview =
+                            danmakuvoice::OfflinePreview::open_account_profile(Some(&home))?;
+                        preview.inject_chat_fixture(port)?;
+                        Ok(preview)
+                    } else {
+                        danmakuvoice::OfflinePreview::open_saved(Some(&home))
+                    }
+                },
             ));
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
@@ -3198,7 +3214,13 @@ mod navigation_tests {
                 );
                 app.drawer = true;
             }
-            let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            let labels = loop {
+                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                if !app.bridge.as_ref().unwrap().pending {
+                    break labels;
+                }
+                assert!(Instant::now() < deadline, "settings controls still pending");
+            };
             assert_eq!(labels.iter().any(|s| s == "退出这个账号"), account);
             assert_eq!(
                 labels.iter().any(|s| s == "扫码更换或重新核验账号"),
@@ -3252,7 +3274,7 @@ mod navigation_tests {
                     click_settings_control(&mut app, &ctx, label);
                     if label == "退出这个账号" {
                         let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-                        assert!(labels.iter().any(|s| s == "UID 11"));
+                        assert!(labels.iter().any(|s| s == "UID 42"));
                         assert!(labels.iter().any(|s| s == "将清除本机保存的账号凭据。"));
                         assert!(!app.bridge.as_ref().unwrap().pending);
                     }
@@ -3283,6 +3305,7 @@ mod navigation_tests {
             }
             drop(app);
             cleanup.finish(Duration::from_secs(3)).unwrap();
+            assert!(platform.finish().is_empty());
             let store = DataStore::open(&path).unwrap();
             assert_eq!(store.load_bili_session().unwrap().is_none(), account);
         }
