@@ -105,6 +105,10 @@ pub struct Composer {
 }
 
 impl Composer {
+    pub(super) fn owns_keyboard(&self) -> bool {
+        self.picker || self.composing
+    }
+
     fn observe(&mut self, scope: NativeChatScope) {
         if self.scope != Some(scope) {
             *self = Self {
