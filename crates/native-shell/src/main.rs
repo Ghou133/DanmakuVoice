@@ -1677,12 +1677,15 @@ impl eframe::App for App {
                 self.drawer = true;
                 self.voice_open = false;
             }
+            let mut voice_switch = None;
             if let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref()) {
                 let name = v
                     .voices
                     .current_name()
                     .unwrap_or(tr("还没有声音", "No voices yet"));
-                if ui.put(voice_button, egui::Button::new(name)).clicked() {
+                let switch = ui.put(voice_button, egui::Button::new(name));
+                voice_switch = Some(switch.id);
+                if switch.clicked() {
                     if self.drawer {
                         self.leave.request(Nav::Voice, now);
                     } else {
@@ -2004,6 +2007,9 @@ impl eframe::App for App {
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
+                        if let Some(id) = voice_switch {
+                            ctx.memory_mut(|memory| memory.request_focus(id));
+                        }
                     }
                 });
             }
@@ -3113,6 +3119,9 @@ mod navigation_tests {
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
     mod chat_tests;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
+    mod dock_tests;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
     mod ordinary_lake;
