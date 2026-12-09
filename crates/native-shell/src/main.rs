@@ -5,6 +5,7 @@
 mod about;
 mod backup;
 mod bridge;
+mod broadcast_console;
 mod chrome;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
@@ -694,6 +695,9 @@ impl App {
         self.readings = None;
         if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
             login.dismiss();
+        }
+        if let Some(b) = &mut self.bridge {
+            b.console_pane.close();
         }
         self.guide = None;
         self.options.setup = false;
@@ -1724,6 +1728,12 @@ impl eframe::App for App {
                                 && self.guide.is_none()
                                 && self.readings.is_none()
                             {
+                                if !self.obs_pane.is_open()
+                                    && !b.overlay_pane.is_open()
+                                    && b.show_console(ui)
+                                {
+                                    return;
+                                }
                                 if !self.obs_pane.is_open() && b.show_overlay(ui) {
                                     return;
                                 }

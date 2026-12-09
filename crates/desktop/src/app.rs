@@ -2,6 +2,7 @@
 //! The engine owns rules, credentials, live packets and the single playback FIFO.
 #[path = "broadcast.rs"]
 mod broadcast;
+pub use broadcast::native_console;
 #[path = "broadcast_sessions.rs"]
 mod broadcast_sessions;
 #[path = "chat_send.rs"]
@@ -1142,6 +1143,9 @@ impl Application {
             "obs":{"settings":state.obs_settings,"has_password":state.obs_has_password,"status":state.obs_view_status(),"detected":state.obs_detected,"local":state.obs_settings.is_local()}
         });
         snapshot["broadcast"] = state.broadcast.view();
+        if state.saved_account_qr {
+            snapshot["broadcast"]["scope"] = json!(native_console::ConsoleScope::new(&state, room));
+        }
         let own_room = state.broadcast.room.as_ref().map(|room| room.room_id);
         snapshot["broadcast"]["last_session"] = json!(
             state

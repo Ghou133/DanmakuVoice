@@ -29,6 +29,7 @@ pub use app::native_bili_qr::{
     NativeReceiveError, NativeReceivePage, NativeReceivePhase, NativeReceiveRow,
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
+pub use app::native_console;
 pub use app::native_room::{NativeRoomEntry, NativeRoomFrame, NativeRoomUpdates};
 pub use app::preview_bindings;
 pub use app::preview_models;

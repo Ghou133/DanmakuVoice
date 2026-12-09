@@ -18,6 +18,7 @@ pub struct View {
     pub muted: bool,
     pub speech: bool,
     pub revision: u64,
+    pub console: crate::broadcast_console::ConsoleView,
     pub overlay: crate::overlay_settings::OverlayView,
     pub obs_settings: danmakuvoice::preview_obs::ObsSettings,
     pub voices: crate::voices::VoicePanel,
@@ -64,6 +65,7 @@ impl View {
             history: crate::history::HistoryHead::read(&v)?,
             readings,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
+            console: crate::broadcast_console::ConsoleView::read(&v)?,
             overlay: crate::overlay_settings::OverlayView::read(&v)?,
             obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
                 .map_err(|_| "无 OBS 设置字段")?,
@@ -96,6 +98,10 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    Console(
+        danmakuvoice::native_console::ConsoleScope,
+        danmakuvoice::native_console::ConsoleAction,
+    ),
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom,
     Refresh,
@@ -136,6 +142,11 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    Console(
+        danmakuvoice::native_console::ConsoleScope,
+        Result<serde_json::Value, String>,
+        Result<Box<View>, String>,
+    ),
     Overlay(Result<Box<View>, String>, Option<String>),
     RoomStarted(Result<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>, String>),
     RoomStopped(Result<Box<View>, String>),
@@ -184,6 +195,7 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    pub console_pane: crate::broadcast_console::ConsolePane,
     pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: Option<Result<String, String>>,
@@ -419,6 +431,14 @@ impl Bridge {
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
                     )),
+                    Command::Console(scope, action) => {
+                        let result = runtime.block_on(controller.console_action(scope, action));
+                        send(Reply::Console(
+                            scope,
+                            result,
+                            controller.snapshot_since(None).and_then(View::read),
+                        ));
+                    }
                     Command::Diagnostics => {
                         send(Reply::Diagnostics(controller.diagnostics_report()))
                     }
@@ -643,6 +663,7 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            console_pane: Default::default(),
             overlay_pane: Default::default(),
             obs_reply: None,
             diagnostics: None,
@@ -703,6 +724,12 @@ impl Bridge {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
                 return None;
+            }
+            Reply::Console(scope, result, view) => {
+                if let Ok(v) = &view {
+                    self.console_pane.settle(scope, &v.console, result);
+                }
+                view
             }
             Reply::Overlay(view, error) => {
                 self.overlay_pane.error = error;
@@ -921,6 +948,18 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
+    pub fn show_console(&mut self, ui: &mut eframe::egui::Ui) -> bool {
+        let Some(view) = &self.view else { return false };
+        if self.login.is_none() {
+            return false;
+        }
+        let (open, action) = self.console_pane.show(ui, &view.console, !self.pending);
+        if let Some(action) = action {
+            self.queue_change(Command::Console(view.console.scope, action));
+        }
+        open
+    }
+
     pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
         let Some(view) = &self.view else { return false };
         if self.login.is_none() {
