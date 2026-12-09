@@ -53,6 +53,7 @@ $requiredFixtures = @{
 $requiredFixtures['desktop-settings'] = @(
     'app::preview_models::tests::saved_model_reference_repairs_legacy_rows_without_a_scanner_or_name_change'
     'app::preview_models::tests::model_voice_uses_exact_pair_and_commits_reference_and_default_together'
+    'app::preview_presets::tests::remove_saved_default_rolls_back_a_binding_and_rejects_stale_confirmation'
     'app::preview_presets::tests::local_directory_is_revision_checked_and_survives_reopen'
     'app::preview_presets::tests::dots_reference_replacement_is_scoped_and_survives_reopen'
     'app::preview_bindings::tests::viewer_alias_is_an_ordered_name_rule_and_rejects_stale_drafts'

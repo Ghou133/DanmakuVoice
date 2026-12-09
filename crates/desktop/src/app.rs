@@ -1725,19 +1725,7 @@ impl Application {
             }
             "presets.remove" => {
                 confirmed(&payload)?;
-                let id = required_str(&payload, "id")?;
-                state
-                    .store
-                    .with_savepoint(|store| {
-                        let mut rules = store.load_rules()?;
-                        if rules.default_preset_id.as_deref() == Some(id) {
-                            rules.default_preset_id = None;
-                            rules.default_preset_explicitly_cleared = true;
-                            store.save_rules(&rules)?;
-                        }
-                        store.delete_preset(id)
-                    })
-                    .map_err(display)?;
+                state.remove_preset(required_str(&payload, "id")?)?;
             }
             "presets.default" => {
                 state.set_default_preset(payload.get("id").and_then(Value::as_str))?;
@@ -2006,6 +1994,20 @@ impl Controller {
             .with_savepoint(|store| {
                 store.save_preset(preset)?;
                 Self::ensure_first_default_in(store, Some(&preset.id))
+            })
+            .map_err(display)
+    }
+
+    fn remove_preset(&mut self, id: &str) -> Result<(), String> {
+        self.store
+            .with_savepoint(|store| {
+                let mut rules = store.load_rules()?;
+                if rules.default_preset_id.as_deref() == Some(id) {
+                    rules.default_preset_id = None;
+                    rules.default_preset_explicitly_cleared = true;
+                    store.save_rules(&rules)?;
+                }
+                store.delete_preset(id)
             })
             .map_err(display)
     }

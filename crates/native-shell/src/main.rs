@@ -746,6 +746,14 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if let Some(b) = self.bridge.as_mut() {
             if let Some(v) = b.receive() {
+                if self
+                    .editing_preset
+                    .as_ref()
+                    .is_some_and(|id| v.voices.fields(id).is_none())
+                {
+                    self.editing_preset = None;
+                    self.voice_editor = Default::default();
+                }
                 if let Some(name) = v.voices.current_name() {
                     self.fallback.ensure(&ctx, name);
                 }
@@ -1314,6 +1322,7 @@ impl eframe::App for App {
                 }
             }
             if !self.voice_open {
+                self.voice_editor.cancel_removal();
                 self.awaiting_reference = None;
                 self.model_form = None;
                 self.model_connection = None;
@@ -1380,10 +1389,24 @@ impl eframe::App for App {
                     }
                 } else if let Some(id) = self.editing_preset.as_deref() {
                     if let Some(fields) = v.voices.fields(id) {
-                        if let Some(edit) = self
-                            .voice_editor
-                            .show(&mut child, fields, v.revision, english, !b.pending)
-                        {
+                        let revision = v.revision;
+                        let edit = if self.voice_editor.reviewing_removal(id, revision) {
+                            None
+                        } else {
+                            self.voice_editor
+                                .show(&mut child, fields, revision, english, !b.pending)
+                        };
+                        let remove = self.voice_editor.confirm_removal(
+                            &mut child,
+                            id,
+                            &fields.name,
+                            revision,
+                            english,
+                            !b.pending && edit.is_none(),
+                        );
+                        if remove {
+                            b.remove_saved_preset(revision, id);
+                        } else if let Some(edit) = edit {
                             if b.edit_saved_preset(id, edit.clone()) {
                                 self.voice_editor.submitted(edit);
                             } else {

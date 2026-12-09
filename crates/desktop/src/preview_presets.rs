@@ -257,6 +257,22 @@ impl OfflinePreview {
         self.app.snapshot()
     }
 
+    pub async fn remove_saved_preset(&self, revision: u64, id: &str) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法移除隔离音色".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("声音设置已更新，请重新确认移除".into());
+            }
+            state.remove_preset(id)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
     pub async fn select_default_preset(&self, edit: DefaultPresetEdit) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         {
@@ -674,6 +690,76 @@ mod tests {
             assert_eq!(settings["timeout_secs"], 30);
             assert!(!conn.has_credential);
         }
+    }
+
+    #[tokio::test]
+    async fn remove_saved_default_rolls_back_a_binding_and_rejects_stale_confirmation() {
+        let preview = OfflinePreview::open().unwrap();
+        let seeded = preview.ensure_demo_preset().await.unwrap();
+        let rev = |v: &Value| v["config_revision"].as_u64().unwrap();
+        let before = preview
+            .select_default_preset(DefaultPresetEdit {
+                revision: rev(&seeded),
+                id: DEMO_PRESET_ID.into(),
+            })
+            .await
+            .unwrap();
+        let binding = danmakuvoice_engine::model::VoiceBinding {
+            platform: "bilibili".into(),
+            user_id: Some(77),
+            user_name: None,
+            legacy_user_name: None,
+            preset_id: DEMO_PRESET_ID.into(),
+            enabled: true,
+        };
+        {
+            let mut state = preview.app.lock().unwrap();
+            state.store.save_binding("fixture", &binding).unwrap();
+            state.config_snapshot = None;
+        }
+        let bound = preview.snapshot_since(None).unwrap();
+        assert!(
+            preview
+                .remove_saved_preset(rev(&before), DEMO_PRESET_ID)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        assert!(
+            preview
+                .remove_saved_preset(rev(&bound), DEMO_PRESET_ID)
+                .await
+                .is_err()
+        );
+        let failed = preview.snapshot_since(None).unwrap();
+        for key in ["presets", "rules", "bindings", "config_revision"] {
+            assert_eq!(failed[key], bound[key]);
+        }
+        {
+            let mut state = preview.app.lock().unwrap();
+            state.store.delete_binding("fixture").unwrap();
+            state.config_snapshot = None;
+        }
+        let free = preview.snapshot_since(None).unwrap();
+        assert!(
+            preview
+                .remove_saved_preset(rev(&bound), DEMO_PRESET_ID)
+                .await
+                .is_err()
+        );
+        let removed = preview
+            .remove_saved_preset(rev(&free), DEMO_PRESET_ID)
+            .await
+            .unwrap();
+        assert!(removed["presets"].as_array().unwrap().is_empty());
+        assert_eq!(removed["connections"], before["connections"]);
+        assert_eq!(removed["queue"], before["queue"]);
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let store = DataStore::open(_profile.path()).unwrap();
+        assert!(store.presets().unwrap().is_empty());
+        let rules = store.load_rules().unwrap();
+        assert!(rules.default_preset_id.is_none() && rules.default_preset_explicitly_cleared);
     }
 
     #[tokio::test]

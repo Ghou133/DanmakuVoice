@@ -113,6 +113,7 @@ enum Command {
         Option<PathBuf>,
     ),
     AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
+    RemovePreset(u64, String),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
@@ -420,6 +421,11 @@ impl Bridge {
                     Command::AddConnection(revision, kind) => send(Reply::View(
                         runtime
                             .block_on(controller.add_local_connection(revision, kind))
+                            .and_then(View::read),
+                    )),
+                    Command::RemovePreset(revision, id) => send(Reply::View(
+                        runtime
+                            .block_on(controller.remove_saved_preset(revision, &id))
                             .and_then(View::read),
                     )),
                     Command::DefaultPreset(edit) => send(Reply::View(
@@ -769,6 +775,10 @@ impl Bridge {
         self.queue_change(Command::AddConnection(revision, kind));
     }
 
+    pub fn remove_saved_preset(&mut self, revision: u64, id: &str) {
+        self.queue_change(Command::RemovePreset(revision, id.into()));
+    }
+
     pub fn select_default_preset(
         &mut self,
         edit: danmakuvoice::preview_presets::DefaultPresetEdit,
@@ -1099,6 +1109,61 @@ mod tests {
                 assert_eq!(bindings[0]["user_id"], u64::MAX);
             }
         }
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn native_preset_removal_needs_a_fresh_second_click() {
+        use danmakuvoice::preview_presets::DEMO_PRESET_ID;
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
+        await_reply(&mut bridge);
+        let mut editor = crate::voice_edit::Editor::default();
+        let mut press = |bridge: &Bridge, label: &str| {
+            let v = bridge.view.as_ref().unwrap();
+            let fields = v.voices.fields(DEMO_PRESET_ID).unwrap();
+            click(&ctx, label, |ui| {
+                if !editor.reviewing_removal(DEMO_PRESET_ID, v.revision) {
+                    assert!(
+                        editor
+                            .show(ui, fields, v.revision, true, !bridge.pending)
+                            .is_none()
+                    );
+                }
+                editor
+                    .confirm_removal(
+                        ui,
+                        DEMO_PRESET_ID,
+                        &fields.name,
+                        v.revision,
+                        true,
+                        !bridge.pending,
+                    )
+                    .then_some(v.revision)
+            })
+        };
+        assert!(press(&bridge, "Remove voice").is_none());
+        assert!(press(&bridge, "Cancel").is_none());
+        assert!(press(&bridge, "Remove voice").is_none());
+        bridge.submit(PreviewAction::Speech(!bridge.view.as_ref().unwrap().speech));
+        await_reply(&mut bridge);
+        assert!(press(&bridge, "Remove voice").is_none());
+        let revision = press(&bridge, "Confirm removal").unwrap();
+        bridge.remove_saved_preset(revision, DEMO_PRESET_ID);
+        await_reply(&mut bridge);
+        assert!(bridge.error.is_none());
+        assert!(
+            bridge
+                .view
+                .as_ref()
+                .unwrap()
+                .voices
+                .fields(DEMO_PRESET_ID)
+                .is_none()
+        );
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

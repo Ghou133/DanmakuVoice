@@ -78,8 +78,83 @@ pub struct Editor {
     error: Option<String>,
     saved: bool,
     composing: bool,
+    removal: Option<(String, u64)>,
 }
 impl Editor {
+    pub fn reviewing_removal(&self, id: &str, revision: u64) -> bool {
+        self.removal
+            .as_ref()
+            .is_some_and(|(prior, r)| prior == id && *r == revision)
+    }
+    pub fn cancel_removal(&mut self) {
+        self.removal = None;
+    }
+    pub fn confirm_removal(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: &str,
+        name: &str,
+        revision: u64,
+        english: bool,
+        ready: bool,
+    ) -> bool {
+        let enabled = ready
+            && !self.saving()
+            && !self.composing
+            && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+        if self
+            .removal
+            .as_ref()
+            .is_some_and(|(prior, r)| prior != id || *r != revision)
+        {
+            self.removal = None;
+        }
+        if self.removal.is_none() {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Remove voice"
+                    } else {
+                        "移除音色"
+                    }),
+                )
+                .clicked()
+            {
+                self.removal = Some((id.into(), revision));
+            }
+            return false;
+        }
+        ui.add(egui::Label::new(name).truncate())
+            .on_hover_text(name);
+        ui.label(if english {
+            "Remove this voice? Unbind any viewers using it first."
+        } else {
+            "移除这个音色？有观众绑定时须先解除绑定。"
+        });
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(if english { "Cancel" } else { "取消" }).clicked() {
+                self.removal = None;
+            }
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Confirm removal"
+                    } else {
+                        "确认移除"
+                    }),
+                )
+                .clicked()
+            {
+                self.removal = None;
+                remove = true;
+            }
+        });
+        remove
+    }
+
     pub fn saving(&self) -> bool {
         self.submitted.is_some()
     }
