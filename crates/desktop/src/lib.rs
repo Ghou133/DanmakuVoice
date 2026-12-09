@@ -33,7 +33,8 @@ pub use app::native_bili_qr::{
 pub use app::native_console;
 pub use app::native_fish;
 pub use app::native_room::{
-    NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomSession, NativeRoomUpdates,
+    NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomRequest, NativeRoomSession,
+    NativeRoomUpdates,
 };
 pub use app::preview_bindings;
 pub use app::preview_models;

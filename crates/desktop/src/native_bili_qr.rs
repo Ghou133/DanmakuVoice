@@ -1174,6 +1174,86 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn late_room_edit_cannot_cross_stop_or_same_uid_account_replacement() {
+        use crate::{NativeRoomEntry, NativeRoomRequest, OfflinePreview};
+        for stop in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            let profile = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+            let ticket = profile.account_qr().start().unwrap();
+            finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+            let revision = || {
+                profile.snapshot_since(None).unwrap()["config_revision"]
+                    .as_u64()
+                    .unwrap()
+            };
+            let token = tokio_util::sync::CancellationToken::new();
+            let entry = NativeRoomEntry {
+                room: FAKE_ROOM,
+                uid: FAKE_UID,
+                speech: false,
+                revision: revision(),
+            };
+            let (started, feed) = tokio::sync::oneshot::channel();
+            let mut old = profile
+                .enter_account_room_with(entry, &token, |live, room, _| async move {
+                    started
+                        .send(live.start_offline(room).await.unwrap())
+                        .unwrap();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let feed = feed.await.unwrap();
+            let edit = NativeRoomRequest::Edit {
+                revision: revision(),
+                session: old.frame().session,
+                number: 99,
+            };
+            let (pending, accepted) = tokio::sync::oneshot::channel();
+            let (release, reply) = tokio::sync::oneshot::channel();
+            let edit_cancel = tokio_util::sync::CancellationToken::new();
+            let change = profile.receive_room_with(
+                edit,
+                &edit_cancel,
+                |_| async {
+                    pending.send(()).unwrap();
+                    reply.await.unwrap();
+                    Ok(99)
+                },
+                |_, _, _| async { panic!("stale reply must never dial") },
+            );
+            let interrupt = async {
+                if accepted.await.is_err() {
+                    return false;
+                }
+                assert!(feed.is_closed());
+                assert!(profile.current_account_session().unwrap().is_none());
+                if stop {
+                    let stopping = profile.stop_account_room();
+                    let unblock = async {
+                        tokio::task::yield_now().await;
+                        release.send(()).unwrap();
+                    };
+                    let (r, ()) = tokio::join!(stopping, unblock);
+                    r.unwrap();
+                } else {
+                    // Same UID with a different account epoch, while lookup is held.
+                    profile.app.lock().unwrap().bili_profile_epoch += 1;
+                    release.send(()).unwrap();
+                }
+                true
+            };
+            let (r, held) = tokio::join!(change, interrupt);
+            assert!(held, "operation ended before lookup: {:?}", r.err());
+            assert!(r.is_err());
+            assert!(profile.current_account_session().unwrap().is_none());
+            let snapshot = profile.snapshot_since(None).unwrap();
+            assert_eq!(snapshot["setup"]["room_id"], FAKE_ROOM);
+            assert_eq!(snapshot["setup"]["uid"], FAKE_UID);
+        }
+    }
+
+    #[tokio::test]
     async fn cancelled_account_room_start_releases_transport_and_allows_retry() {
         let parent = tempfile::tempdir().unwrap();
         let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();

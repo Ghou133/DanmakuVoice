@@ -131,7 +131,7 @@ enum Command {
         danmakuvoice::native_console::ConsoleAction,
     ),
     ViewerModeration(crate::viewer_moderation::Request),
-    EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
+    EnterRoom(danmakuvoice::NativeRoomRequest, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
     ResumeDoubao(u64),
@@ -244,6 +244,13 @@ enum Reply {
         view: Result<Box<View>, String>,
     },
     ViewerModeration,
+    SavedRoomNumber(Result<Box<View>, String>),
+    RoomEdited {
+        previous: danmakuvoice::NativeRoomSession,
+        retired: bool,
+        reception: Result<(RoomSubscription, Option<String>), String>,
+        view: Result<Box<View>, String>,
+    },
     RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     Console(
@@ -475,7 +482,7 @@ impl Bridge {
             account,
             open,
             |runtime, controller, entry, cancel| {
-                runtime.block_on(controller.enter_account_room(entry, cancel))
+                runtime.block_on(controller.receive_room(entry, cancel))
             },
         )
     }
@@ -497,10 +504,10 @@ impl Bridge {
             false,
             move || Ok(profile),
             move |runtime, controller, entry, cancel| {
-                runtime.block_on(controller.enter_memory_room(
+                runtime.block_on(controller.receive_memory_room(
                     entry,
-                    scheduler.clone(),
                     cancel,
+                    scheduler.clone(),
                     dials.clone(),
                 ))
             },
@@ -519,9 +526,9 @@ impl Bridge {
         enter: impl Fn(
             &tokio::runtime::Runtime,
             &OfflinePreview,
-            danmakuvoice::NativeRoomEntry,
+            danmakuvoice::NativeRoomRequest,
             &CancellationToken,
-        ) -> Result<danmakuvoice::NativeRoomUpdates, String>
+        ) -> Result<(danmakuvoice::NativeRoomUpdates, Option<String>), String>
         + Send
         + 'static,
     ) -> Self {
@@ -866,8 +873,11 @@ impl Bridge {
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
                     Command::EnterRoom(entry, cancel) => {
-                        let result =
-                            enter(&runtime, &controller, entry, &cancel).map(|mut updates| {
+                        let result = enter(&runtime, &controller, entry, &cancel).map(
+                            |(mut updates, failure)| {
+                                if let Some(task) = room_task.take() {
+                                    task.abort();
+                                }
                                 let (tx, rx) = tokio::sync::watch::channel(updates.frame());
                                 let wake = ctx.clone();
                                 let audience = runtime.block_on(updates.audience_feed());
@@ -877,12 +887,37 @@ impl Bridge {
                                     audience.clone(),
                                     wake,
                                 )));
-                                RoomSubscription {
-                                    frames: rx,
-                                    audience,
+                                (
+                                    RoomSubscription {
+                                        frames: rx,
+                                        audience,
+                                    },
+                                    failure,
+                                )
+                            },
+                        );
+                        match entry {
+                            danmakuvoice::NativeRoomRequest::Enter(_) => {
+                                send(Reply::RoomStarted(result.map(|(sub, _)| sub)))
+                            }
+                            danmakuvoice::NativeRoomRequest::Edit { session, .. } => {
+                                let retired = controller
+                                    .current_account_session()
+                                    .is_ok_and(|current| current != Some(session));
+                                if retired
+                                    && result.is_err()
+                                    && let Some(task) = room_task.take()
+                                {
+                                    task.abort();
                                 }
-                            });
-                        send(Reply::RoomStarted(result));
+                                send(Reply::RoomEdited {
+                                    previous: session,
+                                    retired,
+                                    reception: result,
+                                    view: controller.snapshot_since(None).and_then(View::read),
+                                });
+                            }
+                        }
                     }
                     Command::StopRoom(session) => {
                         let result = runtime.block_on(controller.stop_account_session(session));
@@ -898,7 +933,7 @@ impl Bridge {
                                 .and_then(View::read),
                         ));
                     }
-                    Command::RoomNumber { revision, number } => send(Reply::View(
+                    Command::RoomNumber { revision, number } => send(Reply::SavedRoomNumber(
                         runtime
                             .block_on(controller.edit_room_number(revision, number))
                             .and_then(View::read),
@@ -1022,11 +1057,20 @@ impl Bridge {
             return;
         }
         let token = CancellationToken::new();
-        self.queue_change(Command::EnterRoom(entry, token.clone()));
+        self.queue_change(Command::EnterRoom(
+            danmakuvoice::NativeRoomRequest::Enter(entry),
+            token.clone(),
+        ));
         if self.pending {
             self.room_cancel = Some(token);
         }
     }
+    fn subscribe_room(&mut self, mut room: RoomSubscription) {
+        self.room = Some(room.frames.borrow_and_update().clone());
+        self.room_frames = Some(room.frames);
+        self.audience = room.audience;
+    }
+
     pub(crate) fn stop_room(&mut self) {
         if let Some(room) = &self.room {
             self.queue_change(Command::StopRoom(room.session));
@@ -1116,6 +1160,12 @@ impl Bridge {
         let failed = matches!(
             &reply,
             Reply::View(Err(_))
+                | Reply::RoomEdited {
+                    reception: Err(_) | Ok((_, Some(_))),
+                    ..
+                }
+                | Reply::RoomEdited { view: Err(_), .. }
+                | Reply::SavedRoomNumber(Err(_))
                 | Reply::Fish(Err(_))
                 | Reply::LoggedOut { view: Err(_), .. }
                 | Reply::SavedModel(Err(_))
@@ -1138,6 +1188,11 @@ impl Bridge {
     }
 
     fn apply_reply(&mut self, v: Reply) -> Option<View> {
+        if let Reply::RoomEdited { previous, .. } = &v
+            && self.room.as_ref().map(|r| r.session) != Some(*previous)
+        {
+            return None;
+        }
         self.pending = false;
         let v = match v {
             Reply::Fish(result) => {
@@ -1267,14 +1322,64 @@ impl Bridge {
                 self.dots_reply = Some(view.as_ref().map(|_| ()).map_err(Clone::clone));
                 view
             }
+            Reply::SavedRoomNumber(result) => {
+                if let Err(error) = &result
+                    && let Some(view) = self.view.clone()
+                {
+                    self.settle_room_edit(&view, Some(error), false);
+                } else {
+                    self.room_edit = None;
+                }
+                result
+            }
+            Reply::RoomEdited {
+                previous: _,
+                retired,
+                reception,
+                view,
+            } => {
+                let canceled = self.room_cancel.take().is_some_and(|c| c.is_cancelled());
+
+                if retired {
+                    self.room = None;
+                    self.room_frames = None;
+                    self.audience = None;
+                }
+                let error = match reception {
+                    Ok((room, error)) => {
+                        self.subscribe_room(room);
+                        if canceled {
+                            self.stop_room();
+                        }
+                        error
+                    }
+                    Err(error) => Some(error),
+                };
+                let view = match view {
+                    Ok(view) => *view,
+                    Err(e) => {
+                        self.room_edit = None;
+                        self.error = Some(e);
+                        self.account_changed
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        return None;
+                    }
+                };
+                self.settle_room_edit(&view, error.as_deref(), canceled);
+                self.error = error;
+                self.view = Some(view.clone());
+                return Some(view);
+            }
             Reply::RoomStarted(result) => {
-                self.room_cancel = None;
+                let canceled = self.room_cancel.take().is_some_and(|c| c.is_cancelled());
                 match result {
-                    Ok(mut room) => {
-                        self.room = Some(room.frames.borrow_and_update().clone());
-                        self.room_frames = Some(room.frames);
-                        self.audience = room.audience;
-                        self.entered = true;
+                    Ok(room) => {
+                        self.subscribe_room(room);
+                        if canceled {
+                            self.stop_room();
+                        } else {
+                            self.entered = true;
+                        }
                         self.error = None;
                     }
                     Err(error) => self.error = Some(error),

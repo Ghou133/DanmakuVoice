@@ -234,6 +234,7 @@ struct Controller {
     prefs: DesktopPreferences,
     local_services: LocalServices,
     network_disabled: bool,
+    verified_watch: Option<native_room::VerifiedWatch>,
     saved_account_qr: bool,
     isolated_preview: bool,
     #[cfg(feature = "native-login-trial")]
@@ -440,6 +441,7 @@ impl Application {
             prefs,
             local_services,
             network_disabled,
+            verified_watch: None,
             saved_account_qr: false,
             isolated_preview,
             #[cfg(feature = "native-login-trial")]
@@ -1144,7 +1146,7 @@ impl Application {
             "config_revision": state.config_revision,
             "config_unchanged": config_unchanged,
             "onboarding_done":state.prefs.onboarding_done,
-            "setup":{"mode":"account","uid":state.prefs.broadcaster_uid,"room_id":room,"tts_enabled":state.prefs.tts_enabled},
+            "setup":{"verified_watch":state.watched_canonical(room).is_some(),"mode":"account","uid":state.prefs.broadcaster_uid,"room_id":room,"tts_enabled":state.prefs.tts_enabled},
             "account":{"user_id":state.bili_user_id,"name":state.bili_profile.as_ref().map(|p| &p.name),"avatar_url":state.bili_profile.as_ref().and_then(|p| p.avatar_url.as_deref())}, "qr":state.qr,
             "live":{"running":live.running,"connecting":state.connecting,"room_id":live.room_id.or(room),"state":if state.connecting {"connecting"} else {live_state},"message":live_message,"reconnect_code":reconnect_code(&live.room_state),"received":live.received,"events":events,"errors":live.errors,"no_voice":live.no_voice,"audience":state.live.as_ref().map(|live| live.audience_snapshot()).unwrap_or_default()},
             "queue":queue_json(&queue), "preferences":state.prefs,

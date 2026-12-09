@@ -202,6 +202,63 @@ pub(super) async fn start_transport(
     live.start(room, session).await.map_err(display)
 }
 
+/// An authenticated receiver may watch another broadcaster. This receipt is
+/// private to the current profile and never authorizes account operations.
+#[derive(Clone, Copy)]
+pub(super) struct VerifiedWatch {
+    account_epoch: u64,
+    uid: u64,
+    display: u64,
+    canonical: u64,
+}
+
+impl Controller {
+    pub(super) fn watched_canonical(&self, room: Option<u64>) -> Option<u64> {
+        let w = self.verified_watch?;
+        (w.account_epoch == self.bili_profile_epoch
+            && Some(w.uid) == self.bili_user_id
+            && Some(w.display) == room)
+            .then_some(w.canonical)
+    }
+
+    fn save_selected_room(&mut self, number: u64) -> Result<(), String> {
+        let mut live = self.store.load_live_settings().map_err(display)?;
+        if live.room_id != Some(number) {
+            let mut prefs = self.prefs.clone();
+            prefs.broadcaster_uid = None;
+            live.room_id = Some(number);
+            self.store
+                .with_savepoint(|store| {
+                    store.save_live_settings(&live)?;
+                    store.save_desktop_preferences(&prefs)
+                })
+                .map_err(|_| "保存直播间号失败".to_owned())?;
+            self.prefs = prefs;
+            self.verified_watch = None;
+            self.config_snapshot = None;
+            self.cancel_qr();
+            self.broadcast.invalidate();
+            self.moderation.invalidate();
+            self.chat_send.invalidate();
+            self.last_live = LiveSnapshot::default();
+            self.live_history = LiveHistory::default();
+            self.carried_events.clear();
+            self.overlay_broadcast_observation = None;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum NativeRoomRequest {
+    Enter(NativeRoomEntry),
+    Edit {
+        revision: u64,
+        session: NativeRoomSession,
+        number: u64,
+    },
+}
+
 impl crate::OfflinePreview {
     pub fn current_account_session(&self) -> Result<Option<NativeRoomSession>, String> {
         let state = self.app.lock()?;
@@ -248,31 +305,203 @@ impl crate::OfflinePreview {
             if !(1..=9_007_199_254_740_991).contains(&number) {
                 return Err("直播间号无效".into());
             }
-            let mut live = state.store.load_live_settings().map_err(display)?;
-            if live.room_id != Some(number) {
-                let mut prefs = state.prefs.clone();
-                prefs.broadcaster_uid = None;
-                live.room_id = Some(number);
-                state
-                    .store
-                    .with_savepoint(|store| {
-                        store.save_live_settings(&live)?;
-                        store.save_desktop_preferences(&prefs)
-                    })
-                    .map_err(display)?;
-                state.prefs = prefs;
-                state.config_snapshot = None;
-                state.cancel_qr();
-                state.broadcast.invalidate();
-                state.moderation.invalidate();
-                state.chat_send.invalidate();
-                state.last_live = LiveSnapshot::default();
-                state.live_history = LiveHistory::default();
-                state.carried_events.clear();
-                state.overlay_broadcast_observation = None;
-            }
+            state.save_selected_room(number)?;
         }
         self.snapshot_since(None)
+    }
+
+    pub async fn receive_room(
+        &self,
+        request: NativeRoomRequest,
+        cancel: &CancellationToken,
+    ) -> Result<(NativeRoomUpdates, Option<String>), String> {
+        self.receive_room_with(
+            request,
+            cancel,
+            |number| async move {
+                danmakuvoice_engine::bilibili::verified_watch_room(number)
+                    .await
+                    .map_err(|_| "无法核验直播间号".to_string())
+            },
+            start_transport,
+        )
+        .await
+    }
+
+    #[cfg(all(
+        feature = "qa-audio-output",
+        feature = "qa-native-login",
+        feature = "qa-native-chat"
+    ))]
+    pub async fn receive_memory_room(
+        &self,
+        request: NativeRoomRequest,
+        cancel: &CancellationToken,
+        scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
+        dials: tokio::sync::mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
+    ) -> Result<(NativeRoomUpdates, Option<String>), String> {
+        self.app.lock()?.scheduler = Some(scheduler);
+        self.receive_room_with(
+            request,
+            cancel,
+            |number| async move {
+                let port = {
+                    let state = self.app.lock()?;
+                    state
+                        .chat_fixture
+                        .filter(|(_, epoch)| {
+                            state.bili_user_id == Some(42) && *epoch == state.bili_profile_epoch
+                        })
+                        .ok_or("缺少模拟房间查询")?
+                        .0
+                };
+                danmakuvoice_engine::bilibili::verified_watch_fixture(port, number)
+                    .await
+                    .map_err(|_| "无法核验直播间号".to_string())
+            },
+            |live, room, _| async move { live.start_fixture(room, dials).await.map_err(display) },
+        )
+        .await
+    }
+
+    pub(super) async fn receive_room_with<F, L>(
+        &self,
+        request: NativeRoomRequest,
+        cancel: &CancellationToken,
+        lookup: impl FnOnce(u64) -> L,
+        start: impl FnOnce(Arc<LiveController>, u64, Option<BiliSession>) -> F,
+    ) -> Result<(NativeRoomUpdates, Option<String>), String>
+    where
+        F: std::future::Future<Output = Result<(), String>>,
+        L: std::future::Future<Output = Result<u64, String>>,
+    {
+        let _serial = self.changes.lock().await;
+        let _transition = self.app.begin_reconfiguration()?;
+        let (revision, session, number) = match request {
+            NativeRoomRequest::Edit {
+                revision,
+                session,
+                number,
+            } => (revision, session, number),
+            NativeRoomRequest::Enter(entry) => {
+                return self
+                    .enter_reviewed_at(entry, cancel, None, start)
+                    .await
+                    .map(|updates| (updates, None));
+            }
+        };
+        let stale = "账号、房间或设置已变化，请重新确认";
+        let (origin, uid, shutdown) = {
+            let state = self.app.lock()?;
+            let uid = state.bili_user_id.ok_or(stale)?;
+            let room_id = state
+                .store
+                .load_live_settings()
+                .map_err(display)?
+                .room_id
+                .ok_or(stale)?;
+            if !state.saved_account_qr
+                || !session.matches(self.instance_id, state.live_generation)
+                || !state.live.as_ref().is_some_and(|live| {
+                    let snapshot = live.snapshot();
+                    snapshot.running
+                        && snapshot.room_id
+                            == Some(state.watched_canonical(Some(room_id)).unwrap_or(room_id))
+                })
+                || state.config_revision != revision
+                || state.config_snapshot.is_none()
+                || state.connecting
+                || state.stopping
+                || state.shutdown.is_cancelled()
+                || cancel.is_cancelled()
+                || !(1..=9_007_199_254_740_991).contains(&number)
+                || room_id == number
+                || !state
+                    .store
+                    .load_bili_session()
+                    .map_err(display)?
+                    .is_some_and(|s| s.user_id() == uid)
+            {
+                return Err(stale.into());
+            }
+            (
+                OnboardingRoom {
+                    room_id,
+                    account_epoch: state.bili_profile_epoch,
+                    stop_epoch: state.explicit_stop_epoch,
+                    live_generation: state.live_generation,
+                },
+                uid,
+                state.shutdown.clone(),
+            )
+        };
+        self.app
+            .stop_if_generation(false, Some(session.generation))
+            .await?;
+        let resolved = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("直播间连接已取消".into()),
+            _ = shutdown.cancelled() => return Err("直播间连接已取消".into()),
+            result = lookup(number) => result,
+        };
+        let (room, speech, failure) = {
+            let mut state = self.app.lock()?;
+            origin.check(&state, origin.live_generation.wrapping_add(1))?;
+            if cancel.is_cancelled()
+                || state.config_revision != revision
+                || state.config_snapshot.is_none()
+                || state.live.is_some()
+                || state.bili_user_id != Some(uid)
+                || !state
+                    .store
+                    .load_bili_session()
+                    .map_err(display)?
+                    .is_some_and(|s| s.user_id() == uid)
+            {
+                return Err(stale.into());
+            }
+            let saved = resolved.and_then(|canonical| {
+                state.save_selected_room(number)?;
+                state.verified_watch = Some(VerifiedWatch {
+                    account_epoch: origin.account_epoch,
+                    uid,
+                    display: number,
+                    canonical,
+                });
+                Ok(())
+            });
+            (
+                if saved.is_ok() {
+                    number
+                } else {
+                    origin.room_id
+                },
+                state.prefs.tts_enabled,
+                saved.err(),
+            )
+        };
+        let snapshot = self.snapshot_since(None)?;
+        let entry = NativeRoomEntry {
+            revision: snapshot["config_revision"].as_u64().ok_or(stale)?,
+            room,
+            uid,
+            speech,
+        };
+        // The stop epoch and generation must still match when the activity gate opens.
+        let expected = OnboardingRoom {
+            room_id: room,
+            live_generation: origin.live_generation.wrapping_add(1),
+            ..origin
+        };
+        let result = self
+            .enter_reviewed_at(entry, cancel, Some(expected), start)
+            .await;
+        match result {
+            Ok(updates) => Ok((updates, failure)),
+            Err(error) => {
+                Err(failure.map_or(error.clone(), |failure| format!("{failure}；{error}")))
+            }
+        }
     }
 
     pub async fn enter_account_room(
@@ -311,10 +540,27 @@ impl crate::OfflinePreview {
         let _changes = self.changes.lock().await;
         let app = &self.app;
         let _transition = app.begin_reconfiguration()?;
+        self.enter_reviewed_at(entry, cancel, None, start).await
+    }
+
+    async fn enter_reviewed_at<F>(
+        &self,
+        entry: NativeRoomEntry,
+        cancel: &CancellationToken,
+        expected: Option<OnboardingRoom>,
+        start: impl FnOnce(Arc<LiveController>, u64, Option<BiliSession>) -> F,
+    ) -> Result<NativeRoomUpdates, String>
+    where
+        F: std::future::Future<Output = Result<(), String>>,
+    {
+        let app = &self.app;
         let gate = app.lock()?.activity_gate.clone();
         let activity = gate.lock().await;
-        let target = {
+        let (target, canonical) = {
             let mut state = app.lock()?;
+            if let Some(scope) = expected {
+                scope.check(&state, scope.live_generation)?;
+            }
             if !state.saved_account_qr || state.shutdown.is_cancelled() || cancel.is_cancelled() {
                 return Err("本次接收未获授权或已取消".into());
             }
@@ -332,7 +578,8 @@ impl crate::OfflinePreview {
             if state.config_snapshot.is_none()
                 || state.config_revision != entry.revision
                 || state.bili_user_id != Some(entry.uid)
-                || state.prefs.broadcaster_uid != Some(entry.uid)
+                || (state.prefs.broadcaster_uid != Some(entry.uid)
+                    && state.watched_canonical(Some(entry.room)).is_none())
                 || state.store.load_live_settings().map_err(display)?.room_id != Some(entry.room)
                 || !state
                     .store
@@ -345,18 +592,31 @@ impl crate::OfflinePreview {
             if entry.speech {
                 state.validate_default_voice()?;
             }
-            state.update_onboarding_preferences(|p| p.tts_enabled = entry.speech)?;
-            state.cancel_qr();
-            OnboardingRoom {
-                room_id: entry.room,
-                account_epoch: state.bili_profile_epoch,
-                stop_epoch: state.explicit_stop_epoch,
-                live_generation: state.live_generation,
+            if state.prefs.tts_enabled != entry.speech {
+                state.update_onboarding_preferences(|p| p.tts_enabled = entry.speech)?;
             }
+            state.cancel_qr();
+            (
+                OnboardingRoom {
+                    room_id: entry.room,
+                    account_epoch: state.bili_profile_epoch,
+                    stop_epoch: state.explicit_stop_epoch,
+                    live_generation: state.live_generation,
+                },
+                state
+                    .watched_canonical(Some(entry.room))
+                    .unwrap_or(entry.room),
+            )
         };
         let result = async {
-            app.connect_under_gate_with(None, None, Some(target), Some(cancel), start)
-                .await?;
+            app.connect_under_gate_with(
+                None,
+                None,
+                Some(target),
+                Some(cancel),
+                |live, _, session| start(live, canonical, session),
+            )
+            .await?;
             let mut state = app.lock()?;
             target.check(&state, target.live_generation.wrapping_add(1))?;
             if cancel.is_cancelled() {
@@ -368,7 +628,9 @@ impl crate::OfflinePreview {
             if !rx.borrow().running {
                 return Err("直播间未开始接收".into());
             }
-            state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
+            if !state.prefs.onboarding_done {
+                state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
+            }
             Ok(NativeRoomUpdates {
                 session: NativeRoomSession {
                     profile: self.instance_id,
@@ -398,6 +660,14 @@ impl crate::OfflinePreview {
     }
 
     pub async fn stop_account_room(&self) -> Result<(), String> {
+        // Invalidate pending automatic recovery before waiting for its edit lock.
+        {
+            let mut state = self.app.lock()?;
+            if !state.saved_account_qr {
+                return Err("当前窗口没有账号接收会话".into());
+            }
+            state.explicit_stop_epoch = state.explicit_stop_epoch.wrapping_add(1);
+        }
         self.stop_profile_room(None).await
     }
 

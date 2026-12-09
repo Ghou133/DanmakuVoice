@@ -97,6 +97,7 @@ $requiredFixtures = @{
 }
 $requiredFixtures['desktop-receive'] = @(
     'app::native_bili_qr::receive_authority_tests::edited_room_retires_verified_owner_until_next_qr_and_rejects_stale_edits'
+    'app::native_bili_qr::receive_authority_tests::late_room_edit_cannot_cross_stop_or_same_uid_account_replacement'
     'app::native_bili_qr::receive_authority_tests::saved_account_logout_honors_review_and_rolls_back_failed_storage'
     'app::native_bili_qr::receive_authority_tests::logout_of_running_room_closes_intake_and_retires_chat_history'
     'app::native_bili_qr::receive_authority_tests::a_late_stop_from_a_previous_connection_cannot_stop_the_same_room_again'

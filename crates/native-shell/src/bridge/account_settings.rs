@@ -6,6 +6,10 @@ pub(crate) struct RoomNumberEdit {
     revision: u64,
     value: String,
     focus: bool,
+    original: Option<u64>,
+    uid: Option<u64>,
+    session: Option<danmakuvoice::NativeRoomSession>,
+    submitted: bool,
 }
 
 fn room_identity(ui: &mut Ui, uid: Option<u64>, name: Option<&str>, expired: bool, english: bool) {
@@ -101,7 +105,7 @@ impl Bridge {
             return false;
         };
         let uid = view.onboarding.account_uid();
-        let editing = self.room_edit.is_some();
+        let editing = self.room_edit.as_ref().is_some_and(|e| !e.submitted);
         ui.scope(|ui| {
             if editing {
                 ui.multiply_opacity(0.2);
@@ -161,11 +165,15 @@ impl Bridge {
         let number_font =
             egui::FontId::new(42., egui::FontFamily::Name(crate::fonts::ITALIC.into()));
         let can_edit = self.login.is_some()
-            && self.room.is_none()
+            && self.room.as_ref().is_none_or(|r| r.running)
             && self.room_cancel.is_none()
             && !self.pending;
-        if let Some(edit) = &mut self.room_edit {
-            if !can_edit || view.revision != edit.revision {
+        if let Some(edit) = &mut self.room_edit
+            && !edit.submitted
+        {
+            if view.revision != edit.revision
+                || edit.session != self.room.as_ref().map(|r| r.session)
+            {
                 self.room_edit = None;
                 return true;
             }
@@ -181,6 +189,18 @@ impl Bridge {
                 input.rect.bottom(),
                 (1., ui.visuals().weak_text_color()),
             );
+            if let Some(error) = &self.error {
+                let message = match error.as_str() {
+                    "保存直播间号失败" => {
+                        tr("保存直播间号失败", "Couldn’t save the room number")
+                    }
+                    "无法核验直播间号" => {
+                        tr("无法核验直播间号", "Couldn’t verify the room number")
+                    }
+                    other => other,
+                };
+                ui.colored_label(ui.visuals().error_fg_color, message);
+            }
             if edit.focus {
                 input.request_focus();
                 edit.focus = false;
@@ -188,18 +208,7 @@ impl Bridge {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.room_edit = None;
             } else if input.lost_focus() {
-                let reviewed = self.room_edit.take().unwrap();
-                let text = reviewed.value.trim();
-                if text.bytes().all(|b| b.is_ascii_digit())
-                    && let Ok(number) = text.parse::<u64>()
-                    && (1..=9_007_199_254_740_991).contains(&number)
-                    && Some(number) != view.onboarding.room_number()
-                {
-                    self.queue_change(Command::RoomNumber {
-                        revision: reviewed.revision,
-                        number,
-                    });
-                }
+                self.commit_room_edit();
             }
             return true;
         }
@@ -220,10 +229,18 @@ impl Bridge {
                     revision: view.revision,
                     value: number.map_or_else(String::new, |n| n.to_string()),
                     focus: true,
+                    session: self.room.as_ref().map(|r| r.session),
+                    uid,
+                    submitted: false,
+                    original: number,
                 });
             }
         });
-        if number.is_some() && uid.is_some() && view.onboarding.target().is_none() {
+        if number.is_some()
+            && uid.is_some()
+            && view.onboarding.target().is_none()
+            && view.onboarding.reconnect_entry(view.revision).is_none()
+        {
             ui.weak(tr(
                 "请扫码核验本账号的直播间。",
                 "Scan to verify this account’s live room.",
@@ -262,6 +279,75 @@ impl Bridge {
         }
         ui.add_space(12.);
         self.show_logout(ui, english)
+    }
+
+    pub(crate) fn commit_room_edit(&mut self) {
+        let Some(mut edit) = self.room_edit.take() else {
+            return;
+        };
+        if edit.submitted || self.pending {
+            self.room_edit = Some(edit);
+            return;
+        }
+        let text = edit.value.trim();
+        let Some(number) = text.parse::<u64>().ok().filter(|number| {
+            text.bytes().all(|b| b.is_ascii_digit())
+                && (1..=9_007_199_254_740_991).contains(number)
+                && Some(*number) != edit.original
+        }) else {
+            return;
+        };
+        if let Some(session) = edit.session {
+            let cancel = super::CancellationToken::new();
+            self.queue_change(Command::EnterRoom(
+                danmakuvoice::NativeRoomRequest::Edit {
+                    revision: edit.revision,
+                    session,
+                    number,
+                },
+                cancel.clone(),
+            ));
+            if self.pending {
+                edit.submitted = true;
+                self.room_edit = Some(edit);
+                self.room_cancel = Some(cancel);
+            }
+        } else {
+            self.queue_change(Command::RoomNumber {
+                revision: edit.revision,
+                number,
+            });
+            if self.pending {
+                edit.submitted = true;
+                self.room_edit = Some(edit);
+            }
+        }
+    }
+
+    pub(crate) fn editing_receipt_pending(&self) -> bool {
+        self.room_edit.as_ref().is_some_and(|edit| edit.submitted)
+    }
+
+    pub(super) fn settle_room_edit(
+        &mut self,
+        view: &super::View,
+        error: Option<&str>,
+        canceled: bool,
+    ) {
+        if let Some(edit) = &mut self.room_edit
+            && error.is_some()
+            && !canceled
+            && (edit.session.is_none() || self.room.is_some())
+            && edit.original == view.onboarding.room_number()
+            && edit.uid == view.onboarding.account_uid()
+            && edit.revision == view.revision
+        {
+            edit.submitted = false;
+            edit.focus = true;
+            edit.session = self.room.as_ref().map(|r| r.session);
+        } else {
+            self.room_edit = None;
+        }
     }
 
     pub(crate) fn show_logout(&mut self, ui: &mut Ui, english: bool) -> bool {
