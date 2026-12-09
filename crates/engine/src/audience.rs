@@ -73,8 +73,13 @@ impl AudienceSnapshot {
 
     /// Automatic polling must not discard pages loaded on demand. With later
     /// pages present, page 1 refreshes the counts but keeps the loaded list.
-    fn apply_idle_refresh(&mut self, response: AudiencePage, now_ms: u64) -> Result<(), BiliError> {
-        if self.page <= 1 || response.live_status != 1 {
+    fn apply_idle_refresh(
+        &mut self,
+        response: AudiencePage,
+        now_ms: u64,
+        retry_page: bool,
+    ) -> Result<(), BiliError> {
+        if (self.page <= 1 && !retry_page) || response.live_status != 1 {
             return self.apply_room_page(1, response, now_ms);
         }
         let rank = parse_rank_page(&response.rank.ok_or(BiliError::Protocol("高能榜列表无效"))?)?;
@@ -82,7 +87,9 @@ impl AudienceSnapshot {
         self.rank_count = Some(rank.count);
         self.rank_count_text = Some(rank.text);
         self.updated_at_ms = Some(now_ms);
-        self.error = None;
+        if !retry_page {
+            self.error = None;
+        }
         Ok(())
     }
 
@@ -351,6 +358,7 @@ async fn run_audience_with<F, Fut>(
 {
     let mut page = 1;
     let mut idle_refresh = false;
+    let mut retry_page = false;
     loop {
         if cancel.is_cancelled() {
             break;
@@ -364,11 +372,14 @@ async fn run_audience_with<F, Fut>(
             let now_ms = crate::bilibili::now_ms();
             let result = result.and_then(|response| {
                 if idle_refresh {
-                    state.apply_idle_refresh(response, now_ms)
+                    state.apply_idle_refresh(response, now_ms, retry_page)
                 } else {
                     state.apply_room_page(page, response, now_ms)
                 }
             });
+            if !idle_refresh || (result.is_ok() && !state.has_more) {
+                retry_page = page > 1 && result.is_err();
+            }
             if let Err(error) = result {
                 state.error = Some(error.to_string());
             }
@@ -534,6 +545,59 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_page_survives_idle_poll_until_empty_retry() {
+        let (updates, mut state) = watch::channel(AudienceSnapshot::default());
+        let (requests, receiver) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let mut calls = 0;
+        let task = tokio::spawn(run_audience_with(
+            move |page| {
+                calls += 1;
+                assert_eq!(page, [1, 2, 1, 2][calls - 1]);
+                async move {
+                    if calls == 2 {
+                        return Err(BiliError::Network);
+                    }
+                    let items = if page == 1 {
+                        vec![json!({"uid":42,"name":"Viewer"}); PAGE_SIZE]
+                    } else {
+                        vec![]
+                    };
+                    Ok(AudiencePage {
+                        live_status: 1,
+                        rank: Some(
+                            json!({"code":0,"data":{"onlineNum":55,"OnlineRankItem":items}}),
+                        ),
+                    })
+                }
+            },
+            updates,
+            receiver,
+            cancel.clone(),
+        ));
+        state.changed().await.unwrap();
+        let rows = state.borrow_and_update().users.clone();
+        assert_eq!(rows.len(), 1);
+        requests.send(true).await.unwrap();
+        state.changed().await.unwrap();
+        assert!(state.borrow_and_update().error.is_some());
+        assert_eq!(state.borrow().users, rows);
+        state.changed().await.unwrap();
+        assert!(
+            state.borrow_and_update().error.is_some(),
+            "idle poll removed page retry"
+        );
+        requests.send(true).await.unwrap();
+        state.changed().await.unwrap();
+        let result = state.borrow().clone();
+        assert_eq!(result.page, 2);
+        assert_eq!(result.users, rows);
+        assert!(!result.has_more && result.error.is_none());
+        cancel.cancel();
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
