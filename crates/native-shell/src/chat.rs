@@ -254,7 +254,7 @@ impl Composer {
                 let button_rect = |inset| {
                     egui::Rect::from_center_size(
                         egui::pos2(right - inset, center_y),
-                        egui::vec2(18., 24.),
+                        egui::vec2(18., 23.),
                     )
                 };
                 let count_space = if self.draft.is_empty() {
@@ -294,6 +294,8 @@ impl Composer {
                         .return_key(None)
                         .frame(egui::Frame::NONE)
                         .font(egui::FontId::proportional(14.5))
+                        .min_size(egui::vec2(0., 24.))
+                        .vertical_align(egui::Align::Center)
                         .margin(egui::Margin::symmetric(2, 1))
                         .desired_width(width)
                         .hint_text(tr("说点什么…", "Say something…")),
