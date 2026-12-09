@@ -4,6 +4,15 @@ use crate::bridge::View;
 use danmakuvoice::{AppearancePreference as Theme, LanguagePreference as Language, PreviewAction};
 use eframe::egui::{self, Response, Ui};
 
+#[derive(Clone, Copy)]
+struct VolumeDrag {
+    value: u8,
+    edited: bool,
+    revision: u64,
+    frame: u64,
+    widget: egui::Id,
+}
+
 pub fn controls(ui: &mut Ui, state: &View, enabled: bool) -> Option<PreviewAction> {
     draw(ui, state, enabled, |_, _| {})
 }
@@ -59,27 +68,91 @@ fn draw(
             action = Some(PreviewAction::Muted(muted));
         }
 
-        // Keep the drag position local until release: the bridge intentionally
-        // disables subsequent actions while a validated write is pending.
-        let id = ui.make_persistent_id("preview-volume-drag");
-        let dragging = ui.data(|d| d.get_temp::<u8>(id));
-        let mut volume = dragging.unwrap_or(state.volume);
-        let resp = ui.add(
-            egui::Slider::new(&mut volume, 0..=100)
-                .text(tr("播报音量", "Volume"))
-                .suffix("%"),
-        );
-        widget("volume", &resp);
-        if enabled && resp.dragged() {
-            ui.data_mut(|d| d.insert_temp(id, volume));
-        } else {
-            ui.data_mut(|d| d.remove::<u8>(id));
-            if enabled && (resp.changed() || resp.drag_stopped()) && volume != state.volume {
-                action = Some(PreviewAction::VolumePercent(volume));
-            }
+        let (response, adjustment) = volume_control(ui, state, enabled, tr("播报音量", "Volume"));
+        widget("volume", &response);
+        if adjustment.is_some() {
+            action = adjustment;
         }
     });
     if enabled { action } else { None }
+}
+
+fn volume_control(
+    ui: &mut Ui,
+    state: &View,
+    enabled: bool,
+    label: &str,
+) -> (Response, Option<PreviewAction>) {
+    // Keep the drag position local until release: the bridge intentionally
+    // disables subsequent actions while a validated write is pending.
+    let id = ui.make_persistent_id("preview-volume-drag");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let draft = ui.data(|d| d.get_temp::<VolumeDrag>(id));
+    let can_edit = enabled && ui.input(|i| i.focused && !i.key_pressed(egui::Key::Escape));
+    let dragging = draft
+        .filter(|d| can_edit && d.revision == state.revision && frame.saturating_sub(d.frame) <= 1);
+    if dragging.is_none()
+        && let Some(draft) = draft
+        && ui.ctx().is_being_dragged(draft.widget)
+    {
+        // Losing the pane, the revision, or write permission cancels only
+        // this capture; an unrelated drag must not be interrupted.
+        ui.ctx().stop_dragging();
+    }
+    // Muting preserves the stored gain for the mute toggle, but the slider
+    // displays and edits audible gain. In particular, choosing the old gain
+    // while muted must still send VolumePercent (which also unmutes).
+    let audible_volume = if state.muted { 0 } else { state.volume };
+    let mut volume = dragging.map_or(audible_volume, |d| d.value);
+    let accept_input = can_edit && (draft.is_none() || dragging.is_some());
+    let resp = ui.add(
+        egui::Slider::from_get_set(0.0..=100.0, |value| {
+            // egui gives a stopped/cancelled slider a final pointer position.
+            // Do not let that position paint or resurrect a discarded draft.
+            if accept_input && let Some(value) = value {
+                volume = value.round() as u8;
+            }
+            f64::from(volume)
+        })
+        .integer()
+        .text(label)
+        .suffix("%"),
+    );
+    let mut action = None;
+    if can_edit && resp.dragged() && (resp.drag_started() || dragging.is_some()) {
+        if let Some(widget) = ui.ctx().dragged_id() {
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    id,
+                    VolumeDrag {
+                        value: volume,
+                        edited: volume != audible_volume || dragging.is_some_and(|d| d.edited),
+                        revision: state.revision,
+                        frame,
+                        widget,
+                    },
+                )
+            });
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<VolumeDrag>(id));
+        // Escape, losing capture and a physical release all stop an egui
+        // drag. Only the last commits. An explicit excursion back to zero
+        // replaces a preserved muted gain; an untouched zero does not.
+        let changed = if resp.drag_stopped() {
+            resp.drag_stopped_by(egui::PointerButton::Primary)
+                && dragging.is_some_and(|d| {
+                    volume != audible_volume || (d.edited && state.muted && state.volume != 0)
+                })
+        } else {
+            // Keyboard edits and the numeric field need no pointer drag.
+            !resp.dragged() && resp.changed() && volume != audible_volume
+        };
+        if can_edit && changed {
+            action = Some(PreviewAction::VolumePercent(volume));
+        }
+    }
+    (resp, action)
 }
 
 #[cfg(feature = "qa-fixtures")]
@@ -200,50 +273,300 @@ mod tests {
         }
     }
 
-    // Drive real egui buttons using the preceding frame's laid-out bounds.
-    // This is a headless widget test, not evidence for Windows visual fidelity.
-    fn click(name: &str, enabled: bool, state: &View) -> Option<PreviewAction> {
-        let ctx = Context::default();
-        let mut bounds = None;
+    struct Frame {
+        rect: Rect,
+        action: Option<PreviewAction>,
+        text: Vec<String>,
+    }
+
+    impl Frame {
+        fn painted_volume(&self) -> u8 {
+            self.text
+                .windows(2)
+                .find_map(|pair| {
+                    (pair[1] == "%")
+                        .then(|| pair[0].parse::<u8>().ok())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("volume percentage missing in {:?}", self.text))
+        }
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+            _ => {}
+        }
+    }
+
+    // Uses actual laid-out coordinates, not a Windows visual-fidelity test.
+    fn frame(ctx: &Context, id: &str, state: &View, enabled: bool, events: Vec<Event>) -> Frame {
+        let mut rect = None;
         let mut action = None;
-        let mut pos = Pos2::ZERO;
-        for frame in 0..3 {
-            let events = match frame {
-                0 => vec![],
-                _ => vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: frame == 1,
-                        modifiers: Modifiers::default(),
-                    },
-                ],
-            };
-            let input = RawInput {
+        let mut output = ctx.run_ui(
+            RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 600.))),
+                // Winit reports focus both as aggregate state and as an event.
+                focused: !events.contains(&Event::WindowFocused(false)),
                 events,
                 ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                let next = draw(ui, state, enabled, |id, resp| {
-                    if id == name {
-                        bounds = Some(resp.rect);
+            },
+            |ui| {
+                action = draw(ui, state, enabled, |widget, response| {
+                    if widget == id {
+                        rect = Some(response.rect);
                     }
                 });
-                if next.is_some() {
-                    action = next;
-                }
-            });
-            output.textures_delta.clear(); // headless test: no renderer to consume uploads
-            let box_ = bounds.expect("widget present");
-            pos = if name == "volume" {
-                pos2(box_.left() + 35.0, box_.center().y)
-            } else {
-                box_.center()
-            };
+            },
+        );
+        output.textures_delta.clear(); // no renderer consumes uploads in this headless harness
+        let mut text = Vec::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut text);
         }
-        action
+        Frame {
+            rect: rect.expect("widget present"),
+            action,
+            text,
+        }
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::default(),
+            },
+        ]
+    }
+
+    fn click(name: &str, enabled: bool, state: &View) -> Option<PreviewAction> {
+        let ctx = Context::default();
+        let rect = frame(&ctx, name, state, enabled, vec![]).rect;
+        let pos = if name == "volume" {
+            pos2(rect.left() + 35.0, rect.center().y)
+        } else {
+            rect.center()
+        };
+        let down = frame(&ctx, name, state, enabled, pointer(pos, true)).action;
+        let up = frame(&ctx, name, state, enabled, pointer(pos, false)).action;
+        assert!(
+            !(down.is_some() && up.is_some()),
+            "one click must not save twice"
+        );
+        up.or(down)
+    }
+
+    #[test]
+    fn mute_projects_zero_but_unmuting_keeps_the_saved_gain() {
+        let mut state = view();
+        state.volume = 67;
+        state.muted = true;
+        let ctx = Context::default();
+        let muted = frame(&ctx, "volume", &state, true, vec![]);
+        assert!(muted.action.is_none());
+        assert_eq!(muted.painted_volume(), 0);
+        assert!(matches!(
+            click("mute", true, &state),
+            Some(PreviewAction::Muted(false))
+        ));
+        state.muted = false; // simulate the authoritative reply
+        let unmuted = frame(&ctx, "volume", &state, true, vec![]);
+        assert!(unmuted.action.is_none());
+        assert_eq!(unmuted.painted_volume(), 67);
+    }
+
+    #[test]
+    fn dragging_while_muted_submits_only_the_final_audible_gain() {
+        let mut state = view();
+        state.volume = 76;
+        state.muted = true;
+        let ctx = Context::default();
+        let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+        let at = |x| pos2(rect.left() + x, rect.center().y);
+        assert!(
+            frame(&ctx, "volume", &state, true, pointer(at(20.), true))
+                .action
+                .is_none()
+        );
+        let mut last_gain = 0;
+        for x in [30., 55., 70.] {
+            let draft = frame(
+                &ctx,
+                "volume",
+                &state,
+                true,
+                vec![Event::PointerMoved(at(x))],
+            );
+            assert!(
+                draft.action.is_none(),
+                "do not block later drag frames with a pending write"
+            );
+            let gain = draft.painted_volume();
+            assert!(
+                gain > last_gain,
+                "drag must advance from {last_gain} to {gain}"
+            );
+            last_gain = gain;
+        }
+        let up = frame(&ctx, "volume", &state, true, pointer(at(70.), false));
+        assert!(matches!(
+            up.action,
+            Some(PreviewAction::VolumePercent(value)) if value == last_gain
+        ));
+        let pending = frame(&ctx, "volume", &state, false, vec![]);
+        assert!(pending.action.is_none());
+        assert_eq!(pending.painted_volume(), 0);
+    }
+
+    #[test]
+    fn explicit_drag_back_to_zero_replaces_the_muted_gain_but_clicking_zero_does_not() {
+        let mut state = view();
+        state.volume = 67;
+        state.muted = true;
+        let ctx = Context::default();
+        let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+        let at = |x| pos2(rect.left() + x, rect.center().y);
+
+        let gesture = |events| frame(&ctx, "volume", &state, true, events);
+        assert!(gesture(pointer(at(1.), true)).action.is_none());
+        assert!(gesture(pointer(at(1.), false)).action.is_none());
+        assert!(gesture(pointer(at(1.), true)).action.is_none());
+        let excursion = gesture(vec![Event::PointerMoved(at(62.))]);
+        assert!(excursion.action.is_none() && excursion.painted_volume() > 0);
+        let back = gesture(vec![Event::PointerMoved(at(1.))]);
+        assert!(back.action.is_none());
+        assert_eq!(back.painted_volume(), 0);
+        assert!(matches!(
+            gesture(pointer(at(1.), false)).action,
+            Some(PreviewAction::VolumePercent(0))
+        ));
+    }
+
+    #[test]
+    fn disabling_a_drag_drops_the_draft_and_does_not_replay_its_release() {
+        let mut state = view();
+        state.volume = 67;
+        state.muted = true;
+        let ctx = Context::default();
+        let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+        let at = |x| pos2(rect.left() + x, rect.center().y);
+        let gesture = |enabled, events| frame(&ctx, "volume", &state, enabled, events);
+        assert!(gesture(true, pointer(at(12.), true)).action.is_none());
+        assert!(gesture(true, vec![Event::PointerMoved(at(40.))]).painted_volume() > 0);
+        let disabled = gesture(false, vec![Event::PointerMoved(at(70.))]);
+        assert!(disabled.action.is_none());
+        assert_eq!(disabled.painted_volume(), 0);
+        assert!(gesture(true, pointer(at(70.), false)).action.is_none());
+        assert_eq!(gesture(true, vec![]).painted_volume(), 0);
+        assert!(gesture(true, pointer(at(48.), true)).action.is_none());
+        assert!(matches!(
+            gesture(true, pointer(at(48.), false)).action,
+            Some(PreviewAction::VolumePercent(1..=100))
+        ));
+    }
+
+    #[test]
+    fn cancelled_or_stale_drags_do_not_commit_on_release() {
+        for interrupted_by in [
+            "escape",
+            "escape_and_release",
+            "revision",
+            "hidden",
+            "focus_loss",
+        ] {
+            let mut state = view();
+            state.volume = 67;
+            state.muted = true;
+            let ctx = Context::default();
+            let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+            let at = |x| pos2(rect.left() + x, rect.center().y);
+            assert!(
+                frame(&ctx, "volume", &state, true, pointer(at(30.), true))
+                    .action
+                    .is_none()
+            );
+            let draft = frame(
+                &ctx,
+                "volume",
+                &state,
+                true,
+                vec![Event::PointerMoved(at(62.))],
+            );
+            assert!(draft.painted_volume() > 0 && draft.action.is_none());
+            match interrupted_by {
+                "escape" | "escape_and_release" => {
+                    let cancel = Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::default(),
+                    };
+                    let mut events = vec![cancel];
+                    if interrupted_by == "escape_and_release" {
+                        events.extend(pointer(at(62.), false));
+                    }
+                    assert!(frame(&ctx, "volume", &state, true, events).action.is_none());
+                }
+                "revision" => {
+                    state.revision += 1;
+                    state.volume = 56;
+                    state.muted = false;
+                }
+                "focus_loss" => {
+                    let unfocused = frame(
+                        &ctx,
+                        "volume",
+                        &state,
+                        true,
+                        vec![Event::WindowFocused(false)],
+                    );
+                    assert!(unfocused.action.is_none());
+                    assert_eq!(unfocused.painted_volume(), 0);
+                }
+                "hidden" => {
+                    // A different drawer was visible; no volume widget got a frame.
+                    ctx.run_ui(RawInput::default(), |_| {})
+                        .textures_delta
+                        .clear();
+                }
+                _ => unreachable!(),
+            }
+            let up = frame(&ctx, "volume", &state, true, pointer(at(62.), false));
+            assert!(up.action.is_none(), "stale {interrupted_by} release");
+            let idle = frame(&ctx, "volume", &state, true, vec![]);
+            assert_eq!(
+                idle.painted_volume(),
+                if state.muted { 0 } else { state.volume }
+            );
+        }
+    }
+
+    #[test]
+    fn muted_slider_adjustment_can_restore_the_same_stored_gain() {
+        // Calibrate using the actual rail layout (font/DPI independent). The
+        // same position in a muted view must be an explicit unmuting write.
+        let mut state = view();
+        let Some(PreviewAction::VolumePercent(gain @ 1..=100)) = click("volume", true, &state)
+        else {
+            panic!("synthetic pointer must select a nonzero gain");
+        };
+        state.volume = gain;
+        state.muted = true;
+        assert!(matches!(
+            click("volume", true, &state),
+            Some(PreviewAction::VolumePercent(value)) if value == gain
+        ));
+        assert!(click("volume", false, &state).is_none());
+        assert_eq!(state.volume, gain);
+        assert!(state.muted);
+        state.muted = false;
+        assert!(click("volume", true, &state).is_none());
     }
 
     #[test]
