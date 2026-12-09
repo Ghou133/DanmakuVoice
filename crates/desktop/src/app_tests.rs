@@ -2667,6 +2667,59 @@ async fn stop_all_stays_closed_after_an_inflight_starter_reopens_queue() {
 }
 
 #[tokio::test]
+async fn explicit_disconnect_cancels_onboarding_finish_waiting_to_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Application::open_profile(dir.path().into(), false, true, false).unwrap();
+    app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
+        .await
+        .unwrap();
+    let gate = app.lock().unwrap().activity_gate.clone();
+    let held = gate.lock().await;
+    let finish = app.dispatch("onboarding.finish", json!({"tts_enabled":false}));
+    let stop = app.dispatch("live.disconnect", Value::Null);
+    tokio::pin!(finish, stop);
+    tokio::select! { biased; r = &mut finish => panic!("finish bypassed the gate: {r:?}"), _ = std::future::ready(()) => {} }
+    tokio::select! { biased; r = &mut stop => panic!("stop bypassed the gate: {r:?}"), _ = std::future::ready(()) => {} }
+    drop(held);
+    let (finish, stop) = tokio::join!(finish, stop);
+    stop.unwrap();
+    let error = finish.unwrap_err();
+    assert!(error.contains("已取消"), "{error}");
+    assert_eq!(app.snapshot().unwrap()["onboarding_done"], false);
+}
+
+#[tokio::test]
+async fn onboarding_finish_cannot_claim_a_successor_session_in_the_same_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Application::open_profile(dir.path().into(), false, true, false).unwrap();
+    install_profile_session(&app);
+    app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
+        .await
+        .unwrap();
+    let gate = app.lock().unwrap().activity_gate.clone();
+    let held = gate.lock().await;
+    let finish = app.dispatch("onboarding.finish", json!({"tts_enabled":false}));
+    tokio::pin!(finish);
+    tokio::select! { biased; r = &mut finish => panic!("finish bypassed the gate: {r:?}"), _ = std::future::ready(()) => {} }
+    let successor = Arc::new(LiveController::new_receive_only(dir.path()).unwrap());
+    let _feed = successor.start_offline(123).await.unwrap();
+    {
+        let mut state = app.lock().unwrap();
+        state.live_generation = state.live_generation.wrapping_add(1);
+        state.live = Some(successor.clone());
+        state.live_receive_only = true;
+    }
+    drop(held);
+    assert!(
+        finish.await.is_err(),
+        "old setup claimed a successor session"
+    );
+    assert_eq!(app.snapshot().unwrap()["onboarding_done"], false);
+    assert!(successor.snapshot().running);
+    app.stop(true).await.unwrap();
+}
+
+#[tokio::test]
 async fn finishing_setup_updates_only_the_current_running_room() {
     let dir = tempfile::tempdir().unwrap();
     let app = Application::open_profile(dir.path().into(), false, true, false).unwrap();

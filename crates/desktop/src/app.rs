@@ -306,6 +306,29 @@ pub struct OverlayCursor {
     session: u64,
 }
 
+#[derive(Clone, Copy)]
+struct OnboardingRoom {
+    room_id: u64,
+    account_epoch: u64,
+    stop_epoch: u64,
+    live_generation: u64,
+}
+
+impl OnboardingRoom {
+    fn check(&self, state: &Controller, generation: u64) -> Result<(), String> {
+        if state.stopping
+            || state.shutdown.is_cancelled()
+            || state.live_generation != generation
+            || state.explicit_stop_epoch != self.stop_epoch
+            || state.bili_profile_epoch != self.account_epoch
+            || state.store.load_live_settings().map_err(display)?.room_id != Some(self.room_id)
+        {
+            return Err("直播间连接已取消，请重新点击开始接收".into());
+        }
+        Ok(())
+    }
+}
+
 impl Application {
     fn begin_reconfiguration(&self) -> Result<ReconfigurationGuard, String> {
         let mut state = self.lock()?;
@@ -3230,8 +3253,21 @@ impl Application {
         self.require_network()?;
         let gate = self.lock()?.activity_gate.clone();
         let _activity = gate.lock().await;
+        self.connect_under_gate(startup_epoch, expected_stop_epoch, None)
+            .await
+    }
+
+    async fn connect_under_gate(
+        &self,
+        startup_epoch: Option<u64>,
+        expected_stop_epoch: Option<u64>,
+        setup: Option<OnboardingRoom>,
+    ) -> Result<(), String> {
         let (controller, scheduler, session, room, generation, cancel) = {
             let mut state = self.lock()?;
+            if let Some(target) = setup {
+                target.check(&state, target.live_generation)?;
+            }
             // Automatic recovery and settings-driven restarts must not reopen
             // a listener after a newer explicit Disconnect or Stop All.
             if expected_stop_epoch.is_some_and(|epoch| state.explicit_stop_epoch != epoch) {
@@ -3627,7 +3663,7 @@ impl Application {
     }
 
     async fn finish_onboarding(&self, enabled: bool, connect: bool) -> Result<(), String> {
-        let running = {
+        let (target, running) = {
             let mut state = self.lock()?;
             let room = state
                 .store
@@ -3635,6 +3671,12 @@ impl Application {
                 .map_err(display)?
                 .room_id
                 .ok_or("请先扫码登录并设置直播间")?;
+            let target = OnboardingRoom {
+                room_id: room,
+                account_epoch: state.bili_profile_epoch,
+                stop_epoch: state.explicit_stop_epoch,
+                live_generation: state.live_generation,
+            };
             if enabled {
                 state.validate_default_voice()?;
             }
@@ -3642,38 +3684,30 @@ impl Application {
                 .live
                 .clone()
                 .filter(|l| connect && l.snapshot().running);
-            let running = if let Some(live) = live {
+            if let Some(live) = &live {
                 if live.snapshot().room_id != Some(room) {
                     return Err("当前接收的直播间已变化，请重新打开引导".into());
                 }
-                Some((
-                    live,
-                    state.live_generation,
-                    state.explicit_stop_epoch,
-                    state.bili_profile_epoch,
-                ))
             } else {
                 state.update_onboarding_preferences(|prefs| prefs.tts_enabled = enabled)?;
-                None
-            };
+            }
             state.cancel_qr();
-            running
+            if !connect {
+                return state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true);
+            }
+            (target, live)
         };
-        if let Some((live, generation, stop_epoch, account_epoch)) = running {
-            self.require_network()?;
+        self.require_network()?;
+        let gate = self.lock()?.activity_gate.clone();
+        let _activity = gate.lock().await;
+        if let Some(live) = running {
             let _transition = self.begin_reconfiguration()?;
-            let gate = self.lock()?.activity_gate.clone();
-            let _activity = gate.lock().await;
             let current = |state: &Controller| -> Result<(), String> {
-                if state.stopping
-                    || state.shutdown.is_cancelled()
-                    || state.live_generation != generation
-                    || state.explicit_stop_epoch != stop_epoch
-                    || state.bili_profile_epoch != account_epoch
-                    || !state
-                        .live
-                        .as_ref()
-                        .is_some_and(|l| Arc::ptr_eq(l, &live) && l.snapshot().running)
+                target.check(state, target.live_generation)?;
+                if !state
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| Arc::ptr_eq(l, &live) && l.snapshot().running)
                 {
                     return Err("直播间连接已取消，请重新点击开始接收".into());
                 }
@@ -3698,16 +3732,13 @@ impl Application {
             state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;
             return Ok(());
         }
-        if connect {
-            self.connect(None).await?;
-        }
+        self.connect_under_gate(None, None, Some(target)).await?;
         let mut state = self.lock()?;
-        if connect
-            && !state
-                .live
-                .as_ref()
-                .is_some_and(|live| live.snapshot().running)
-        {
+        target.check(&state, target.live_generation.wrapping_add(1))?;
+        if !state.live.as_ref().is_some_and(|live| {
+            let snapshot = live.snapshot();
+            snapshot.running && snapshot.room_id == Some(target.room_id)
+        }) {
             return Err("直播间连接已取消，请重新点击开始接收".into());
         }
         state.update_onboarding_preferences(|prefs| prefs.onboarding_done = true)?;

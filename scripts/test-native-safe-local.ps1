@@ -52,6 +52,8 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-settings'] = @(
+    'app::tests::explicit_disconnect_cancels_onboarding_finish_waiting_to_connect'
+    'app::tests::onboarding_finish_cannot_claim_a_successor_session_in_the_same_room'
     'app::tests::finishing_setup_updates_only_the_current_running_room'
     'app::tests::onboarding_preferences_only_change_after_the_corresponding_write'
     'app::tests::n71c_native_bili_failed_sql_writes_do_not_publish_half_an_account_or_room'
