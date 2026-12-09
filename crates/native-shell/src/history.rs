@@ -86,6 +86,7 @@ impl HistoryRead {
 }
 
 struct ViewerCard {
+    moderation: crate::viewer_moderation::Controls,
     identity: Option<(Option<u64>, String)>,
     key: String,
     page: Option<HistoryPage>,
@@ -204,6 +205,7 @@ impl HistoryPane {
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
         self.viewer = Some(ViewerCard {
+            moderation: Default::default(),
             identity,
             key,
             page: None,
@@ -222,6 +224,40 @@ impl HistoryPane {
         }
         let (_, name) = card.identity.as_ref()?;
         (!name.trim().is_empty()).then_some((card.origin_sequence, name))
+    }
+    pub fn clear_moderation(&mut self) {
+        if let Some(card) = &mut self.viewer {
+            card.moderation = Default::default();
+        }
+    }
+
+    pub fn moderation_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: Option<&danmakuvoice::NativeRoomFrame>,
+        english: bool,
+        ready: bool,
+    ) -> Option<crate::viewer_moderation::Request> {
+        let card = self.viewer.as_mut()?;
+        let Some(frame) =
+            frame.filter(|frame| frame.running && frame.history.session_id == self.session)
+        else {
+            card.moderation = Default::default();
+            return None;
+        };
+        let (uid, _) = card.identity.as_ref()?;
+        card.moderation.show(
+            ui,
+            danmakuvoice::app::ViewerTarget {
+                session: frame.session,
+                history: self.session.clone(),
+                sequence: card.origin_sequence,
+                account: frame.account_uid,
+                uid: uid.unwrap_or(0),
+            },
+            english,
+            ready,
+        )
     }
     pub fn binding_control(
         &self,
