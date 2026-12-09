@@ -88,6 +88,7 @@ impl Action {
 }
 
 struct Operation {
+    native: Option<(ViewerTarget, uuid::Uuid)>,
     session: BiliSession,
     watched_room: u64,
     expected_room: Option<u64>,
@@ -95,6 +96,92 @@ struct Operation {
     epoch: u64,
     account_epoch: u64,
     cancel: CancellationToken,
+}
+
+/// A card is bound to one received event, account and connection generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerTarget {
+    pub session: super::native_room::NativeRoomSession,
+    pub history: String,
+    pub sequence: u64,
+    pub account: u64,
+    pub uid: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerAction {
+    Inspect,
+    MuteHour,
+    MuteDay,
+    Unmute,
+    Blacklist,
+    Unblacklist,
+    Appoint,
+    Dismiss,
+}
+
+impl ViewerAction {
+    fn action(self) -> Action {
+        match self {
+            Self::Inspect => Action::Refresh,
+            Self::MuteHour => Action::Mute(1),
+            Self::MuteDay => Action::Mute(24),
+            Self::Unmute => Action::Unmute,
+            Self::Blacklist => Action::Blacklist(true),
+            Self::Unblacklist => Action::Blacklist(false),
+            Self::Appoint => Action::Admin(true),
+            Self::Dismiss => Action::Admin(false),
+        }
+    }
+}
+
+impl ViewerTarget {
+    fn check(&self, state: &Controller, profile: uuid::Uuid) -> Result<(), String> {
+        if !state.saved_account_qr
+            || state.shutdown.is_cancelled()
+            || !self.session.matches(profile, state.live_generation)
+            || state.bili_user_id != Some(self.account)
+        {
+            return Err("接收会话或账号已变化，请重新打开观众卡".into());
+        }
+        let room = state
+            .live
+            .as_ref()
+            .and_then(|live| {
+                let frame = live.snapshot();
+                frame.running.then_some(frame.room_id).flatten()
+            })
+            .ok_or("请先进入当前账号的接收房间")?;
+        let valid = state
+            .live_history
+            .with_event(&self.history, self.sequence, |event| {
+                event.room_id == room && event.user_id == Some(self.uid)
+            })
+            .map_err(str::to_owned)?;
+        if !valid {
+            return Err("原观众或房间已变化，请重新打开观众卡".into());
+        }
+        Ok(())
+    }
+}
+
+impl crate::OfflinePreview {
+    pub async fn moderate_viewer(
+        &self,
+        target: &ViewerTarget,
+        action: ViewerAction,
+        room: Option<u64>,
+    ) -> Result<Value, String> {
+        self.app
+            .run_moderation(
+                action.action(),
+                target.uid,
+                room,
+                Some((target, self.instance_id)),
+                async |action, operation| perform(&self.app, action, operation).await,
+            )
+            .await
+    }
 }
 
 impl Application {
@@ -133,10 +220,33 @@ impl Application {
         payload: &Value,
     ) -> Result<Value, String> {
         let action = Action::parse(action_name, payload)?;
-        let target_uid = target_uid(payload)?;
-        self.require_network()?;
+        let uid = target_uid(payload)?;
+        self.run_moderation(
+            action,
+            uid,
+            numeric_id(&payload["room_id"]),
+            None,
+            async |a, op| perform(self, a, op).await,
+        )
+        .await
+    }
+
+    async fn run_moderation(
+        &self,
+        action: Action,
+        target_uid: u64,
+        expected_room: Option<u64>,
+        native: Option<(&ViewerTarget, uuid::Uuid)>,
+        transport: impl AsyncFnOnce(Action, &Operation) -> Result<Option<ModerationView>, BiliError>,
+    ) -> Result<Value, String> {
+        if native.is_none() {
+            self.require_network()?;
+        }
         let operation = {
             let mut state = self.lock()?;
+            if let Some((target, profile)) = native {
+                target.check(&state, profile)?;
+            }
             if !state.prefs.broadcast_console {
                 return Err("请先启用实验性 OBS 开播台，再管理直播间用户".into());
             }
@@ -156,8 +266,7 @@ impl Application {
             let expected_room = if action == Action::Refresh {
                 None
             } else {
-                let expected_room =
-                    numeric_id(&payload["room_id"]).ok_or("直播间已变更，请重新打开用户资料")?;
+                let expected_room = expected_room.ok_or("直播间已变更，请重新打开用户资料")?;
                 let view = state
                     .moderation
                     .view
@@ -177,6 +286,18 @@ impl Application {
                 if matches!(action, Action::Admin(_)) && !view.can_manage_admins {
                     return Err("只有这个直播间的主播可以设置或撤销房管".into());
                 }
+                if native.is_some() {
+                    let applicable = match action {
+                        Action::Mute(_) => view.muted == Some(false),
+                        Action::Unmute => view.muted == Some(true),
+                        Action::Blacklist(next) => view.blacklisted == Some(!next),
+                        Action::Admin(next) => view.is_admin == Some(!next),
+                        Action::Refresh => true,
+                    };
+                    if !applicable {
+                        return Err("管理状态已变化或未知，请重新检查权限".into());
+                    }
+                }
                 Some(expected_room)
             };
             if action == Action::Refresh {
@@ -187,6 +308,7 @@ impl Application {
             state.moderation.message = None;
             state.moderation.busy = true;
             Operation {
+                native: native.map(|(t, p)| (t.clone(), p)),
                 session,
                 watched_room,
                 expected_room,
@@ -200,7 +322,7 @@ impl Application {
         let result = tokio::select! {
             biased;
             _ = operation.cancel.cancelled() => return Err("账号或直播间已变更，用户管理请求已取消；请重新打开用户资料".into()),
-            result = perform(action, &operation) => result,
+            result = transport(action, &operation) => result,
         };
         self.complete_moderation(action, &operation, result)
     }
@@ -212,6 +334,9 @@ impl Application {
         result: Result<Option<ModerationView>, BiliError>,
     ) -> Result<Value, String> {
         let mut state = self.lock()?;
+        if let Some((target, profile)) = &operation.native {
+            target.check(&state, *profile)?;
+        }
         if state.moderation.epoch != operation.epoch
             || state.bili_profile_epoch != operation.account_epoch
             || state.bili_user_id != Some(operation.session.user_id())
@@ -291,6 +416,7 @@ const NOT_SUBMITTED: &str = "操作前核对超时，用户管理操作未提交
 /// Only the revalidation reads share the command deadline; a started write is
 /// left to its own request timeout (see `chat_send::checked_write`).
 async fn perform(
+    app: &Application,
     action: Action,
     operation: &Operation,
 ) -> Result<Option<ModerationView>, BiliError> {
@@ -312,7 +438,15 @@ async fn perform(
                     .prepare_mute(session, room, expected, target, hours)
                     .await
             }
-            Action::Unmute => client.prepare_unmute(session, room, expected, target).await,
+            Action::Unmute => {
+                if operation.native.is_some() {
+                    let view = client.inspect(session, room, target).await?;
+                    if view.room_id != expected || !view.can_moderate || view.muted != Some(true) {
+                        return Err(BiliError::Protocol("禁言状态或房间已变化，请重新检查权限"));
+                    }
+                }
+                client.prepare_unmute(session, room, expected, target).await
+            }
             Action::Blacklist(blocked) => {
                 client
                     .prepare_blacklist(session, room, expected, target, blocked)
@@ -326,8 +460,22 @@ async fn perform(
             Action::Refresh => unreachable!(),
         }
     };
-    checked_write(CHECK_LIMIT, checks, NOT_SUBMITTED, |write| {
-        client.submit(session, write)
+    checked_write(CHECK_LIMIT, checks, NOT_SUBMITTED, |write| async {
+        if let Some((target, profile)) = &operation.native {
+            let state = app
+                .lock()
+                .map_err(|_| BiliError::Protocol("管理窗口已关闭"))?;
+            if state.moderation.epoch != operation.epoch
+                || state.bili_profile_epoch != operation.account_epoch
+                || !state.prefs.broadcast_console
+                || target.check(&state, *profile).is_err()
+            {
+                return Err(BiliError::Protocol(
+                    "房间、账号或权限已变化，管理操作未提交",
+                ));
+            }
+        }
+        client.submit(session, write).await
     })
     .await?;
     Ok(None)
@@ -337,7 +485,7 @@ async fn perform(
 mod tests {
     use super::*;
 
-    fn session() -> BiliSession {
+    pub(super) fn session() -> BiliSession {
         BiliSession::from_secret_payload(
             br#"{"user_id":42,"sessdata":"fictional-session","bili_jct":"fictional-csrf"}"#,
         )
@@ -350,7 +498,7 @@ mod tests {
         (directory, app)
     }
 
-    fn view() -> ModerationView {
+    pub(super) fn view() -> ModerationView {
         ModerationView {
             user_id: 77,
             room_id: 123,
@@ -377,6 +525,7 @@ mod tests {
         state.moderation.watched_room = Some(1);
         state.moderation.view = Some(view());
         Operation {
+            native: None,
             session,
             watched_room: 1,
             expected_room: Some(123),
@@ -545,3 +694,7 @@ mod tests {
         assert!(after["message"].as_str().unwrap().contains("403"));
     }
 }
+
+#[cfg(test)]
+#[path = "moderation/tests_native.rs"]
+mod tests_native;
