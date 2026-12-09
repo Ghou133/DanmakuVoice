@@ -4,7 +4,9 @@ mod glass;
 mod motion;
 pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
-pub use history::{HistoryEntry, history_entry, history_list_rect};
+pub use history::{
+    COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry, history_entry, history_list_rect,
+};
 mod typography;
 pub use typography::{CaptionFormat, format_caption, layout_caption, matched_progress};
 mod transition;

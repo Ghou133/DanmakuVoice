@@ -1118,9 +1118,9 @@ impl eframe::App for App {
                             .id_salt("history")
                             .max_rect(danmaku_native_scene::history_list_rect(r)),
                     );
-                    if let Some(req) = self
-                        .history
-                        .show(&mut child, &v.history, english, !b.pending)
+                    if let Some(req) =
+                        self.history
+                            .show(&mut child, &v.history, english, scene.night, !b.pending)
                     {
                         b.submit_history(req);
                     }

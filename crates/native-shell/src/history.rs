@@ -1,9 +1,10 @@
 //! Bounded native view of the controller's complete runtime archive. New
 //! arrivals don't shift row indices while the viewer is reading. This layer
 //! holds up to four 64-item pages; the archive remains the source of truth.
+use danmaku_native_scene::{COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry};
 use danmakuvoice::{EventKind, HistoryItem, HistoryPage, OfflinePreview};
 use eframe::egui;
-use std::{collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 const PAGE: usize = 64;
 const MAX_PAGES: usize = 4;
@@ -184,6 +185,7 @@ impl HistoryPane {
         ui: &mut egui::Ui,
         head: &HistoryHead,
         english: bool,
+        night: bool,
         ready: bool,
     ) -> Option<HistoryRead> {
         self.observe(head);
@@ -210,7 +212,7 @@ impl HistoryPane {
                     ui.weak(format!("{}: {n}", tr("本场句数", "Session messages")));
                 }
                 for item in &page.items {
-                    ui.label(&item.event.message);
+                    ui.label(event_text(item, english).as_ref());
                 }
             } else {
                 let key = key.clone();
@@ -245,7 +247,7 @@ impl HistoryPane {
             }
         } else {
             // Fixed-height compact summaries; hover shows full text, click opens the viewer.
-            let row_height = ui.text_style_height(&egui::TextStyle::Body) * 2.4;
+            let row_height = COMPACT_ROW_HEIGHT;
             egui::ScrollArea::vertical()
                 .id_salt(("lake-history", &self.session, self.anchor))
                 .show_rows(
@@ -262,24 +264,35 @@ impl HistoryPane {
                                 .and_then(|(_, p)| p.items.get(index % PAGE));
                             if let Some(item) = item {
                                 let body = event_text(item, english);
-                                ui.allocate_ui(
-                                    egui::vec2(ui.available_width(), row_height),
-                                    |ui| {
-                                        let resp = ui.add(
-                                            egui::Label::new(format!(
-                                                "{}  ·  #{}",
-                                                item.event.user_name, item.sequence
-                                            ))
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
-                                        );
-                                        if resp.clicked() {
-                                            viewer = viewer_key(item);
-                                        }
-                                        ui.add(egui::Label::new(&body).truncate())
-                                            .on_hover_text(&body);
-                                    },
-                                );
+                                let seq = format!("#{}", item.sequence);
+                                let response = ui
+                                    .push_id((&self.session, item.sequence), |ui| {
+                                        compact_history_entry(
+                                            ui,
+                                            &HistoryEntry {
+                                                viewer: &item.event.user_name,
+                                                body: &body,
+                                                timestamp: &seq,
+                                                avatar: None,
+                                                fallback_color: egui::Color32::from_rgb(
+                                                    195, 177, 214,
+                                                ),
+                                                gold: matches!(
+                                                    item.event.kind,
+                                                    EventKind::Gift
+                                                        | EventKind::Guard
+                                                        | EventKind::SuperChat
+                                                ),
+                                            },
+                                            index,
+                                            night,
+                                            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+                                        )
+                                    })
+                                    .inner;
+                                if response.on_hover_text(body.as_ref()).clicked() {
+                                    viewer = viewer_key(item);
+                                }
                             } else {
                                 missing.get_or_insert(upper);
                                 ui.allocate_space(egui::vec2(ui.available_width(), row_height));
@@ -310,7 +323,7 @@ fn viewer_key(item: &HistoryItem) -> Option<String> {
             (!name.is_empty()).then(|| format!("name:{name}"))
         })
 }
-fn event_text(item: &HistoryItem, english: bool) -> String {
+fn event_text(item: &HistoryItem, english: bool) -> Cow<'_, str> {
     let e = &item.event;
     match e.kind {
         EventKind::Gift => format!(
@@ -318,13 +331,15 @@ fn event_text(item: &HistoryItem, english: bool) -> String {
             if english { "Gift:" } else { "礼物：" },
             e.gift_name,
             e.quantity
-        ),
+        )
+        .into(),
         EventKind::Guard => format!(
             "{} {}",
             if english { "Membership:" } else { "上舰：" },
             e.guard_name
-        ),
-        _ => e.message.clone(),
+        )
+        .into(),
+        _ => Cow::Borrowed(&e.message),
     }
 }
 
@@ -380,6 +395,131 @@ mod tests {
         p.accept(response(r, seq, total, None));
         assert!(p.error.is_none());
     }
+    #[test]
+    fn viewer_card_keeps_gift_and_membership_descriptions_with_empty_chat_bodies() {
+        let h = head("viewer-card-fixture", 2);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        pane.select_viewer("uid:2".into());
+        let req = pane.fetch(Key::Viewer("uid:2".into())).unwrap();
+        let mut gift = item(2, 2);
+        gift.event.kind = EventKind::Gift;
+        gift.event.message.clear();
+        gift.event.gift_name = "Synthetic A".into();
+        gift.event.quantity = 3;
+        let mut guard = item(1, 2);
+        guard.event.kind = EventKind::Guard;
+        guard.event.message.clear();
+        guard.event.guard_name = "Synthetic B".into();
+        pane.accept(response(req, vec![gift, guard], 2, Some(2)));
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(pane.show(ui, &h, true, true, true).is_none());
+        });
+        frame.textures_delta.clear();
+        let labels = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Gift: Synthetic A ×3"));
+        assert!(labels.contains(&"Membership: Synthetic B"));
+    }
+
+    #[test]
+    fn compact_lake_rows_keep_archive_identity_stride_and_viewer_click() {
+        const COUNT: u64 = 100_003;
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        // An in-memory font alias suffices for layout/hit testing; never query Windows fonts.
+        fonts.families.insert(
+            egui::FontFamily::Name(crate::fonts::DISPLAY.into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let h = head("offline-bounded-rows", COUNT);
+        let mut pane = HistoryPane::default();
+        pane.observe(&h);
+        feed(&mut pane, COUNT, COUNT);
+        let top = &mut pane.pages.front_mut().unwrap().1.items[0].event;
+        top.kind = EventKind::Gift;
+        top.gift_name = "A synthetic long label ".repeat(12);
+        top.quantity = 3;
+        let expected = event_text(&pane.pages[0].1.items[0], true).into_owned();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut request = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300., 240.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    request = pane.show(ui, &h, true, true, true);
+                },
+            );
+            output.textures_delta.clear();
+            (output.shapes, request)
+        };
+        let (rows, request) = frame(vec![]);
+        assert!(request.is_none(), "visible rows fit a single cached page");
+        let texts: Vec<_> = rows
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let body = texts
+            .iter()
+            .find(|t| t.galley.job.text == expected)
+            .unwrap();
+        assert_eq!(body.fallback_color, egui::Color32::from_rgb(235, 203, 147));
+        assert_eq!(body.galley.rows.len(), 1);
+        assert!(body.galley.elided);
+        assert_eq!(body.galley.job.sections[0].format.line_height, Some(27.));
+        let sequences: Vec<_> = texts
+            .iter()
+            .filter(|t| t.galley.job.text.starts_with('#'))
+            .collect();
+        assert!(
+            (2..=5).contains(&sequences.len()),
+            "only the viewport is drawn"
+        );
+        assert_eq!(sequences[0].galley.job.text, "#100003");
+        assert_eq!(sequences[1].galley.job.text, "#100002");
+        let stride = sequences[1].pos.y - sequences[0].pos.y;
+        assert_eq!(
+            stride,
+            COMPACT_ROW_HEIGHT + ctx.global_style().spacing.item_spacing.y
+        );
+        // Click the body (not the old name-only label) and verify one session-scoped UID request.
+        let pos = body.pos + egui::vec2(6., 7.);
+        let mouse = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(
+            frame(vec![egui::Event::PointerMoved(pos), mouse(true)])
+                .1
+                .is_none()
+        );
+        let selected = frame(vec![mouse(false)])
+            .1
+            .expect("row body should open the viewer");
+        assert_eq!(selected.key, Key::Viewer("uid:2".into()));
+        assert_eq!(selected.session, h.session);
+        assert!(frame(vec![]).1.is_none(), "pending query is not duplicated");
+    }
+
     #[test]
     fn first_final_page_and_new_packets_keep_the_same_anchor() {
         let mut p = HistoryPane::default();

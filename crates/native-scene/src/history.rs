@@ -81,13 +81,42 @@ pub fn history_entry(
     night: bool,
     display_font: FontFamily,
 ) -> Response {
+    paint_entry(ui, row, index, night, display_font, false)
+}
+
+const BODY_LEFT: f32 = 42.;
+const BODY_TOP: f32 = 32.;
+const LINE_HEIGHT: f32 = 27.;
+const BOTTOM_PAD: f32 = 8.;
+pub const COMPACT_ROW_HEIGHT: f32 = BODY_TOP + LINE_HEIGHT + BOTTOM_PAD;
+
+/// A single-line summary of an archive row for a virtualized list. Keeping a
+/// fixed height lets the archive retain its bounded paging and scroll anchor.
+pub fn compact_history_entry(
+    ui: &mut Ui,
+    row: &HistoryEntry<'_>,
+    index: usize,
+    night: bool,
+    display_font: FontFamily,
+) -> Response {
+    paint_entry(ui, row, index, night, display_font, true)
+}
+
+fn paint_entry(
+    ui: &mut Ui,
+    row: &HistoryEntry<'_>,
+    index: usize,
+    night: bool,
+    display_font: FontFamily,
+    compact: bool,
+) -> Response {
     let width = ui.available_width().max(1.);
-    // Match .lake-history-body's variable-font weight and CSS line box. Use
-    // the same wrapped galley for the hit target and drawing at every width.
-    const BODY_LEFT: f32 = 42.; // 12px padding + 20px avatar + 10px gap
-    const BODY_TOP: f32 = 32.; // 8px padding + 20px avatar + 4px gap
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = (width - BODY_LEFT - 12.).max(1.);
+    if compact {
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+    }
     job.append(
         row.body,
         0.,
@@ -95,14 +124,18 @@ pub fn history_entry(
             font_id: FontId::new(18., display_font),
             coords: egui::epaint::text::VariationCoords::new([("wght", 500.)]),
             extra_letter_spacing: 18. * 0.03,
-            line_height: Some(27.),
+            line_height: Some(LINE_HEIGHT),
             color: Color32::PLACEHOLDER,
             ..Default::default()
         },
     );
     let galley = ui.painter().layout_job(job);
-    let (r, res) =
-        ui.allocate_exact_size(vec2(width, BODY_TOP + galley.size().y + 8.), Sense::click());
+    let height = if compact {
+        COMPACT_ROW_HEIGHT
+    } else {
+        BODY_TOP + galley.size().y + BOTTOM_PAD
+    };
+    let (r, res) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     res.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
