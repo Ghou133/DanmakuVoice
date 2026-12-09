@@ -33,6 +33,7 @@ mod fish_form;
 mod fixture;
 mod fonts;
 mod history;
+mod lake_peek;
 mod lake_volume;
 #[cfg(feature = "qa-fixtures")]
 mod live_fixture;
@@ -1419,28 +1420,58 @@ impl eframe::App for App {
                         inline.paint_lake(&p, &l, &galley);
                     }
                 }
-                p.text(
-                    rect(52., 686., 1., 1.).min,
-                    Align2::LEFT_BOTTOM,
-                    {
-                        let n = self
-                            .bridge
-                            .as_ref()
-                            .and_then(|b| b.view.as_ref())
-                            .map_or(0, |v| v.history.total());
-                        #[cfg(feature = "qa-fixtures")]
-                        let n = if let Some(projected) = &synthetic_projection {
-                            projected.total
-                        } else if self.options.fixture {
-                            fixture::count()
-                        } else {
-                            n
-                        };
-                        history_count(n, english)
-                    },
-                    body(14.),
-                    muted,
-                );
+                let peek = room
+                    .zip(self.bridge.as_ref().and_then(|b| b.view.as_ref()))
+                    .filter(|(room, view)| {
+                        room.history.session_id == view.history.session()
+                            && !self.options.deep
+                            && !self.options.setup
+                            && !self.drawer
+                            && !self.voice_open
+                            && !self.audience.open()
+                    })
+                    .and_then(|(room, view)| {
+                        lake_peek::show(
+                            ui,
+                            rect(0., 476., 1040., 264.),
+                            rect(52., 584., 395., 27.),
+                            voice_dock,
+                            room,
+                            english,
+                            ink,
+                        )
+                        .map(|selected| {
+                            selected.is_some_and(|item| self.history.open_peek(&view.history, item))
+                        })
+                    });
+                if peek == Some(true) {
+                    self.options.deep = true;
+                    ctx.request_repaint();
+                }
+                if peek.is_none() {
+                    p.text(
+                        rect(52., 686., 1., 1.).min,
+                        Align2::LEFT_BOTTOM,
+                        {
+                            let n = self
+                                .bridge
+                                .as_ref()
+                                .and_then(|b| b.view.as_ref())
+                                .map_or(0, |v| v.history.total());
+                            #[cfg(feature = "qa-fixtures")]
+                            let n = if let Some(projected) = &synthetic_projection {
+                                projected.total
+                            } else if self.options.fixture {
+                                fixture::count()
+                            } else {
+                                n
+                            };
+                            history_count(n, english)
+                        },
+                        body(14.),
+                        muted,
+                    );
+                }
             } else {
                 p.text(
                     rect(218., 105., 1., 1.).min,
