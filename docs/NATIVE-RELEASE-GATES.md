@@ -3,6 +3,18 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 原生观众列表内部构建 6f7c553
+
+同一干净提交 `6f7c5537e7f241cfce393420746dd22e564c288c` 的证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-audience-gate`。
+
+| 产物 | 证据根目录下的路径 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 内部 Release | `preview/DanmakuVoice-native-preview.exe` | `2171fcd902258c4170082d1b1dba1d136ec692cbfb08c3dc60f6b3ad519d8d40` |
+| 对应源码 | `DanmakuVoice-native-6f7c553-source.zip` | `def12ac6bc266f439e646647e20b6c0c98fc4dfc3b8fe0cc100f62a9eb1e8d0a` |
+| 从源码包离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `1c882e017f626559dc2c7503580479326b2f4677904e574a74116af2eb4ee10f` |
+
+PE 检查通过，Windows 普通依赖图核对 217 个包版本，两份 EXE 均已核对嵌入素材。源码包核对 397 个 Git 文件、677 份 crate 归档和 3 份解码器材料。两份程序各完成 12 次窗口自动化启动、一次无参数启动及一次引擎冒烟测试，均正常退出。许可库存有 248 项，15 项仍缺可核验材料。真实观众榜、Explorer 托盘、双屏混合 DPI、系统剪贴板争用与真实音频输出需单独授权验收。
+
 ## 湖面朗读和 OBS 设置内部构建 a4e80b8
 
 证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-room-obs-gate`，源提交为 `a4e80b89e51bafa3e17788b8d478886076c5fd3c`。程序、源码包及空 Cargo 缓存离线重建分别核对 SHA-256。
