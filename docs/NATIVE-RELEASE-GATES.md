@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 内部构建 5377650
+
+证据在 `E:/AITTS/DanmakuVoice-next-evidence/sound-control-1796815468855/final-5377650`。普通与接收试用两份 x64 GUI 的 SHA-256 分别为 `5777b4208d8eca9bc465d14c5696caa8827c585fe8373f2d279674c3c14f2074`、`5ce96db18ef3836a4aaafed9bec8a2ca076c075dc52ef613f9ff75bfce9f305d`。PE 导入检查未发现 WebView2 或动态 MSVC 运行库。两份依赖图和嵌入资产检查通过。
+
+对应源 ZIP 的 SHA-256 为 `cb6ef919dabfd4107f09192def4028064fc2e7c5469be005f99d753522968d5b`。两种配置均已从 ZIP 离线重建并读取隔离引擎快照。重建 EXE 的独立哈希见 `rebuilt-NativePreview.json` 与 `rebuilt-NativeReceiveTrial.json`，与交付件并非逐字节一致。尚有 15 项许可材料缺口、4 项全仓 Win32 1314 失败和外部验收项。
+
 ## 先证明测的是正确二进制
 
 旧包的 Cargo 包名和二进制名都是 `danmakuvoice`。只看仓库中是否还有 WebView2，
