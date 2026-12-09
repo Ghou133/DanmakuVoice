@@ -182,7 +182,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(shapes.len(), 2, "surface and reflection, no waiting text");
+        assert_eq!(
+            shapes.len(),
+            3,
+            "glow, surface and reflection, no waiting text"
+        );
         for (i, shape) in shapes.iter().enumerate() {
             assert_eq!(shape.galley.job.text, expected);
             for row in &shape.galley.rows {
@@ -191,6 +195,8 @@ mod tests {
                 assert!(mesh.vertices.iter().all(|vertex| {
                     let y = vertex.pos.y + shape.pos.y;
                     if i == 0 {
+                        vertex.color.a() < 255
+                    } else if i == 1 {
                         // Every visible glyph is fully colored: no fabricated playback clock.
                         y < layout.horizon_y && vertex.color.a() == 255
                     } else {
