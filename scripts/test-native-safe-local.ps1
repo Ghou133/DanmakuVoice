@@ -52,6 +52,15 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-receive'] = @(
+    'app::native_bili_qr::receive_authority_tests::native_receive_authority_checks_exact_current_ticket_and_saved_uid'
+    'app::native_bili_qr::receive_authority_tests::native_receive_authority_requires_trial_role_and_room_verification'
+    'app::native_bili_qr::receive_authority_tests::saved_account_confirmation_and_room_survive_window_close'
+    'app::native_bili_qr::receive_trial::tests::abandoning_injected_start_keeps_the_same_transport_available_for_checked_stop'
+    'app::native_bili_qr::receive_trial::tests::only_the_exact_current_verified_ticket_can_authorize_receive'
+    'app::native_bili_qr::receive_trial::tests::ready_is_local_and_the_explicit_first_start_is_the_only_runner_dispatch'
+    'app::native_bili_qr::receive_trial::tests::receive_page_projects_only_bounded_plain_text_counts_and_order'
+    'app::native_bili_qr::receive_trial::tests::retry_handshake_keeps_existing_receive_history_eligible_until_terminal'
+    'app::native_bili_qr::receive_trial::tests::stale_receipt_between_consent_and_dispatch_never_builds_transport_or_calls_runner'
     'app::native_bili_qr::receive_authority_tests::saved_account_enters_only_the_reviewed_room'
     'app::native_bili_qr::receive_authority_tests::retired_account_room_updates_cannot_read_the_next_archive'
     'app::native_bili_qr::receive_authority_tests::cancelled_account_room_start_releases_transport_and_allows_retry'
