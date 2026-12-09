@@ -381,9 +381,11 @@ impl Bridge {
                     return;
                 }
             };
-            if account {
-                runtime.block_on(controller.start_native_overlay());
-            }
+            let overlay_feed = if account {
+                runtime.block_on(controller.start_native_overlay())
+            } else {
+                None
+            };
             let initial = || {
                 #[cfg(feature = "qa-fixtures")]
                 if demo_voice {
@@ -637,6 +639,10 @@ impl Bridge {
                     )),
                     Command::History(h) => send(Reply::History(h.execute(&controller))),
                 };
+            }
+            if let Some(task) = overlay_feed {
+                task.abort();
+                let _ = runtime.block_on(task);
             }
             if let Some(task) = room_task {
                 task.abort();
