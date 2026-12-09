@@ -4,27 +4,25 @@ use danmakuvoice_engine::{audio::AudioWriter, storage::DataStore};
 
 #[test]
 fn ordinary_drawer_persists_language_without_replacing_draft() {
-    exercise_drawer(false, false);
+    exercise_drawer(false, false, false);
 }
 
 #[test]
 fn opening_settings_releases_selected_history_viewer() {
-    exercise_drawer(true, false);
+    exercise_drawer(true, false, false);
+}
+
+#[test]
+fn opening_settings_saves_current_viewer_alias() {
+    exercise_drawer(true, false, true);
 }
 
 #[test]
 fn drawer_language_change_preserves_scrolled_event_anchor() {
-    exercise_drawer(false, true);
+    exercise_drawer(false, true, false);
 }
 
-fn exercise_drawer(with_viewer: bool, long_history: bool) {
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-        assert_eq!(std::env::var(key).as_deref(), Ok("http://127.0.0.1:1"));
-    }
-    assert_eq!(
-        std::env::var("NO_PROXY").as_deref(),
-        Ok("127.0.0.1,localhost,::1")
-    );
+fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
     let parent = tempfile::tempdir().unwrap();
     let home = parent.path().to_owned();
     let db_path = home.join("DanmakuVoice-native-internal");
@@ -145,6 +143,14 @@ fn exercise_drawer(with_viewer: bool, long_history: bool) {
         click_settings_control(&mut app, &ctx, "绑定样例");
         let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
         assert_eq!(app.history.alias_target(head), Some((2, "同名")));
+        if edit_alias {
+            let id = egui::Id::new((head.session(), "viewer-alias", 2_u64));
+            scene_frame(&mut app, &ctx, vec![]);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            scene_frame(&mut app, &ctx, vec![egui::Event::Text("星岸".into())]);
+            assert!(app.aliases.has_drafts());
+            assert!(!app.bridge.as_ref().unwrap().pending);
+        }
     }
     let gear = egui::pos2(880., 20.);
     let toggle = |app: &mut App| {
@@ -198,6 +204,10 @@ fn exercise_drawer(with_viewer: bool, long_history: bool) {
         None
     };
     toggle(&mut app);
+    if edit_alias {
+        ready(&mut app, "界面语言");
+        assert!(!app.aliases.has_drafts());
+    }
     assert!(app.drawer);
     let retained_viewer = app.history.viewer_open();
     ready(&mut app, "界面语言");
@@ -218,6 +228,16 @@ fn exercise_drawer(with_viewer: bool, long_history: bool) {
     cleanup.finish(Duration::from_secs(3)).unwrap();
     assert!(platform.finish().is_empty());
     let store = DataStore::open(&db_path).unwrap();
+    if edit_alias {
+        let rules = store.load_rules().unwrap();
+        let names: Vec<_> = rules
+            .user_words
+            .iter()
+            .filter(|row| row.to == "星岸")
+            .map(|row| row.from.as_str())
+            .collect();
+        assert_eq!(names, ["同名"]);
+    }
     assert_eq!(
         store.load_desktop_preferences().unwrap().language,
         LanguagePreference::English

@@ -18,7 +18,9 @@ pub(crate) struct Platform {
 impl Platform {
     pub(crate) fn open(mut reply: impl FnMut(&str, &str) -> Value + Send + 'static) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let address = listener.local_addr().unwrap();
+        assert!(address.ip().is_loopback());
+        let port = address.port();
         listener.set_nonblocking(true).unwrap();
         let done = Arc::new(AtomicBool::new(false));
         let stop = done.clone();
