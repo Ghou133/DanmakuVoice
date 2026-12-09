@@ -422,10 +422,12 @@ impl ReadingsPane {
                         (command, close) = editor(
                             ui,
                             self.draft.as_mut().unwrap(),
-                            english,
-                            editor_enabled,
-                            self.failed,
-                            v.revision,
+                            ReadingEditorState {
+                                english,
+                                enabled: editor_enabled,
+                                failed: self.failed,
+                                current_revision: v.revision,
+                            },
                             &v.viewer_voices.choices,
                             None,
                         );
@@ -468,10 +470,12 @@ impl ReadingsPane {
                             let (c, x) = editor(
                                 ui,
                                 self.draft.as_mut().unwrap(),
-                                english,
-                                editor_enabled,
-                                self.failed,
-                                v.revision,
+                                ReadingEditorState {
+                                    english,
+                                    enabled: editor_enabled,
+                                    failed: self.failed,
+                                    current_revision: v.revision,
+                                },
                                 &v.viewer_voices.choices,
                                 image_for(group, label),
                             );
@@ -570,10 +574,12 @@ impl ReadingsPane {
                         let (c, x) = editor(
                             ui,
                             d,
-                            english,
-                            editor_enabled,
-                            self.failed,
-                            v.revision,
+                            ReadingEditorState {
+                                english,
+                                enabled: editor_enabled,
+                                failed: self.failed,
+                                current_revision: v.revision,
+                            },
                             &v.viewer_voices.choices,
                             image,
                         );
@@ -851,28 +857,24 @@ impl Row {
     }
 }
 
-fn editor(
-    ui: &mut Ui,
-    d: &mut Draft,
+#[derive(Clone, Copy)]
+struct ReadingEditorState {
     english: bool,
     enabled: bool,
     failed: bool,
     current_revision: u64,
+}
+
+fn editor(
+    ui: &mut Ui,
+    d: &mut Draft,
+    state: ReadingEditorState,
     choices: &[(String, String)],
     image: Option<egui::TextureId>,
 ) -> (Option<ReadingEdit>, bool) {
     ui.push_id((d.group.key(), "inline", d.generation), |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            editor_contents(
-                ui,
-                d,
-                english,
-                enabled,
-                failed,
-                current_revision,
-                choices,
-                image,
-            )
+        ui.add_enabled_ui(state.enabled, |ui| {
+            editor_contents(ui, d, state, choices, image)
         })
         .inner
     })
@@ -882,13 +884,16 @@ fn editor(
 fn editor_contents(
     ui: &mut Ui,
     d: &mut Draft,
-    english: bool,
-    enabled: bool,
-    failed: bool,
-    current_revision: u64,
+    state: ReadingEditorState,
     choices: &[(String, String)],
     image: Option<egui::TextureId>,
 ) -> (Option<ReadingEdit>, bool) {
+    let ReadingEditorState {
+        english,
+        enabled,
+        failed,
+        current_revision,
+    } = state;
     let t = |zh, en| if english { en } else { zh };
     let mut command = None;
     let mut close = false;
@@ -1186,7 +1191,18 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let (e, b) = editor(ui, d, false, true, false, 7, &[], None);
+                let (e, b) = editor(
+                    ui,
+                    d,
+                    ReadingEditorState {
+                        english: false,
+                        enabled: true,
+                        failed: false,
+                        current_revision: 7,
+                    },
+                    &[],
+                    None,
+                );
                 if e.is_some() {
                     out = e;
                 }
