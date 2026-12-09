@@ -53,6 +53,7 @@ const ACCOUNT_API: &str = "https://api.bilibili.com/";
 const QR_GENERATE_URL: &str = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate";
 const QR_POLL_URL: &str = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll";
 const QR_TTL: Duration = Duration::from_secs(180);
+const ROOM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_WIRE_BYTES: usize = 2 * 1024 * 1024;
@@ -1209,13 +1210,21 @@ async fn connect_once(
             return ConnectionEnd::Failed(ConnectionFailureStage::AuthSend);
         };
         let auth_packet = encode_packet(7, 1, &body);
-        if socket
-            .send(Message::Binary(auth_packet.into()))
-            .await
-            .is_err()
+        match write_room_message(
+            &mut socket,
+            Message::Binary(auth_packet.into()),
+            events,
+            cancel,
+            ConnectionFailureStage::AuthSend,
+        )
+        .await
         {
-            host_failure = host_failure.max(ConnectionFailureStage::AuthSend);
-            continue;
+            Ok(()) => {}
+            Err(ConnectionEnd::Failed(stage)) => {
+                host_failure = host_failure.max(stage);
+                continue;
+            }
+            Err(end) => return end,
         }
         let authenticated = tokio::select! {
             _ = cancel.cancelled() => return ConnectionEnd::Cancelled,
@@ -1505,8 +1514,8 @@ where
             _ = events.closed() => return ConnectionEnd::ReceiverClosed,
             _ = heartbeat.tick() => {
                 if last_received.elapsed() >= RECEIVE_TIMEOUT { return ConnectionEnd::Failed(ConnectionFailureStage::Stream); }
-                if socket.send(heartbeat_message()).await.is_err() {
-                    return ConnectionEnd::Failed(ConnectionFailureStage::Stream);
+                if let Err(end) = write_room_message(&mut socket, heartbeat_message(), events, cancel, ConnectionFailureStage::Stream).await {
+                    return end;
                 }
             }
             message = socket.next() => {
@@ -1524,13 +1533,38 @@ where
                         last_received = Instant::now();
                     }
                     Message::Ping(payload) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() { return ConnectionEnd::Failed(ConnectionFailureStage::Stream); }
+                        if let Err(end) = write_room_message(&mut socket, Message::Pong(payload), events, cancel, ConnectionFailureStage::Stream).await {
+                            return end;
+                        }
                     }
                     Message::Close(_) => return ConnectionEnd::Failed(ConnectionFailureStage::Stream),
                     _ => {}
                 }
             }
         }
+    }
+}
+
+/// Once a send starts, the outer receive watchdog cannot inspect the socket.
+/// A failed or timed-out flush retires that socket; partial writes are never retried on it.
+async fn write_room_message<S>(
+    socket: &mut S,
+    message: Message,
+    events: &mpsc::Sender<LiveEvent>,
+    cancel: &CancellationToken,
+    stage: ConnectionFailureStage,
+) -> Result<(), ConnectionEnd>
+where
+    S: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(ConnectionEnd::Cancelled),
+        _ = events.closed() => Err(ConnectionEnd::ReceiverClosed),
+        result = timeout(ROOM_WRITE_TIMEOUT, socket.send(message)) => match result {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(ConnectionEnd::Failed(stage)),
+        },
     }
 }
 
@@ -1589,9 +1623,7 @@ where
                     break;
                 }
                 _ = heartbeat.tick() => {
-                    if socket.send(heartbeat_message()).await.is_err() {
-                        return Err(ConnectionEnd::Failed(ConnectionFailureStage::Stream));
-                    }
+                    write_room_message(socket, heartbeat_message(), events, cancel, ConnectionFailureStage::Stream).await?;
                 }
             }
         }
@@ -2031,6 +2063,151 @@ mod tests {
         assert_eq!(audience.borrow().watched_count, Some(123));
         assert_eq!(audience.borrow().rank_count, None);
         assert!(events.is_empty());
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum StalledRoomWrite {
+        Heartbeat,
+        BackpressuredHeartbeat,
+        Pong,
+    }
+
+    async fn room_blocked_in_write(
+        path: StalledRoomWrite,
+    ) -> (
+        JoinHandle<ConnectionEnd>,
+        CancellationToken,
+        mpsc::Receiver<LiveEvent>,
+        tokio::io::DuplexStream,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut peer) = tokio::io::duplex(1);
+        let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            client,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let (events, rx) = mpsc::channel(1);
+        let initial = if matches!(path, StalledRoomWrite::BackpressuredHeartbeat) {
+            ["first", "pending"]
+                .map(|text| Packet {
+                    op: 5,
+                    body: serde_json::to_vec(
+                        &json!({"cmd":"DANMU_MSG","info":[[],text,[7,"fixture"]]}),
+                    )
+                    .unwrap(),
+                })
+                .into()
+        } else {
+            vec![]
+        };
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let task =
+            tokio::spawn(
+                async move { stream_room(socket, 42, &events, &stop, initial, None).await },
+            );
+        if matches!(path, StalledRoomWrite::Pong) {
+            peer.write_all(&[0x89, 0x00]).await.unwrap(); // Unmasked server ping.
+        }
+        // Read precisely one byte, proving the send began. The remaining bytes
+        // cannot flush into a one-byte pipe while the peer deliberately stalls.
+        let opcode = timeout(HEARTBEAT_INTERVAL + Duration::from_secs(1), peer.read_u8())
+            .await
+            .unwrap()
+            .unwrap()
+            & 0x0f;
+        assert_eq!(
+            opcode,
+            if matches!(path, StalledRoomWrite::Pong) {
+                10
+            } else {
+                2
+            }
+        );
+        if matches!(path, StalledRoomWrite::BackpressuredHeartbeat) {
+            assert_eq!(
+                rx.len(),
+                1,
+                "first event filled the channel; second is pending"
+            );
+        }
+        (task, cancel, rx, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_room_writes_fail_as_reconnectable_stream_errors() {
+        for path in [
+            StalledRoomWrite::Heartbeat,
+            StalledRoomWrite::BackpressuredHeartbeat,
+            StalledRoomWrite::Pong,
+        ] {
+            let (task, _cancel, _receiver, _peer) = room_blocked_in_write(path).await;
+            assert_eq!(
+                timeout(Duration::from_secs(12), task)
+                    .await
+                    .expect("write deadline must precede receive watchdog")
+                    .unwrap(),
+                ConnectionEnd::Failed(ConnectionFailureStage::Stream),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection() {
+        use tokio::io::AsyncReadExt;
+        let (client, mut peer) = tokio::io::duplex(1);
+        let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            client,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let (events, _rx) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            write_room_message(
+                &mut socket,
+                Message::Binary(encode_packet(7, 1, b"{}").into()),
+                &events,
+                &CancellationToken::new(),
+                ConnectionFailureStage::AuthSend,
+            )
+            .await
+        });
+        assert_eq!(peer.read_u8().await.unwrap() & 0x0f, 2);
+        assert_eq!(
+            timeout(ROOM_WRITE_TIMEOUT + Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(ConnectionEnd::Failed(ConnectionFailureStage::AuthSend))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_room_writes_yield_immediately_to_stop_and_receiver_close() {
+        for close in [false, true] {
+            let (task, cancel, receiver, _peer) =
+                room_blocked_in_write(StalledRoomWrite::Heartbeat).await;
+            if close {
+                drop(receiver)
+            } else {
+                cancel.cancel()
+            }
+            assert_eq!(
+                timeout(Duration::from_millis(50), task)
+                    .await
+                    .expect("shutdown must not wait for write timeout")
+                    .unwrap(),
+                if close {
+                    ConnectionEnd::ReceiverClosed
+                } else {
+                    ConnectionEnd::Cancelled
+                }
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
