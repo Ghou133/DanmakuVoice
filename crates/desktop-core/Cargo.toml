@@ -14,6 +14,7 @@ path = "../desktop/src/lib.rs"
 
 [features]
 qa-native-login = []
+qa-audio-output = []
 native-login-trial = []
 native-receive-trial = ["native-login-trial"]
 

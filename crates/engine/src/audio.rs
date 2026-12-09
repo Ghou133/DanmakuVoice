@@ -832,8 +832,13 @@ pub(crate) fn test_writer(sample_rate: u32, channels: u16, capacity: usize) -> A
 
 #[cfg(feature = "qa-fixtures")]
 impl AudioWriter {
+    /// Bounded mono output for end-to-end native audition fixtures.
+    pub fn memory_fixture(sample_rate: u32, capacity: usize) -> Self {
+        test_writer(sample_rate, 1, capacity)
+    }
+
     /// Run the same fill routine into caller-owned memory, without CPAL.
-    pub(crate) fn fill_fixture_output(&self, target: &mut [f32]) {
+    pub fn fill_fixture_output(&self, target: &mut [f32]) {
         fill(target, &self.shared, |sample| sample);
     }
 }

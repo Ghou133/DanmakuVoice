@@ -2336,6 +2336,33 @@ impl Controller {
         Self::ensure_first_default_in(store, Some(&id))
     }
 
+    fn prepare_asset_audition(
+        &self,
+        id: &str,
+    ) -> Result<(RulePreview, Arc<PreparedPlayback>), String> {
+        let asset = self
+            .store
+            .asset(id)
+            .map_err(display)?
+            .ok_or_else(|| "音效素材不存在".to_owned())?;
+        let preview = RulePreview {
+            event: LiveEvent::danmaku(0, None, "", &asset.name),
+            filtered_reason: None,
+            final_text: asset.name.clone(),
+            parts: vec![PlanPart::Sound {
+                trigger: asset.name,
+                asset_id: id.to_owned(),
+            }],
+            voice: None,
+            default_voice: None,
+            voice_from_binding: false,
+            pending_legacy_binding: false,
+        };
+        let prepared =
+            PreparedPlayback::from_store(&self.store, &preview, None).map_err(display)?;
+        Ok((preview, prepared))
+    }
+
     fn ensure_audio(&mut self) -> Result<SchedulerHandle, String> {
         if self.shutdown.is_cancelled() {
             return Err("程序正在退出".into());
@@ -3513,27 +3540,7 @@ impl Application {
             }
             let (preview, prepared) =
                 if let Some(id) = payload.get("asset_id").and_then(Value::as_str) {
-                    let asset = state
-                        .store
-                        .asset(id)
-                        .map_err(display)?
-                        .ok_or_else(|| "音效素材不存在".to_owned())?;
-                    let preview = RulePreview {
-                        event: LiveEvent::danmaku(0, None, "", &asset.name),
-                        filtered_reason: None,
-                        final_text: asset.name.clone(),
-                        parts: vec![PlanPart::Sound {
-                            trigger: asset.name,
-                            asset_id: id.to_owned(),
-                        }],
-                        voice: None,
-                        default_voice: None,
-                        voice_from_binding: false,
-                        pending_legacy_binding: false,
-                    };
-                    let prepared = PreparedPlayback::from_store(&state.store, &preview, None)
-                        .map_err(display)?;
-                    (preview, prepared)
+                    state.prepare_asset_audition(id)?
                 } else if output_test {
                     PreparedPlayback::output_test()
                 } else {

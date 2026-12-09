@@ -2,6 +2,7 @@
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
 use danmakuvoice::preview_restore::PreparedRestore;
+use danmakuvoice::preview_sounds::{AssetAudition, AuditionOutput, CancellationToken};
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
 use std::path::PathBuf;
 use std::sync::{
@@ -88,6 +89,7 @@ fn retain_backup(
 }
 
 enum Command {
+    Audition(AssetAudition, CancellationToken),
     Diagnostics,
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
@@ -104,6 +106,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    Audition(Result<(), String>),
     Diagnostics(Result<String, String>),
     RuleSample(Result<danmakuvoice::preview_rule_toggles::sample::RuleSampleResult, String>),
     Backup(Result<BackupReceipt, String>),
@@ -122,6 +125,8 @@ pub struct Bridge {
     result: Arc<Mutex<Option<Reply>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     pub pending: bool,
+    pub audition_cancel: Option<CancellationToken>,
+    pub audition_result: Option<Result<(), String>>,
     pub view: Option<View>,
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
@@ -211,6 +216,15 @@ fn registered_worker_can_report_path_free_cleanup_failure() {
 
 impl Bridge {
     pub fn open(ctx: eframe::egui::Context, cleanup: Cleanup, demo_voice: bool) -> Self {
+        Self::open_with_output(ctx, cleanup, demo_voice, AuditionOutput::SelectedDevice)
+    }
+
+    pub(crate) fn open_with_output(
+        ctx: eframe::egui::Context,
+        cleanup: Cleanup,
+        demo_voice: bool,
+        output: AuditionOutput,
+    ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
         let (tx, rx) = mpsc::sync_channel(1);
@@ -261,6 +275,9 @@ impl Bridge {
                     break;
                 }
                 match action {
+                    Command::Audition(request, cancel) => send(Reply::Audition(
+                        runtime.block_on(controller.audition_asset(request, &output, cancel)),
+                    )),
                     Command::Diagnostics => {
                         send(Reply::Diagnostics(controller.diagnostics_report()))
                     }
@@ -333,6 +350,8 @@ impl Bridge {
             result,
             stop,
             pending: true,
+            audition_cancel: None,
+            audition_result: None,
             view: None,
             error: None,
             history_reply: None,
@@ -351,6 +370,11 @@ impl Bridge {
             .take()?;
         self.pending = false;
         let v = match v {
+            Reply::Audition(result) => {
+                self.audition_cancel = None;
+                self.audition_result = Some(result);
+                return None;
+            }
             Reply::Diagnostics(report) => {
                 self.diagnostics = Some(report);
                 return None;
@@ -507,6 +531,15 @@ impl Bridge {
         self.queue_change(match edit.into() {
             RulePaneAction::Edit(e) => Command::RuleToggle(e),
             RulePaneAction::Sample(r) => Command::RuleSample(r),
+            RulePaneAction::Sound(SoundAction::Audition(request)) => {
+                let cancel = CancellationToken::new();
+                self.queue_change(Command::Audition(request, cancel.clone()));
+                if self.pending {
+                    self.audition_cancel = Some(cancel);
+                    self.audition_result = None;
+                }
+                return;
+            }
             RulePaneAction::Sound(SoundAction::Edit(e)) => Command::Sound(e),
             RulePaneAction::Sound(SoundAction::ChooseFile { revision, replace }) => {
                 let source = match choose() {
@@ -541,6 +574,9 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.audition_cancel {
+            cancel.cancel();
+        }
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         drop(self.tx.take());
     }

@@ -1,8 +1,9 @@
-use danmakuvoice::preview_sounds::{SoundChange, SoundEdit, SoundRule};
+use danmakuvoice::preview_sounds::{AssetAudition, SoundChange, SoundEdit, SoundRule};
 use eframe::egui::{self, Ui};
 use serde_json::Value;
 
 pub enum Action {
+    Audition(AssetAudition),
     Edit(SoundEdit),
     ChooseFile {
         revision: u64,
@@ -95,12 +96,25 @@ impl SoundSettings {
 
         let mut action = None;
         let browse = enabled && draft.is_none() && confirm.is_none();
+        let audition = |ui: &mut Ui, asset: &Asset, allowed: bool| {
+            ui.add_enabled(allowed, egui::Button::new(tr("试听音效", "Play sound")))
+                .clicked()
+                .then(|| {
+                    Action::Audition(AssetAudition {
+                        revision,
+                        asset_id: asset.id.clone(),
+                    })
+                })
+        };
         for (index, rule) in self.rules.iter().enumerate() {
             ui.push_id(index, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(&rule.trigger);
                     if let Some(asset) = self.assets.iter().find(|a| a.id == rule.asset_id) {
                         ui.weak(&asset.name);
+                        if let Some(intent) = audition(ui, asset, browse) {
+                            action = Some(intent);
+                        }
                     }
                     if ui
                         .add_enabled(browse, egui::Button::new(tr("编辑", "Edit")))
@@ -164,6 +178,12 @@ impl SoundSettings {
                         }
                     });
             });
+            if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
+                && let Some(intent) =
+                    audition(ui, asset, enabled && current && !d.composing && !ime_frame)
+            {
+                action = Some(intent);
+            }
             let save = ui.add_enabled(
                 enabled
                     && current
@@ -229,6 +249,9 @@ impl SoundSettings {
                             confirm = None;
                         }
                     } else {
+                        if let Some(intent) = audition(ui, asset, browse) {
+                            action = Some(intent);
+                        }
                         if ui
                             .add_enabled(browse, egui::Button::new(tr("替换文件", "Replace file")))
                             .clicked()
@@ -270,6 +293,167 @@ impl SoundSettings {
 mod tests {
     use super::*;
     use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn native_audition_click_decodes_selected_asset_to_memory_and_rejects_stale_actions() {
+        use crate::{
+            bridge::{Bridge, Cleanup},
+            rule_toggles::RulePaneAction,
+        };
+        use danmakuvoice::preview_sounds::AuditionOutput;
+        use danmakuvoice_engine::audio::AudioWriter;
+        use std::time::{Duration, Instant};
+        let output = AudioWriter::memory_fixture(24_000, 128);
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open_with_output(
+            ctx.clone(),
+            cleanup.clone(),
+            false,
+            AuditionOutput::Memory(output.clone()),
+        );
+        let wait = |bridge: &mut Bridge| {
+            let mut samples = Vec::new();
+            let until = Instant::now() + Duration::from_secs(10);
+            while bridge.pending {
+                let n = output.queued_samples();
+                if n > 0 {
+                    let start = samples.len();
+                    samples.resize(start + n, 0.0);
+                    output.fill_fixture_output(&mut samples[start..]);
+                }
+                bridge.receive();
+                assert!(Instant::now() < until, "native audio actor timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            samples
+        };
+        assert!(wait(&mut bridge).is_empty());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("fixture.wav");
+        let pcm: Vec<i16> = (0..480).map(|i| (i % 7 - 3) * 2048).collect();
+        let mut wave = b"RIFF".to_vec();
+        wave.extend((36 + (pcm.len() * 2) as u32).to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16u32.to_le_bytes());
+        wave.extend(1u16.to_le_bytes());
+        wave.extend(1u16.to_le_bytes());
+        wave.extend(24_000u32.to_le_bytes());
+        wave.extend(48_000u32.to_le_bytes());
+        wave.extend(2u16.to_le_bytes());
+        wave.extend(16u16.to_le_bytes());
+        wave.extend(b"data");
+        wave.extend(((pcm.len() * 2) as u32).to_le_bytes());
+        for sample in &pcm {
+            wave.extend(sample.to_le_bytes());
+        }
+        std::fs::write(&path, wave).unwrap();
+        let before = bridge.view.as_ref().unwrap().revision;
+        bridge.edit_rule_toggle(
+            RulePaneAction::Sound(Action::ChooseFile {
+                revision: before,
+                replace: None,
+            }),
+            || Ok(Some(path)),
+        );
+        assert!(wait(&mut bridge).is_empty());
+        let view = bridge.view.as_ref().unwrap();
+        let revision = view.revision;
+        let model = view.rule_toggles.sounds.clone();
+        assert_eq!(model.assets.len(), 1);
+        let asset_id = model.assets[0].id.clone();
+
+        let mut pos = egui::Pos2::ZERO;
+        for pressed in [None, Some(true), Some(false)] {
+            let events = pressed.map_or_else(Vec::new, |pressed| {
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]
+            });
+            let mut action = None;
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = model.show(ui, revision, true, true);
+                },
+            );
+            if pressed.is_none() {
+                pos = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Play sound" => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("painted library preview control");
+            }
+            frame.textures_delta.clear();
+            if pressed == Some(false) {
+                bridge.edit_rule_toggle(RulePaneAction::Sound(action.expect("click")), || {
+                    panic!("audition reopened picker")
+                });
+            } else {
+                assert!(action.is_none());
+            }
+        }
+        assert_eq!(
+            wait(&mut bridge),
+            pcm.iter()
+                .map(|v| f32::from(*v) / 32768.0)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(bridge.audition_result, Some(Ok(())));
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        for (rev, id) in [
+            (before, asset_id.clone()),
+            (revision, "removed-id".to_owned()),
+        ] {
+            bridge.edit_rule_toggle(
+                RulePaneAction::Sound(Action::Audition(AssetAudition {
+                    revision: rev,
+                    asset_id: id,
+                })),
+                || panic!("unexpected picker"),
+            );
+            assert!(wait(&mut bridge).is_empty());
+            assert!(matches!(bridge.audition_result, Some(Err(_))));
+        }
+        bridge.edit_rule_toggle(
+            RulePaneAction::Sound(Action::Audition(AssetAudition { revision, asset_id })),
+            || panic!("unexpected picker"),
+        );
+        // Hold the callback until the producer is backpressured, then stop.
+        let until = Instant::now() + Duration::from_secs(8);
+        while output.queued_samples() == 0 {
+            assert!(Instant::now() < until, "decoder never produced PCM");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        bridge.audition_cancel.as_ref().unwrap().cancel();
+        while bridge.pending {
+            bridge.receive();
+            assert!(
+                Instant::now() < until,
+                "cancel waited for the stopped callback"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(output.queued_samples(), 0);
+        assert!(matches!(bridge.audition_result, Some(Err(_))));
+        drop(bridge);
+        cleanup.finish(Duration::from_secs(4)).unwrap();
+    }
 
     #[test]
     fn keyword_form_sends_one_revision_bound_edit_and_blocks_ime_candidates() {

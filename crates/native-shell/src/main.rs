@@ -1287,6 +1287,19 @@ impl eframe::App for App {
                                 self.rule_toggles_open = true;
                             }
                             if self.rule_toggles_open {
+                                if let Some(cancel) = &b.audition_cancel {
+                                    if ui.button(tr("停止试听", "Stop sound preview")).clicked()
+                                    {
+                                        cancel.cancel();
+                                    }
+                                } else if let Some(result) = &b.audition_result {
+                                    match result {
+                                        Ok(()) => {
+                                            ui.label(tr("试听完成", "Sound preview finished"))
+                                        }
+                                        Err(err) => ui.label(err),
+                                    };
+                                }
                                 let edit = egui::ScrollArea::vertical()
                                     .id_salt("preview-announcement-rules")
                                     .show(ui, |ui| {
@@ -1433,6 +1446,14 @@ impl eframe::App for App {
                 self.overlay = None;
                 self.overlay_error = None;
             }
+        }
+        if !self.rule_toggles_open
+            && let Some(b) = &mut self.bridge
+        {
+            if let Some(cancel) = &b.audition_cancel {
+                cancel.cancel();
+            }
+            b.audition_result = None;
         }
         if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
             ctx.request_repaint_after(delay);

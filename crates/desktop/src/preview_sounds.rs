@@ -2,8 +2,14 @@
 use super::display;
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::rules::SoundRule;
+use danmakuvoice_engine::{
+    audio::AudioOutput,
+    playback::PlaybackExecutor,
+    scheduler::{JobExecutor, JobOrigin, SpeechJob},
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+pub use tokio_util::sync::CancellationToken;
 
 fn check_source(source: &Path) -> Result<(), String> {
     if !source.is_absolute() || !source.is_file() {
@@ -23,6 +29,82 @@ pub enum SoundChange {
     DeleteAsset(String),
     SaveRule { row: Option<usize>, rule: SoundRule },
     RemoveRule(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetAudition {
+    pub revision: u64,
+    pub asset_id: String,
+}
+
+/// The selected device is opened only on the explicit native audition action.
+/// The QA build can instead drive the same executor with a bounded PCM writer.
+#[derive(Default)]
+pub enum AuditionOutput {
+    #[default]
+    SelectedDevice,
+    #[cfg(feature = "qa-audio-output")]
+    Memory(danmakuvoice_engine::audio::AudioWriter),
+}
+
+impl OfflinePreview {
+    pub async fn audition_asset(
+        &self,
+        request: AssetAudition,
+        output: &AuditionOutput,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let _serialize = self.changes.lock().await;
+        let (job, selection, volume) = {
+            let state = self.app.lock()?;
+            if !state.isolated_preview
+                || !state.network_disabled
+                || state.shutdown.is_cancelled()
+                || state.reconfiguring
+                || state.connecting
+                || state.live.is_some()
+                || state.scheduler.is_some()
+            {
+                return Err("当前状态无法试听音效".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != request.revision {
+                return Err("关键词音效设置已更新，请重新选择".into());
+            }
+            let (preview, prepared) = state.prepare_asset_audition(&request.asset_id)?;
+            let job = SpeechJob {
+                id: 1,
+                origin: JobOrigin::Audition,
+                preview,
+                prepared: Some(prepared),
+            };
+            (
+                job,
+                state.prefs.output.clone(),
+                state.prefs.playback_volume(),
+            )
+        };
+        if cancel.is_cancelled() {
+            return Err("试听已取消".into());
+        }
+        let ffmpeg = crate::embedded_ffmpeg::ensure(self._profile.path())?;
+        if cancel.is_cancelled() {
+            return Err("试听已取消".into());
+        }
+        let device;
+        let writer = match output {
+            AuditionOutput::SelectedDevice => {
+                device = AudioOutput::open(&selection, volume).map_err(display)?;
+                device.writer.clone()
+            }
+            #[cfg(feature = "qa-audio-output")]
+            AuditionOutput::Memory(writer) => {
+                writer.set_master_volume(volume);
+                writer.clone()
+            }
+        };
+        let executor = PlaybackExecutor::new(writer, &ffmpeg).map_err(display)?;
+        executor.execute(job, cancel).await.map(|_| ())
+    }
 }
 
 impl OfflinePreview {
