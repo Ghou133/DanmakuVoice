@@ -667,6 +667,12 @@ mod tests {
                     }
                 },
             );
+            if let Some(tree) = &frame.platform_output.accesskit_update {
+                assert!(
+                    tree.nodes.iter().any(|(id, _)| *id == tree.focus),
+                    "focused widget must be published in the same accessibility frame"
+                );
+            }
             frame.textures_delta.clear();
             result
         }
@@ -970,6 +976,7 @@ mod tests {
         let mut snapshot = controller.snapshot_since(None).unwrap();
         let mut expected = snapshot["rules"].clone();
         let mut form = Form::new();
+        form.ctx.enable_accesskit();
         let revision = |s: &serde_json::Value| s["config_revision"].as_u64().unwrap();
         assert!(
             form.click_widget(

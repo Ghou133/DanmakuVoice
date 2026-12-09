@@ -51,6 +51,7 @@ struct Draft {
     revision: u64,
     selection: Option<Range<usize>>,
     composing: bool,
+    focus_on_open: bool,
     error: Option<String>,
 }
 impl Draft {
@@ -61,6 +62,7 @@ impl Draft {
             revision,
             selection: None,
             composing: false,
+            focus_on_open: false,
             error: None,
         }
     }
@@ -145,11 +147,16 @@ pub(super) fn editor(
         witness(Control::Text, &preview);
         if preview.clicked() {
             *active = Some(kind);
-            ui.memory_mut(|m| m.request_focus(field_id));
+            draft.focus_on_open = true;
             ui.ctx().request_repaint();
         }
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;
+    }
+    // Publish focus only on the frame that also publishes the text field's
+    // accessibility node. Windows consumes the tree at the end of each frame.
+    if std::mem::take(&mut draft.focus_on_open) {
+        ui.memory_mut(|m| m.request_focus(field_id));
     }
     let field = ui
         .add_enabled_ui(enabled, |ui| {

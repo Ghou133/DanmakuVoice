@@ -2495,6 +2495,7 @@ impl eframe::App for App {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics.close();
                 b.clear_review = None;
+                b.advanced_review = None;
                 b.logout_review = None;
                 b.room_edit = None;
                 b.room_qr = None;

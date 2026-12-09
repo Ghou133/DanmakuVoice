@@ -183,6 +183,7 @@ enum Command {
     RemovePreset(u64, String),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
+    ResetAdvanced(u64),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
     RuleSample(danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest),
     Sound(danmakuvoice::preview_sounds::SoundEdit),
@@ -254,6 +255,7 @@ enum Reply {
     ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
+    ResetAdvanced(Result<Box<View>, String>),
     SavedModel(Result<Box<View>, String>),
     Audition(Result<(), String>),
     Diagnostics(Result<String, String>),
@@ -313,6 +315,8 @@ pub struct Bridge {
     pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: crate::settings::Diagnostics,
+    pub advanced_review: Option<u64>,
+    pub advanced_editor_generation: u64,
     pub clear_review: Option<u64>,
     pub restore_reply: Option<RestoreReply>,
     #[cfg(windows)]
@@ -848,6 +852,11 @@ impl Bridge {
                             .block_on(controller.edit_sounds(edit))
                             .and_then(View::read),
                     )),
+                    Command::ResetAdvanced(revision) => send(Reply::ResetAdvanced(
+                        runtime
+                            .block_on(controller.reset_advanced(revision))
+                            .and_then(View::read),
+                    )),
                     Command::RuleToggle(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_rule_panel(edit))
@@ -965,6 +974,8 @@ impl Bridge {
             room_edit: None,
             room_qr: None,
             logout_review: None,
+            advanced_review: None,
+            advanced_editor_generation: 0,
             clear_review: None,
             chat: Default::default(),
             audience: None,
@@ -1108,6 +1119,7 @@ impl Bridge {
                 | Reply::Fish(Err(_))
                 | Reply::LoggedOut { view: Err(_), .. }
                 | Reply::SavedModel(Err(_))
+                | Reply::ResetAdvanced(Err(_))
                 | Reply::Restored(Err(_))
                 | Reply::AddedDots(Err(_))
                 | Reply::Backup(Err(_))
@@ -1308,6 +1320,13 @@ impl Bridge {
                 }
                 view
             }
+            Reply::ResetAdvanced(view) => {
+                if view.is_ok() {
+                    self.advanced_editor_generation =
+                        self.advanced_editor_generation.wrapping_add(1);
+                }
+                view
+            }
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
                 self.backup_reply = Some(receipt);
@@ -1387,6 +1406,77 @@ impl Bridge {
             if self.pending {
                 self.diagnostics.requested();
             }
+        }
+    }
+
+    pub fn advanced_reset_footer(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
+        use eframe::egui;
+        let tr = |zh, en| if english { en } else { zh };
+        let Some(view) = &self.view else { return };
+        let label = tr("恢复默认", "Restore defaults");
+        let footer = ui
+            .horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(tr(
+                        "这些一般不用动，改乱了可以一键恢复。",
+                        "You rarely need to change these. Reset them anytime.",
+                    ))
+                    .weak()
+                    .size(11.),
+                );
+                ui.add_enabled(
+                    !self.pending,
+                    egui::Button::new(egui::RichText::new(label).underline().size(12.))
+                        .frame_when_inactive(false),
+                )
+            })
+            .inner;
+        if footer.clicked() {
+            self.advanced_review = Some(view.revision);
+        }
+        let Some(revision) = self.advanced_review else {
+            return;
+        };
+        if revision != view.revision || self.pending {
+            self.advanced_review = None;
+            return;
+        }
+        let night = ui.visuals().dark_mode;
+        let surface = if night {
+            egui::Color32::from_rgb(32, 30, 46)
+        } else {
+            egui::Color32::from_rgb(250, 248, 252)
+        };
+        let frame = egui::Frame::popup(ui.style())
+            .inner_margin(28)
+            .corner_radius(26)
+            .fill(surface);
+        let modal = egui::Modal::new("advanced-reset".into()).frame(frame).show(ui.ctx(), |ui| {
+            ui.visuals_mut().override_text_color = Some(if night { egui::Color32::from_gray(244) } else { egui::Color32::from_rgb(42, 35, 64) });
+            ui.set_width(352.);
+            ui.heading(tr("恢复高级设置的默认值？", "Reset advanced settings?"));
+            ui.add_space(10.);
+            ui.label(tr("播报消息、模板、关键词音效和礼物合并会恢复默认。声音和记住的读法会保留。",
+                "Reset message types, templates, keyword sounds and gift merging. Voices and saved readings are kept."));
+            ui.add_space(22.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let primary = egui::Button::new(egui::RichText::new(label).color(egui::Color32::from_rgb(38, 30, 48)))
+                    .fill(egui::Color32::from_rgb(211, 185, 227)).corner_radius(22);
+                let confirm = ui.add_sized([94., 42.], primary);
+                let cancel = ui.add_sized([72., 42.], egui::Button::new(tr("取消", "Cancel")).frame_when_inactive(false));
+                if footer.clicked() { cancel.request_focus(); }
+                (cancel.clicked(), confirm.clicked())
+            }).inner
+        });
+        let escape = modal.is_top_modal
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if escape || modal.inner.0 {
+            self.advanced_review = None;
+            footer.request_focus();
+        } else if modal.inner.1 {
+            self.advanced_review = None;
+            footer.request_focus();
+            self.queue_change(Command::ResetAdvanced(revision));
         }
     }
 
@@ -3480,6 +3570,41 @@ mod tests {
         assert!(report.contains("Account Signed In: false"));
         assert!(report.contains("Recent Playback: none"));
         assert!(!report.contains("existing notice"));
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn advanced_reset_review_expires_and_escape_keeps_the_current_revision() {
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let revision = bridge.view.as_ref().unwrap().revision;
+        for stale in [true, false] {
+            click_at_size(&ctx, egui::vec2(780., 580.), "Restore defaults", |ui| {
+                bridge.advanced_reset_footer(ui, true);
+                None::<()>
+            });
+            assert_eq!(bridge.advanced_review, Some(revision));
+            let mut input = egui::RawInput::default();
+            if stale {
+                bridge.advanced_review = Some(revision.wrapping_sub(1));
+            } else {
+                input.events.push(Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| bridge.advanced_reset_footer(ui, true));
+            out.textures_delta.clear();
+            assert!(bridge.advanced_review.is_none());
+            assert!(!bridge.pending);
+            assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        }
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

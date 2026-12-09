@@ -6062,3 +6062,76 @@ async fn c22_temporary_clear_never_probes_startup() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn advanced_reset_rolls_back_rejects_stale_review_and_persists_only_reviewed_fields() {
+    let parent = tempfile::tempdir().unwrap();
+    let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+    let app = &profile.app;
+    save_test_voice_on_owned_port(app).await;
+    app.dispatch("bindings.save", json!({"id":"bound","binding":{"platform":"bilibili","user_id":77,"preset_id":"voice","enabled":true}})).await.unwrap();
+    let source = parent.path().join("bell.wav");
+    std::fs::write(&source, b"storage fixture").unwrap();
+    let defaults = app.snapshot().unwrap();
+    let asset = app
+        .lock()
+        .unwrap()
+        .store
+        .import_asset(&source, "bell")
+        .unwrap();
+    let mut rules = defaults["rules"].clone();
+    for value in rules["events"].as_object_mut().unwrap().values_mut() {
+        *value = value.as_bool().map_or(json!(88.5), |b| json!(!b));
+    }
+    for value in rules["templates"].as_object_mut().unwrap().values_mut() {
+        *value = json!("fixture {user_name}");
+    }
+    for (key, from) in [
+        ("user_words", "viewer"),
+        ("message_words", "word"),
+        ("emote_words", "[emote]"),
+    ] {
+        rules[key] = json!([{"from":from, "to":"reading"}]);
+    }
+    rules["sounds"] = json!([{"trigger":"bell","asset_id":asset.id}]);
+    app.dispatch("rules.save", json!({"rules":rules}))
+        .await
+        .unwrap();
+    let before = app.dispatch("live.save",json!({"room_id":777,"gift_merge":{"enabled":true,"initial_seconds":3.0,"increment_seconds":2.0,"maximum_seconds":12.0}})).await.unwrap();
+    let revision = before["config_revision"].as_u64().unwrap();
+    let export =
+        || -> Value { serde_json::from_slice(&app.configuration_export_bytes().unwrap()).unwrap() };
+    let original = export();
+    assert!(profile.reset_advanced(revision - 1).await.is_err());
+    let db =
+        rusqlite::Connection::open(app.data_dir().unwrap().join("danmakuvoice.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_merge BEFORE INSERT ON settings WHEN NEW.key='live' BEGIN SELECT RAISE(ABORT,'injected second write'); END;").unwrap();
+    assert!(
+        profile
+            .reset_advanced(revision)
+            .await
+            .unwrap_err()
+            .contains("injected second write")
+    );
+    assert_eq!(export(), original);
+    assert_eq!(app.snapshot().unwrap()["config_revision"], revision);
+    db.execute_batch("DROP TRIGGER fail_merge").unwrap();
+    let after = profile.reset_advanced(revision).await.unwrap();
+    assert_eq!(after["config_revision"], revision + 1);
+    assert!(profile.reset_advanced(revision).await.is_err());
+    let mut expected = original;
+    expected["rules"]["events"] = defaults["rules"]["events"].clone();
+    expected["rules"]["templates"] = defaults["rules"]["templates"].clone();
+    expected["rules"]["sounds"] = json!([]);
+    expected["live_settings"]["gift_merge"] = defaults["live_settings"]["gift_merge"].clone();
+    // Export reads SQLite directly. Repeat after the profile lock and cache are gone.
+    assert_eq!(export(), expected);
+    drop(profile);
+    let reopened = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+    let data: Value =
+        serde_json::from_slice(&reopened.app.configuration_export_bytes().unwrap()).unwrap();
+    assert_eq!(data, expected);
+    let reopened = reopened.app.snapshot().unwrap();
+    assert_eq!(reopened["assets"], before["assets"]);
+    assert_eq!(reopened["preferences"], before["preferences"]);
+}

@@ -359,20 +359,27 @@ impl App {
                 }
             }
             Page::Advanced => {
-                let (edit, sounds_open) =
-                    v.rule_toggles
-                        .show(ui, v.revision, english, !b.pending, |ui| {
-                            if let Some(cancel) = &b.audition_cancel {
-                                if ui.button(tr("停止试听", "Stop sound preview")).clicked() {
-                                    cancel.cancel();
+                let top = ui.cursor().top();
+                let (edit, sounds_open) = ui
+                    .push_id(b.advanced_editor_generation, |ui| {
+                        v.rule_toggles
+                            .show(ui, v.revision, english, !b.pending, |ui| {
+                                if let Some(cancel) = &b.audition_cancel {
+                                    if ui.button(tr("停止试听", "Stop sound preview")).clicked()
+                                    {
+                                        cancel.cancel();
+                                    }
+                                } else if let Some(result) = &b.audition_result {
+                                    match result {
+                                        Ok(()) => {
+                                            ui.label(tr("试听完成", "Sound preview finished"))
+                                        }
+                                        Err(err) => ui.label(err),
+                                    };
                                 }
-                            } else if let Some(result) = &b.audition_result {
-                                match result {
-                                    Ok(()) => ui.label(tr("试听完成", "Sound preview finished")),
-                                    Err(err) => ui.label(err),
-                                };
-                            }
-                        });
+                            })
+                    })
+                    .inner;
                 self.rule_toggles_open = sounds_open;
                 let preference = ui
                     .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
@@ -386,6 +393,8 @@ impl App {
                     b.submit(action);
                 }
                 b.profile_clear_control(ui, english);
+                ui.add_space((top + height - ui.cursor().top() - 26.).max(12.));
+                b.advanced_reset_footer(ui, english);
             }
             Page::Voices | Page::AddVoice => self.leave.request(Nav::Voice, now),
         }

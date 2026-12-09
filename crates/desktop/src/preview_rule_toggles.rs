@@ -139,7 +139,15 @@ impl OfflinePreview {
 
     /// Whitelisted fields only. All proposed values must validate before
     /// dispatch, so malformed amounts cannot partially commit a switch.
-    pub async fn edit_event_rules(&self, mut edit: RulePanelEdit) -> Result<Value, String> {
+    pub async fn edit_event_rules(&self, edit: RulePanelEdit) -> Result<Value, String> {
+        self.save_event_edit(edit, false).await
+    }
+
+    async fn save_event_edit(
+        &self,
+        mut edit: RulePanelEdit,
+        advanced_drawer: bool,
+    ) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         let mut snapshot = self.app.snapshot()?;
         if snapshot["network_disabled"].as_bool() != Some(true) {
@@ -187,6 +195,11 @@ impl OfflinePreview {
         if !changed {
             return Ok(snapshot);
         }
+        // The Lake drawer has six switches. Its event/template autosave normalizes
+        // this legacy field; older single-field API clients preserve its stored value.
+        if advanced_drawer {
+            snapshot["rules"]["events"]["filter_bilibili_emoticons"] = Value::Bool(true);
+        }
         let rules = snapshot["rules"].take();
         self.app
             .dispatch("rules.save", json!({ "rules": rules }))
@@ -208,6 +221,37 @@ mod tests {
             revision: revision(snapshot),
             toggle,
             enabled,
+        }
+    }
+
+    #[tokio::test]
+    async fn advanced_drawer_normalizes_legacy_emoticon_flag_on_message_and_template_saves() {
+        let profile = OfflinePreview::open().unwrap();
+        for template in [false, true] {
+            let mut rules = profile.snapshot_since(None).unwrap()["rules"].clone();
+            rules["events"]["filter_bilibili_emoticons"] = json!(false);
+            let before = profile
+                .app
+                .dispatch("rules.save", json!({"rules":rules}))
+                .await
+                .unwrap();
+            let mut edit = RulePanelEdit {
+                revision: revision(&before),
+                ..Default::default()
+            };
+            if template {
+                edit.entry_template = Some("hi {user_name}".into());
+            } else {
+                edit.toggle = Some((RuleToggle::Entry, true));
+            }
+            profile
+                .edit_rule_panel(RulePanelAction::Events(edit))
+                .await
+                .unwrap();
+            assert_eq!(
+                persisted_rules(&profile)["events"]["filter_bilibili_emoticons"],
+                true
+            );
         }
     }
 
