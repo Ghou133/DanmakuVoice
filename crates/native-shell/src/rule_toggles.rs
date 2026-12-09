@@ -50,6 +50,13 @@ enum Widget {
     Template(RuleTemplate, template::Control),
 }
 
+#[derive(Clone, Copy)]
+struct EditorContext {
+    revision: u64,
+    english: bool,
+    enabled: bool,
+}
+
 #[derive(Clone)]
 struct AmountDraft {
     text: String,
@@ -273,9 +280,11 @@ impl RuleToggles {
                         ui,
                         kind,
                         &self.templates[kind as usize],
-                        revision,
-                        english,
-                        enabled,
+                        EditorContext {
+                            revision,
+                            english,
+                            enabled,
+                        },
                         &mut selected,
                         |control, r| witness(Widget::Template(kind, control), r),
                     );
@@ -388,9 +397,11 @@ impl RuleToggles {
                             idx,
                             row,
                             self.minimum[idx],
-                            revision,
-                            english,
-                            enabled,
+                            EditorContext {
+                                revision,
+                                english,
+                                enabled,
+                            },
                             &mut witness,
                         );
                         if idx == 0 {
@@ -437,12 +448,15 @@ fn amount_control(
     idx: usize,
     row: egui::Rect,
     source: f64,
-    revision: u64,
-    english: bool,
-    enabled: bool,
+    context: EditorContext,
     witness: &mut impl FnMut(Widget, &Response),
 ) -> Option<f64> {
     use eframe::egui::{self, Key};
+    let EditorContext {
+        revision,
+        english,
+        enabled,
+    } = context;
     let id = ui.make_persistent_id(("event-amount", idx));
     let mut draft = ui
         .data(|d| d.get_temp::<AmountDraft>(id))

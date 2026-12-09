@@ -100,12 +100,15 @@ pub(super) fn editor(
     ui: &mut Ui,
     kind: RuleTemplate,
     source: &str,
-    revision: u64,
-    english: bool,
-    enabled: bool,
+    context: super::EditorContext,
     active: &mut Option<RuleTemplate>,
     mut witness: impl FnMut(Control, &Response),
 ) -> Option<String> {
+    let super::EditorContext {
+        revision,
+        english,
+        enabled,
+    } = context;
     let tr = |zh, en| if english { en } else { zh };
     let id = ui.make_persistent_id(("rule-template-draft", kind.key()));
     let mut draft = ui
