@@ -1871,7 +1871,7 @@ impl eframe::App for App {
         }
         if !self.drawer {
             if let Some(b) = &mut self.bridge {
-                b.diagnostics = None;
+                b.diagnostics.close();
             }
             self.about = Default::default();
             self.obs_pane = Default::default();
