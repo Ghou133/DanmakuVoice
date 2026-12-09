@@ -1,6 +1,7 @@
 //! Bounded single-owner actor; the egui thread never opens the DB, joins an
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
+use danmakuvoice::preview_restore::PreparedRestore;
 use danmakuvoice::{OfflinePreview, PreviewAction, preview_backup::PreviewBackup};
 use std::path::PathBuf;
 use std::sync::{
@@ -86,6 +87,8 @@ fn retain_backup(
 enum Command {
     Diagnostics,
     Backup,
+    PrepareRestore(u64, PathBuf),
+    ApplyRestore(Box<PreparedRestore>),
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
@@ -100,6 +103,8 @@ enum Reply {
     Diagnostics(Result<String, String>),
     RuleSample(Result<danmakuvoice::preview_rule_toggles::sample::RuleSampleResult, String>),
     Backup(Result<BackupReceipt, String>),
+    RestorePrepared(Result<Box<PreparedRestore>, String>),
+    Restored(Result<Box<View>, String>),
     #[cfg(feature = "qa-fixtures")]
     Preset {
         receipt: Result<(), String>,
@@ -118,8 +123,14 @@ pub struct Bridge {
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     pub diagnostics: Option<Result<String, String>>,
+    pub restore_reply: Option<RestoreReply>,
     #[cfg(feature = "qa-fixtures")]
     pub preset_reply: Option<Result<(), String>>,
+}
+
+pub enum RestoreReply {
+    Prepared(Result<Box<PreparedRestore>, String>),
+    Applied(Result<(), String>),
 }
 #[derive(Clone, Default)]
 pub struct Cleanup(
@@ -253,6 +264,16 @@ impl Bridge {
                         &mut backup_lease,
                         runtime.block_on(controller.export_configuration_preview()),
                     ))),
+                    Command::PrepareRestore(revision, path) => send(Reply::RestorePrepared(
+                        runtime
+                            .block_on(controller.prepare_restore(revision, &path))
+                            .map(Box::new),
+                    )),
+                    Command::ApplyRestore(prepared) => send(Reply::Restored(
+                        runtime
+                            .block_on(controller.restore_prepared(*prepared))
+                            .and_then(View::read),
+                    )),
                     #[cfg(feature = "qa-fixtures")]
                     Command::Preset(edit) => {
                         let (receipt, view) = match runtime
@@ -308,6 +329,7 @@ impl Bridge {
             history_reply: None,
             backup_reply: None,
             diagnostics: None,
+            restore_reply: None,
             #[cfg(feature = "qa-fixtures")]
             preset_reply: None,
         }
@@ -341,6 +363,16 @@ impl Bridge {
             Reply::Backup(receipt) => {
                 self.backup_reply = Some(receipt);
                 return None;
+            }
+            Reply::RestorePrepared(prepared) => {
+                self.restore_reply = Some(RestoreReply::Prepared(prepared));
+                return None;
+            }
+            Reply::Restored(view) => {
+                self.restore_reply = Some(RestoreReply::Applied(
+                    view.as_ref().map(|_| ()).map_err(Clone::clone),
+                ));
+                view
             }
             #[cfg(feature = "qa-fixtures")]
             Reply::Preset { receipt, view } => {
@@ -407,6 +439,22 @@ impl Bridge {
         } else {
             self.history_reply = Some(h.fail("控制器已关闭".into()));
         }
+    }
+
+    pub fn prepare_restore(&mut self, revision: u64, path: PathBuf) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::PrepareRestore(revision, path));
+        self.pending
+    }
+
+    pub fn apply_restore(&mut self, prepared: Box<PreparedRestore>) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::ApplyRestore(prepared));
+        self.pending
     }
     #[cfg(feature = "qa-fixtures")]
     pub fn submit_preset(&mut self, edit: danmakuvoice::preview_presets::PresetEdit) -> bool {

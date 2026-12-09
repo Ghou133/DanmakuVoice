@@ -1,6 +1,17 @@
 use std::path::PathBuf;
 
 pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+    choose_path(
+        frame,
+        "Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a)\0*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a\0\0",
+    )
+}
+
+pub fn choose_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+    choose_path(frame, "JSON (*.json)\0*.json\0\0")
+}
+
+fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -16,10 +27,7 @@ pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
         let RawWindowHandle::Win32(owner) = handle.as_raw() else {
             return Err("找不到文件选择器的父窗口".into());
         };
-        let filter: Vec<u16> =
-            "Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a)\0*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a\0\0"
-                .encode_utf16()
-                .collect();
+        let filter: Vec<u16> = filter.encode_utf16().collect();
         let mut path = vec![0u16; 32_768];
         let mut dialog = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -42,18 +50,15 @@ pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
             return if error == 0 {
                 Ok(None)
             } else {
-                Err(format!("无法打开音效文件选择器（{error:#x}）"))
+                Err(format!("无法打开文件选择器（{error:#x}）"))
             };
         }
-        let end = path
-            .iter()
-            .position(|&ch| ch == 0)
-            .ok_or("音效文件路径过长")?;
+        let end = path.iter().position(|&ch| ch == 0).ok_or("文件路径过长")?;
         Ok(Some(PathBuf::from(OsString::from_wide(&path[..end]))))
     }
     #[cfg(not(windows))]
     {
-        let _ = frame;
-        Err("音效文件选择器只支持 Windows".into())
+        let _ = (frame, filter);
+        Err("文件选择器只支持 Windows".into())
     }
 }

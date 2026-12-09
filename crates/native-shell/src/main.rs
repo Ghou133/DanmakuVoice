@@ -754,6 +754,9 @@ impl eframe::App for App {
             if let Some(receipt) = b.preset_reply.take() {
                 self.voice_editor.settle(receipt, b.view.as_ref());
             }
+            if let Some(reply) = b.restore_reply.take() {
+                self.backup_pane.finish_restore(reply);
+            }
             if let Some(receipt) = b.backup_reply.take() {
                 self.backup_pane.finish(receipt);
             }
@@ -1292,17 +1295,37 @@ impl eframe::App for App {
                                 self.backup_open = true;
                             }
                             if self.backup_open {
+                                let revision = v.revision;
                                 if self.backup_pane.show(ui, english, !b.pending)
                                     && b.submit_backup()
                                 {
                                     self.backup_pane.submitted();
+                                }
+                                match self.backup_pane.show_restore(ui, english, !b.pending) {
+                                    Some(backup::RestoreAction::Choose) => {
+                                        match sound_file::choose_backup(frame) {
+                                            Ok(Some(path))
+                                                if b.prepare_restore(revision, path.clone()) =>
+                                            {
+                                                self.backup_pane.checking_restore()
+                                            }
+                                            Ok(None) => {}
+                                            _ => self.backup_pane.restore_failed(),
+                                        }
+                                    }
+                                    Some(backup::RestoreAction::Confirm(prepared)) => {
+                                        if !b.apply_restore(prepared) {
+                                            self.backup_pane.restore_failed();
+                                        }
+                                    }
+                                    None => {}
                                 }
                                 if ui
                                     .button(tr("返回预览设置", "Back to preview settings"))
                                     .clicked()
                                 {
                                     self.backup_open = false;
-                                    self.backup_pane.hide_location();
+                                    self.backup_pane.close();
                                 }
                                 return;
                             }
@@ -1380,7 +1403,7 @@ impl eframe::App for App {
             self.rule_toggles_open = false;
             if self.backup_open {
                 self.backup_open = false;
-                self.backup_pane.hide_location();
+                self.backup_pane.close();
             }
             #[cfg(feature = "qa-fixtures")]
             {

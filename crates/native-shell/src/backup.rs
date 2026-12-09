@@ -1,6 +1,7 @@
 //! Native controls for the isolated v4 backup. This pane never accesses a
 //! file, opens a picker, copies a path, or schedules work on its own.
-use crate::bridge::BackupReceipt;
+use crate::bridge::{BackupReceipt, RestoreReply};
+use danmakuvoice::preview_restore::PreparedRestore;
 use eframe::egui;
 
 #[derive(Default)]
@@ -13,9 +14,26 @@ enum Status {
 }
 
 #[derive(Default)]
+enum RestoreStatus {
+    #[default]
+    Idle,
+    Checking,
+    Ready(Box<PreparedRestore>),
+    Applying,
+    Done,
+    Failed,
+}
+
+pub enum RestoreAction {
+    Choose,
+    Confirm(Box<PreparedRestore>),
+}
+
+#[derive(Default)]
 pub struct BackupPane {
     status: Status,
     location_visible: bool,
+    restore: RestoreStatus,
 }
 
 impl BackupPane {
@@ -42,6 +60,115 @@ impl BackupPane {
         self.location_visible = false;
     }
 
+    pub fn close(&mut self) {
+        self.hide_location();
+        self.restore = RestoreStatus::Idle;
+    }
+
+    pub fn checking_restore(&mut self) {
+        self.restore = RestoreStatus::Checking;
+    }
+
+    pub fn restore_failed(&mut self) {
+        self.restore = RestoreStatus::Failed;
+    }
+
+    pub fn finish_restore(&mut self, reply: RestoreReply) {
+        self.restore = match reply {
+            RestoreReply::Prepared(result) if matches!(self.restore, RestoreStatus::Checking) => {
+                result.map_or(RestoreStatus::Failed, RestoreStatus::Ready)
+            }
+            RestoreReply::Applied(result) if matches!(self.restore, RestoreStatus::Applying) => {
+                result.map_or(RestoreStatus::Failed, |()| RestoreStatus::Done)
+            }
+            _ => return,
+        };
+    }
+
+    pub fn show_restore(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+    ) -> Option<RestoreAction> {
+        self.draw_restore(ui, english, enabled, |_, _| {})
+    }
+
+    fn draw_restore(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        mut witness: impl FnMut(&str, &egui::Response),
+    ) -> Option<RestoreAction> {
+        let tr = |zh, en| if english { en } else { zh };
+        ui.separator();
+        match &self.restore {
+            RestoreStatus::Checking => {
+                ui.label(tr("正在读取配置备份…", "Reading the configuration backup…"));
+            }
+            RestoreStatus::Ready(prepared) => {
+                let summary = prepared.summary();
+                ui.label(format!(
+                    "{} v{} · {} {} · {} {} · {} {}",
+                    tr("备份", "Backup"),
+                    summary.format,
+                    summary.connections,
+                    tr("连接", "connections"),
+                    summary.presets,
+                    tr("声音", "voices"),
+                    summary.bindings,
+                    tr("绑定", "bindings")
+                ));
+                ui.label(tr(
+                    "恢复会覆盖本次预览的规则及匹配设置。应用会先创建回滚备份。",
+                    "Restoring replaces the rules and matching settings in this preview. A rollback backup is made first.",
+                ));
+                let confirm = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(tr("确认恢复", "Confirm restore")),
+                );
+                witness("confirm", &confirm);
+                if confirm.clicked() {
+                    let RestoreStatus::Ready(prepared) =
+                        std::mem::replace(&mut self.restore, RestoreStatus::Applying)
+                    else {
+                        unreachable!()
+                    };
+                    return Some(RestoreAction::Confirm(prepared));
+                }
+                let cancel = ui.button(tr("取消恢复", "Cancel restore"));
+                witness("cancel", &cancel);
+                if cancel.clicked() {
+                    self.restore = RestoreStatus::Idle;
+                }
+            }
+            RestoreStatus::Applying => {
+                ui.label(tr("正在恢复隔离配置…", "Restoring preview configuration…"));
+            }
+            RestoreStatus::Idle | RestoreStatus::Failed | RestoreStatus::Done => {
+                if matches!(self.restore, RestoreStatus::Failed) {
+                    ui.label(tr(
+                        "无法恢复配置，请重新选择有效备份。",
+                        "Restore failed. Select a valid backup to try again.",
+                    ));
+                }
+                if matches!(self.restore, RestoreStatus::Done) {
+                    ui.label(tr("隔离配置已恢复。", "Preview configuration restored."));
+                }
+                let choose = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(tr("从备份恢复", "Restore from backup")),
+                );
+                witness("choose", &choose);
+                if choose.clicked() {
+                    return Some(RestoreAction::Choose);
+                }
+            }
+        }
+        None
+    }
+
     /// Returns true only on an explicit Export or Retry click. The caller
     /// handles queue acceptance separately; revealing a path is local UI only.
     pub fn show(&mut self, ui: &mut egui::Ui, english: bool, enabled: bool) -> bool {
@@ -62,8 +189,8 @@ impl BackupPane {
             "Exports voices, readings and rules from this isolated preview only (v4 JSON). No personal profile or sign-in data is read.",
         ));
         ui.weak(tr(
-            "备份只保留到应用退出或下一次成功导出。不支持从备份恢复。",
-            "The file is temporary and is removed on app exit or when a new export succeeds. Restore is unavailable.",
+            "导出的文件保留到应用退出或下一次成功导出。登录与密钥不会随配置恢复。",
+            "Exports are removed on app exit or when a new export succeeds. Restoring configuration excludes sign-in and keys.",
         ));
 
         let export = ui.add_enabled(
@@ -141,6 +268,7 @@ mod tests {
     struct Frame {
         bounds: Option<Rect>,
         export: bool,
+        restore: Option<RestoreAction>,
         text: String,
     }
 
@@ -190,6 +318,11 @@ mod tests {
                         result.bounds = Some(response.rect);
                     }
                 });
+                result.restore = pane.draw_restore(ui, true, enabled, |id, response| {
+                    if id == target {
+                        result.bounds = Some(response.rect);
+                    }
+                });
             },
         );
         for shape in &output.shapes {
@@ -213,6 +346,56 @@ mod tests {
 
     fn render(pane: &mut BackupPane) -> Frame {
         frame(&Context::default(), pane, "", true, None)
+    }
+
+    #[test]
+    fn restore_requires_separate_choose_and_confirm_and_discards_closed_reviews() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let preview = danmakuvoice::OfflinePreview::open().unwrap();
+        let revision = preview.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let backup = runtime
+            .block_on(preview.export_configuration_preview())
+            .unwrap();
+        let prepare = || {
+            Box::new(
+                runtime
+                    .block_on(preview.prepare_restore(revision, backup.path()))
+                    .unwrap(),
+            )
+        };
+        let mut pane = BackupPane::default();
+        assert!(matches!(
+            click(&mut pane, "choose", true).restore,
+            Some(RestoreAction::Choose)
+        ));
+        pane.checking_restore();
+        pane.close();
+        pane.finish_restore(RestoreReply::Prepared(Ok(prepare())));
+        assert!(render(&mut pane).text.contains("Restore from backup"));
+        pane.checking_restore();
+        pane.finish_restore(RestoreReply::Prepared(Ok(prepare())));
+        assert!(click(&mut pane, "cancel", true).restore.is_none());
+        assert!(!render(&mut pane).text.contains("Confirm restore"));
+        pane.checking_restore();
+        pane.finish_restore(RestoreReply::Prepared(Ok(prepare())));
+        assert!(click(&mut pane, "confirm", false).restore.is_none());
+        let Some(RestoreAction::Confirm(prepared)) = click(&mut pane, "confirm", true).restore
+        else {
+            panic!("expected explicit confirmation")
+        };
+        runtime
+            .block_on(preview.restore_prepared(*prepared))
+            .unwrap();
+        pane.finish_restore(RestoreReply::Applied(Ok(())));
+        assert!(
+            render(&mut pane)
+                .text
+                .contains("Preview configuration restored")
+        );
     }
 
     #[test]
@@ -245,7 +428,7 @@ mod tests {
         pane.finish(Ok(receipt(FIRST)));
         let available = render(&mut pane);
         assert!(available.text.contains("245 bytes"));
-        assert!(available.text.contains("Restore is unavailable"));
+        assert!(available.text.contains("excludes sign-in and keys"));
         assert!(!available.text.contains(FIRST));
         let revealed = click(&mut pane, "location", true);
         assert!(revealed.text.contains(FIRST));

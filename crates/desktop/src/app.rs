@@ -12,6 +12,8 @@ mod moderation;
 pub mod native_bili_qr;
 #[path = "preview_presets.rs"]
 pub mod preview_presets;
+#[path = "preview_restore.rs"]
+pub mod preview_restore;
 #[path = "preview_sounds.rs"]
 pub mod preview_sounds;
 
@@ -1492,15 +1494,7 @@ impl Application {
                 self.stop(true).await?;
                 let backup_path = {
                     let mut state = self.lock()?;
-                    let backup_path = state.store.backup_before_legacy_import().map_err(display)?;
-                    state.store.import_configuration(&export).map_err(display)?;
-                    state.moderation.invalidate();
-                    state.chat_send.invalidate();
-                    state.carried_events.clear();
-                    state.last_live = LiveSnapshot::default();
-                    state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
-                    state.overlay_broadcast_observation = None;
-                    backup_path
+                    state.restore_configuration(&export)?
                 };
                 self.reconcile_local_services().await;
                 return Ok(
@@ -1986,6 +1980,19 @@ impl Application {
 }
 
 impl Controller {
+    fn restore_configuration(&mut self, export: &ConfigurationExport) -> Result<PathBuf, String> {
+        let rollback = self.store.backup_before_legacy_import().map_err(display)?;
+        self.store.import_configuration(export).map_err(display)?;
+        self.moderation.invalidate();
+        self.chat_send.invalidate();
+        self.carried_events.clear();
+        self.last_live = LiveSnapshot::default();
+        self.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
+        self.overlay_broadcast_observation = None;
+        self.config_snapshot = None;
+        Ok(rollback)
+    }
+
     fn set_default_preset(&mut self, id: Option<&str>) -> Result<(), String> {
         let presets = self.store.presets().map_err(display)?;
         let selected = id
