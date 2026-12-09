@@ -74,11 +74,16 @@ pub struct NativeRoomFrame {
     pub history: HistoryStats,
     pub latest: Option<LiveEvent>,
     pub recent_history: Vec<HistoryItem>,
+    emote_urls: std::collections::HashMap<String, String>,
     speaking: Option<LiveEvent>,
     clock: Option<(u64, danmakuvoice_engine::audio::AudioProgressReader)>,
 }
 
 impl NativeRoomFrame {
+    pub fn emote_url(&self, token: &str) -> Option<&str> {
+        self.emote_urls.get(token).map(String::as_str)
+    }
+
     pub fn caption_speaking(&self) -> bool {
         self.running && self.speaking.is_some() && self.clock.is_some()
     }
@@ -161,6 +166,14 @@ impl NativeRoomUpdates {
         let running = live.running;
         let status = room_state(&live.room_state).0;
         let latest = live.recent_events.last().cloned();
+        // Dictionary markers use the first matching received token across the
+        // bounded live snapshot, including messages outside the four-row peek.
+        let mut emote_urls = std::collections::HashMap::new();
+        for emote in live.recent_events.iter().flat_map(|event| &event.emotes) {
+            emote_urls
+                .entry(emote.text.clone())
+                .or_insert_with(|| emote.url.clone());
+        }
         let recent_count = live.recent_events.len().min(4);
         drop(live);
         let clock = speaking
@@ -189,6 +202,7 @@ impl NativeRoomUpdates {
             status,
             history,
             recent_history,
+            emote_urls,
             latest,
         }
     }
@@ -408,5 +422,42 @@ impl crate::OfflinePreview {
             return Err("当前窗口没有账号接收会话".into());
         }
         self.app.stop_if_generation(false, generation).await
+    }
+}
+
+#[cfg(test)]
+mod reading_marker_tests {
+    use super::*;
+
+    #[test]
+    fn frame_keeps_first_emote_outside_the_peek_and_drops_expired_tokens() {
+        let mut first = LiveEvent::danmaku(7, None, "viewer", "[x]");
+        first.emotes = serde_json::from_value(serde_json::json!([
+            {"text":"[x]","url":"https://i0.hdslb.com/bfs/emote/first.png"}
+        ]))
+        .unwrap();
+        let mut snapshot = LiveSnapshot::default();
+        snapshot.recent_events.push(first.clone());
+        first.emotes[0].url = "https://i0.hdslb.com/bfs/emote/other.png".into();
+        snapshot.recent_events.extend(std::iter::repeat_n(first, 5));
+        let (tx, rx) = watch::channel(snapshot);
+        let mut updates = NativeRoomUpdates {
+            session: NativeRoomSession {
+                profile: uuid::Uuid::nil(),
+                generation: 1,
+            },
+            uid: 1,
+            rx,
+            history: Default::default(),
+            source: Default::default(),
+            app: Default::default(),
+            queue: None,
+        };
+        assert_eq!(
+            updates.frame().emote_url("[x]"),
+            Some("https://i0.hdslb.com/bfs/emote/first.png")
+        );
+        tx.send_replace(Default::default());
+        assert!(updates.frame().emote_url("[x]").is_none());
     }
 }
