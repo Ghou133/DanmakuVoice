@@ -3,6 +3,21 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 本人房间与引导恢复的内部构建 2c2ef30
+
+证据目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-room-gate-2c2ef30`。交付、源码及空缓存离线重建均来自干净提交 `2c2ef30c7b29b68defe84d82d597342238a4d80e`。
+
+| 产物 | 相对证据目录的位置 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 普通 Release | `preview/DanmakuVoice-native-preview.exe` | `52cf71570ce7d01052fa924b6a9de831a37e3e8e8aaef6bae17c9a04586cb629` |
+| 对应源码 | `DanmakuVoice-native-2c2ef30-source.zip` | `1ad060b4db9fcd496779e4acacf2adfe123d6fd9fae47e1bad163facff0662e0` |
+| 空缓存离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `d0c112f761745d313f0376d5e212f992e17ef2b1a51183d5ef7f6846b829a30b` |
+
+- 交付件与重建件分别通过三次启动页保存与恢复、五种引导状态的 UI Automation 检查。空档案、异账号、只看、已选声音和显式重开均用独立父目录。选择只看可进入房间摘要，已选声音显示真实存储的合成音色名和房间号；各进程退出 0，五种场景均未写入完成标志。结果在 `uia-delivered`、`uia-rebuilt`、`uia-setup-final` 和 `uia-setup-rebuilt`。
+- 两份 EXE 的无参数启动均就绪并正常退出。最初 PowerShell 启动的 smoke 探针未可靠等待 GUI 子进程，复用该目录时发现临时档案。改用 subprocess 等待进程并各取全新目录，`smoke-isolated-0` 和 `smoke-isolated-1` 各三次实际退出 0、修订 1、TEMP 零残留。
+- 普通件 PE 和 217 项 normal 依赖图通过，两份 EXE 均核对嵌入素材。源码包核对 390 个 Git 文件、677 份 crate 归档和 3 份 FFmpeg 材料。哈希分别列出，未证明逐字节可重现。许可核查 248 项，15 项出版所需材料仍缺。
+- fmt、工作区和组合特性严格 Clippy 通过。15 组隔离回归 364 通过、0 失败、5 忽略。全仓 886 通过、4 失败、14 忽略，四项为 FFmpeg 缓存、本地服务日志、诊断日志和音色库创建测试符号链接时遇到的 Win32 1314。
+
 ## 独立配置、字幕分行与观众末页的内部构建 279175e
 
 证据目录 `E:/AITTS/DanmakuVoice-next-evidence/lake-audience-09e7e46`，构建提交 `279175ea2b4f7304bb8ddace6616b0ade3329730`。
