@@ -1548,8 +1548,10 @@ impl eframe::App for App {
                 && let Some(v) = &b.view
                 && let Some(action) = self.lake_volume.show(
                     ui,
-                    volume_bounds,
-                    voice_dock,
+                    lake_volume::VolumeArea {
+                        slider: volume_bounds,
+                        dock: voice_dock,
+                    },
                     v,
                     b.pending,
                     self.reduced || !active,

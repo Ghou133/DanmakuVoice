@@ -11,17 +11,25 @@ pub struct LakeVolume {
     mute_after_level: Option<bool>,
 }
 
+pub struct VolumeArea {
+    pub slider: Rect,
+    pub dock: Rect,
+}
+
 impl LakeVolume {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        bounds: Rect,
-        wheel_bounds: Rect,
+        area: VolumeArea,
         view: &crate::bridge::View,
         busy: bool,
         reduced: bool,
         night: bool,
     ) -> Option<PreviewAction> {
+        let VolumeArea {
+            slider: bounds,
+            dock: wheel_bounds,
+        } = area;
         let saved = if view.muted { 0 } else { view.volume };
         if !busy {
             self.sent = None;
@@ -170,11 +178,11 @@ impl LakeVolume {
         if busy {
             return None;
         }
-        if let Some(value) = self.queued.take() {
-            if value != saved || view.muted {
-                self.sent = Some(value);
-                return Some(PreviewAction::VolumePercent(value));
-            }
+        if let Some(value) = self.queued.take()
+            && (value != saved || view.muted)
+        {
+            self.sent = Some(value);
+            return Some(PreviewAction::VolumePercent(value));
         }
         if let Some(value) = self.mute_after_level.take() {
             self.sent = Some(if value {

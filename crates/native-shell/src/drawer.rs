@@ -333,10 +333,10 @@ impl App {
                 b.show_obs(&mut self.obs_pane, ui, english);
             }
             Page::Readings => {
-                if let Some(page) = &mut self.readings {
-                    if let Some(edit) = page.show(ui, &v.readings, english, !b.pending) {
-                        b.edit_reading(edit);
-                    }
+                if let Some(page) = &mut self.readings
+                    && let Some(edit) = page.show(ui, &v.readings, english, !b.pending)
+                {
+                    b.edit_reading(edit);
                 }
             }
             Page::General => {

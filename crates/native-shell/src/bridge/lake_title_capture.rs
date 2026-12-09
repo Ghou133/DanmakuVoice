@@ -41,7 +41,7 @@ impl Capture {
                 continue;
             };
             let texture = &self.0[&mesh.texture_id];
-            for indices in mesh.indices.chunks_exact(3) {
+            for indices in mesh.indices.as_chunks::<3>().0 {
                 let vertices =
                     [indices[0], indices[1], indices[2]].map(|i| mesh.vertices[i as usize]);
                 let points = vertices.map(|v| v.pos * dpi);
