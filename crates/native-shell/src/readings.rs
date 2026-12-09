@@ -244,19 +244,59 @@ impl ReadingsPane {
         let mut close = false;
         ui.heading(t("记住的读法", "Saved readings"));
         ui.add(
-            egui::TextEdit::singleline(&mut self.query).hint_text(t("搜索读法", "Search readings")),
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text(t("找一个名字、词或表情", "Find a name, word or emoticon"))
+                .desired_width(f32::INFINITY),
         );
         let search = self.query.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("reading-rows")
             .show(ui, |ui| {
+                if v.groups.iter().all(Vec::is_empty) && v.viewer_voices.unmatched.is_empty() {
+                    ui.add_space(55.);
+                    let serif = egui::FontFamily::Name(crate::fonts::DISPLAY.into());
+                    ui.label(
+                        egui::RichText::new(t("还没有记住的读法", "No saved readings yet"))
+                            .size(23.)
+                            .family(serif.clone()),
+                    );
+                    ui.label(
+                        egui::RichText::new(t(
+                            "教它几个名字、词和表情，下次就会这样读。",
+                            "Teach it names, words and emoticons for next time.",
+                        ))
+                        .size(12.)
+                        .weak(),
+                    );
+                    ui.add_space(35.);
+                    ui.scope(|ui| {
+                        ui.set_opacity(0.28);
+                        egui::Grid::new("reading-examples")
+                            .min_col_width(0.)
+                            .spacing([12., 18.])
+                            .show(ui, |ui| {
+                                for (source, reading) in [
+                                    ("Kinoko7", t("蘑菇七", "Mushroom Seven")),
+                                    ("yyds", t("永远的神", "The greatest")),
+                                    ("☺ doge", t("狗头", "Doge")),
+                                ] {
+                                    ui.label(source);
+                                    ui.label("→");
+                                    ui.label(egui::RichText::new(reading).family(serif.clone()));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    ui.add_space(60.);
+                }
                 for group in GROUPS {
                     let list = &v.groups[index(group)];
-                    let label = match group {
-                        Group::Viewer => t("观众名字", "Viewer names"),
-                        Group::Word => t("正文用词", "Words"),
-                        Group::Emote => t("表情读法", "Emoticons"),
+                    let (label, add) = match group {
+                        Group::Viewer => (t("观众", "Viewer"), t("添加观众", "Add viewer")),
+                        Group::Word => (t("词", "Word"), t("添加词", "Add word")),
+                        Group::Emote => (t("表情", "Emoticon"), t("添加表情", "Add emote")),
                     };
+                    ui.add_space(18.);
                     ui.horizontal(|ui| {
                         let count = list.len()
                             + if group == Group::Viewer {
@@ -264,14 +304,28 @@ impl ReadingsPane {
                             } else {
                                 0
                             };
-                        ui.strong(format!("{label} · {count}"));
-                        if ui
-                            .add_enabled(enabled && self.draft.is_none(), egui::Button::new("+"))
-                            .on_hover_text(t("添加读法", "Add reading"))
-                            .clicked()
-                        {
-                            selected = Some((group, None));
-                        }
+                        ui.label(egui::RichText::new(label).size(11.).weak());
+                        ui.label(egui::RichText::new(count.to_string()).size(14.).italics());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let response = ui
+                                .add_enabled(
+                                    enabled && self.draft.is_none(),
+                                    egui::Button::new("+")
+                                        .frame(false)
+                                        .min_size(egui::vec2(24., 24.)),
+                                )
+                                .on_hover_text(add);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    response.enabled(),
+                                    add,
+                                )
+                            });
+                            if response.clicked() {
+                                selected = Some((group, None));
+                            }
+                        });
                     });
                     // New row lives at the top. Existing edits stay in place even
                     // when their draft no longer matches the filter.
