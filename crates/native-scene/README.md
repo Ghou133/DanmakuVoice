@@ -63,3 +63,9 @@ python crates/native-scene/qa/compare-motion.py "$dest/legacy" "$dest/before" "$
 950ms 日夜切换仍在原有底图上按原顺序叠加目标场景。完全位于圆形遮罩内部的三角形复用顶点索引，边缘仍按 48 边形裁切和插值。只有当整个客户区位于该多边形的内切圆中，才跳过裁切，直接提交目标场景网格；窗口外仍由原来的 scissor 裁掉。
 
 同一 1040×740 dp 离屏场景，点击 (850, 123)，由日转夜：237.5ms 目标图层从 12,818 个顶点降至 3,442 个；800ms 从 25,032 个降至原始夜景的 6,409 个。数据来自 Windows 上的 `theme_storyboard`，只统计目标图层的网格顶点，不代表实机 GPU 耗时或显存。没有引入定时器或跨帧缓存。用 `cargo test --offline --locked -p danmaku-native-scene --test theme_storyboard -- --nocapture` 可复核现有统计。
+
+## 减少动态效果与普通 0ms 截图
+
+减少动态效果遵循旧版 CSS 的 `animation:none`，不是将带负延时的动画停于 0ms。Windows 的独立无头 Edge 158.0.4370.61，1040×740 dp：三朵云中心 x 为 220/570/940，晨雾为 200/820，三只飞鸟均停在客户区外。第 74 根波形在闲置和播报时保持 42dp 原高，关闭播报时才为 1.68dp。原生端按这些基准构网，不新增重绘；普通截图冻结在指定相位但不隐式开启减少动态效果。既有正常 0ms 截图不应作为减少动态效果的基线。
+
+`node crates/native-scene/qa/reduced-reference.cjs` 可复核以上 CSS 数值（与其他参考脚本共用本机 Playwright + Edge，临时空配置、离屏静态 DOM、请求全部阻断）。Rust 场景测试断言对应顶点，并对普通截图和减少动态效果分别走无窗口原生宿主。它们验证布局/绘制状态，不是新一轮 GPU 像素截图。

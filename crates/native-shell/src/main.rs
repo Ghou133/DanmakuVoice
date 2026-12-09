@@ -850,8 +850,8 @@ impl eframe::App for App {
             night: !self.options.day,
             deep: self.options.deep,
             elapsed_secs: sec,
-            reduced_motion: self.reduced
-                || (self.options.scene_only && self.options.scene_time_ms.is_none()),
+            // Captures freeze the timeline above; they do not change CSS accessibility semantics.
+            reduced_motion: self.reduced,
             ..Default::default()
         };
         if self.last_day.is_some_and(|day| day != self.options.day) && !self.reduced {
@@ -1942,6 +1942,45 @@ mod navigation_tests {
         }
         out.textures_delta.clear();
         (text, orb)
+    }
+
+    #[test]
+    fn a_frozen_scene_capture_does_not_imply_reduced_motion() {
+        for reduced in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = scene_harness(false);
+            app.reduced = reduced;
+            app.options.scene_only = true;
+            app.options.capture = Some("unused-no-screenshot-event.png".into());
+            // No OS window, engine, account, path access or screenshot event.
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut app, ui, &mut frame),
+            );
+            out.textures_delta.clear();
+            let water_patch = Rect::from_min_max(egui::pos2(450., 550.), egui::pos2(490., 572.));
+            let meshes = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(meshes.len(), 1);
+            let lit_ring = meshes[0]
+                .vertices
+                .iter()
+                .any(|v| v.color.a() > 0 && water_patch.contains(v.pos));
+            assert_eq!(
+                lit_ring, !reduced,
+                "capture should only freeze the presentation clock"
+            );
+        }
     }
 
     #[test]

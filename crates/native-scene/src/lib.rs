@@ -265,7 +265,12 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
             (470., 96., 200., 34., 60., 0.62),
             (820., 300., 240., 40., 30., 0.496),
         ] {
-            let center = p(x + ww / 2., y) + vec2(-80. + 240. * phase(t + dt, 140.), hh / 2.);
+            let dx = if s.reduced_motion {
+                0.
+            } else {
+                -80. + 240. * phase(t + dt, 140.)
+            };
+            let center = p(x + ww / 2., y) + vec2(dx, hh / 2.);
             radial(
                 &mut m,
                 center,
@@ -273,6 +278,9 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
                 &[(0., rgb(0xfffafc, a)), (1., CLEAR)],
             );
         }
+    }
+    // With animation disabled all three CSS birds sit left of the client.
+    if !deep && !night && !s.reduced_motion {
         for (x, y, ww, hh, dt, dur) in [
             (-30., 112., 16., 7., 0., 80.),
             (-60., 126., 12., 5., 3., 80.),
@@ -304,7 +312,12 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
     }
     let mist = |m: &mut Mesh, x: f32, y: f32, ww: f32, dt: f64| {
         if !deep {
-            let c = p(x + ww / 2., y) + vec2(-60. + 140. * ping(phase(t + dt, 92.)), 35.);
+            let dx = if s.reduced_motion {
+                0.
+            } else {
+                -60. + 140. * ping(phase(t + dt, 92.))
+            };
+            let c = p(x + ww / 2., y) + vec2(dx, 35.);
             radial(
                 m,
                 c,
@@ -457,6 +470,10 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
         let fade = (ratio / 0.25).min((1. - ratio) / 0.15).clamp(0., 1.);
         let scale = if s.speech_off {
             0.04
+        } else if s.reduced_motion {
+            // No animation => no transform. Only speech-off has an authored
+            // static .04 scale; idle and speaking use the natural bar height.
+            1.
         } else if s.speaking {
             0.15 + 0.85 * ping(phase(t + delay, 1.1))
         } else {
@@ -650,6 +667,56 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn reduced_motion_uses_css_base_styles_instead_of_negative_delay_samples() {
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.));
+        let layout = Layout::new(r, false);
+        // Authoritative styles.css: animation:none!important (not a paused clock).
+        // Coordinates and bar height from qa/reduced-reference.cjs at 1040x740.
+        for speaking in [false, true] {
+            for speech_off in [false, true] {
+                let s = Scene {
+                    reduced_motion: true,
+                    speaking,
+                    speech_off,
+                    elapsed_secs: 14.96,
+                    ..Default::default()
+                };
+                let mesh = build(r, layout, s);
+                for (x, y, col) in [
+                    (220., 233., rgb(0xfffafc, 0.62)),
+                    (570., 113., rgb(0xfffafc, 0.62)),
+                    (940., 320., rgb(0xfffafc, 0.496)),
+                    (200., 465., rgb(0xffe8f0, 0.28)),
+                    (820., 479., rgb(0xffe8f0, 0.28)),
+                ] {
+                    assert!(
+                        mesh.vertices
+                            .iter()
+                            .any(|v| v.pos == pos2(x, y) && v.color == col),
+                        "missing untransformed CSS center at {x},{y}"
+                    );
+                }
+                assert!(
+                    !mesh
+                        .vertices
+                        .iter()
+                        .any(|v| r.contains(v.pos) && v.color == rgb(0x2a2340, 0.52)),
+                    "birds must remain outside the window without their fly animation"
+                );
+                let half_height = 21. * if speech_off { 0.04 } else { 1. };
+                for y in [476. - half_height, 476. + half_height] {
+                    assert!(
+                        mesh.vertices
+                            .iter()
+                            .any(|v| v.pos.distance(pos2(515.5, y)) < 0.001 && v.color == CLEAR),
+                        "bar 73 has the wrong extent under reduced motion at {y}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn reduced_motion_is_frozen() {
         let r = Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.));
