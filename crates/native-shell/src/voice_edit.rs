@@ -155,6 +155,10 @@ impl Editor {
         remove
     }
 
+    pub fn save_failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub fn saving(&self) -> bool {
         self.submitted.is_some()
     }

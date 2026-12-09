@@ -165,6 +165,15 @@ impl OverlayPreview {
         inner.copyable(expected, Instant::now())
     }
 
+    /// None means the displayed generation was revoked before the click.
+    pub fn copy_with(
+        &self,
+        expected: &Generation,
+        write: impl FnOnce(&str) -> Result<(), ()>,
+    ) -> Option<Result<(), ()>> {
+        self.copyable_url(expected).map(|url| write(&url))
+    }
+
     pub fn submit(&self, command: Command) -> Result<(), SubmitError> {
         let tx = self.tx.as_ref().ok_or(SubmitError::Closed)?;
         let mut state = self.shared.state();
@@ -373,15 +382,21 @@ mod tests {
             worker: None,
         };
         assert!(matches!(worker.status(), Status::Running { .. }));
-        assert!(worker.copyable_url(&old).is_some());
+        let mut writes = Vec::new();
+        let mut write = |s: &str| {
+            writes.push(s.to_string());
+            Ok(())
+        };
+        assert_eq!(worker.copy_with(&old, &mut write), Some(Ok(())));
         *worker.shared.state() = make(old.clone(), past);
         assert!(matches!(worker.status(), Status::Stopping));
-        assert!(worker.copyable_url(&old).is_none());
+        assert_eq!(worker.copy_with(&old, &mut write), None);
         *worker.shared.state() = make(replacement.clone(), future);
-        assert!(worker.copyable_url(&old).is_none());
-        assert!(worker.copyable_url(&replacement).is_some());
+        assert_eq!(worker.copy_with(&old, &mut write), None);
+        assert_eq!(worker.copy_with(&replacement, |_| Err(())), Some(Err(())));
         worker.submit(Command::Stop).unwrap();
-        assert!(worker.copyable_url(&replacement).is_none());
+        assert_eq!(worker.copy_with(&replacement, &mut write), None);
+        assert_eq!(writes, ["only-local-test-capability"]);
     }
 
     fn page(port: u16, path: &str) -> String {

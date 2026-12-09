@@ -221,7 +221,7 @@ pub struct Bridge {
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
-    pub diagnostics: Option<Result<String, String>>,
+    pub diagnostics: crate::settings::Diagnostics,
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
@@ -668,7 +668,7 @@ impl Bridge {
             history_reply: None,
             backup_reply: None,
             obs_reply: None,
-            diagnostics: None,
+            diagnostics: Default::default(),
             restore_reply: None,
             preset_reply: None,
             model_reference: None,
@@ -715,11 +715,42 @@ impl Bridge {
     }
 
     pub fn receive(&mut self) -> Option<View> {
-        let v = self
-            .result
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()?;
+        let reply = self.take_reply()?;
+        self.apply_reply(reply)
+    }
+
+    fn take_reply(&self) -> Option<Reply> {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Classify the exact receipt consumed in this pass, separately from old
+    /// notices still displayed by other pages.
+    pub(super) fn receive_for_exit(&mut self) -> bool {
+        let Some(reply) = self.take_reply() else {
+            return false;
+        };
+        let failed = matches!(
+            &reply,
+            Reply::View(Err(_))
+                | Reply::SavedModel(Err(_))
+                | Reply::Restored(Err(_))
+                | Reply::AddedDots(Err(_))
+                | Reply::Backup(Err(_))
+                | Reply::DotsReference { result: Err(_), .. }
+                | Reply::Preset {
+                    receipt: Err(_),
+                    ..
+                }
+                | Reply::ViewerAlias {
+                    receipt: Err(_),
+                    ..
+                }
+        );
+        self.apply_reply(reply);
+        failed
+    }
+
+    fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
             Reply::Audition(result) => {
@@ -732,7 +763,7 @@ impl Bridge {
                 return None;
             }
             Reply::Diagnostics(report) => {
-                self.diagnostics = Some(report);
+                self.diagnostics.receive(report);
                 return None;
             }
             Reply::RuleSample(outcome) => {
@@ -859,6 +890,9 @@ impl Bridge {
     pub fn submit_diagnostics(&mut self) {
         if self.view.is_some() && !self.pending {
             self.queue_change(Command::Diagnostics);
+            if self.pending {
+                self.diagnostics.requested();
+            }
         }
     }
 
@@ -2241,10 +2275,14 @@ mod tests {
         let revision = bridge.view.as_ref().unwrap().revision;
         bridge.error = Some("existing notice".into());
         bridge.submit_diagnostics();
+        bridge.diagnostics.close();
+        await_reply(&mut bridge);
+        assert!(bridge.diagnostics.report().is_none());
+        bridge.submit_diagnostics();
         await_reply(&mut bridge);
         assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
         assert_eq!(bridge.error.as_deref(), Some("existing notice"));
-        let report = bridge.diagnostics.take().unwrap().unwrap();
+        let report = bridge.diagnostics.report().unwrap().as_ref().unwrap();
         assert!(report.contains("Network Disabled: true"));
         assert!(report.contains("Account Signed In: false"));
         assert!(report.contains("Recent Playback: none"));
@@ -2269,11 +2307,15 @@ mod tests {
         bridge.edit_rule_toggle(choose(), || Ok(None));
         assert!(!bridge.pending);
         assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        bridge.edit_rule_toggle(choose(), || Err("注入对话框错误".into()));
+        assert_eq!(bridge.error.as_deref(), Some("注入对话框错误"));
+        assert!(!bridge.pending);
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
         assert!(bridge.submit_backup());
         await_reply(&mut bridge);
         let backup = bridge.backup_reply.take().unwrap().unwrap();
         // Use the bridge-owned temporary directory as the injected picker source.
-        let source = backup.path.with_file_name("fixture.wav");
+        let source = backup.path.with_file_name("掌声 样本.wav");
         std::fs::write(&source, b"temporary fixture bytes").unwrap();
         bridge.edit_rule_toggle(choose(), || Ok(Some(source)));
         assert!(bridge.pending);

@@ -22,7 +22,6 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         use windows_sys::Win32::UI::Controls::Dialogs::{
             CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
             OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -35,38 +34,95 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
             return Err("找不到文件选择器的父窗口".into());
         };
         let filter: Vec<u16> = filter.encode_utf16().collect();
-        let mut path = vec![0u16; 32_768];
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: owner.hwnd.get() as _,
-            lpstrFilter: filter.as_ptr(),
-            nFilterIndex: 1,
-            lpstrFile: path.as_mut_ptr(),
-            nMaxFile: path.len() as u32,
-            Flags: OFN_EXPLORER
-                | OFN_FILEMUSTEXIST
-                | OFN_PATHMUSTEXIST
-                | OFN_NOCHANGEDIR
-                | OFN_HIDEREADONLY,
-            ..Default::default()
-        };
-        // The frame, filter and output buffer outlive the synchronous dialog.
-        // The owner is the winit window on the current UI thread.
-        if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-            let error = unsafe { CommDlgExtendedError() };
-            return if error == 0 {
-                Ok(None)
-            } else {
-                Err(format!("无法打开文件选择器（{error:#x}）"))
+        selected_file(|path| {
+            let mut dialog = OPENFILENAMEW {
+                lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+                hwndOwner: owner.hwnd.get() as _,
+                lpstrFilter: filter.as_ptr(),
+                nFilterIndex: 1,
+                lpstrFile: path.as_mut_ptr(),
+                nMaxFile: path.len() as u32,
+                Flags: OFN_EXPLORER
+                    | OFN_FILEMUSTEXIST
+                    | OFN_PATHMUSTEXIST
+                    | OFN_NOCHANGEDIR
+                    | OFN_HIDEREADONLY,
+                ..Default::default()
             };
-        }
-        let end = path.iter().position(|&ch| ch == 0).ok_or("文件路径过长")?;
-        Ok(Some(PathBuf::from(OsString::from_wide(&path[..end]))))
+            // The frame, filter and output buffer outlive the synchronous dialog.
+            // The owner is the winit window on the current UI thread.
+            if unsafe { GetOpenFileNameW(&mut dialog) } != 0 {
+                Ok(true)
+            } else {
+                match unsafe { CommDlgExtendedError() } {
+                    0 => Ok(false),
+                    code => Err(code),
+                }
+            }
+        })
     }
     #[cfg(not(windows))]
     {
         let _ = (frame, filter);
         Err("文件选择器只支持 Windows".into())
+    }
+}
+
+#[cfg(windows)]
+fn selected_file(
+    select: impl FnOnce(&mut [u16]) -> Result<bool, u32>,
+) -> Result<Option<PathBuf>, String> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let mut path = vec![0u16; 32_768];
+    if !select(&mut path).map_err(|code| format!("无法打开文件选择器（{code:#x}）"))? {
+        return Ok(None);
+    }
+    let end = path.iter().position(|&ch| ch == 0).ok_or("文件路径过长")?;
+    Ok(Some(PathBuf::from(OsString::from_wide(&path[..end]))))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[test]
+    fn injected_dialog_preserves_unicode_and_ignores_output_on_cancel_or_failure() {
+        let selected = r"C:\临时档案\参考 音频🎵.wav";
+        let pick = |path: &mut [u16]| {
+            for (dst, src) in path.iter_mut().zip(selected.encode_utf16()) {
+                *dst = src;
+            }
+        };
+        assert_eq!(
+            selected_file(|path| {
+                pick(path);
+                Ok(true)
+            })
+            .unwrap(),
+            Some(PathBuf::from(selected))
+        );
+        assert_eq!(
+            selected_file(|path| {
+                pick(path);
+                Ok(false)
+            })
+            .unwrap(),
+            None
+        );
+        assert!(
+            selected_file(|path| {
+                pick(path);
+                Err(0x3003)
+            })
+            .unwrap_err()
+            .contains("0x3003")
+        );
+        assert!(
+            selected_file(|path| {
+                path.fill(65);
+                Ok(true)
+            })
+            .is_err()
+        );
     }
 }
 

@@ -116,6 +116,18 @@ impl Editor {
         }
     }
 
+    pub fn has_drafts(&self) -> bool {
+        !self.drafts.is_empty()
+    }
+
+    pub fn flush(&mut self, ctx: &egui::Context, view: &View) -> Option<ViewerAliasEdit> {
+        // Bypass only the debounce. Keep the session, revision and IME checks.
+        for draft in &mut self.drafts {
+            draft.due = 0.;
+        }
+        self.due(ctx, view, true)
+    }
+
     pub fn due(
         &mut self,
         ctx: &egui::Context,

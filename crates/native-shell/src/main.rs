@@ -22,6 +22,7 @@ mod core_flow_host;
 #[cfg(feature = "qa-fixtures")]
 mod core_flow_status;
 mod dots_form;
+mod exit;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
@@ -166,6 +167,7 @@ impl Options {
             return Ok(Self {
                 engine: true,
                 local_profile: Some(home),
+                tray: true,
                 account_profile,
                 setup,
                 ..Default::default()
@@ -173,6 +175,7 @@ impl Options {
         }
         let first_run = args.peek().is_none();
         let mut res = Self {
+            tray: first_run,
             setup: first_run,
             engine: first_run,
             ..Self::default()
@@ -308,6 +311,8 @@ struct LeaveQueue {
     dest: Option<Nav>,
     sent: bool,
     exit_since: Option<Instant>,
+    review: bool,
+    wait_shown: bool,
 }
 impl LeaveQueue {
     fn request(&mut self, n: Nav, now: Instant) {
@@ -648,24 +653,15 @@ impl App {
         if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.room_cancel.as_ref()) {
             cancel.cancel();
         }
-        let timed_out = self.leave.timed_out(Instant::now());
-        if !timed_out
-            && dest == Nav::Exit
-            && self.voice_editor.saving()
-            && self.bridge.as_ref().is_some_and(|b| b.pending)
-        {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        if dest == Nav::Exit {
+            self.drive_exit(ctx);
             return;
         }
-        if !timed_out
-            && let Some(page) = &mut self.readings
+        if let Some(page) = &mut self.readings
             && let Some(b) = &mut self.bridge
             && let Some(v) = &b.view
         {
             if b.pending {
-                if dest == Nav::Exit {
-                    ctx.request_repaint_after(Duration::from_millis(50));
-                }
                 return;
             }
             let may_leave = if self.leave.sent {
@@ -682,9 +678,7 @@ impl App {
                     }
                 }
             };
-            // Page navigation keeps an invalid / failed draft visible so the
-            // user can repair it; process exit matches legacy all-settled.
-            if !may_leave && dest != Nav::Exit {
+            if !may_leave {
                 self.leave = Default::default();
                 self.drawer = true;
                 ctx.request_repaint();
@@ -705,10 +699,7 @@ impl App {
                 self.drawer = false;
                 self.voice_open = true;
             }
-            Nav::Exit => {
-                self.exit_authorized = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+            Nav::Exit => unreachable!("handled above"),
         }
         ctx.request_repaint();
     }
@@ -737,7 +728,7 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.exit_authorized
-            && (self.readings.is_some() || self.voice_editor.saving())
+            && (self.leave.dest == Some(Nav::Exit) || self.needs_exit_flush())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leave.request(Nav::Exit, Instant::now());
@@ -745,23 +736,13 @@ impl eframe::App for App {
         // Minimized windows can receive a tray close without a visible ui()
         // pass. Drive the same receipt/flush path here as in the active window.
         if self.leave.dest == Some(Nav::Exit) {
-            if let Some(b) = &mut self.bridge {
-                b.receive();
-            }
             self.navigate(ctx);
         }
 
         #[cfg(windows)]
         if let Some(t) = &self.tray {
             while let Some(a) = t.try_recv() {
-                match a {
-                    tray::TrayAction::Show => {
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    }
-                    tray::TrayAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-                }
+                a.apply(ctx);
             }
         }
         if self
@@ -810,6 +791,13 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.exit_authorized {
+            return;
+        }
+        if self.leave.dest == Some(Nav::Exit) {
+            self.exit_controls(ui);
+            return;
+        }
         if let Some(b) = self.bridge.as_mut() {
             b.refresh_account();
             let was_pending = b.pending;
@@ -1921,7 +1909,7 @@ impl eframe::App for App {
         }
         if !self.drawer {
             if let Some(b) = &mut self.bridge {
-                b.diagnostics = None;
+                b.diagnostics.close();
             }
             self.about = Default::default();
             self.obs_pane = Default::default();
@@ -3011,7 +2999,7 @@ mod fixture_arguments {
     fn local_profile_is_an_explicit_offline_launch_with_optional_setup_replay() {
         for args in [&["--local-profile"][..], &["--local-profile", "--setup"]] {
             let options = parse(args).expect("saved internal profile mode");
-            assert!(options.engine);
+            assert!(options.engine && options.tray);
             assert!(
                 !options.controller_qa() && !options.synthetic_feed && !options.native_login_trial
             );
@@ -3032,7 +3020,7 @@ mod fixture_arguments {
     #[test]
     fn account_profile_is_an_explicit_saved_entry() {
         let selected = parse(&["--account-profile", "--setup"]).unwrap();
-        assert!(selected.engine && selected.account_profile && selected.setup);
+        assert!(selected.engine && selected.account_profile && selected.setup && selected.tray);
         assert!(matches!(
             selected.local_profile,
             Some(crate::ProfileHome::UserLocal)
@@ -3054,7 +3042,7 @@ mod fixture_arguments {
             assert!(
                 !options.fixture
                     && !options.synthetic_feed
-                    && !options.tray
+                    && options.tray == args.is_empty()
                     && !options.controller_qa()
             );
             assert!(!options.native_login_trial);

@@ -155,33 +155,17 @@ fn volume_control(
     (resp, action)
 }
 
+mod clipboard;
+pub use clipboard::Diagnostics;
+
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
-    let tr = |zh, en| if english { en } else { zh };
-    if ui
-        .add_enabled(
-            !bridge.pending && bridge.view.is_some(),
-            egui::Button::new(tr("查看诊断报告", "View diagnostics")),
-        )
-        .clicked()
-    {
+    if bridge.diagnostics.show(
+        ui,
+        english,
+        !bridge.pending && bridge.view.is_some(),
+        clipboard::write,
+    ) {
         bridge.submit_diagnostics();
-    }
-    match &bridge.diagnostics {
-        Some(Ok(report)) => {
-            egui::ScrollArea::vertical()
-                .id_salt("diagnostics-report")
-                .max_height(120.0)
-                .show(ui, |ui| {
-                    ui.monospace(report);
-                });
-            if ui.button(tr("复制报告", "Copy report")).clicked() {
-                ui.ctx().copy_text(report.clone());
-            }
-        }
-        Some(Err(error)) => {
-            ui.label(error);
-        }
-        None => {}
     }
 }
 
@@ -228,11 +212,10 @@ pub fn overlay_controls(
                 // browser, show it in the UI, or clear the user's clipboard.
                 match preview
                     .as_ref()
-                    .and_then(|worker| worker.copyable_url(&generation))
+                    .and_then(|worker| worker.copy_with(&generation, clipboard::write))
                 {
-                    Some(url) => {
-                        *error = None;
-                        ui.ctx().copy_text(url.to_string());
+                    Some(result) => {
+                        *error = result.err().map(|_| clipboard::failed(english).into());
                     }
                     None => {
                         *error = Some(
