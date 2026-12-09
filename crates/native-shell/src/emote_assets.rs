@@ -268,6 +268,8 @@ impl Drop for Slot {
 }
 #[derive(Default)]
 pub(crate) struct Assets {
+    #[cfg(test)]
+    pub(crate) catalog_fixture: Option<fn(&reqwest::Url) -> Option<Vec<u8>>>,
     pub motion_allowed: bool,
     pub(crate) archive: String,
     session: Option<NativeRoomSession>,
@@ -275,6 +277,24 @@ pub(crate) struct Assets {
     runtime: Option<tokio::runtime::Runtime>,
 }
 impl Assets {
+    pub(crate) fn catalog_texture(&mut self, ctx: &Context, raw: &str) -> Option<TextureId> {
+        #[cfg(test)]
+        if let Some(fetch) = self.catalog_fixture {
+            return self.texture_with(
+                ctx,
+                raw,
+                true,
+                move |url| async move { decode(&fetch(&url)?) },
+            );
+        }
+        self.texture_with(
+            ctx,
+            raw,
+            !cfg!(any(test, feature = "qa-fixtures")),
+            download,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn inject(&mut self, url: &str, texture: TextureHandle) {
         self.entries
