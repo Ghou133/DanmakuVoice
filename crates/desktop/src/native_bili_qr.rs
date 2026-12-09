@@ -752,6 +752,59 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn retired_account_room_updates_cannot_read_the_next_archive() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let mut previous: Option<(crate::NativeRoomUpdates, String)> = None;
+        for room in [FAKE_ROOM, FAKE_ROOM + 1] {
+            let ticket = profile.account_qr().start().unwrap();
+            finish_invented_qr(&profile.app, &ticket, Ok(room)).await;
+            let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+                .as_u64()
+                .unwrap();
+            let entry = crate::NativeRoomEntry {
+                uid: FAKE_UID,
+                room,
+                revision,
+                speech: false,
+            };
+            let token = tokio_util::sync::CancellationToken::new();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut updates = profile
+                .enter_account_room_with(entry, &token, |live, room, _| async move {
+                    let feed = live.start_offline(room).await.unwrap();
+                    tx.send(feed).unwrap();
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let feed = rx.await.unwrap();
+            let message = crate::LiveEvent::danmaku(room, None, "合成", &format!("房间 {room}"));
+            feed.send(message.clone()).await.unwrap();
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    let frame = updates.frame();
+                    if frame.latest.is_some() {
+                        break frame;
+                    }
+                    assert!(updates.changed().await);
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(frame.latest, Some(message));
+            if let Some((mut old, session)) = previous.take() {
+                let stale = old.frame();
+                assert_eq!(stale.history.session_id, session);
+                assert_eq!(stale.history.room_id, Some(FAKE_ROOM));
+                assert!(profile.history_page(&session, None, 64, None).is_err());
+            }
+            profile.stop_account_room().await.unwrap();
+            previous = Some((updates, frame.history.session_id));
+        }
+    }
+
+    #[tokio::test]
     async fn cancelled_account_room_start_releases_transport_and_allows_retry() {
         let parent = tempfile::tempdir().unwrap();
         let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();

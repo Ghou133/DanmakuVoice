@@ -29,7 +29,7 @@ $matrix = @{
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
     # Desktop controller epoch checks use temporary isolated profiles only.
     'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')
-    'desktop-receive' = @('-p', 'danmakuvoice-desktop-core', '--features', 'native-receive-trial', '--lib', 'app::native_bili_qr::receive_trial::tests::')
+    'desktop-receive' = @('-p', 'danmakuvoice-desktop-core', '--features', 'native-receive-trial', '--lib', '--', '--test-threads=1', 'app::native_bili_qr::receive_trial::tests::', 'app::native_bili_qr::receive_authority_tests::')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
     'desktop-sounds' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::preview_sounds::')
     'engine-sounds' = @('-p', 'danmakuvoice-engine', '--lib', '--', '--test-threads=1',
@@ -51,6 +51,11 @@ $requiredFixtures = @{
         'playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal'
     )
 }
+$requiredFixtures['desktop-receive'] = @(
+    'app::native_bili_qr::receive_authority_tests::saved_account_enters_only_the_reviewed_room'
+    'app::native_bili_qr::receive_authority_tests::retired_account_room_updates_cannot_read_the_next_archive'
+    'app::native_bili_qr::receive_authority_tests::cancelled_account_room_start_releases_transport_and_allows_retry'
+)
 $requiredFixtures['desktop-settings'] = @(
     'native_profile::tests::saved_account_window_holds_the_writer_during_qr'
     'app::tests::explicit_disconnect_cancels_onboarding_finish_waiting_to_connect'
