@@ -1948,7 +1948,10 @@ impl eframe::App for App {
                     && self.reference.is_none()
                     && self.dots_form.is_none()
                     && self.editing_preset.is_none();
-                if inventory {
+                if from_settings && (page == drawer::Page::AddVoice || !inventory) {
+                    voices::style_form(child);
+                }
+                if inventory || self.editing_preset.is_some() {
                     voices::audition_status(child, b, english);
                 }
                 voices::sheet_body(child, |child| {
@@ -2072,11 +2075,12 @@ impl eframe::App for App {
                     } else if let Some(id) = self.editing_preset.as_deref() {
                         if let Some(fields) = v.voices.fields(id) {
                             let revision = v.revision;
+                            let ready = !b.pending && b.lake_cancel.is_none();
                             let edit = if self.voice_editor.reviewing_removal(id, revision) {
                                 None
                             } else {
                                 self.voice_editor
-                                    .show(child, fields, revision, english, !b.pending)
+                                    .show(child, fields, revision, english, ready)
                             };
                             let remove = self.voice_editor.confirm_removal(
                                 child,
@@ -2084,9 +2088,28 @@ impl eframe::App for App {
                                 &fields.name,
                                 revision,
                                 english,
-                                !b.pending && edit.is_none(),
+                                ready && edit.is_none(),
                             );
-                            if remove {
+                            if !self.voice_editor.reviewing_removal(id, revision)
+                                && !remove
+                                && edit.is_none()
+                                && child
+                                    .add_enabled(
+                                        ready,
+                                        egui::Button::new(tr(
+                                            "试听已保存的声音",
+                                            "Preview saved voice",
+                                        )),
+                                    )
+                                    .clicked()
+                            {
+                                b.audition_lake(
+                                    danmakuvoice::preview_sounds::LakeAudition::Preset(
+                                        id.to_owned(),
+                                    ),
+                                    revision,
+                                );
+                            } else if remove {
                                 b.remove_saved_preset(revision, id);
                             } else if let Some(edit) = edit {
                                 if b.edit_saved_preset(id, edit.clone()) {
@@ -2201,22 +2224,30 @@ impl eframe::App for App {
                             None => {}
                         }
                     }
+                    if header_action == Some(Nav::Back)
+                        && b.fish.as_mut().is_some_and(|form| !form.back())
+                    {
+                        return;
+                    }
                     if header_action.is_some() {
                         self.editing_preset = None;
                         self.voice_editor = Default::default();
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
-                        if page == drawer::Page::AddVoice && header_action == Some(Nav::Back) {
-                            if inventory {
-                                self.drawer_page = drawer::Page::Voices;
-                            } else {
-                                self.model_form = None;
+                        if from_settings && header_action == Some(Nav::Back) && !inventory {
+                            // Return to the page that opened this form, or to the model list
+                            // when the user was editing a selection from that list.
+                            if self.model_form.take().is_none() {
                                 self.model_connection = None;
-                                self.awaiting_reference = None;
-                                b.fish = None;
-                                b.doubao_scan.retire();
                             }
+                            self.awaiting_reference = None;
+                            b.fish = None;
+                            b.doubao_scan.retire();
+                            self.voice_open = true;
+                        } else if page == drawer::Page::AddVoice && header_action == Some(Nav::Back)
+                        {
+                            self.drawer_page = drawer::Page::Voices;
                             self.voice_open = true;
                         } else if from_settings {
                             self.drawer_page = drawer::Page::Home;

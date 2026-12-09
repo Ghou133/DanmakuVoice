@@ -12,31 +12,7 @@ fn c15_catalog_audition() {
 
 fn catalog_workflow(viewport: egui::Vec2, day: bool) {
     let parent = tempfile::tempdir().unwrap();
-    let path = setup(parent.path());
-    let mut db = DataStore::open(&path).unwrap();
-    db.save_connection(&ServiceConnection {
-        id: "catalog".into(),
-        name: "Fixture".into(),
-        settings: ConnectionSettings::Doubao { timeout_secs: 30 },
-        has_credential: false,
-    })
-    .unwrap();
-    db.set_connection_credential("catalog", b"fictional-c15")
-        .unwrap();
-    db.save_preset(&VoicePreset {
-        id: "saved".into(),
-        name: "Saved".into(),
-        connection_id: "catalog".into(),
-        provider: Provider::Doubao,
-        voice_id: voice_catalog()[1].id.clone(),
-        speed: 1.2,
-        volume: 0.8,
-        sovits: None,
-    })
-    .unwrap();
-    let mut rules = db.load_rules().unwrap();
-    rules.default_preset_id = Some("saved".into());
-    db.save_rules(&rules).unwrap();
+    let path = seed_catalog(parent.path());
     let snapshot = |db: &DataStore| {
         serde_json::json!([
             db.presets().unwrap(),
@@ -45,7 +21,6 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
         ])
     };
 
-    drop(db);
     let mut lake = Lake::with_output(parent.path().into(), false, |writer| {
         AuditionOutput::CatalogFixture(writer, |preview| {
             let selected = preview.voice.as_ref().unwrap();
@@ -72,6 +47,7 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
     let close = panel.right_top() + vec2(-39., 41.);
     lake.button("管理声音", false);
     assert_eq!(lake.app.drawer_page, crate::drawer::Page::Voices);
+    lake.frame(vec![]); // The modal Area measures its contents on first entry.
     assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "编辑"));
     lake.click(back);
     assert!(lake.app.drawer && !lake.app.voice_open);
@@ -189,4 +165,109 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
         db.load_rules().unwrap().default_preset_id.as_deref(),
         Some("saved")
     );
+}
+
+fn seed_catalog(parent: &std::path::Path) -> PathBuf {
+    let path = setup(parent);
+    let mut db = DataStore::open(&path).unwrap();
+    db.save_connection(&ServiceConnection {
+        id: "catalog".into(),
+        name: "Fixture".into(),
+        settings: ConnectionSettings::Doubao { timeout_secs: 30 },
+        has_credential: false,
+    })
+    .unwrap();
+    db.set_connection_credential("catalog", b"fictional-c15")
+        .unwrap();
+    db.save_preset(&VoicePreset {
+        id: "saved".into(),
+        name: "Saved".into(),
+        connection_id: "catalog".into(),
+        provider: Provider::Doubao,
+        voice_id: voice_catalog()[1].id.clone(),
+        speed: 1.2,
+        volume: 0.8,
+        sovits: None,
+    })
+    .unwrap();
+    let mut rules = db.load_rules().unwrap();
+    rules.default_preset_id = Some("saved".into());
+    db.save_rules(&rules).unwrap();
+    path
+}
+
+#[test]
+fn provider_tabs_and_saved_preset_back_to_management() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = seed_catalog(parent.path());
+    let mut lake = Lake::new(parent.path().into());
+    lake.button("Saved", false);
+    lake.button("管理声音", false);
+    lake.frame(vec![]);
+    lake.button("编辑", false);
+    assert_eq!(lake.app.editing_preset.as_deref(), Some("saved"));
+    lake.button("Saved", true);
+    lake.frame(vec![Event::Text(" edition".into())]);
+    lake.button("保存此音色", false);
+    lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
+    let saved = DataStore::open(&path).unwrap().presets().unwrap().remove(0);
+    assert_eq!(saved.id, "saved");
+    assert!(saved.name.contains(" edition"), "{}", saved.name);
+    assert_eq!((saved.speed, saved.volume), (1.2, 0.8));
+    let panel = danmaku_native_scene::panel_rect(
+        lake.ctx.content_rect(),
+        danmaku_native_scene::Panel::Settings,
+    );
+    let back = panel.min + vec2(35., 41.);
+    lake.click(back);
+    assert!(lake.app.voice_open);
+    assert_eq!(lake.app.drawer_page, crate::drawer::Page::Voices);
+    lake.button("doubao · Fixture", false);
+    lake.button("Fixture", false);
+    lake.frame(vec![Event::Text(" connection".into())]);
+    lake.button("保存连接", false);
+    lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
+    let connection = DataStore::open(&path)
+        .unwrap()
+        .connections()
+        .unwrap()
+        .remove(0);
+    assert_eq!(connection.id, "catalog");
+    assert!(connection.name.contains(" connection"));
+    assert!(connection.has_credential);
+    lake.button("添加声音", false);
+    for (tab, control) in [
+        ("Fish Audio", "Fish Audio · API 密钥"),
+        ("GPT-SoVITS", "添加 GPT-SoVITS 连接"),
+        ("dots.tts", "添加 dots.tts 连接"),
+    ] {
+        lake.button(tab, false);
+        let labels = lake.frame(vec![]);
+        assert!(labels.iter().any(|(s, _)| s == control));
+        if tab != "Fish Audio" {
+            let folder = format!("选择 {tab} 目录");
+            assert!(labels.iter().any(|(s, _)| s == &folder));
+        }
+    }
+    lake.button("添加 dots.tts 连接", false);
+    lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
+    lake.button("添加 dots.tts 音色", false);
+    assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "选择参考录音"));
+    lake.click(back);
+    lake.button("Fish Audio", false);
+    lake.button("Fish Audio · API 密钥", false);
+    assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "API 密钥"));
+    lake.button("API 密钥", false);
+    lake.frame(vec![Event::Text("synthetic draft".into())]);
+    lake.click(back);
+    assert!(
+        lake.frame(vec![])
+            .iter()
+            .any(|(s, _)| s == "放弃草稿并返回")
+    );
+    lake.button("继续编辑", false);
+    lake.click(back);
+    lake.button("放弃草稿并返回", false);
+    assert!(lake.app.bridge.as_ref().unwrap().fish.is_none());
+    lake.finish();
 }

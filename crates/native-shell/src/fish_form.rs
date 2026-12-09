@@ -54,7 +54,11 @@ impl Form {
         english: bool,
     ) -> Option<Request> {
         let tr = |zh, en| if english { en } else { zh };
-        ui.heading("Fish Audio");
+        ui.heading(if connection.is_some() {
+            "Fish Audio"
+        } else {
+            tr("连接 Fish Audio", "Connect to Fish Audio")
+        });
         if self.request.is_some() && ui.button(tr("取消请求", "Cancel request")).clicked() {
             self.request.take();
         }
@@ -80,14 +84,15 @@ impl Form {
                     std::mem::take(&mut self.key).into(),
                 ));
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.model)
-                    .hint_text(tr("模型 ID 或网址", "Model ID or URL")),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.name).hint_text(tr("声音名称", "Voice name")),
-            );
             if let Some(id) = connection {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.model)
+                        .hint_text(tr("模型 ID 或网址", "Model ID or URL")),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.name)
+                        .hint_text(tr("声音名称", "Voice name")),
+                );
                 if ui
                     .add_enabled(
                         !self.model.trim().is_empty(),
@@ -120,7 +125,10 @@ impl Form {
                     ));
                 }
             } else {
-                ui.label(tr("请先验证密钥", "Verify a key first"));
+                ui.weak(tr(
+                    "密钥验证成功后即可添加声音。",
+                    "Verify the key to add a voice.",
+                ));
             }
         });
         if self.saved {

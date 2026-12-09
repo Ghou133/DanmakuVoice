@@ -23,7 +23,19 @@ fn ordinary_readings_typography() {
                 chrome::show(ui, bounds, true, english, &mut false);
                 ui.set_width(330.);
                 let ink = style(ui, true);
-                heading(ui, Page::Readings, true, english, ink);
+                heading(
+                    ui,
+                    Page::Readings,
+                    true,
+                    english,
+                    ink,
+                    Pose {
+                        sheet: 1.,
+                        scrim: 1.,
+                        page_alpha: 1.,
+                        page_x: 0.,
+                    },
+                );
                 readings::ReadingsPane::default().show(ui, &Default::default(), english, true);
             });
             output.textures_delta.clear();

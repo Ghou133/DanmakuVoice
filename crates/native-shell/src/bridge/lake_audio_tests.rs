@@ -116,6 +116,10 @@ impl Lake {
     }
     fn button(&mut self, label: &str, last: bool) {
         let mut labels = self.frame(vec![]);
+        if !labels.iter().any(|(s, _)| s == label) {
+            // A newly opened modal Area measures itself before its first painted frame.
+            labels = self.frame(vec![]);
+        }
         if last {
             labels.reverse();
         }
@@ -347,7 +351,7 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     rules.default_preset_id = Some("first".into());
     db.save_rules(&rules).unwrap();
     drop(db);
-    let server = provider(listener);
+    let server = provider(listener.try_clone().unwrap());
     let mut lake = Lake::new(parent.path().into());
     lake.button("first", false);
     // Pick the Preview button on the same row as the nondefault voice.
@@ -362,6 +366,13 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     lake.click(pos);
     let samples = lake.audio();
     assert!(samples.iter().any(|s| s.abs() > 0.01), "silent PCM");
+    server.join().unwrap();
+    lake.button("管理声音", false);
+    lake.button("编辑", true);
+    assert_eq!(lake.app.editing_preset.as_deref(), Some("second"));
+    let server = provider(listener);
+    lake.button("试听已保存的声音", false);
+    assert!(lake.audio().iter().any(|s| s.abs() > 0.01));
     server.join().unwrap();
     lake.finish();
     assert_eq!(
