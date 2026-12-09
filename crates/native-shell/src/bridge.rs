@@ -13,6 +13,7 @@ mod account_settings;
 
 #[derive(Clone, Debug)]
 pub struct View {
+    pub chat: Option<Arc<crate::chat::ChatView>>,
     pub about: crate::about::AboutInfo,
     pub day: Option<bool>,
     pub english: bool,
@@ -33,15 +34,17 @@ pub struct View {
 }
 
 impl View {
-    fn read(v: serde_json::Value) -> Result<Box<Self>, String> {
+    fn read(mut v: serde_json::Value) -> Result<Box<Self>, String> {
         if v["network_disabled"].as_bool() != Some(true) {
             return Err("离线隔离校验不通过".into());
         }
+        let chat = crate::chat::ChatView::read(v["chat_send"].take())?;
         let p = &v["preferences"];
         let voices = crate::voices::VoicePanel::read(&v)?;
         let onboarding = crate::onboarding::OnboardingView::read(&v, voices.current_name())?;
         let readings = crate::readings::ReadingsView::read(&v, &voices)?;
         Ok(Box::new(Self {
+            chat,
             about: crate::about::AboutInfo::read(&v)?,
             day: match p["appearance"].as_str() {
                 Some("dark") => Some(false),
@@ -100,6 +103,10 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    Chat(
+        danmakuvoice::NativeChatScope,
+        danmakuvoice::NativeChatAction,
+    ),
     Logout(danmakuvoice::NativeLogout),
     Console(
         danmakuvoice::native_console::ConsoleScope,
@@ -184,6 +191,11 @@ struct RoomSubscription {
 }
 
 enum Reply {
+    Chat(
+        danmakuvoice::NativeChatScope,
+        Result<(), String>,
+        Result<Box<View>, String>,
+    ),
     LoggedOut {
         retired: Option<danmakuvoice::NativeRoomSession>,
         signed_out: bool,
@@ -226,6 +238,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    pub chat: crate::chat::Composer,
     pub(super) logout_review: Option<danmakuvoice::NativeLogout>,
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
     pub(crate) room_cancel: Option<CancellationToken>,
@@ -702,6 +715,16 @@ impl Bridge {
                                 .and_then(View::read),
                         });
                     }
+                    Command::Chat(scope, action) => {
+                        let result = runtime
+                            .block_on(controller.account_chat(scope, action))
+                            .map(|_| ());
+                        send(Reply::Chat(
+                            scope,
+                            result,
+                            controller.snapshot_since(None).and_then(View::read),
+                        ));
+                    }
                     Command::Refresh => send(Reply::View(
                         controller.snapshot_since(None).and_then(View::read),
                     )),
@@ -727,6 +750,7 @@ impl Bridge {
             room_cancel: None,
             room_frames: None,
             logout_review: None,
+            chat: Default::default(),
             audience: None,
             room: None,
             entered: false,
@@ -854,6 +878,15 @@ impl Bridge {
     fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
+            Reply::Chat(scope, result, view) => {
+                let current = view
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.chat.as_ref())
+                    .map(|c| c.scope);
+                self.chat.settle(scope, current, result);
+                view
+            }
             Reply::Audition(result) => {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
@@ -1137,6 +1170,19 @@ impl Bridge {
             self.queue_change(Command::Console(view.console.scope, action));
         }
         open
+    }
+    pub fn show_chat(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
+        let Some(view) = self.view.as_ref().and_then(|v| v.chat.as_ref()) else {
+            return;
+        };
+        if let Some(action) = self.chat.show(ui, view, english, !self.pending) {
+            let scope = view.scope;
+            self.queue_change(Command::Chat(scope, action));
+            if !self.pending {
+                self.chat
+                    .settle(scope, Some(scope), Err("发送请求未送达".into()));
+            }
+        }
     }
 
     pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {

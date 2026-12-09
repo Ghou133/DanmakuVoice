@@ -270,6 +270,7 @@ mod tests {
 
     fn view() -> View {
         View {
+            chat: None,
             about: crate::about::AboutInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
                 data_dir: String::new(),

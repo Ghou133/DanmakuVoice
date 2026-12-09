@@ -8,6 +8,7 @@ publish = false
 description = "Isolated native desktop candidate (no account or production data access)"
 
 [dependencies]
+serde.workspace = true
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 danmaku-native-scene = { path = "../native-scene" }
 danmakuvoice = { package = "danmakuvoice-desktop-core", path = "../desktop-core" }
@@ -26,7 +27,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Co
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 
 [features]
-qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures", "danmakuvoice/qa-native-login", "danmakuvoice/qa-broadcast", "danmakuvoice/qa-audio-output", "danmakuvoice/qa-viewer-history"]
+qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures", "danmakuvoice/qa-native-login", "danmakuvoice/qa-broadcast", "danmakuvoice/qa-native-chat", "danmakuvoice/qa-audio-output", "danmakuvoice/qa-viewer-history"]
 native-login-trial = ["danmakuvoice/native-login-trial"]
 native-receive-trial = ["native-login-trial", "danmakuvoice/native-receive-trial"]
 
