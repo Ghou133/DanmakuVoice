@@ -73,6 +73,7 @@ struct Options {
     deep: bool,
     smoke: bool,
     settings: bool,
+    setup: bool,
     tray: bool,
     fixture: bool,
     synthetic_feed: bool,
@@ -129,7 +130,12 @@ impl Options {
             });
         }
 
-        let mut res = Self::default();
+        let first_run = args.peek().is_none();
+        let mut res = Self {
+            setup: first_run,
+            engine: first_run,
+            ..Self::default()
+        };
 
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -148,6 +154,7 @@ impl Options {
                 #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>return Err(NATIVE_LOGIN_TRIAL_ISOLATION_ERROR.into()),
                 #[cfg(feature="native-receive-trial")] Some("--native-receive-trial")=>return Err(NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR.into()),
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
+                Some("--setup") => { res.setup=true; res.engine=true; },
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
                 Some("--offline-engine") => res.engine=true,
@@ -161,8 +168,12 @@ impl Options {
                     }).ok_or("--capture requires a new .png path")?;
                     res.capture = Some(path.into());
                 }
-                _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
+                _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--setup] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
+        }
+        if res.setup && (res.scene_only || res.voice_editor_fixture || res.overlay_preview_fixture)
+        {
+            return Err("首次引导不能与独立场景或编辑夹具混用".into());
         }
         if res.qa_controller_login && res.qa_controller_receive {
             return Err(
@@ -637,6 +648,7 @@ impl App {
         self.leave = Default::default();
         self.readings = None;
         self.guide = None;
+        self.options.setup = false;
         match dest {
             Nav::Back => self.drawer = true,
             Nav::CloseDrawer => self.drawer = false,
@@ -1532,6 +1544,23 @@ impl eframe::App for App {
                             }
                             return;
                         }
+                        if let Some(g) = &mut self.guide
+                            && let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref())
+                        {
+                            g.show(ui, &v.onboarding, english);
+                            if self.options.setup {
+                                if ui.button(tr("进入湖面", "Open lake")).clicked() {
+                                    self.options.setup = false;
+                                    self.leave.request(Nav::CloseDrawer, now);
+                                }
+                            } else if ui
+                                .button(tr("返回预览设置", "Back to preview settings"))
+                                .clicked()
+                            {
+                                self.guide = None;
+                            }
+                            return;
+                        }
                         ui.heading(tr("原生窗口验证", "Native preview"));
                         ui.separator();
                         ui.label(&self.controller_status);
@@ -1667,16 +1696,6 @@ impl eframe::App for App {
                                 && ui.button(tr("查看首次引导", "Setup preview")).clicked()
                             {
                                 self.guide = Some(Default::default());
-                            }
-                            if let Some(g) = &mut self.guide {
-                                g.show(ui, &v.onboarding, english);
-                                if ui
-                                    .button(tr("返回预览设置", "Back to preview settings"))
-                                    .clicked()
-                                {
-                                    self.guide = None;
-                                }
-                                return;
                             }
                         }
                         if let Some(b) = &mut self.bridge
@@ -2146,8 +2165,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let drawer =
-                options.settings || options.voice_editor_fixture || options.overlay_preview_fixture;
+            let guide = options.setup.then(onboarding::Guide::default);
+            let drawer = guide.is_some()
+                || options.settings
+                || options.voice_editor_fixture
+                || options.overlay_preview_fixture;
             let bridge = options.engine.then(|| {
                 bridge::Bridge::open(
                     cc.egui_ctx.clone(),
@@ -2234,7 +2256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 overlay: None,
                 #[cfg(feature = "qa-fixtures")]
                 overlay_error: None,
-                guide: None,
+                guide,
                 backup_open: false,
                 rule_toggles_open: false,
                 backup_pane: Default::default(),
@@ -2553,6 +2575,37 @@ mod fixture_arguments {
             assert!(parse(&["--qa-controller-receive", flag, value]).is_err());
             assert!(parse(&[flag, value, "--qa-controller-receive"]).is_err());
         }
+    }
+
+    #[test]
+    fn double_click_starts_the_empty_profile_and_welcome_without_a_trial_or_fixture() {
+        for args in [
+            &[][..],
+            &["--setup"][..],
+            &["--setup", "--offline-engine"][..],
+        ] {
+            let options = parse(args).unwrap();
+            assert!(options.engine && options.setup);
+            assert!(
+                !options.fixture
+                    && !options.synthetic_feed
+                    && !options.tray
+                    && !options.controller_qa()
+            );
+            assert!(!options.native_login_trial);
+            #[cfg(feature = "native-receive-trial")]
+            assert!(!options.native_receive_trial);
+        }
+        for flags in [
+            &["--smoke"][..],
+            &["--day"][..],
+            &["--capture", "unused.png"][..],
+        ] {
+            let scene = parse(flags).unwrap();
+            assert!(!scene.engine && !scene.setup);
+        }
+        let offline = parse(&["--offline-engine"]).unwrap();
+        assert!(offline.engine && !offline.setup);
     }
 
     #[test]
