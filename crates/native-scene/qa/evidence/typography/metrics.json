@@ -1,0 +1,1774 @@
+{
+  "zh-CN-1": {
+    "legacy": {
+      "browser": "158.0.4370.61",
+      "lang": "zh-CN",
+      "dpr": 1,
+      "samples": {
+        "brand": {
+          "text": "超绝可爱弹幕姬",
+          "family": "\"Segoe UI Variable\", \"Segoe UI\", \"Microsoft YaHei UI\", \"PingFang SC\", system-ui, sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12.5px",
+          "spacing": "0.5px",
+          "lineHeight": "18.125px",
+          "bounds": {
+            "x": 41,
+            "y": 11.9375,
+            "width": 91,
+            "height": 16,
+            "top": 11.9375,
+            "right": 132,
+            "bottom": 27.9375,
+            "left": 41
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 7
+            }
+          ]
+        },
+        "date": {
+          "text": "DEC 08 · 20:00",
+          "family": "\"Instrument Serif\", Georgia, serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "13px",
+          "spacing": "4.16px",
+          "lineHeight": "18.85px",
+          "bounds": {
+            "x": 96,
+            "y": 128,
+            "width": 122.703125,
+            "height": 17,
+            "top": 128,
+            "right": 218.703125,
+            "bottom": 145,
+            "left": 96
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Regular",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "homeRow": {
+          "text": "直播间",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "14.5px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 166.5,
+            "width": 43.5,
+            "height": 20,
+            "top": 166.5,
+            "right": 796.5,
+            "bottom": 186.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 3
+            }
+          ]
+        },
+        "homeDetail": {
+          "text": "离线测试",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 191.5,
+            "width": 48,
+            "height": 16,
+            "top": 191.5,
+            "right": 801,
+            "bottom": 207.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 4
+            }
+          ]
+        },
+        "avatar": {
+          "text": "离",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "700",
+          "style": "normal",
+          "size": "14px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 710,
+            "y": 177,
+            "width": 14,
+            "height": 20,
+            "top": 177,
+            "right": 724,
+            "bottom": 197,
+            "left": 710
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Bold",
+              "isCustomFont": true,
+              "glyphCount": 1
+            }
+          ]
+        },
+        "title": {
+          "text": "记住的读法",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "900",
+          "style": "normal",
+          "size": "22px",
+          "spacing": "1.76px",
+          "lineHeight": "28.6px",
+          "bounds": {
+            "x": 699,
+            "y": 72.703125,
+            "width": 118.8125,
+            "height": 31,
+            "top": 72.703125,
+            "right": 817.8125,
+            "bottom": 103.703125,
+            "left": 699
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Black",
+              "isCustomFont": true,
+              "glyphCount": 5
+            }
+          ]
+        },
+        "subtitle": {
+          "text": "readings",
+          "family": "\"Instrument Serif\", Cambria, Georgia, serif",
+          "weight": "400",
+          "style": "italic",
+          "size": "16px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 829.8125,
+            "y": 81.703125,
+            "width": 50.3125,
+            "height": 21,
+            "top": 81.703125,
+            "right": 880.125,
+            "bottom": 102.703125,
+            "left": 829.8125
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Italic",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "empty": {
+          "text": "还没有记住的读法",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "500",
+          "style": "normal",
+          "size": "23px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 673,
+            "y": 216,
+            "width": 184,
+            "height": 33,
+            "top": 216,
+            "right": 857,
+            "bottom": 249,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Medium",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "body": {
+          "text": "教它几个名字、词和表情，下次就会这样读。",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "20.4px",
+          "bounds": {
+            "x": 673,
+            "y": 251,
+            "width": 240,
+            "height": 16,
+            "top": 251,
+            "right": 913,
+            "bottom": 267,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 20
+            }
+          ]
+        }
+      }
+    },
+    "before": {
+      "brand": {
+        "text": "超绝可爱弹幕姬",
+        "width": 91.0,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "title": {
+        "text": "记住的读法",
+        "width": 117.03125,
+        "height": 29.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "还没有记住的读法",
+        "width": 184.0,
+        "height": 30.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "教它几个名字、词和表情，下次就会这样读。",
+        "width": 240.0,
+        "height": 14.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "after": {
+      "brand": {
+        "text": "超绝可爱弹幕姬",
+        "width": 87.5,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Proportional"
+      },
+      "title": {
+        "text": "记住的读法",
+        "width": 117.03125,
+        "height": 32.0,
+        "rows": 1,
+        "family": "Name(\"Lake Black\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "还没有记住的读法",
+        "width": 184.0,
+        "height": 33.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "教它几个名字、词和表情，下次就会这样读。",
+        "width": 240.0,
+        "height": 16.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "rasters": {
+      "brand": {
+        "legacy": {
+          "ink_px": [
+            92,
+            12
+          ],
+          "sha256": "da5959b12fe046f0f3afe6d121f4ef366b2a8bbcdb14b00b26ca36ae9f11093c"
+        },
+        "before": {
+          "ink_px": [
+            91,
+            12
+          ],
+          "sha256": "e06d00bd5faf4647290c7bc79711bf852c54d250c5b357e19c80644a978ed98e"
+        },
+        "after": {
+          "ink_px": [
+            88,
+            12
+          ],
+          "sha256": "e4a7673c1c5f9f43d27c46e9500c3be1213401fe299c7e44057b0806c1d824f6"
+        }
+      },
+      "title": {
+        "legacy": {
+          "ink_px": [
+            118,
+            22
+          ],
+          "sha256": "043ff147e0eb2e6d87bd75f89d5a6d216d0f661c2af14a32be72d5fa8cf5c387"
+        },
+        "before": {
+          "ink_px": [
+            117,
+            21
+          ],
+          "sha256": "52e1651cc9078baae7f58ed5a41dbee8fb833a96fcfb8ab7a3527acda6f309eb"
+        },
+        "after": {
+          "ink_px": [
+            117,
+            21
+          ],
+          "sha256": "fa0c3ae1502ef92fa73c42c1f53f5969bcd451819a07db2c5642d393ea249e80"
+        }
+      },
+      "subtitle": {
+        "legacy": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "ca37288a9ed82e11deed78c3666ee590cbf8fd9c8bed1b3d9ac6135630e7187f"
+        },
+        "before": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "add1fe8d88f52f70787736641f96afa5a1a6119f94417e24dc961caef0238017"
+        },
+        "after": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "add1fe8d88f52f70787736641f96afa5a1a6119f94417e24dc961caef0238017"
+        }
+      },
+      "empty": {
+        "legacy": {
+          "ink_px": [
+            184,
+            22
+          ],
+          "sha256": "5515075edb18523654fb243148c96568bcb39773331f1119247aa394ad07bbbc"
+        },
+        "before": {
+          "ink_px": [
+            183,
+            22
+          ],
+          "sha256": "aaf305cdc0761403e0ce98b51172b27c75c095962c1b74f7213dc6c38e7e8f66"
+        },
+        "after": {
+          "ink_px": [
+            184,
+            22
+          ],
+          "sha256": "47133424befba1c90a33f5fdaefa87d93fc0ce4ec836d98ffe0867b09ec3efdd"
+        }
+      },
+      "body": {
+        "legacy": {
+          "ink_px": [
+            232,
+            13
+          ],
+          "sha256": "414e699f6c62ebf2f9af471b04096883374c28ae6590b461414411dff6811b8a"
+        },
+        "before": {
+          "ink_px": [
+            232,
+            12
+          ],
+          "sha256": "33f0b313309b1f4fd80532f68d7b138edcb68015619a1514af2bddca965acba6"
+        },
+        "after": {
+          "ink_px": [
+            232,
+            13
+          ],
+          "sha256": "cbe745193a750e87eacdbd99fbb171bf1d4f9182c8f709fe4d541c520c585c17"
+        }
+      }
+    }
+  },
+  "en-1": {
+    "legacy": {
+      "browser": "158.0.4370.61",
+      "lang": "en",
+      "dpr": 1,
+      "samples": {
+        "brand": {
+          "text": "DanmakuVoice",
+          "family": "\"Segoe UI Variable\", \"Segoe UI\", \"Microsoft YaHei UI\", \"PingFang SC\", system-ui, sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12.5px",
+          "spacing": "0.5px",
+          "lineHeight": "18.125px",
+          "bounds": {
+            "x": 41,
+            "y": 11.9375,
+            "width": 88.25,
+            "height": 16,
+            "top": 11.9375,
+            "right": 129.25,
+            "bottom": 27.9375,
+            "left": 41
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 12
+            }
+          ]
+        },
+        "date": {
+          "text": "DEC 08 · 20:00",
+          "family": "\"Instrument Serif\", Georgia, serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "13px",
+          "spacing": "4.16px",
+          "lineHeight": "18.85px",
+          "bounds": {
+            "x": 96,
+            "y": 128,
+            "width": 122.703125,
+            "height": 17,
+            "top": 128,
+            "right": 218.703125,
+            "bottom": 145,
+            "left": 96
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Regular",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "homeRow": {
+          "text": "Live room",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "14.5px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 166.5,
+            "width": 63.375,
+            "height": 20,
+            "top": 166.5,
+            "right": 816.375,
+            "bottom": 186.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 9
+            }
+          ]
+        },
+        "homeDetail": {
+          "text": "离线测试",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 191.5,
+            "width": 48,
+            "height": 16,
+            "top": 191.5,
+            "right": 801,
+            "bottom": 207.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 4
+            }
+          ]
+        },
+        "avatar": {
+          "text": "离",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "700",
+          "style": "normal",
+          "size": "14px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 710,
+            "y": 177,
+            "width": 14,
+            "height": 20,
+            "top": 177,
+            "right": 724,
+            "bottom": 197,
+            "left": 710
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Bold",
+              "isCustomFont": true,
+              "glyphCount": 1
+            }
+          ]
+        },
+        "title": {
+          "text": "Saved readings",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "900",
+          "style": "normal",
+          "size": "22px",
+          "spacing": "1.76px",
+          "lineHeight": "28.6px",
+          "bounds": {
+            "x": 699,
+            "y": 72.703125,
+            "width": 196.203125,
+            "height": 31,
+            "top": 72.703125,
+            "right": 895.203125,
+            "bottom": 103.703125,
+            "left": 699
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Black",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "subtitle": {
+          "text": "readings",
+          "family": "\"Instrument Serif\", Cambria, Georgia, serif",
+          "weight": "400",
+          "style": "italic",
+          "size": "16px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 907.203125,
+            "y": 81.703125,
+            "width": 50.3125,
+            "height": 21,
+            "top": 81.703125,
+            "right": 957.515625,
+            "bottom": 102.703125,
+            "left": 907.203125
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Italic",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "empty": {
+          "text": "No saved readings yet",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "500",
+          "style": "normal",
+          "size": "23px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 673,
+            "y": 216,
+            "width": 244.765625,
+            "height": 33,
+            "top": 216,
+            "right": 917.765625,
+            "bottom": 249,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Medium",
+              "isCustomFont": true,
+              "glyphCount": 21
+            }
+          ]
+        },
+        "body": {
+          "text": "Teach it names, words and emoticons for next time.",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "20.4px",
+          "bounds": {
+            "x": 673,
+            "y": 251,
+            "width": 271.15625,
+            "height": 16,
+            "top": 251,
+            "right": 944.15625,
+            "bottom": 267,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 50
+            }
+          ]
+        }
+      }
+    },
+    "before": {
+      "brand": {
+        "text": "DanmakuVoice",
+        "width": 66.1875,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "title": {
+        "text": "Saved readings",
+        "width": 134.71875,
+        "height": 29.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "No saved readings yet",
+        "width": 166.8125,
+        "height": 30.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "Teach it names, words and emoticons for next time.",
+        "width": 274.5,
+        "height": 14.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "after": {
+      "brand": {
+        "text": "DanmakuVoice",
+        "width": 82.25,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Proportional"
+      },
+      "title": {
+        "text": "Saved readings",
+        "width": 194.4375,
+        "height": 32.0,
+        "rows": 1,
+        "family": "Name(\"Lake Black\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "No saved readings yet",
+        "width": 244.75,
+        "height": 33.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "Teach it names, words and emoticons for next time.",
+        "width": 271.15625,
+        "height": 16.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "rasters": {
+      "brand": {
+        "legacy": {
+          "ink_px": [
+            88,
+            10
+          ],
+          "sha256": "24e54575cb96c30a5477caf273a82822a38c4d52bfb50dd28506d92389109e65"
+        },
+        "before": {
+          "ink_px": [
+            66,
+            10
+          ],
+          "sha256": "47f530fb48a10e08c705a9ef80df146ba458942eb7b7d094d3bf23c36de726e9"
+        },
+        "after": {
+          "ink_px": [
+            81,
+            10
+          ],
+          "sha256": "aca0bd6a3055c547ca8233b87bfea424339dd1d8ab07fbebe35e7b98d1d6f069"
+        }
+      },
+      "title": {
+        "legacy": {
+          "ink_px": [
+            195,
+            25
+          ],
+          "sha256": "ec29cd8f7492669724f971658aecaa19021aeaf031625ab1f16914aed69f7bf2"
+        },
+        "before": {
+          "ink_px": [
+            135,
+            20
+          ],
+          "sha256": "1b1fe07da1f87607c2fb460e78025220bdcab1bbf413f1f494ecc620d7d5af91"
+        },
+        "after": {
+          "ink_px": [
+            193,
+            25
+          ],
+          "sha256": "8783ca3daf85254e32102a5df6a72d78f84c3a256fe1be32779319169abc6f8b"
+        }
+      },
+      "subtitle": {
+        "legacy": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "9c1f24146d185e45b535b5b64d9c88db1b1e068aeec0b1d87373a488fe19b271"
+        },
+        "before": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "add1fe8d88f52f70787736641f96afa5a1a6119f94417e24dc961caef0238017"
+        },
+        "after": {
+          "ink_px": [
+            51,
+            15
+          ],
+          "sha256": "add1fe8d88f52f70787736641f96afa5a1a6119f94417e24dc961caef0238017"
+        }
+      },
+      "empty": {
+        "legacy": {
+          "ink_px": [
+            245,
+            26
+          ],
+          "sha256": "f91479a06f53f4d0799e302f53b4c4b04eda3aca0d14d3ee1ceae2ae6000d86f"
+        },
+        "before": {
+          "ink_px": [
+            167,
+            22
+          ],
+          "sha256": "038fc6d1f1a00a41ddd45270f1f99ac74f6f26f137fc2b02015f9a22968b09a2"
+        },
+        "after": {
+          "ink_px": [
+            244,
+            26
+          ],
+          "sha256": "9d3e237944146ace6eb09c771df1be162c8af0db36bbd8a5947411ae1d28bef3"
+        }
+      },
+      "body": {
+        "legacy": {
+          "ink_px": [
+            272,
+            11
+          ],
+          "sha256": "9df9a271801cb146dbd658d1cc42588d92fc83d3ac60dbaa96b5380c59f1b158"
+        },
+        "before": {
+          "ink_px": [
+            274,
+            11
+          ],
+          "sha256": "c192f1f5cc59d3d228501f3eda704da1935424a3ef0aa781caf69d753a206fd6"
+        },
+        "after": {
+          "ink_px": [
+            271,
+            11
+          ],
+          "sha256": "07ea36a22c06b8fca7d01529393eccf9df17e6e602acbfd0182c3c866b25a237"
+        }
+      }
+    }
+  },
+  "zh-CN-2": {
+    "legacy": {
+      "browser": "158.0.4370.61",
+      "lang": "zh-CN",
+      "dpr": 2,
+      "samples": {
+        "brand": {
+          "text": "超绝可爱弹幕姬",
+          "family": "\"Segoe UI Variable\", \"Segoe UI\", \"Microsoft YaHei UI\", \"PingFang SC\", system-ui, sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12.5px",
+          "spacing": "0.5px",
+          "lineHeight": "18.125px",
+          "bounds": {
+            "x": 41,
+            "y": 11.9375,
+            "width": 91,
+            "height": 16,
+            "top": 11.9375,
+            "right": 132,
+            "bottom": 27.9375,
+            "left": 41
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 7
+            }
+          ]
+        },
+        "date": {
+          "text": "DEC 08 · 20:00",
+          "family": "\"Instrument Serif\", Georgia, serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "13px",
+          "spacing": "4.16px",
+          "lineHeight": "18.85px",
+          "bounds": {
+            "x": 96,
+            "y": 128,
+            "width": 122.703125,
+            "height": 17,
+            "top": 128,
+            "right": 218.703125,
+            "bottom": 145,
+            "left": 96
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Regular",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "homeRow": {
+          "text": "直播间",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "14.5px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 166.5,
+            "width": 43.5,
+            "height": 20,
+            "top": 166.5,
+            "right": 796.5,
+            "bottom": 186.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 3
+            }
+          ]
+        },
+        "homeDetail": {
+          "text": "离线测试",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 191.5,
+            "width": 48,
+            "height": 16,
+            "top": 191.5,
+            "right": 801,
+            "bottom": 207.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 4
+            }
+          ]
+        },
+        "avatar": {
+          "text": "离",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "700",
+          "style": "normal",
+          "size": "14px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 710,
+            "y": 177,
+            "width": 14,
+            "height": 20,
+            "top": 177,
+            "right": 724,
+            "bottom": 197,
+            "left": 710
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Bold",
+              "isCustomFont": true,
+              "glyphCount": 1
+            }
+          ]
+        },
+        "title": {
+          "text": "记住的读法",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "900",
+          "style": "normal",
+          "size": "22px",
+          "spacing": "1.76px",
+          "lineHeight": "28.6px",
+          "bounds": {
+            "x": 699,
+            "y": 72.703125,
+            "width": 118.8125,
+            "height": 31,
+            "top": 72.703125,
+            "right": 817.8125,
+            "bottom": 103.703125,
+            "left": 699
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Black",
+              "isCustomFont": true,
+              "glyphCount": 5
+            }
+          ]
+        },
+        "subtitle": {
+          "text": "readings",
+          "family": "\"Instrument Serif\", Cambria, Georgia, serif",
+          "weight": "400",
+          "style": "italic",
+          "size": "16px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 829.8125,
+            "y": 81.703125,
+            "width": 50.3125,
+            "height": 21,
+            "top": 81.703125,
+            "right": 880.125,
+            "bottom": 102.703125,
+            "left": 829.8125
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Italic",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "empty": {
+          "text": "还没有记住的读法",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "500",
+          "style": "normal",
+          "size": "23px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 673,
+            "y": 216,
+            "width": 184,
+            "height": 33,
+            "top": 216,
+            "right": 857,
+            "bottom": 249,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Medium",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "body": {
+          "text": "教它几个名字、词和表情，下次就会这样读。",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "20.4px",
+          "bounds": {
+            "x": 673,
+            "y": 251,
+            "width": 240,
+            "height": 16,
+            "top": 251,
+            "right": 913,
+            "bottom": 267,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 20
+            }
+          ]
+        }
+      }
+    },
+    "before": {
+      "brand": {
+        "text": "超绝可爱弹幕姬",
+        "width": 91.0,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "title": {
+        "text": "记住的读法",
+        "width": 117.03125,
+        "height": 28.5,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "还没有记住的读法",
+        "width": 184.0,
+        "height": 30.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "教它几个名字、词和表情，下次就会这样读。",
+        "width": 240.0,
+        "height": 14.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "after": {
+      "brand": {
+        "text": "超绝可爱弹幕姬",
+        "width": 87.5,
+        "height": 16.5,
+        "rows": 1,
+        "family": "Proportional"
+      },
+      "title": {
+        "text": "记住的读法",
+        "width": 117.03125,
+        "height": 31.5,
+        "rows": 1,
+        "family": "Name(\"Lake Black\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "还没有记住的读法",
+        "width": 184.0,
+        "height": 33.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "教它几个名字、词和表情，下次就会这样读。",
+        "width": 240.0,
+        "height": 16.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "rasters": {
+      "brand": {
+        "legacy": {
+          "ink_px": [
+            181,
+            25
+          ],
+          "sha256": "8de41aee35cf8dda7fd59a346e1a87293c76ed6805fcdd3ffed540d6e4ba2dab"
+        },
+        "before": {
+          "ink_px": [
+            180,
+            24
+          ],
+          "sha256": "66501ca46fbef369cfeeec389890dfd7da287256f7c5381a2a298033c8198456"
+        },
+        "after": {
+          "ink_px": [
+            175,
+            25
+          ],
+          "sha256": "b85f78ba092aeddc623f130df2d9a12829e52a960fe6f1749be0170dbb239bb3"
+        }
+      },
+      "title": {
+        "legacy": {
+          "ink_px": [
+            234,
+            43
+          ],
+          "sha256": "43828f55f9c4f7dd455062f314bfc3dfc7469a7fce5b519013d5df73b2657bba"
+        },
+        "before": {
+          "ink_px": [
+            233,
+            43
+          ],
+          "sha256": "a64c9ba5f5554ff4cbad1758f9ff4283397366866c05dad082beeabc6d8b28f3"
+        },
+        "after": {
+          "ink_px": [
+            233,
+            43
+          ],
+          "sha256": "39053e2e494302974b4d79ae002b9954830772a051f466dcb3fce5eaa066f27a"
+        }
+      },
+      "subtitle": {
+        "legacy": {
+          "ink_px": [
+            102,
+            31
+          ],
+          "sha256": "7b1584f02af0457b4bec88c968566a7a830566d56f874b0bec2179f094a97d93"
+        },
+        "before": {
+          "ink_px": [
+            101,
+            31
+          ],
+          "sha256": "0e637aaeb3c51afbeb5dffd8d4a5bd426f766005698c35abb7dc0a82db10fede"
+        },
+        "after": {
+          "ink_px": [
+            101,
+            31
+          ],
+          "sha256": "0e637aaeb3c51afbeb5dffd8d4a5bd426f766005698c35abb7dc0a82db10fede"
+        }
+      },
+      "empty": {
+        "legacy": {
+          "ink_px": [
+            368,
+            43
+          ],
+          "sha256": "b5a5b0280d7f26d8e8e071a32ac10aba74ac198f6091bb98d298d0d95ceb344c"
+        },
+        "before": {
+          "ink_px": [
+            366,
+            43
+          ],
+          "sha256": "be7675f273f70645a03d4e1061d5a675a83b087a47a41a4724bc49b032ccd837"
+        },
+        "after": {
+          "ink_px": [
+            366,
+            43
+          ],
+          "sha256": "77a48969081314a25fef484a2e9d0a9b90a855d669985418fed786304e775ad1"
+        }
+      },
+      "body": {
+        "legacy": {
+          "ink_px": [
+            464,
+            25
+          ],
+          "sha256": "2fe81664b35776e12109d59f6e3e86fea865831375dd4b8a9577279b9d189583"
+        },
+        "before": {
+          "ink_px": [
+            463,
+            25
+          ],
+          "sha256": "2e53fae8bb44e7c18b19c23495ef1c915ec7da7e6772a6abbe1ba951460a061f"
+        },
+        "after": {
+          "ink_px": [
+            464,
+            25
+          ],
+          "sha256": "14a4e38b318de1a71c202226e9a7359351e0036c668b28692eefb305483e7209"
+        }
+      }
+    }
+  },
+  "en-2": {
+    "legacy": {
+      "browser": "158.0.4370.61",
+      "lang": "en",
+      "dpr": 2,
+      "samples": {
+        "brand": {
+          "text": "DanmakuVoice",
+          "family": "\"Segoe UI Variable\", \"Segoe UI\", \"Microsoft YaHei UI\", \"PingFang SC\", system-ui, sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12.5px",
+          "spacing": "0.5px",
+          "lineHeight": "18.125px",
+          "bounds": {
+            "x": 41,
+            "y": 11.9375,
+            "width": 88.25,
+            "height": 16,
+            "top": 11.9375,
+            "right": 129.25,
+            "bottom": 27.9375,
+            "left": 41
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 12
+            }
+          ]
+        },
+        "date": {
+          "text": "DEC 08 · 20:00",
+          "family": "\"Instrument Serif\", Georgia, serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "13px",
+          "spacing": "4.16px",
+          "lineHeight": "18.85px",
+          "bounds": {
+            "x": 96,
+            "y": 128,
+            "width": 122.703125,
+            "height": 17,
+            "top": 128,
+            "right": 218.703125,
+            "bottom": 145,
+            "left": 96
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Regular",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "homeRow": {
+          "text": "Live room",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "14.5px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 166.5,
+            "width": 63.375,
+            "height": 20,
+            "top": 166.5,
+            "right": 816.375,
+            "bottom": 186.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 9
+            }
+          ]
+        },
+        "homeDetail": {
+          "text": "离线测试",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 753,
+            "y": 191.5,
+            "width": 48,
+            "height": 16,
+            "top": 191.5,
+            "right": 801,
+            "bottom": 207.5,
+            "left": 753
+          },
+          "faces": [
+            {
+              "familyName": "Microsoft YaHei UI",
+              "postScriptName": "MicrosoftYaHeiUI",
+              "isCustomFont": false,
+              "glyphCount": 4
+            }
+          ]
+        },
+        "avatar": {
+          "text": "离",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "700",
+          "style": "normal",
+          "size": "14px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 710,
+            "y": 177,
+            "width": 14,
+            "height": 20,
+            "top": 177,
+            "right": 724,
+            "bottom": 197,
+            "left": 710
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Bold",
+              "isCustomFont": true,
+              "glyphCount": 1
+            }
+          ]
+        },
+        "title": {
+          "text": "Saved readings",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "900",
+          "style": "normal",
+          "size": "22px",
+          "spacing": "1.76px",
+          "lineHeight": "28.6px",
+          "bounds": {
+            "x": 699,
+            "y": 72.703125,
+            "width": 196.203125,
+            "height": 31,
+            "top": 72.703125,
+            "right": 895.203125,
+            "bottom": 103.703125,
+            "left": 699
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Black",
+              "isCustomFont": true,
+              "glyphCount": 14
+            }
+          ]
+        },
+        "subtitle": {
+          "text": "readings",
+          "family": "\"Instrument Serif\", Cambria, Georgia, serif",
+          "weight": "400",
+          "style": "italic",
+          "size": "16px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 907.203125,
+            "y": 81.703125,
+            "width": 50.3125,
+            "height": 21,
+            "top": 81.703125,
+            "right": 957.515625,
+            "bottom": 102.703125,
+            "left": 907.203125
+          },
+          "faces": [
+            {
+              "familyName": "Instrument Serif",
+              "postScriptName": "InstrumentSerif-Italic",
+              "isCustomFont": true,
+              "glyphCount": 8
+            }
+          ]
+        },
+        "empty": {
+          "text": "No saved readings yet",
+          "family": "\"DanmakuVoice Serif SC\", \"Noto Serif SC\", \"Source Han Serif SC\", \"Source Han Serif CN\", 思源宋体, \"Songti SC\", STSong, SimSun, serif",
+          "weight": "500",
+          "style": "normal",
+          "size": "23px",
+          "spacing": "normal",
+          "lineHeight": "normal",
+          "bounds": {
+            "x": 673,
+            "y": 216,
+            "width": 244.765625,
+            "height": 33,
+            "top": 216,
+            "right": 917.765625,
+            "bottom": 249,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "DanmakuVoice Serif SC",
+              "postScriptName": "NotoSerifSC-Medium",
+              "isCustomFont": true,
+              "glyphCount": 21
+            }
+          ]
+        },
+        "body": {
+          "text": "Teach it names, words and emoticons for next time.",
+          "family": "\"Segoe UI Variable\", system-ui-local, \"Microsoft YaHei UI\", \"Microsoft YaHei\", sans-serif",
+          "weight": "400",
+          "style": "normal",
+          "size": "12px",
+          "spacing": "normal",
+          "lineHeight": "20.4px",
+          "bounds": {
+            "x": 673,
+            "y": 251,
+            "width": 271.15625,
+            "height": 16,
+            "top": 251,
+            "right": 944.15625,
+            "bottom": 267,
+            "left": 673
+          },
+          "faces": [
+            {
+              "familyName": "Segoe UI",
+              "postScriptName": "SegoeUI",
+              "isCustomFont": false,
+              "glyphCount": 50
+            }
+          ]
+        }
+      }
+    },
+    "before": {
+      "brand": {
+        "text": "DanmakuVoice",
+        "width": 66.1875,
+        "height": 17.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "title": {
+        "text": "Saved readings",
+        "width": 134.71875,
+        "height": 28.5,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "No saved readings yet",
+        "width": 166.8125,
+        "height": 30.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "Teach it names, words and emoticons for next time.",
+        "width": 274.5,
+        "height": 14.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "after": {
+      "brand": {
+        "text": "DanmakuVoice",
+        "width": 82.25,
+        "height": 16.5,
+        "rows": 1,
+        "family": "Proportional"
+      },
+      "title": {
+        "text": "Saved readings",
+        "width": 194.4375,
+        "height": 31.5,
+        "rows": 1,
+        "family": "Name(\"Lake Black\")"
+      },
+      "subtitle": {
+        "text": "readings",
+        "width": 50.3125,
+        "height": 21.0,
+        "rows": 1,
+        "family": "Name(\"Lake Italic\")"
+      },
+      "empty": {
+        "text": "No saved readings yet",
+        "width": 244.75,
+        "height": 33.0,
+        "rows": 1,
+        "family": "Name(\"Lake Serif\")"
+      },
+      "body": {
+        "text": "Teach it names, words and emoticons for next time.",
+        "width": 271.15625,
+        "height": 16.0,
+        "rows": 1,
+        "family": "Proportional"
+      }
+    },
+    "rasters": {
+      "brand": {
+        "legacy": {
+          "ink_px": [
+            173,
+            19
+          ],
+          "sha256": "4fd0974319d7c1212a689d4668bd7bb88743deab371bf2625239a70a55ada292"
+        },
+        "before": {
+          "ink_px": [
+            132,
+            20
+          ],
+          "sha256": "5e090a7203fc5aae4b1af0ab331ec80df387a261b675c6ad3222e737d8bd5b55"
+        },
+        "after": {
+          "ink_px": [
+            162,
+            19
+          ],
+          "sha256": "78f39e137a0d7e918fd75e3e200836d26fe3b6710efa4d2ee6166e068010ec8f"
+        }
+      },
+      "title": {
+        "legacy": {
+          "ink_px": [
+            386,
+            49
+          ],
+          "sha256": "e43cd40d434151f97b46fc885103353618a6a8aa2eb7bd8d94a1a01077fcede0"
+        },
+        "before": {
+          "ink_px": [
+            267,
+            42
+          ],
+          "sha256": "25cbe6efe71937e248e8dcc00186b5c4e33a619af1c8a1bb8960e9108febdfd9"
+        },
+        "after": {
+          "ink_px": [
+            386,
+            49
+          ],
+          "sha256": "2a42fa39e86da85b0de6b75a0369bd96c60d5bc814463d64161b73b81d4cd79b"
+        }
+      },
+      "subtitle": {
+        "legacy": {
+          "ink_px": [
+            102,
+            31
+          ],
+          "sha256": "27aca2688c4460eb5af5900dee5ca8f3967c085b2ea5cfbc1c43e5e15b47b70b"
+        },
+        "before": {
+          "ink_px": [
+            101,
+            31
+          ],
+          "sha256": "0e637aaeb3c51afbeb5dffd8d4a5bd426f766005698c35abb7dc0a82db10fede"
+        },
+        "after": {
+          "ink_px": [
+            101,
+            31
+          ],
+          "sha256": "0e637aaeb3c51afbeb5dffd8d4a5bd426f766005698c35abb7dc0a82db10fede"
+        }
+      },
+      "empty": {
+        "legacy": {
+          "ink_px": [
+            489,
+            51
+          ],
+          "sha256": "41bcfaa06c5042a587889c794ac37ba451233565b4e7df1c4475015ad79b2cac"
+        },
+        "before": {
+          "ink_px": [
+            332,
+            44
+          ],
+          "sha256": "5debd1fbb6fbdb2314f2cc76161d978ba51c11618d715f80a039b1b64fc46ce9"
+        },
+        "after": {
+          "ink_px": [
+            487,
+            51
+          ],
+          "sha256": "81cdbb5b7c1a1042bcd68827316f362ace57f7eeaa2487cbbef20f535c267c71"
+        }
+      },
+      "body": {
+        "legacy": {
+          "ink_px": [
+            542,
+            21
+          ],
+          "sha256": "7c4c63601aa7d1d31e392c352668dec988cb7b06e1ffe79f89e76fc2a6b069cb"
+        },
+        "before": {
+          "ink_px": [
+            548,
+            23
+          ],
+          "sha256": "f29d7c1a0f820417f7f3e982dea80288410e3cff7a046ba9e2692c82ea7621ec"
+        },
+        "after": {
+          "ink_px": [
+            541,
+            21
+          ],
+          "sha256": "a83e1790187661d66bfb0a4fb2bd20ca82eed45247727d48a1c3301211c9df0e"
+        }
+      }
+    }
+  }
+}

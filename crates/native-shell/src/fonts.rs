@@ -1,10 +1,14 @@
-//! Decode only our compiled-in OFL font resources. No fonts are downloaded,
-//! runtime machine-font enumeration is unnecessary and Windows system fonts are not redistributed.
+//! Bundled OFL display faces and optional Windows body faces.
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 
 pub const DISPLAY: &str = "Lake Serif";
+pub const NUMERAL: &str = "Lake Numeral";
+pub const BLACK: &str = "Lake Black";
 pub const BOLD: &str = "Lake Bold";
 pub const ITALIC: &str = "Lake Italic";
+#[cfg(all(test, windows))]
+const BLACK_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Black.woff2");
+#[cfg(all(test, windows))]
 const BOLD_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Bold.woff2");
 const ITALIC_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/InstrumentSerif-Italic.woff2");
 const MEDIUM: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Medium.woff2");
@@ -52,43 +56,67 @@ fn unpack(_: &'static [u8]) -> Result<Vec<u8>, String> {
     Err("This native probe targets Windows 10 2004+.".into())
 }
 
-pub fn install(ctx: &egui::Context, include_caption_face: bool) -> Result<(), String> {
+pub fn install(ctx: &egui::Context, use_installed_body_faces: bool) -> Result<(), String> {
     let mut defs = FontDefinitions::default();
     for (label, bytes) in [
         ("instrument", INSTRUMENT),
-        ("lake-medium", MEDIUM),
         ("instrument-italic", ITALIC_WOFF2),
     ] {
         defs.font_data
             .insert(label.into(), FontData::from_owned(unpack(bytes)?).into());
     }
-    // The original project font covers Chinese and Latin for the display family.
-    // Keep egui's existing symbol/emoji fallbacks at the end of the chain.
-    let mut display = vec!["instrument".to_owned(), "lake-medium".to_owned()];
-    display.extend(defs.families[&FontFamily::Proportional].iter().cloned());
-    defs.families
-        .insert(FontFamily::Name(DISPLAY.into()), display);
-    defs.families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .push("lake-medium".to_owned());
-    let rest = defs.families[&FontFamily::Name(DISPLAY.into())].clone();
-    if include_caption_face {
-        defs.font_data.insert(
-            "lake-bold".into(),
-            FontData::from_owned(unpack(BOLD_WOFF2)?).into(),
-        );
-        let v = std::iter::once("lake-bold".into())
-            .chain(rest.iter().cloned())
-            .collect();
-        defs.families.insert(FontFamily::Name(BOLD.into()), v);
+    // The three licensed SC WOFF2 files are byte-identical. Share one sfnt
+    // buffer but select the CSS instance for each role (axis default is 200).
+    static SERIF: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+    let sfnt = SERIF
+        .get_or_init(|| unpack(MEDIUM))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    for (label, weight) in [
+        ("lake-medium", 500.),
+        ("lake-bold", 700.),
+        ("lake-black", 900.),
+    ] {
+        let mut data = FontData::from_static(sfnt);
+        data.tweak.coords = egui::epaint::text::VariationCoords::new([("wght", weight)]);
+        defs.font_data.insert(label.into(), data.into());
     }
-    defs.families.insert(
-        FontFamily::Name(ITALIC.into()),
-        std::iter::once("instrument-italic".into())
-            .chain(rest)
-            .collect(),
-    );
+
+    let body = defs.families.get_mut(&FontFamily::Proportional).unwrap();
+    if use_installed_body_faces && let Some(root) = std::env::var_os("WINDIR") {
+        let dir = std::path::PathBuf::from(root).join("Fonts");
+        // The browser resolves SegoeUI and MicrosoftYaHeiUI. Face 0 of
+        // msyh.ttc is Microsoft YaHei; UI metrics belong to face 1.
+        for (name, file, index) in [
+            ("Microsoft YaHei UI", "msyh.ttc", 1),
+            ("Segoe UI", "segoeui.ttf", 0),
+        ] {
+            if let Ok(bytes) = std::fs::read(dir.join(file)) {
+                let mut data = FontData::from_owned(bytes);
+                data.index = index;
+                defs.font_data.insert(name.into(), data.into());
+                body.insert(0, name.into());
+            }
+        }
+    }
+    body.push("lake-medium".into());
+    let fallback = body.clone();
+    for (family, primary) in [
+        (DISPLAY, "lake-medium"),
+        (BOLD, "lake-bold"),
+        (BLACK, "lake-black"),
+        (NUMERAL, "instrument"),
+        (ITALIC, "instrument-italic"),
+    ] {
+        let mut chain = vec![primary.to_owned()];
+        chain.extend(
+            fallback
+                .iter()
+                .filter(|name| name.as_str() != primary)
+                .cloned(),
+        );
+        defs.families.insert(FontFamily::Name(family.into()), chain);
+    }
     ctx.set_fonts(defs);
     Ok(())
 }
@@ -98,7 +126,11 @@ mod tests {
     use super::*;
     #[test]
     fn windows_unpacks_project_fonts_without_optional_language_pack() {
-        for bytes in [MEDIUM, INSTRUMENT, BOLD_WOFF2, ITALIC_WOFF2] {
+        assert!(
+            MEDIUM == BOLD_WOFF2 && MEDIUM == BLACK_WOFF2,
+            "SC assets require separate decoding if they diverge"
+        );
+        for bytes in [MEDIUM, INSTRUMENT, ITALIC_WOFF2] {
             let sfnt = unpack(bytes).unwrap();
             assert!(sfnt.starts_with(b"OTTO") || sfnt.starts_with(&[0, 1, 0, 0]));
         }
@@ -110,8 +142,8 @@ pub struct SystemFallback {
     requested: [bool; 3],
 }
 impl SystemFallback {
-    /// Lazily attach installed Windows CJK fallback faces at the end of both
-    /// families. Don't load a 20 MiB OS font just to show an empty lake.
+    /// Lazily attach installed Windows CJK fallback faces after the configured faces
+    /// when a viewer name or chat draft contains a missing glyph.
     pub fn ensure(&mut self, ctx: &egui::Context, text: &str) {
         #[cfg(windows)]
         {
@@ -143,8 +175,11 @@ impl SystemFallback {
                     let Ok(bytes) = std::fs::read(path) else {
                         return;
                     };
-                    let families = [FontFamily::Proportional, FontFamily::Name(DISPLAY.into())]
-                        .into_iter()
+                    let families = std::iter::once(FontFamily::Proportional)
+                        .chain(
+                            [DISPLAY, BOLD, BLACK, NUMERAL, ITALIC]
+                                .map(|role| FontFamily::Name(role.into())),
+                        )
                         .map(|family| InsertFontFamily {
                             family,
                             priority: FontPriority::Lowest,
@@ -182,6 +217,60 @@ mod fallback_checks {
         });
         assert!(!extra.requested.into_iter().any(|x| x));
     }
+    #[test]
+    fn empty_configuration_has_every_project_role_with_or_without_windows_body_fonts() {
+        for installed in [false, true] {
+            let ctx = egui::Context::default();
+            install(&ctx, installed).unwrap();
+            pass(&ctx, |ctx| {
+                ctx.fonts_mut(|view| {
+                    for (role, initial, face) in [
+                        (DISPLAY, '设', "lake-medium"),
+                        (BOLD, '设', "lake-bold"),
+                        (BLACK, 'S', "lake-black"),
+                        (NUMERAL, '8', "instrument"),
+                        (ITALIC, 'r', "instrument-italic"),
+                    ] {
+                        let family = FontFamily::Name(role.into());
+                        assert_eq!(view.fonts.font(&family).characters()[&initial][0], face);
+                    }
+                    for (face, weight) in [
+                        ("lake-medium", 500.),
+                        ("lake-bold", 700.),
+                        ("lake-black", 900.),
+                    ] {
+                        assert_eq!(
+                            view.definitions().font_data[face].tweak.coords,
+                            egui::epaint::text::VariationCoords::new([("wght", weight)])
+                        );
+                    }
+                    let family = FontFamily::Proportional;
+                    let names = &view.definitions().families[&family];
+                    if !installed {
+                        assert!(
+                            !names
+                                .iter()
+                                .any(|name| name == "Microsoft YaHei UI" || name == "Segoe UI")
+                        );
+                    } else if let Some(dir) = std::env::var_os("WINDIR") {
+                        let dir = std::path::PathBuf::from(dir).join("Fonts");
+                        for (file, character, name) in [
+                            ("segoeui.ttf", 'A', "Segoe UI"),
+                            ("msyh.ttc", '设', "Microsoft YaHei UI"),
+                        ] {
+                            if dir.join(file).is_file() {
+                                assert_eq!(
+                                    view.fonts.font(&family).characters()[&character][0],
+                                    name
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+        }
+    }
+
     #[test]
     #[ignore = "requires installed Windows SimSun-ExtB supplemental font"]
     fn installed_extb_renders_rare_viewer_name() {

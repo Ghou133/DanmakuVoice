@@ -62,7 +62,7 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
         bar.min + vec2(14., 20.),
         Align2::LEFT_CENTER,
         text,
-        FontId::new(13., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+        FontId::proportional(12.5),
         ink,
     );
     let drag = Rect::from_min_max(bar.min + vec2(5., 5.), pos2(r.right() - 182., bar.bottom()));

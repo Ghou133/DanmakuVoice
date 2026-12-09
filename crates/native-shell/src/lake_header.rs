@@ -66,7 +66,7 @@ impl Clock {
             let title = painter.layout_job(title);
             let mut date = egui::text::LayoutJob::simple_singleline(
                 self.date.clone(),
-                font(13., crate::fonts::DISPLAY),
+                font(13., crate::fonts::NUMERAL),
                 muted,
             );
             date.sections[0].format.extra_letter_spacing = 4.16 * scale;
