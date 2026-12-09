@@ -1554,7 +1554,7 @@ fn receive_trial_presentation<'a>(
         HostPhase::Unavailable => (Phase::Unavailable, None),
         HostPhase::Ready => (Phase::Ready, None),
         HostPhase::Starting => (Phase::Connecting, None),
-        HostPhase::Stopping => (Phase::Stopping, None),
+        HostPhase::Settling | HostPhase::Stopping => (Phase::Stopping, None),
         HostPhase::Stopped => (
             Phase::Stopped {
                 same_authority: true,

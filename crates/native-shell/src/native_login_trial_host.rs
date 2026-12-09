@@ -66,6 +66,8 @@ pub(crate) enum ReceivePhase {
     Ready,
     Starting,
     Active(Arc<NativeReceiveView>),
+    // Transport ended on its own; masked during checked stop, not user revoke.
+    Settling,
     Stopping,
     Stopped,
     Terminal(Arc<NativeReceiveView>),
@@ -111,7 +113,10 @@ impl ReceiveState {
     fn busy(&self) -> bool {
         matches!(
             self.snapshot.phase,
-            ReceivePhase::Starting | ReceivePhase::Active(_) | ReceivePhase::Stopping
+            ReceivePhase::Starting
+                | ReceivePhase::Active(_)
+                | ReceivePhase::Settling
+                | ReceivePhase::Stopping
         )
     }
 }
@@ -278,6 +283,22 @@ impl Shared {
             return;
         }
         visible.receive.snapshot.phase = ReceivePhase::Active(view);
+        drop(visible);
+        wake();
+    }
+
+    fn mask_terminal_receive(&self, owner: &AttemptId, epoch: &ReceiveId, wake: &impl Fn()) {
+        let mut visible = self.lock();
+        if visible.owner.as_ref() != Some(owner)
+            || !visible.receive.matches(owner, epoch)
+            || !matches!(
+                visible.receive.snapshot.phase,
+                ReceivePhase::Starting | ReceivePhase::Active(_)
+            )
+        {
+            return;
+        }
+        visible.receive.snapshot.phase = ReceivePhase::Settling;
         drop(visible);
         wake();
     }
@@ -466,7 +487,7 @@ impl NativeLoginTrialHost {
             || visible.receive.snapshot.owner.as_ref() != Some(owner)
             || !matches!(
                 visible.receive.snapshot.phase,
-                ReceivePhase::Starting | ReceivePhase::Active(_)
+                ReceivePhase::Starting | ReceivePhase::Active(_) | ReceivePhase::Settling
             )
         {
             return false;
@@ -712,6 +733,12 @@ async fn drive_receive_with(
             }
         }
     };
+    if matches!(outcome, ReceivePhase::Terminal(_)) {
+        // An ended transport can still own a pending join. Do not leave the
+        // last live page available (or paint a final cap page) during cleanup.
+        // An accepted user Stop outranks this unsettled terminal outcome.
+        shared.mask_terminal_receive(owner, epoch, wake);
+    }
     // Do not select or timeout this future. The UI has already masked Stop
     // or Close and may not grant a successor until this actual join returns.
     work.stop()

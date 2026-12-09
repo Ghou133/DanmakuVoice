@@ -17,8 +17,9 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
-    net::TcpListener,
-    sync::mpsc,
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot},
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -27,6 +28,7 @@ const RATE: u32 = 24_000;
 const FRAMES: usize = 480;
 const TEXTS: [&str; 2] = ["播报：合成样例 1", "播报：合成样例 2"];
 const VOICES: [&str; 2] = ["qa-bound", "qa-default"];
+const TEST_LIMIT: Duration = Duration::from_secs(8);
 
 struct ObserveExecutor {
     real: PlaybackExecutor,
@@ -69,6 +71,10 @@ impl JobExecutor for ObserveExecutor {
 }
 
 fn wav(sample: i16) -> Vec<u8> {
+    pcm_wave([sample; FRAMES])
+}
+
+fn pcm_wave(samples: [i16; FRAMES]) -> Vec<u8> {
     let payload = (FRAMES * 2) as u32;
     let mut raw = Vec::with_capacity(44 + payload as usize);
     raw.extend_from_slice(b"RIFF");
@@ -83,7 +89,7 @@ fn wav(sample: i16) -> Vec<u8> {
     raw.extend_from_slice(&16u16.to_le_bytes());
     raw.extend_from_slice(b"data");
     raw.extend_from_slice(&payload.to_le_bytes());
-    for _ in 0..FRAMES {
+    for sample in samples {
         raw.extend_from_slice(&sample.to_le_bytes());
     }
     raw
@@ -287,4 +293,268 @@ async fn tagged_synthetic_events_use_readiness_and_whole_announcement_path() {
     })
     .await;
     completed.expect("bounded normalized event → rule → queue → playback acceptance timed out");
+}
+
+fn marker(amplitude: i16) -> [i16; FRAMES] {
+    // Signed repeating pattern exposes truncation, shifted frame offsets and
+    // stale cue leakage, not merely the existence of some nonzero output.
+    std::array::from_fn(|i| {
+        let a = amplitude - (i % 7) as i16;
+        if (i / 11).is_multiple_of(2) { a } else { -a }
+    })
+}
+
+async fn accept_health(listener: &TcpListener) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let request = test_http::read_request(&mut socket).await;
+    assert!(request.starts_with(b"GET /health HTTP/1.1\r\n"));
+    test_http::json_response(
+        &mut socket,
+        "200 OK",
+        r#"{"status":"ok","ready":true,"needs_restart":false,"model_loaded":true,"stream_requests":0}"#,
+    )
+    .await;
+}
+
+async fn accept_speech(listener: &TcpListener, text: &str, voice: &str) -> TcpStream {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let request = test_http::read_request(&mut socket).await;
+    assert!(request.starts_with(b"POST /tts/stream HTTP/1.1\r\n"));
+    let start = request.windows(4).position(|b| b == b"\r\n\r\n").unwrap() + 4;
+    let body: Value = serde_json::from_slice(&request[start..]).unwrap();
+    assert_eq!(body["text"], text);
+    assert_eq!(body["voice"], format!("{voice}.wav"));
+    socket
+}
+
+async fn wait_for_queued(writer: &crate::audio::AudioWriter, frames: usize) {
+    while writer.queued_samples() < frames {
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(writer.queued_samples(), frames);
+}
+
+async fn finish_records(
+    handle: &scheduler::SchedulerHandle,
+    count: usize,
+) -> Vec<scheduler::JobRecord> {
+    let mut state = handle.state();
+    let done = state
+        .wait_for(|snap| snap.history.len() >= count)
+        .await
+        .unwrap();
+    assert_eq!(done.history.len(), count);
+    assert!(done.current.is_none() && done.pending.is_empty());
+    done.history.clone()
+}
+
+fn assert_memory_pcm(writer: &crate::audio::AudioWriter, cue: [i16; FRAMES]) {
+    let rendered = writer.render_test_frames(FRAMES + 20);
+    let expected = cue.map(|value| f32::from(value) / 32768.0);
+    assert_eq!(rendered[..FRAMES], expected);
+    assert_eq!(rendered[FRAMES..], [0.0; 20]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_bound_failure_before_pcm_reuses_job_for_exact_default_cue() {
+    timeout(TEST_LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let fallback = marker(16_384);
+        let server = tokio::spawn(async move {
+            accept_health(&listener).await;
+            let mut selected = accept_speech(&listener, TEXTS[0], VOICES[0]).await;
+            test_http::json_response(&mut selected, "503 Service Unavailable", "{}").await;
+            drop(selected);
+
+            accept_health(&listener).await;
+            let mut default = accept_speech(&listener, TEXTS[0], VOICES[1]).await;
+            test_http::chunked_start(&mut default, "audio/wav").await;
+            let wav = pcm_wave(fallback);
+            // Separate header from complete PCM on purpose, as a local server
+            // may split a connection's frames across multiple chunks.
+            test_http::chunk(&mut default, &wav[..44]).await;
+            test_http::chunk(&mut default, &wav[44..]).await;
+            test_http::chunked_end(&mut default).await;
+        });
+
+        let writer = test_writer(RATE, 1, FRAMES * 2);
+        let ffmpeg_sentinel = tempfile::NamedTempFile::new().unwrap();
+        let executor = PlaybackExecutor::new(writer.clone(), ffmpeg_sentinel.path()).unwrap();
+        let (observed, mut jobs) = mpsc::channel(2);
+        let handle = scheduler::spawn(Arc::new(ObserveExecutor {
+            real: executor,
+            observed,
+        }));
+        handle.start().await.unwrap();
+        let mut feed = SyntheticFeed::start_for_announcements(handle.clone(), |store| {
+            settings(store, format!("http://{address}"))
+        })
+        .unwrap();
+
+        assert_eq!(
+            feed.submit(SyntheticViewer::A, SyntheticKind::Chat)
+                .await
+                .unwrap(),
+            1
+        );
+        let job = jobs.recv().await.unwrap();
+        assert_eq!(job.origin, JobOrigin::Live);
+        assert!(job.from_binding);
+        assert_eq!(job.voice_id, VOICES[0]);
+        wait_for_queued(&writer, FRAMES).await;
+        assert_eq!(
+            writer.progress().job_id,
+            job.id,
+            "fallback must keep the live job ID"
+        );
+        assert_memory_pcm(&writer, fallback);
+        let history = finish_records(&handle, 1).await;
+        assert_eq!(
+            (history[0].id, &history[0].state),
+            (job.id, &JobState::Played)
+        );
+        assert!(history[0].detail.contains("合成失败（尚未播放语音）"));
+        assert!(history[0].detail.contains("临时使用默认 dots.tts"));
+        assert_eq!(writer.render_test_frames(20), [0.0; 20]);
+        assert!(
+            jobs.try_recv().is_err(),
+            "fallback must not submit a second job"
+        );
+        let live = feed.snapshot();
+        assert_eq!((live.received, live.enqueued), (1, 1));
+        assert_eq!(
+            live.recent_results[0].outcome,
+            LiveEventOutcome::Enqueued { job_id: job.id }
+        );
+        server.await.unwrap();
+        feed.stop().await.unwrap();
+        handle.stop_all().await.unwrap();
+    })
+    .await
+    .expect("whole live fallback path exceeded test budget");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stopping_held_live_cue_renders_only_the_replacement() {
+    const PREFIX: usize = 120;
+    timeout(TEST_LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send_old_suffix, hold_old_suffix) = oneshot::channel();
+        let held = marker(8192);
+        let replacement = marker(16384);
+        let server = tokio::spawn(async move {
+            // A bound voice is active before skip, not a fixture that
+            // short-circuited production readiness or synthesis.
+            accept_health(&listener).await;
+            let mut first = accept_speech(&listener, TEXTS[0], VOICES[0]).await;
+            test_http::chunked_start(&mut first, "audio/wav").await;
+            let old_wave = pcm_wave(held);
+            const CUT: usize = 44 + PREFIX * 2;
+            test_http::chunk(&mut first, &old_wave[..CUT]).await;
+            // Keep the first socket open, with its tail withheld, while the
+            // scheduler owns/starts the second real playback job.
+            let mut second = accept_speech(&listener, TEXTS[1], VOICES[1]).await;
+            test_http::chunked_start(&mut second, "audio/wav").await;
+            test_http::chunk(&mut second, &pcm_wave(replacement)).await;
+            test_http::chunked_end(&mut second).await;
+            hold_old_suffix.await.unwrap();
+
+            // The canceled HTTP client is allowed to have closed its socket.
+            // An attempted late chunk, not delivery to that peer, is evidence.
+            let suffix = &old_wave[CUT..];
+            let mut chunk = format!("{:X}\r\n", suffix.len()).into_bytes();
+            chunk.extend_from_slice(suffix);
+            chunk.extend_from_slice(b"\r\n0\r\n\r\n");
+            let _ = first.write_all(&chunk).await;
+        });
+
+        let writer = test_writer(RATE, 1, FRAMES * 2);
+        let ffmpeg_sentinel = tempfile::NamedTempFile::new().unwrap();
+        let executor = PlaybackExecutor::new(writer.clone(), ffmpeg_sentinel.path()).unwrap();
+        let (observed, mut jobs) = mpsc::channel(3);
+        let handle = scheduler::spawn(Arc::new(ObserveExecutor {
+            real: executor,
+            observed,
+        }));
+        handle.start().await.unwrap();
+        let mut feed = SyntheticFeed::start_for_announcements(handle.clone(), |store| {
+            settings(store, format!("http://{address}"))
+        })
+        .unwrap();
+
+        assert_eq!(
+            feed.submit(SyntheticViewer::A, SyntheticKind::Chat)
+                .await
+                .unwrap(),
+            1
+        );
+        let revoked = jobs.recv().await.unwrap();
+        wait_for_queued(&writer, PREFIX).await;
+        assert_eq!(writer.progress().job_id, revoked.id);
+        assert_eq!(
+            writer.progress().played_ms,
+            0,
+            "old cue must be queued, not rendered"
+        );
+        assert_eq!(writer.progress().queued_ms, 5);
+        handle.stop_origin(JobOrigin::Live).await.unwrap();
+        let stopped = finish_records(&handle, 1).await;
+        assert_eq!(
+            (stopped[0].id, stopped[0].state),
+            (revoked.id, JobState::Stopped)
+        );
+        assert!(handle.state().borrow().accepting);
+        assert_eq!(writer.progress().job_id, 0);
+        assert_eq!(
+            writer.render_test_frames(PREFIX),
+            vec![0.0; PREFIX],
+            "already queued PCM must be silent before any replacement activation"
+        );
+        assert_eq!(
+            feed.submit(SyntheticViewer::B, SyntheticKind::Chat)
+                .await
+                .unwrap(),
+            2
+        );
+        let successor = jobs.recv().await.unwrap();
+        assert_ne!(successor.id, revoked.id);
+        wait_for_queued(&writer, FRAMES).await;
+        assert_eq!(writer.progress().job_id, successor.id);
+        send_old_suffix.send(()).unwrap();
+        server.await.unwrap();
+
+        // This is the real callback's fill routine into memory. There is no
+        // host/driver padding here, and no claim about sound already submitted
+        // to WASAPI, device output, or a listener actually hearing a cue.
+        assert_memory_pcm(&writer, replacement);
+        let history = finish_records(&handle, 2).await;
+        assert_eq!(
+            (history[0].id, &history[0].state),
+            (revoked.id, &JobState::Stopped)
+        );
+        assert_eq!(
+            (history[1].id, &history[1].state),
+            (successor.id, &JobState::Played)
+        );
+        assert_eq!(writer.render_test_frames(20), [0.0; 20]);
+        assert!(jobs.try_recv().is_err());
+        let live = feed.snapshot();
+        assert_eq!((live.received, live.enqueued), (2, 2));
+        assert_eq!(
+            live.recent_results[0].outcome,
+            LiveEventOutcome::Enqueued { job_id: revoked.id }
+        );
+        assert_eq!(
+            live.recent_results[1].outcome,
+            LiveEventOutcome::Enqueued {
+                job_id: successor.id
+            }
+        );
+        feed.stop().await.unwrap();
+        handle.stop_all().await.unwrap();
+    })
+    .await
+    .expect("whole held live cancellation path exceeded test budget");
 }

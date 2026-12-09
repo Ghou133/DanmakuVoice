@@ -15,7 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 const WAIT: Duration = Duration::from_secs(7);
 
@@ -269,6 +269,188 @@ fn stop_and_close_preempt_held_start_but_keep_the_profile_until_checked_stop() {
                     ));
                     host.request_close();
                 }
+            }
+        });
+}
+
+struct CoalescedUpdates(watch::Receiver<NativeReceivePhase>);
+
+impl ReceiveUpdates for CoalescedUpdates {
+    async fn changed(&mut self) -> bool {
+        self.0.changed().await.is_ok()
+    }
+}
+
+struct SettlingWork {
+    phase: watch::Receiver<NativeReceivePhase>,
+    stop_entered: Option<oneshot::Sender<()>>,
+    allow_stop: Option<oneshot::Receiver<()>>,
+}
+
+impl ReceiveWork for SettlingWork {
+    type Updates = CoalescedUpdates;
+
+    async fn start(&mut self) -> Result<(), NativeReceiveError> {
+        Ok(())
+    }
+
+    fn watch(&self) -> Option<Self::Updates> {
+        Some(CoalescedUpdates(self.phase.clone()))
+    }
+
+    fn view(&self) -> NativeReceiveView {
+        let phase = *self.phase.borrow();
+        NativeReceiveView {
+            phase,
+            page: match phase {
+                NativeReceivePhase::Connected | NativeReceivePhase::Reconnecting => {
+                    Some(NativeReceivePage {
+                        messages: 1,
+                        rows: vec![NativeReceiveRow {
+                            sequence: 1,
+                            kind: EventKind::Danmaku,
+                            user_name: "Synthetic viewer".into(),
+                            text: "Valid active page".into(),
+                        }],
+                    })
+                }
+                NativeReceivePhase::LimitReached => Some(NativeReceivePage {
+                    messages: 4096,
+                    rows: vec![NativeReceiveRow {
+                        sequence: 4096,
+                        kind: EventKind::Danmaku,
+                        user_name: "Synthetic viewer".into(),
+                        text: "Final valid row".into(),
+                    }],
+                }),
+                _ => None,
+            },
+        }
+    }
+
+    async fn stop(&mut self) -> Result<(), NativeReceiveError> {
+        self.stop_entered.take().unwrap().send(()).unwrap();
+        self.allow_stop.take().unwrap().await.unwrap();
+        Ok(())
+    }
+}
+
+#[test]
+fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page() {
+    #[derive(Clone, Copy)]
+    enum DuringJoin {
+        None,
+        Stop,
+        Close,
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use DuringJoin::{Close, None, Stop};
+            use NativeReceivePhase::{LimitReached, RoomUnavailable, SignInExpired};
+            for (terminal, during_join) in [
+                (SignInExpired, None),
+                (RoomUnavailable, None),
+                (LimitReached, None),
+                (LimitReached, Stop),
+                (LimitReached, Close),
+            ] {
+                let (mut host, mut rx, owner) = verified_host();
+                let epoch = explicit_begin(&host, &mut rx, &owner);
+                let shared = host.shared.clone();
+                let (publish, phase) = watch::channel(NativeReceivePhase::Connected);
+                let (stop_entered, stopping) = oneshot::channel();
+                let (release_stop, allow_stop) = oneshot::channel();
+                let mut work = SettlingWork {
+                    phase,
+                    stop_entered: Some(stop_entered),
+                    allow_stop: Some(allow_stop),
+                };
+                let wake = Notify::new();
+                let signal_wake = || wake.notify_one();
+                let controls = async {
+                    wake.notified().await;
+                    let ReceivePhase::Active(view) = host.receive_snapshot().unwrap().phase else {
+                        panic!("the active scope didn't publish its first snapshot")
+                    };
+                    assert_eq!(view.phase, NativeReceivePhase::Connected);
+                    assert_eq!(
+                        view.page.as_ref().unwrap().rows[0].text,
+                        "Valid active page"
+                    );
+                    drop(view);
+
+                    // A reconnect and terminal report may coalesce before the
+                    // actor polls its watch again. Terminal must win without
+                    // leaving the previously published page visible.
+                    publish.send_replace(NativeReceivePhase::Reconnecting);
+                    publish.send_replace(terminal);
+                    stopping.await.unwrap();
+                    assert!(matches!(
+                        host.receive_snapshot().unwrap().phase,
+                        ReceivePhase::Settling
+                    ));
+                    assert!(!shared.owns_receive(&owner, &epoch));
+                    assert!(!host.can_begin_login());
+                    assert!(!host.begin() && !host.begin_receive(&owner));
+                    shared.publish_receive(&owner, &epoch, fake_late_page(), &|| {});
+                    assert!(matches!(
+                        host.receive_snapshot().unwrap().phase,
+                        ReceivePhase::Settling
+                    ));
+                    match during_join {
+                        Stop => {
+                            // Stop may come from the last drawn active frame.
+                            assert!(!host.stop_receive(&AttemptId::new()));
+                            assert!(host.stop_receive(&owner));
+                            assert!(!host.stop_receive(&owner));
+                            assert!(matches!(
+                                host.receive_snapshot().unwrap().phase,
+                                ReceivePhase::Stopping
+                            ));
+                        }
+                        Close => {
+                            host.request_close();
+                            assert!(matches!(host.snapshot().phase, Phase::Closed));
+                        }
+                        None => {}
+                    }
+                    release_stop.send(()).unwrap();
+                };
+                let (result, ()) = tokio::time::timeout(WAIT, async {
+                    tokio::join!(
+                        drive_receive_with(&mut work, &owner, &epoch, &shared, &signal_wake),
+                        controls
+                    )
+                })
+                .await
+                .expect("terminal receive did not settle");
+                assert_eq!(result, Ok(()));
+                match (during_join, host.receive_snapshot().unwrap().phase) {
+                    (None, ReceivePhase::Terminal(view)) => {
+                        assert_eq!(view.phase, terminal);
+                        if terminal == LimitReached {
+                            let page = view.page.as_ref().expect("natural cap retains history");
+                            assert_eq!(page.messages, 4096);
+                            assert_eq!(page.rows[0].text, "Final valid row");
+                        } else {
+                            assert!(
+                                view.page.is_none(),
+                                "expired/unavailable history resurfaced"
+                            );
+                        }
+                        assert!(host.can_begin_login());
+                    }
+                    (Stop, ReceivePhase::NeedsVerification) => assert!(host.can_begin_login()),
+                    (Close, ReceivePhase::Unavailable) => {
+                        assert!(matches!(host.snapshot().phase, Phase::Closed));
+                    }
+                    _ => panic!("unexpected final receive phase"),
+                }
+                assert!(!host.begin_receive(&owner));
             }
         });
 }

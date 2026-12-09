@@ -332,9 +332,13 @@ fn editor(
             });
             let mut focus = false;
             let mut input_lost = false;
+            // Enter belongs to the row, not to an individual edit. If the row
+            // can't save yet (or Enter confirms an IME candidate), keep focus.
             if d.original.is_none() || d.group == Group::Word {
                 let input = ui.add(
-                    egui::TextEdit::singleline(&mut d.value.from).hint_text(t("原文", "Original")),
+                    egui::TextEdit::singleline(&mut d.value.from)
+                        .return_key(None)
+                        .hint_text(t("原文", "Original")),
                 );
                 if d.focus {
                     input.request_focus();
@@ -345,8 +349,11 @@ fn editor(
             } else {
                 ui.label(&d.value.from);
             }
-            let to =
-                ui.add(egui::TextEdit::singleline(&mut d.value.to).hint_text(t("读作", "Read as")));
+            let to = ui.add(
+                egui::TextEdit::singleline(&mut d.value.to)
+                    .return_key(None)
+                    .hint_text(t("读作", "Read as")),
+            );
             if d.focus {
                 to.request_focus();
                 d.focus = false;
@@ -496,6 +503,38 @@ mod tests {
         d.original = None;
         d.value = pair("尚未填完", " ");
         assert!(d.command().is_none());
+    }
+    #[test]
+    fn incomplete_new_row_keeps_keyboard_focus_to_finish_or_cancel() {
+        for cancel in [false, true] {
+            let ctx = Context::default();
+            let mut pane = ReadingsPane::default();
+            pane.open(Group::Word, None, 7);
+            let d = pane.draft.as_mut().unwrap();
+            frame(&ctx, d, vec![]);
+            frame(&ctx, d, vec![Event::Text("弹幕".into())]);
+            assert_eq!(d.value, pair("弹幕", ""));
+            let (edit, close) = frame(&ctx, d, vec![key(Key::Enter)]);
+            assert!(edit.is_none() && !close);
+            assert!(ctx.memory(|m| m.focused().is_some()));
+            let mut release = key(Key::Enter);
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            frame(&ctx, d, vec![release]);
+
+            if cancel {
+                let (edit, close) = frame(&ctx, d, vec![key(Key::Escape)]);
+                assert!(edit.is_none() && close);
+            } else {
+                let (edit, close) = frame(&ctx, d, vec![key(Key::Tab)]);
+                assert!(edit.is_none() && !close);
+                frame(&ctx, d, vec![Event::Text("读音".into())]);
+                let (edit, close) = frame(&ctx, d, vec![key(Key::Enter)]);
+                assert!(!close);
+                assert_eq!(edit.unwrap().replacement, Some(pair("弹幕", "读音")));
+            }
+        }
     }
     #[test]
     fn response_needs_new_revision_and_the_expected_value() {
