@@ -1,0 +1,18 @@
+[package]
+name = "danmakuvoice-doubao-auth-window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+danmakuvoice-engine = { path = "../engine" }
+tao = { version = "=0.37.1", default-features = false, features = ["rwh_06"] }
+wry = { version = "=0.57.0", default-features = false, features = ["os-webview"] }
+tempfile = "3"
+url = "2.5"
+zeroize = "1"

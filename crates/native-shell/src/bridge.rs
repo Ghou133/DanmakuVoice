@@ -781,7 +781,7 @@ impl Bridge {
                         let profile = controller.clone();
                         let wake = ctx.clone();
                         runtime.spawn(async move {
-                            request.run(&profile, &wake).await;
+                            request.run(profile, &wake).await;
                         });
                     }
                     Command::ResumeDoubao(revision) => send(Reply::View(
@@ -1472,11 +1472,11 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn begin_doubao(&mut self, revision: u64) {
+    pub(crate) fn begin_doubao(&mut self, revision: u64, web: bool) {
         if self.pending || self.doubao_scan.active() {
             return;
         }
-        let request = self.doubao_scan.start(revision);
+        let request = self.doubao_scan.start(revision, web);
         if let Some(tx) = &self.tx {
             let _ = tx.try_send(Command::DoubaoQr(request));
         }

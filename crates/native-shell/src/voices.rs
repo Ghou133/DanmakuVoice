@@ -83,6 +83,7 @@ pub struct VoicePanel {
 pub enum VoiceAction {
     ResumeDoubao(u64),
     BeginDoubao(u64),
+    WebDoubao(u64),
     Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
     NewDots(String),
@@ -425,6 +426,19 @@ impl VoicePanel {
             witness("doubao-sign-in", &button);
             if button.clicked() {
                 action = Some(VoiceAction::BeginDoubao(revision));
+            }
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(if english {
+                        "Official web sign-in"
+                    } else {
+                        "官方网页登录"
+                    }),
+                )
+                .clicked()
+            {
+                action = Some(VoiceAction::WebDoubao(revision));
             }
         }
         if self.doubao_resume {

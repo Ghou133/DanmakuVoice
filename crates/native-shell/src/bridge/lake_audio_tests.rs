@@ -427,3 +427,75 @@ fn ordinary_doubao_scan_click_reaches_confirmed_sqlite_after_retry() {
 
 #[cfg(windows)]
 mod local_service_tests;
+
+#[test]
+fn ordinary_official_doubao_window_handles_refusal_close_and_confirmed_retry() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = setup(parent.path());
+    let mut lake = Lake::new(parent.path().into());
+    lake.button("还没有声音", false);
+    for (host, success) in [
+        (
+            (|_| Err("合成授权窗打开失败".into())) as crate::doubao_scan::WebHost,
+            false,
+        ),
+        (|_| Ok(false), false),
+        (
+            |login| login.confirm(b"sessionid=official-window-fixture"),
+            true,
+        ),
+    ] {
+        lake.app.bridge.as_mut().unwrap().doubao_scan.fixture_host = Some(host);
+        lake.button("官方网页登录", false);
+        lake.until(|l| !l.app.bridge.as_ref().unwrap().doubao_scan.active());
+        let db = DataStore::open(&path).unwrap();
+        assert_eq!(
+            db.connections()
+                .unwrap()
+                .iter()
+                .any(|c| c.settings.provider() == Provider::Doubao && c.has_credential),
+            success
+        );
+    }
+    lake.until(|l| {
+        l.app
+            .bridge
+            .as_ref()
+            .unwrap()
+            .view
+            .as_ref()
+            .unwrap()
+            .voices
+            .current_name()
+            .is_some()
+    });
+    static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    lake.app.bridge.as_mut().unwrap().doubao_scan.fixture_host = Some(|login| {
+        OPEN.store(true, std::sync::atomic::Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !login.cancelled() {
+            assert!(
+                Instant::now() < deadline,
+                "close failed to cancel authorization"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!login.confirm(b"sessionid=late-fixture")?);
+        Ok(false)
+    });
+    lake.button("官方网页登录", false);
+    lake.until(|_| OPEN.load(std::sync::atomic::Ordering::Acquire));
+    lake.finish();
+    let db = DataStore::open(&path).unwrap();
+    let id = db
+        .connections()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.settings.provider() == Provider::Doubao)
+        .unwrap()
+        .id;
+    assert_eq!(
+        db.connection_credential(&id).unwrap().unwrap().as_bytes(),
+        b"sessionid=official-window-fixture"
+    );
+}

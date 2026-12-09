@@ -5,6 +5,8 @@ use danmakuvoice::{
 use eframe::egui;
 use std::{io::Cursor, sync::mpsc, time::Instant};
 
+pub(crate) type WebHost = fn(&danmakuvoice::app::native_doubao::WebLogin) -> Result<bool, String>;
+
 enum Reply {
     Progress(ScanUpdate),
     Finished(Result<(), String>),
@@ -13,13 +15,36 @@ enum Reply {
 pub(crate) struct Request {
     #[cfg(all(test, feature = "qa-fixtures"))]
     fixture_port: Option<u16>,
+    host: WebHost,
+    web: bool,
     revision: u64,
     cancel: CancellationToken,
     reply: mpsc::Sender<Reply>,
 }
 
 impl Request {
-    pub(crate) async fn run(self, profile: &OfflinePreview, ctx: &egui::Context) {
+    pub(crate) async fn run(self, profile: std::sync::Arc<OfflinePreview>, ctx: &egui::Context) {
+        if self.web {
+            let cancel = self.cancel;
+            let result = tokio::task::spawn_blocking(move || {
+                let login = profile.doubao_web_login(self.revision, &cancel)?;
+                match (self.host)(&login) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err("官方授权已取消 / Official sign-in cancelled".into()),
+                    Err(error) => {
+                        if !login.cancelled() {
+                            login.fail(error.clone());
+                        }
+                        Err(error)
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err("官方授权窗口异常 / Official sign-in interrupted".into()));
+            let _ = self.reply.send(Reply::Finished(result));
+            ctx.request_repaint();
+            return;
+        }
         let update = |progress| {
             self.reply
                 .send(Reply::Progress(progress))
@@ -50,23 +75,32 @@ impl Request {
 
 #[derive(Default)]
 pub(crate) struct Scan {
+    #[cfg(test)]
+    pub(crate) fixture_host: Option<WebHost>,
     #[cfg(all(test, feature = "qa-fixtures"))]
     pub(crate) fixture_port: Option<u16>,
     receiver: Option<mpsc::Receiver<Reply>>,
     cancel: Option<CancellationToken>,
     image: Option<(egui::TextureHandle, Instant)>,
     scanned: bool,
+    web: bool,
     result: Option<Result<(), String>>,
 }
 
 impl Scan {
-    pub(crate) fn start(&mut self, revision: u64) -> Request {
+    pub(crate) fn start(&mut self, revision: u64, web: bool) -> Request {
         self.retire();
+        self.web = web;
         let (reply, receiver) = mpsc::channel();
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         self.receiver = Some(receiver);
+        let host: WebHost = crate::doubao_web::run;
+        #[cfg(test)]
+        let host = self.fixture_host.unwrap_or(host);
         Request {
+            host,
+            web,
             #[cfg(all(test, feature = "qa-fixtures"))]
             fixture_port: self.fixture_port,
             revision,
@@ -134,15 +168,32 @@ impl Scan {
             }
         }
         if self.active() {
-            ui.label(if self.scanned {
+            ui.label(if self.web {
+                tr(
+                    "请在独立官方窗口中完成授权",
+                    "Complete sign-in in the official window",
+                )
+            } else if self.scanned {
                 tr("请在手机上确认登录", "Confirm sign-in on your phone")
             } else if self.image.is_some() {
                 tr("使用豆包扫码", "Scan with Doubao")
             } else {
                 tr("正在准备二维码", "Preparing QR code")
             });
-            if ui.button(tr("取消扫码", "Cancel scan")).clicked() {
-                self.finish(Err(tr("扫码已取消", "Sign-in cancelled").into()));
+            if ui
+                .button(if self.web {
+                    tr("取消授权", "Cancel sign-in")
+                } else {
+                    tr("取消扫码", "Cancel scan")
+                })
+                .clicked()
+            {
+                self.finish(Err(if self.web {
+                    tr("官方授权已取消", "Official sign-in cancelled")
+                } else {
+                    tr("扫码已取消", "Sign-in cancelled")
+                }
+                .into()));
             }
         } else if let Some(result) = &self.result {
             ui.label(match result {
@@ -186,8 +237,10 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         png::ColorType::Rgba => egui::ColorImage::from_rgba_unmultiplied(size, pixels),
         png::ColorType::GrayscaleAlpha => {
             let rgba = pixels
-                .chunks_exact(2)
-                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
                 .collect::<Vec<_>>();
             egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
         }

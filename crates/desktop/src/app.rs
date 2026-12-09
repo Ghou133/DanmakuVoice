@@ -3182,7 +3182,24 @@ impl Application {
         requested_id: Option<&str>,
     ) -> Result<(u64, CancellationToken, bool), String> {
         self.require_network()?;
+        self.reserve_doubao_web(requested_id, None)
+    }
+
+    fn reserve_doubao_web(
+        &self,
+        requested_id: Option<&str>,
+        native: Option<(u64, &CancellationToken)>,
+    ) -> Result<(u64, CancellationToken, bool), String> {
         let mut state = self.lock()?;
+        if let Some((revision, cancel)) = native
+            && (!state.saved_account_qr
+                || cancel.is_cancelled()
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != revision)
+        {
+            return Err("当前档案或声音设置已变更 / Profile or settings unavailable".into());
+        }
         if state.reconfiguring {
             return Err("正在应用设置，请稍候".into());
         }
@@ -3206,7 +3223,7 @@ impl Application {
         state.doubao_web_cancel.cancel();
         state.doubao_web_generation = state.doubao_web_generation.wrapping_add(1).max(1);
         let generation = state.doubao_web_generation;
-        let cancel = CancellationToken::new();
+        let cancel = native.map_or_else(CancellationToken::new, |(_, c)| c.child_token());
         state.doubao_web_cancel = cancel.clone();
         state.doubao_web_connection = Some(id);
         state.doubao_web_login = DoubaoWebLoginView {
@@ -3224,10 +3241,21 @@ impl Application {
         generation: u64,
         cookie: &[u8],
     ) -> Result<bool, String> {
+        self.complete_doubao_web_at(generation, cookie, None)
+    }
+
+    fn complete_doubao_web_at(
+        &self,
+        generation: u64,
+        cookie: &[u8],
+        revision: Option<u64>,
+    ) -> Result<bool, String> {
         let cookie_text = std::str::from_utf8(cookie).map_err(|_| "豆包登录信息无效".to_owned())?;
         dobao::validate_cookie_header(cookie_text).map_err(display)?;
         let mut state = self.lock()?;
         if state.shutdown.is_cancelled()
+            || revision
+                .is_some_and(|rev| state.config_revision != rev || state.config_snapshot.is_none())
             || state.doubao_web_generation != generation
             || state.doubao_web_cancel.is_cancelled()
         {
