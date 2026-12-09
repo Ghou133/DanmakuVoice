@@ -50,12 +50,14 @@ impl ReadingsView {
     }
 }
 struct Draft {
+    generation: u64,
     group: Group,
     original: Option<Pair>,
     value: Pair,
     focus: bool,
     had_focus: bool,
     composing: bool,
+    discard_pressed: bool,
     revision: u64,
 }
 impl Draft {
@@ -89,6 +91,7 @@ pub enum Leave {
 pub struct ReadingsPane {
     query: String,
     draft: Option<Draft>,
+    draft_generation: u64,
     pending: Option<ReadingEdit>,
     failed: bool,
 }
@@ -147,13 +150,16 @@ impl ReadingsPane {
             from: String::new(),
             to: String::new(),
         });
+        self.draft_generation = self.draft_generation.wrapping_add(1);
         self.draft = Some(Draft {
+            generation: self.draft_generation,
             group,
             original,
             value,
             focus: true,
             had_focus: false,
             composing: false,
+            discard_pressed: false,
             revision,
         });
         self.failed = false;
@@ -174,6 +180,7 @@ impl ReadingsPane {
         if enabled {
             self.settle(v);
         }
+        let editor_enabled = enabled && self.pending.is_none();
         let mut selected = None;
         let mut command = None;
         let mut close = false;
@@ -213,7 +220,7 @@ impl ReadingsPane {
                             ui,
                             self.draft.as_mut().unwrap(),
                             english,
-                            enabled,
+                            editor_enabled,
                             self.failed,
                             v.revision,
                         );
@@ -228,7 +235,7 @@ impl ReadingsPane {
                                 ui,
                                 self.draft.as_mut().unwrap(),
                                 english,
-                                enabled,
+                                editor_enabled,
                                 self.failed,
                                 v.revision,
                             );
@@ -287,7 +294,8 @@ impl ReadingsPane {
                             "原行已变动，草稿仍在。",
                             "The original row changed. Your draft is retained.",
                         ));
-                        let (c, x) = editor(ui, d, english, enabled, self.failed, v.revision);
+                        let (c, x) =
+                            editor(ui, d, english, editor_enabled, self.failed, v.revision);
                         if c.is_some() {
                             command = c;
                         }
@@ -322,8 +330,9 @@ fn editor(
     let t = |zh, en| if english { en } else { zh };
     let mut command = None;
     let mut close = false;
-    ui.push_id((d.group.key(), "inline"), |ui| {
+    ui.push_id((d.group.key(), "inline", d.generation), |ui| {
         ui.add_enabled_ui(enabled, |ui| {
+            let composing_before_input = d.composing;
             let (enter_key, escape_key) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::Enter),
@@ -332,6 +341,7 @@ fn editor(
             });
             let mut focus = false;
             let mut input_lost = false;
+            let mut from_id = None;
             // Enter belongs to the row, not to an individual edit. If the row
             // can't save yet (or Enter confirms an IME candidate), keep focus.
             if d.original.is_none() || d.group == Group::Word {
@@ -340,6 +350,7 @@ fn editor(
                         .return_key(None)
                         .hint_text(t("原文", "Original")),
                 );
+                from_id = Some(input.id);
                 if d.focus {
                     input.request_focus();
                     d.focus = false;
@@ -377,8 +388,39 @@ fn editor(
                     }
                 });
             }
+            // A platform can end its composition without forwarding a clear
+            // or commit. Preedit is already in the text buffer: never infer
+            // a save from blur or guess which part of the draft was committed.
+            // Keep a pressed Discard alive until release even if the IME sends
+            // its final event in response to the button taking focus.
+            let discard_in_progress = d.discard_pressed;
+            let show_composition_discard =
+                composing_before_input || d.composing || discard_in_progress;
+            if show_composition_discard {
+                let discard = ui.button(t("放弃未保存草稿", "Discard unsaved draft"));
+                d.discard_pressed = enabled && discard.is_pointer_button_down_on();
+                if enabled && discard.clicked() {
+                    ui.memory_mut(|memory| {
+                        for id in [from_id, Some(to.id)].into_iter().flatten() {
+                            if memory.owns_ime_events(id) {
+                                memory.interrupt_ime();
+                                memory.surrender_focus(id);
+                            }
+                        }
+                    });
+                    ui.ctx().request_repaint();
+                    close = true;
+                    return;
+                }
+            }
             // Commit the whole row, not when tabbing between its two fields.
-            if enabled && !ime_event && !d.composing && !failed {
+            if enabled
+                && !ime_event
+                && !d.composing
+                && !failed
+                && !discard_in_progress
+                && !d.discard_pressed
+            {
                 let escape = (d.had_focus || focus || input_lost) && escape_key;
                 let enter = (focus || input_lost) && enter_key;
                 if escape {
@@ -394,7 +436,7 @@ fn editor(
                 }
             }
             d.had_focus = focus;
-            if failed {
+            if failed && !show_composition_discard {
                 ui.weak(t(
                     "未保存。请核对再重试；原行已变动时，请放下草稿后重新打开。",
                     "Not saved. Review and retry. If the original row changed, discard the draft and reopen it.",
@@ -427,12 +469,14 @@ mod tests {
     }
     fn new_draft() -> Draft {
         Draft {
+            generation: 0,
             group: Group::Viewer,
             original: Some(pair("观众", "旧读法")),
             value: pair("观众", "新读法"),
             focus: true,
             had_focus: false,
             composing: false,
+            discard_pressed: false,
             revision: 7,
         }
     }
@@ -536,6 +580,156 @@ mod tests {
             }
         }
     }
+
+    fn pane_frame(
+        ctx: &Context,
+        pane: &mut ReadingsPane,
+        view: &ReadingsView,
+        enabled: bool,
+        events: Vec<Event>,
+    ) -> (Option<ReadingEdit>, Option<egui::Pos2>) {
+        fn discard_at(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Discard unsaved draft" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(discard_at),
+                _ => None,
+            }
+        }
+        let mut command = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420., 360.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| command = pane.show(ui, view, true, enabled),
+        );
+        out.textures_delta.clear();
+        let button = out.shapes.iter().find_map(|entry| discard_at(&entry.shape));
+        (command, button)
+    }
+
+    fn pointer(at: egui::Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn explicit_discard_recovers_unfinished_preedit_without_saving_it() {
+        for ime_confirms_on_click in [false, true] {
+            let ctx = Context::default();
+            let original = pair("观众", "旧读法");
+            let mut view = ReadingsView {
+                revision: 7,
+                ..Default::default()
+            };
+            view.groups[0].push(original.clone());
+            let mut pane = ReadingsPane::default();
+            pane.open(Group::Viewer, Some(original.clone()), view.revision);
+            let (_, absent) = pane_frame(&ctx, &mut pane, &view, true, vec![]);
+            assert!(absent.is_none());
+            let old_focus = ctx.memory(|m| m.focused()).unwrap();
+            let (intent, discard) = pane_frame(
+                &ctx,
+                &mut pane,
+                &view,
+                true,
+                vec![Event::Ime(ImeEvent::Preedit {
+                    text: "候选".into(),
+                    active_range_chars: None,
+                })],
+            );
+            assert!(intent.is_none());
+            let draft = pane.draft.as_ref().unwrap();
+            assert!(draft.composing && draft.value.to.contains("候选"));
+            let discard = discard.expect("explicit way out with preedit in the buffer");
+            let (intent, _) = pane_frame(&ctx, &mut pane, &view, true, vec![key(Key::Enter)]);
+            assert!(intent.is_none() && pane.pending.is_none());
+            assert!(matches!(pane.leave(&view), Leave::Stay));
+
+            let mut press = pointer(discard, true);
+            if ime_confirms_on_click {
+                press.push(Event::Ime(ImeEvent::Commit("迟到确认".into())));
+            }
+            let (intent, _) = pane_frame(&ctx, &mut pane, &view, true, press);
+            assert!(intent.is_none() && pane.pending.is_none());
+            let draft = pane
+                .draft
+                .as_ref()
+                .expect("pointer press is not a discard yet");
+            assert!(draft.discard_pressed);
+            assert_eq!(draft.composing, !ime_confirms_on_click);
+            let (intent, _) = pane_frame(&ctx, &mut pane, &view, true, pointer(discard, false));
+            assert!(intent.is_none() && pane.pending.is_none() && pane.draft.is_none());
+            assert_ne!(ctx.memory(|m| m.focused()), Some(old_focus));
+            assert!(matches!(pane.leave(&view), Leave::Close));
+
+            pane.open(Group::Viewer, Some(original.clone()), view.revision);
+            let (_, absent) = pane_frame(&ctx, &mut pane, &view, true, vec![]);
+            assert!(absent.is_none());
+            let next_focus = ctx
+                .memory(|m| m.focused())
+                .expect("fresh text editor owns focus");
+            assert_ne!(old_focus, next_focus);
+            assert_eq!(pane.draft.as_ref().unwrap().value, original);
+            let (intent, _) = pane_frame(
+                &ctx,
+                &mut pane,
+                &view,
+                true,
+                vec![Event::Ime(ImeEvent::Commit("完成".into()))],
+            );
+            assert!(intent.is_none());
+            let (intent, _) = pane_frame(&ctx, &mut pane, &view, true, vec![key(Key::Enter)]);
+            let intent = intent.expect("ordinary deliberate Enter still saves after recovery");
+            assert_eq!(intent.original, Some(original));
+            let value = intent.replacement.unwrap().to;
+            assert!(
+                value.contains("完成") && !value.contains("候选") && !value.contains("迟到确认")
+            );
+        }
+    }
+
+    #[test]
+    fn discard_widget_cannot_remove_a_draft_while_write_controls_are_disabled() {
+        let ctx = Context::default();
+        let view = ReadingsView::default();
+        let mut draft = new_draft();
+        draft.composing = true;
+        let receipt = draft.command().unwrap();
+        let mut pane = ReadingsPane {
+            draft: Some(draft),
+            pending: Some(receipt.clone()),
+            ..Default::default()
+        };
+        let (_, label) = pane_frame(&ctx, &mut pane, &view, false, vec![]);
+        let at = label.expect("disabled control is visible but inert");
+        for pressed in [true, false] {
+            let (intent, _) = pane_frame(&ctx, &mut pane, &view, false, pointer(at, pressed));
+            assert!(intent.is_none());
+        }
+        assert!(pane.draft.as_ref().unwrap().composing);
+        let pending = pane
+            .pending
+            .as_ref()
+            .expect("write still waiting for acknowledgement");
+        assert_eq!(pending.revision, receipt.revision);
+        assert_eq!(pending.original, receipt.original);
+        assert_eq!(pending.replacement, receipt.replacement);
+    }
+
     #[test]
     fn response_needs_new_revision_and_the_expected_value() {
         let source = json!({"config_revision":6,"rules":{"user_words":[],"message_words":[{"from":"待改","to":"旧"}],"emote_words":[]}});
