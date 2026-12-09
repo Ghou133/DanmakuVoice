@@ -1025,3 +1025,6 @@ mod tests {
         assert!(matches!(p.leave(&v), Leave::Stay));
     }
 }
+
+#[cfg(test)]
+mod exit_tests;
