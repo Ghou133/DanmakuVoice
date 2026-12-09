@@ -30,6 +30,7 @@ pub use app::native_bili_qr::{
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
 pub use app::native_console;
+pub use app::native_fish;
 pub use app::native_room::{
     NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomSession, NativeRoomUpdates,
 };

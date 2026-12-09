@@ -15,6 +15,7 @@ pub use moderation::{ViewerAction, ViewerTarget};
 pub mod native_bili_qr;
 #[path = "native_doubao.rs"]
 pub mod native_doubao;
+pub mod native_fish;
 #[path = "native_room.rs"]
 pub mod native_room;
 #[path = "preview_bindings.rs"]
@@ -4338,6 +4339,19 @@ impl Application {
         Fut: std::future::Future<Output = Result<(), String>>,
     {
         self.require_network()?;
+        self.store_verified_fish(payload, None, verify).await
+    }
+
+    async fn store_verified_fish<F, Fut>(
+        &self,
+        payload: &mut Value,
+        revision: Option<u64>,
+        verify: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(Zeroizing<String>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         let secret = match payload.get_mut("credential").map(Value::take) {
             Some(Value::String(value)) if !value.is_empty() => Zeroizing::new(value),
             _ => return Err("请先填写 Fish Audio API Key".into()),
@@ -4353,6 +4367,9 @@ impl Application {
         // and migration. Their completed changes must win over a late login.
         if state.generation != generation || state.reconfiguring || state.stopping {
             return Err("Fish Audio 登录已取消，请重新连接账号".into());
+        }
+        if let Some(rev) = revision {
+            native_fish::check(&state, rev)?;
         }
         let existing = state
             .store
@@ -4395,6 +4412,10 @@ impl Application {
 
     async fn lookup_fish_voice(&self, payload: &Value) -> Result<Value, String> {
         self.require_network()?;
+        self.read_fish_model(payload).await
+    }
+
+    async fn read_fish_model(&self, payload: &Value) -> Result<Value, String> {
         let connection_id = required_str(payload, "connection_id")?;
         let voice_id =
             fish::normalize_voice_id(required_str(payload, "id_or_url")?).map_err(display)?;
