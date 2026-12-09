@@ -1,6 +1,7 @@
 //! Two-step restore into the temporary offline profile.
 use super::{ConfigurationExport, Controller};
 use crate::OfflinePreview;
+use danmakuvoice_engine::{legacy, migration};
 use serde_json::Value;
 use std::{fs::File, io::Read, path::Path};
 
@@ -17,17 +18,43 @@ pub struct RestoreSummary {
 pub struct PreparedRestore {
     instance_id: uuid::Uuid,
     revision: u64,
-    backup: ConfigurationExport,
+    source: ReviewedSource,
+    rule_changes: Vec<String>,
+    live_conflict: Option<String>,
+}
+
+enum ReviewedSource {
+    Backup(ConfigurationExport),
+    Legacy(
+        std::path::PathBuf,
+        legacy::LegacyPreview,
+        migration::LegacyImportOptions,
+    ),
 }
 
 impl PreparedRestore {
-    pub fn summary(&self) -> RestoreSummary {
-        RestoreSummary {
-            format: self.backup.format_version,
-            connections: self.backup.connections.len(),
-            presets: self.backup.presets.len(),
-            bindings: self.backup.bindings.len(),
+    pub fn existing_settings(&self) -> (&[String], Option<&str>) {
+        (&self.rule_changes, self.live_conflict.as_deref())
+    }
+    pub fn legacy_selection(
+        &mut self,
+    ) -> Option<(&legacy::LegacyPreview, &mut migration::LegacyImportOptions)> {
+        match &mut self.source {
+            ReviewedSource::Legacy(_, review, options) => Some((review, options)),
+            _ => None,
         }
+    }
+
+    pub fn summary(&self) -> Option<RestoreSummary> {
+        let ReviewedSource::Backup(backup) = &self.source else {
+            return None;
+        };
+        Some(RestoreSummary {
+            format: backup.format_version,
+            connections: backup.connections.len(),
+            presets: backup.presets.len(),
+            bindings: backup.bindings.len(),
+        })
     }
 }
 
@@ -37,6 +64,7 @@ fn require_revision(state: &Controller, revision: u64) -> Result<(), String> {
         || state.shutdown.is_cancelled()
         || state.reconfiguring
         || state.connecting
+        || state.audition_starting
         || state.live.is_some()
         || state.stopping
         || state.scheduler.as_ref().is_some_and(|scheduler| {
@@ -58,6 +86,72 @@ fn require_revision(state: &Controller, revision: u64) -> Result<(), String> {
 }
 
 impl OfflinePreview {
+    pub async fn prepare_legacy_import(
+        &self,
+        revision: u64,
+        path: &Path,
+    ) -> Result<PreparedRestore, String> {
+        let _serialize = self.changes.lock().await;
+        require_revision(&*self.app.lock()?, revision)?;
+        #[cfg(windows)]
+        if !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err("请选择本机旧版配置文件".into());
+        }
+        if !path.is_absolute() || !path.is_file() {
+            return Err("请选择旧版配置文件".into());
+        }
+        let review = legacy::preview_legacy_config_file(path).map_err(|_| "无法预览旧版配置")?;
+        if review
+            .warnings
+            .iter()
+            .any(|warning| warning.path == "format_version")
+        {
+            return Err("本版配置请使用备份恢复".into());
+        }
+        let state = self.app.lock()?;
+        require_revision(&state, revision)?;
+        let current = state.store.load_rules().map_err(|_| "无法读取现有规则")?;
+        let mut rule_changes = Vec::new();
+        if current != Default::default() {
+            let old = serde_json::to_value(current).map_err(|_| "无法比较规则")?;
+            let new = serde_json::to_value(&review.rules).map_err(|_| "无法比较规则")?;
+            if let Some(fields) = old.as_object() {
+                rule_changes.extend(fields.keys().filter(|key| old[*key] != new[*key]).cloned());
+            }
+            if rule_changes.is_empty() {
+                rule_changes.push("rules".into());
+            }
+        }
+        let live = state
+            .store
+            .load_live_settings()
+            .map_err(|_| "无法读取直播设置")?;
+        let live_conflict = (live != Default::default()).then(|| {
+            let room = |value: Option<u64>| value.map_or_else(|| "—".into(), |id| id.to_string());
+            format!(
+                "{} → {} · {} ({}/{}/{} s) → {} ({}/{}/{} s)",
+                room(live.room_id),
+                room(review.room_id),
+                live.gift_merge.enabled,
+                live.gift_merge.initial_seconds,
+                live.gift_merge.increment_seconds,
+                live.gift_merge.maximum_seconds,
+                review.gift_merge.enabled,
+                review.gift_merge.initial_seconds,
+                review.gift_merge.increment_seconds,
+                review.gift_merge.maximum_seconds
+            )
+        });
+        Ok(PreparedRestore {
+            instance_id: self.instance_id,
+            revision,
+            source: ReviewedSource::Legacy(path.into(), review, Default::default()),
+            rule_changes,
+            live_conflict,
+        })
+    }
+
     pub async fn prepare_restore(
         &self,
         revision: u64,
@@ -88,7 +182,9 @@ impl OfflinePreview {
         Ok(PreparedRestore {
             instance_id: self.instance_id,
             revision,
-            backup,
+            source: ReviewedSource::Backup(backup),
+            rule_changes: Vec::new(),
+            live_conflict: None,
         })
     }
 
@@ -102,9 +198,31 @@ impl OfflinePreview {
             require_revision(&state, prepared.revision)?;
             // Storage checks the complete import transaction against the current
             // database, including managed sound IDs. Keep backup contents out of errors.
-            state
-                .restore_configuration(&prepared.backup)
-                .map_err(|_| "恢复失败，请检查备份内容与所需音效素材")?;
+            match prepared.source {
+                ReviewedSource::Backup(backup) => {
+                    state
+                        .restore_configuration(&backup)
+                        .map_err(|_| "恢复失败，请检查备份内容与所需音效素材")?;
+                }
+                ReviewedSource::Legacy(path, review, options) => {
+                    if !(options.import_rules
+                        || options.import_connections
+                        || options.import_live_settings
+                        || options.import_pending_bindings)
+                    {
+                        return Err("请先选择要导入的项目".into());
+                    }
+                    migration::apply_confirmed_legacy_import_with_finalize(
+                        &mut state.store,
+                        &path,
+                        &review,
+                        &options,
+                        |store| Controller::ensure_first_default_in(store, None),
+                    )
+                    .map_err(|_| "旧版导入失败，请重新核对文件、选择和现有设置")?;
+                    state.config_snapshot = None;
+                }
+            }
         }
         self.app.snapshot()
     }
@@ -122,6 +240,65 @@ mod tests {
         preview.snapshot_since(None).unwrap()["config_revision"]
             .as_u64()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn legacy_review_is_opt_in_and_rechecks_selected_source() {
+        let preview = OfflinePreview::open().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("config.json");
+        let write =
+            |room| fs::write(&source, json!({"BiliService":{"RoomId":room}}).to_string()).unwrap();
+        write(42);
+        let rev = revision(&preview);
+        let prepare = || preview.prepare_legacy_import(rev, &source);
+        drop(prepare().await.unwrap());
+        assert!(
+            preview
+                .restore_prepared(prepare().await.unwrap())
+                .await
+                .is_err()
+        );
+        let room = || {
+            preview
+                .app
+                .lock()
+                .unwrap()
+                .store
+                .load_live_settings()
+                .unwrap()
+                .room_id
+        };
+        let original = room();
+        let mut stale = prepare().await.unwrap();
+        stale.legacy_selection().unwrap().1.import_live_settings = true;
+        write(43);
+        assert!(preview.restore_prepared(stale).await.is_err());
+        assert_eq!(room(), original);
+        let mut ready = prepare().await.unwrap();
+        ready.legacy_selection().unwrap().1.import_live_settings = true;
+        preview.restore_prepared(ready).await.unwrap();
+        assert_eq!(room(), Some(43));
+        write(44);
+        let next = revision(&preview);
+        let mut conflict = preview.prepare_legacy_import(next, &source).await.unwrap();
+        assert!(conflict.existing_settings().1.is_some());
+        conflict.legacy_selection().unwrap().1.import_live_settings = true;
+        assert!(preview.restore_prepared(conflict).await.is_err());
+        assert_eq!(room(), Some(43));
+        let mut accepted = preview.prepare_legacy_import(next, &source).await.unwrap();
+        let (_, options) = accepted.legacy_selection().unwrap();
+        options.import_live_settings = true;
+        options.replace_existing_live_settings = true;
+        preview.restore_prepared(accepted).await.unwrap();
+        assert_eq!(room(), Some(44));
+        let backup = preview.export_configuration_preview().await.unwrap();
+        assert!(
+            preview
+                .prepare_legacy_import(revision(&preview), backup.path())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -191,7 +368,7 @@ mod tests {
         fs::write(file.path(), &reviewed).unwrap();
         let start = revision(&preview);
         let prepared = preview.prepare_restore(start, file.path()).await.unwrap();
-        assert_eq!(prepared.summary().connections, connections.len());
+        assert_eq!(prepared.summary().unwrap().connections, connections.len());
         let read = || DataStore::open(preview._profile.path()).unwrap();
         assert!(
             !read()

@@ -140,6 +140,7 @@ enum Command {
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
     PrepareRestore(u64, PathBuf),
+    PrepareLegacy(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
     ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
@@ -563,6 +564,11 @@ impl Bridge {
                     Command::PrepareRestore(revision, path) => send(Reply::RestorePrepared(
                         runtime
                             .block_on(controller.prepare_restore(revision, &path))
+                            .map(Box::new),
+                    )),
+                    Command::PrepareLegacy(revision, path) => send(Reply::RestorePrepared(
+                        runtime
+                            .block_on(controller.prepare_legacy_import(revision, &path))
                             .map(Box::new),
                     )),
                     Command::ApplyRestore(prepared) => send(Reply::Restored(
@@ -1211,6 +1217,14 @@ impl Bridge {
             return false;
         }
         self.queue_change(Command::PrepareRestore(revision, path));
+        self.pending
+    }
+
+    pub fn prepare_legacy(&mut self, revision: u64, path: PathBuf) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.queue_change(Command::PrepareLegacy(revision, path));
         self.pending
     }
 

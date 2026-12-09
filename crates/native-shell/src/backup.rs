@@ -26,6 +26,7 @@ enum RestoreStatus {
 
 pub enum RestoreAction {
     Choose,
+    ChooseLegacy,
     Confirm(Box<PreparedRestore>),
 }
 
@@ -103,29 +104,116 @@ impl BackupPane {
     ) -> Option<RestoreAction> {
         let tr = |zh, en| if english { en } else { zh };
         ui.separator();
-        match &self.restore {
+        match &mut self.restore {
             RestoreStatus::Checking => {
                 ui.label(tr("正在读取配置备份…", "Reading the configuration backup…"));
             }
             RestoreStatus::Ready(prepared) => {
-                let summary = prepared.summary();
-                ui.label(format!(
-                    "{} v{} · {} {} · {} {} · {} {}",
-                    tr("备份", "Backup"),
-                    summary.format,
-                    summary.connections,
-                    tr("连接", "connections"),
-                    summary.presets,
-                    tr("声音", "voices"),
-                    summary.bindings,
-                    tr("绑定", "bindings")
-                ));
-                ui.label(tr(
+                let mut selected = true;
+                let (rules, live) = prepared.existing_settings();
+                let rules_conflict = !rules.is_empty();
+                let live_conflict = live.is_some();
+                if rules_conflict {
+                    ui.label(format!(
+                        "{}: {}",
+                        tr("现有规则差异", "Existing rule differences"),
+                        rules.join(", ")
+                    ));
+                }
+                if let Some(diff) = live {
+                    ui.label(format!(
+                        "{}: {}",
+                        tr("直播设置差异", "Live settings differences"),
+                        diff
+                    ));
+                }
+                if let Some(summary) = prepared.summary() {
+                    ui.label(format!(
+                        "{} v{} · {} {} · {} {} · {} {}",
+                        tr("备份", "Backup"),
+                        summary.format,
+                        summary.connections,
+                        tr("连接", "connections"),
+                        summary.presets,
+                        tr("声音", "voices"),
+                        summary.bindings,
+                        tr("绑定", "bindings")
+                    ));
+                    ui.label(tr(
                     "恢复会覆盖本次预览的规则及匹配设置。应用会先创建回滚备份。",
                     "Restoring replaces the rules and matching settings in this preview. A rollback backup is made first.",
                 ));
+                } else if let Some((review, options)) = prepared.legacy_selection() {
+                    ui.label(tr(
+                        "仅导入勾选的旧版项目；不会导入登录信息。",
+                        "Only checked legacy items are imported. Sign-in data is excluded.",
+                    ));
+                    if let Some(room) = review.room_id {
+                        ui.label(format!("{}: {room}", tr("房间", "Room")));
+                    }
+                    let live = ui.checkbox(
+                        &mut options.import_live_settings,
+                        tr("直播设置", "Live settings"),
+                    );
+                    witness("legacy-live", &live);
+                    ui.checkbox(&mut options.import_rules, tr("播报规则", "Rules"));
+                    ui.checkbox(
+                        &mut options.import_connections,
+                        tr("服务连接", "Connections"),
+                    );
+                    ui.checkbox(
+                        &mut options.import_pending_bindings,
+                        tr("待确认绑定", "Pending bindings"),
+                    );
+                    if options.import_rules {
+                        egui::ScrollArea::vertical()
+                            .max_height(100.)
+                            .show(ui, |ui| {
+                                for sound in &review.sounds {
+                                    let mut checked = options
+                                        .selected_sound_ids
+                                        .contains(&sound.preview_asset_id);
+                                    if ui.checkbox(&mut checked, &sound.trigger).changed() {
+                                        if checked {
+                                            options
+                                                .selected_sound_ids
+                                                .push(sound.preview_asset_id.clone());
+                                        } else {
+                                            options
+                                                .selected_sound_ids
+                                                .retain(|id| id != &sound.preview_asset_id);
+                                        }
+                                    }
+                                }
+                            });
+                    } else {
+                        options.selected_sound_ids.clear();
+                    }
+                    selected = options.import_live_settings
+                        || options.import_rules
+                        || options.import_connections
+                        || options.import_pending_bindings;
+                    if options.import_rules && rules_conflict {
+                        ui.checkbox(
+                            &mut options.replace_existing_rules,
+                            tr("覆盖现有规则", "Replace existing rules"),
+                        );
+                        selected &= options.replace_existing_rules;
+                    } else {
+                        options.replace_existing_rules = false;
+                    }
+                    if options.import_live_settings && live_conflict {
+                        ui.checkbox(
+                            &mut options.replace_existing_live_settings,
+                            tr("覆盖现有直播设置", "Replace existing live settings"),
+                        );
+                        selected &= options.replace_existing_live_settings;
+                    } else {
+                        options.replace_existing_live_settings = false;
+                    }
+                }
                 let confirm = ui.add_enabled(
-                    enabled,
+                    enabled && selected,
                     egui::Button::new(tr("确认恢复", "Confirm restore")),
                 );
                 witness("confirm", &confirm);
@@ -164,6 +252,18 @@ impl BackupPane {
                 if choose.clicked() {
                     return Some(RestoreAction::Choose);
                 }
+                let legacy = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(tr("选择旧版配置", "Choose legacy configuration")),
+                );
+                witness("legacy", &legacy);
+                if legacy.clicked() {
+                    return Some(RestoreAction::ChooseLegacy);
+                }
+                ui.label(tr(
+                    "离线预览不更改 Windows 开机启动设置。",
+                    "Offline preview does not change Windows startup settings.",
+                ));
             }
         }
         None
@@ -396,6 +496,48 @@ mod tests {
                 .text
                 .contains("Preview configuration restored")
         );
+    }
+
+    #[test]
+    fn legacy_picker_requires_review_selection_and_confirmation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let preview = danmakuvoice::OfflinePreview::open().unwrap();
+        let revision = preview.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        std::fs::write(&path, r#"{"BiliService":{"RoomId":42}}"#).unwrap();
+        let mut pane = BackupPane::default();
+        assert!(matches!(
+            click(&mut pane, "legacy", true).restore,
+            Some(RestoreAction::ChooseLegacy)
+        ));
+        let prepare = || {
+            Box::new(
+                runtime
+                    .block_on(preview.prepare_legacy_import(revision, &path))
+                    .unwrap(),
+            )
+        };
+        pane.checking_restore();
+        pane.finish_restore(RestoreReply::Prepared(Ok(prepare())));
+        assert!(click(&mut pane, "confirm", true).restore.is_none());
+        assert!(click(&mut pane, "legacy-live", true).restore.is_none());
+        assert!(click(&mut pane, "cancel", true).restore.is_none());
+        pane.checking_restore();
+        pane.finish_restore(RestoreReply::Prepared(Ok(prepare())));
+        assert!(click(&mut pane, "confirm", true).restore.is_none());
+        click(&mut pane, "legacy-live", true);
+        let Some(RestoreAction::Confirm(prepared)) = click(&mut pane, "confirm", true).restore
+        else {
+            panic!("missing explicit confirmation")
+        };
+        runtime
+            .block_on(preview.restore_prepared(*prepared))
+            .unwrap();
     }
 
     #[test]

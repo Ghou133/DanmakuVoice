@@ -171,27 +171,49 @@ pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
 /// Called only from the user's explicit startup setting. It touches this
 /// application's HKCU Run value and never requests administrator access.
 pub fn set_enabled(exe: &Path, data_dir: &Path, enabled: bool) -> io::Result<()> {
-    if crate::package::installed_root()
-        .map_err(io::Error::other)?
-        .is_some()
-    {
-        let task = store_task()?;
-        if enabled {
-            let state = task
-                .RequestEnableAsync()
-                .map_err(io::Error::other)?
-                .join()
-                .map_err(io::Error::other)?;
-            if !store_enabled(state) {
-                return Err(io::Error::other(
-                    "Windows 已禁用开机启动，请在系统设置的「应用 → 启动」中允许 [DV-X16]",
-                ));
-            }
-        } else {
-            task.Disable().map_err(io::Error::other)?;
-        }
-        return Ok(());
+    route_preference(
+        crate::package::installed_root()
+            .map_err(io::Error::other)?
+            .is_some(),
+        enabled,
+        set_store_preference,
+        |enabled| set_portable_preference(exe, data_dir, enabled),
+    )
+}
+
+fn route_preference(
+    packaged: bool,
+    enabled: bool,
+    store: impl FnOnce(bool) -> io::Result<()>,
+    portable: impl FnOnce(bool) -> io::Result<()>,
+) -> io::Result<()> {
+    if packaged {
+        store(enabled)
+    } else {
+        portable(enabled)
     }
+}
+
+fn set_store_preference(enabled: bool) -> io::Result<()> {
+    let task = store_task()?;
+    if enabled {
+        let state = task
+            .RequestEnableAsync()
+            .map_err(io::Error::other)?
+            .join()
+            .map_err(io::Error::other)?;
+        if !store_enabled(state) {
+            return Err(io::Error::other(
+                "Windows 已禁用开机启动，请在系统设置的「应用 → 启动」中允许 [DV-X16]",
+            ));
+        }
+    } else {
+        task.Disable().map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+fn set_portable_preference(exe: &Path, data_dir: &Path, enabled: bool) -> io::Result<()> {
     // Portable copies and isolated --data-dir sessions share the HKCU Run key
     // name. Turning startup off in one copy must not remove another copy's
     // opt-in entry.
@@ -250,6 +272,32 @@ fn store_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_startup_routes_do_not_fall_back_or_touch_windows() {
+        for enabled in [false, true] {
+            route_preference(
+                false,
+                enabled,
+                |_| panic!("Store called"),
+                |value| {
+                    assert_eq!(value, enabled);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let denied = route_preference(
+                true,
+                enabled,
+                |value| {
+                    assert_eq!(value, enabled);
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic"))
+                },
+                |_| panic!("Registry fallback"),
+            );
+            assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
 
     #[test]
     fn startup_line_quotes_spaces_and_trailing_backslash() {
