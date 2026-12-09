@@ -4297,6 +4297,7 @@ mod tests {
             master_volume: 0.65,
             muted: true,
             onboarding_done: true,
+            native_welcome_dismissed: true,
             broadcaster_uid: Some(42),
             authenticated: false,
             tts_enabled: false,
@@ -4544,6 +4545,7 @@ mod tests {
         assert_eq!(old.appearance, AppearancePreference::Dark);
         assert_eq!(old.language, LanguagePreference::Chinese);
         assert!(old.onboarding_done);
+        assert!(!old.native_welcome_dismissed);
         assert!(old.tts_enabled);
         assert!(!old.muted);
         assert!(!old.authenticated);
