@@ -186,6 +186,8 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
     lake.button("取消试听", false);
     assert!(lake.result().unwrap_err().contains("取消"));
     assert_eq!(lake.pcm.queued_samples(), 0);
+    lake.button("播放测试音", false);
+    assert!(lake.audio().iter().any(|sample| sample.abs() > 0.001));
     lake.finish();
     let prefs = DataStore::open(&path)
         .unwrap()
