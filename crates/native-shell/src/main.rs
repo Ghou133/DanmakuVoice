@@ -849,6 +849,9 @@ impl eframe::App for App {
             if let Some(result) = b.alias_reply.take()
                 && let Some(view) = &b.view
             {
+                if result.is_err() {
+                    self.history.cancel_mention();
+                }
                 self.aliases.settle(result, view.revision);
             }
             if let Some((id, result)) = b.reference_reply.take()
@@ -1387,6 +1390,22 @@ impl eframe::App for App {
                     if let Some((seq, name)) = self.history.alias_target(&v.history) {
                         self.aliases.show(&mut child, v, seq, name);
                     }
+                    if !self.drawer
+                        && !self.voice_open
+                        && !self.options.setup
+                        && b.login.is_some()
+                        && let Some(chat) = &v.chat
+                        && let Some(name) = self.history.mention_control(
+                            &mut child,
+                            v,
+                            &mut self.aliases,
+                            !b.pending,
+                        )
+                    {
+                        b.chat.mention(chat, &name);
+                        self.options.deep = false;
+                        ctx.request_repaint();
+                    }
                     let binding = self.history.binding_control(&mut child, v, !b.pending);
                     if let Some(edit) = binding {
                         b.edit_viewer_voice(edit);
@@ -1420,6 +1439,9 @@ impl eframe::App for App {
                 }
             }
             let mut want_drawer = self.drawer;
+            if !self.options.deep || self.drawer || self.voice_open || self.options.setup {
+                self.history.cancel_mention();
+            }
             if !self.drawer
                 && !self.voice_open
                 && !scene.deep

@@ -125,3 +125,71 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
     cleanup.finish(Duration::from_secs(3)).unwrap();
     assert_eq!(platform.finish(), vec!["/msg/send"; 3]);
 }
+
+#[test]
+fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() {
+    let platform = Platform::open(|path, _| {
+        assert_ne!(path, "/msg/send", "mention posted the draft");
+        json!({"code":-400,"message":"metadata unavailable"})
+    });
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().to_owned();
+    let port = platform.port;
+    let ctx = egui::Context::default();
+    fonts::install(&ctx, true).unwrap();
+    let cleanup = bridge::Cleanup::default();
+    let mut app = scene_harness(false);
+    app.bridge = Some(bridge::Bridge::open_worker(
+        ctx.clone(),
+        cleanup.clone(),
+        false,
+        danmakuvoice::preview_sounds::AuditionOutput::SelectedDevice,
+        true,
+        move || {
+            let preview = danmakuvoice::OfflinePreview::open_account_profile(Some(&path))?;
+            preview.seed_chat_fixture(port)?;
+            preview.seed_viewer_fixture()?;
+            Ok(preview)
+        },
+    ));
+    settle(&mut app, &ctx);
+    click_settings_control(&mut app, &ctx, "说点什么…");
+    settle(&mut app, &ctx);
+    click_settings_control(&mut app, &ctx, "说点什么…");
+    let original = "甲乙丙丁戊己庚辛壬癸一二三四五🙂";
+    scene_frame(&mut app, &ctx, vec![Event::Text(original.into())]);
+    assert_eq!(app.bridge.as_ref().unwrap().chat.draft(), original);
+    scene_frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(egui::pos2(24., 570.)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0., -6.),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(settle(&mut app, &ctx).iter().any(|s| s == "绑定样例"));
+    click_settings_control(&mut app, &ctx, "绑定样例");
+    settle(&mut app, &ctx);
+    click_settings_control(&mut app, &ctx, "同名");
+    scene_frame(&mut app, &ctx, vec![Event::Text("小星".into())]);
+    assert!(app.aliases.has_drafts());
+    click_settings_control(&mut app, &ctx, "@ TA");
+    settle(&mut app, &ctx);
+    assert!(!app.options.deep);
+    let b = app.bridge.as_ref().unwrap();
+    assert_eq!(
+        b.view.as_ref().unwrap().readings.viewer_alias("同名"),
+        "小星"
+    );
+    assert_eq!(b.chat.draft(), "@同名 甲乙丙丁戊己庚辛壬癸一二三四五");
+    scene_frame(&mut app, &ctx, vec![Event::Text("！".into())]);
+    assert!(app.bridge.as_ref().unwrap().chat.draft().ends_with('！'));
+    drop(app);
+    cleanup.finish(Duration::from_secs(3)).unwrap();
+    assert!(platform.finish().is_empty());
+}
