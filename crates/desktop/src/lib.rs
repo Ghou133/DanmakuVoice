@@ -49,6 +49,7 @@ pub enum PreviewAction {
     VolumePercent(u8),
     Muted(bool),
     Speech(bool),
+    DismissNativeWelcome,
 }
 
 /// Real-controller offline preview, isolated from user configuration and accounts.
@@ -83,6 +84,10 @@ impl OfflinePreview {
             }
         };
         Self::from_profile(native_profile::Profile::saved(parent)?)
+    }
+
+    pub fn is_saved_profile(&self) -> bool {
+        matches!(self._profile, native_profile::Profile::Saved { .. })
     }
 
     fn from_profile(profile: native_profile::Profile) -> Result<Self, String> {
@@ -131,6 +136,10 @@ impl OfflinePreview {
                     json!({"muted": muted})
                 }
             }
+            PreviewAction::DismissNativeWelcome if self.is_saved_profile() => {
+                json!({"native_welcome_dismissed":true})
+            }
+            PreviewAction::DismissNativeWelcome => return Err("只有独立配置可保存启动页".into()),
             PreviewAction::Speech(tts_enabled) => json!({"tts_enabled": tts_enabled}),
         };
         self.app

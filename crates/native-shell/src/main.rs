@@ -790,6 +790,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(b) = self.bridge.as_mut() {
+            let was_pending = b.pending;
             if let Some(v) = b.receive() {
                 if self
                     .editing_preset
@@ -803,7 +804,7 @@ impl eframe::App for App {
                     self.fallback.ensure(&ctx, name);
                 }
                 if !self.first_snapshot {
-                    if self.options.local_profile.is_some() && !v.onboarding.completed() {
+                    if self.options.local_profile.is_some() && v.onboarding.needs_welcome() {
                         self.guide = Some(Default::default());
                         self.drawer = true;
                         self.options.setup = true;
@@ -904,6 +905,13 @@ impl eframe::App for App {
                 self.history.accept(r);
             }
             if let Some(e) = &b.error {
+                if was_pending
+                    && !b.pending
+                    && !self.first_snapshot
+                    && self.options.local_profile.is_some()
+                {
+                    self.drawer = true;
+                }
                 self.controller_status = format!("隔离引擎错误：{e}");
             }
         }
@@ -1583,13 +1591,29 @@ impl eframe::App for App {
                             return;
                         }
                         if let Some(g) = &mut self.guide
-                            && let Some(v) = self.bridge.as_ref().and_then(|b| b.view.as_ref())
+                            && let Some(b) = &mut self.bridge
+                            && let Some(v) = &b.view
                         {
                             g.show(ui, &v.onboarding, english);
                             if self.options.setup {
-                                if ui.button(tr("进入湖面", "Open lake")).clicked() {
-                                    self.options.setup = false;
-                                    self.leave.request(Nav::CloseDrawer, now);
+                                if let Some(error) = &b.error {
+                                    ui.label(error);
+                                }
+                                match g.open_lake(
+                                    ui,
+                                    &v.onboarding,
+                                    self.options.local_profile.is_some(),
+                                    b.pending,
+                                    english,
+                                ) {
+                                    Some(onboarding::LakeAction::SaveLanding) => {
+                                        b.submit(danmakuvoice::PreviewAction::DismissNativeWelcome)
+                                    }
+                                    Some(onboarding::LakeAction::Enter) => {
+                                        self.options.setup = false;
+                                        self.leave.request(Nav::CloseDrawer, now);
+                                    }
+                                    None => {}
                                 }
                             } else if ui
                                 .button(tr("返回预览设置", "Back to preview settings"))
@@ -2268,7 +2292,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 None
             };
-            let controller_status = if bridge.is_some() {
+            let controller_status = if options.local_profile.is_some() {
+                "正在打开原生试用配置"
+            } else if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
                 "未连接业务引擎（仅画面）"

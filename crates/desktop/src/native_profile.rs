@@ -128,11 +128,18 @@ mod tests {
             })
             .await
             .unwrap();
+        let landed = first
+            .apply(PreviewAction::DismissNativeWelcome)
+            .await
+            .unwrap();
+        assert_eq!(landed["onboarding_done"], false);
         let backup = first.export_configuration_preview().await.unwrap();
         drop(first);
         let second = open().unwrap();
         let snapshot = second.snapshot_since(None).unwrap();
         assert_eq!(snapshot["network_disabled"], true);
+        assert_eq!(snapshot["onboarding_done"], false);
+        assert_eq!(snapshot["preferences"]["native_welcome_dismissed"], true);
         assert_eq!(
             snapshot["preferences"]["master_volume"],
             serde_json::json!(0.37_f32)

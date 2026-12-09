@@ -223,6 +223,8 @@ pub struct DesktopPreferences {
     pub master_volume: f32,
     pub muted: bool,
     pub onboarding_done: bool,
+    /// Remember the offline lake landing page independently of account onboarding.
+    pub native_welcome_dismissed: bool,
     pub broadcaster_uid: Option<u64>,
     pub authenticated: bool,
     pub tts_enabled: bool,
@@ -240,6 +242,7 @@ impl Default for DesktopPreferences {
             master_volume: 1.0,
             muted: false,
             onboarding_done: false,
+            native_welcome_dismissed: false,
             broadcaster_uid: None,
             authenticated: false,
             tts_enabled: true,

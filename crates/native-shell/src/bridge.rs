@@ -335,7 +335,11 @@ impl Bridge {
             // The metadata sent to the GUI neither owns nor extends this lease.
             let mut backup_lease = None;
             while let Ok(action) = rx.recv() {
-                if closing.load(std::sync::atomic::Ordering::Acquire) {
+                // Disconnect drains the one accepted operation in a saved profile.
+                // Auditions have their own cancellation token on window close.
+                if closing.load(std::sync::atomic::Ordering::Acquire)
+                    && !controller.is_saved_profile()
+                {
                     break;
                 }
                 match action {
@@ -953,6 +957,99 @@ mod tests {
             }
         }
         action
+    }
+
+    #[test]
+    fn saved_profile_landing_click_reopens_lake_and_temporary_failure_can_retry() {
+        use crate::onboarding::{Guide, LakeAction};
+        let parent = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        for saved in [false, true] {
+            let cleanup = Cleanup::default();
+            let mut bridge = if saved {
+                Bridge::open_saved(ctx.clone(), cleanup.clone(), Some(parent.path().into()))
+            } else {
+                Bridge::open(ctx.clone(), cleanup.clone(), false)
+            };
+            await_reply(&mut bridge);
+            let mut guide = Guide::default();
+            let view = bridge.view.as_ref().unwrap().onboarding.clone();
+            assert!(view.needs_welcome());
+            let button = "进入湖面，下次直接打开";
+            assert!(matches!(
+                click(&ctx, button, |ui| guide
+                    .open_lake(ui, &view, true, false, false)),
+                Some(LakeAction::SaveLanding)
+            ));
+            bridge.submit(PreviewAction::DismissNativeWelcome);
+            assert!(bridge.pending);
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                assert!(guide.open_lake(ui, &view, true, true, false).is_none())
+            });
+            await_reply(&mut bridge);
+            let after = &bridge.view.as_ref().unwrap().onboarding;
+            assert_eq!(after.needs_welcome(), !saved);
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(
+                    matches!(
+                        guide.open_lake(ui, after, true, false, false),
+                        Some(LakeAction::Enter)
+                    ),
+                    saved
+                )
+            });
+            if !saved {
+                assert!(bridge.error.is_some());
+                assert!(matches!(
+                    click(&ctx, button, |ui| guide
+                        .open_lake(ui, after, true, false, false)),
+                    Some(LakeAction::SaveLanding)
+                ));
+                assert!(matches!(
+                    click(&ctx, "进入湖面", |ui| Guide::default()
+                        .open_lake(ui, after, false, false, false)),
+                    Some(LakeAction::Enter)
+                ));
+            }
+            drop(bridge);
+            cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+        }
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        let state = reopened.snapshot_since(None).unwrap();
+        assert_eq!(state["onboarding_done"], false);
+        assert!(!View::read(state).unwrap().onboarding.needs_welcome());
+    }
+
+    #[test]
+    fn saved_profile_accepted_write_survives_close_before_worker_receives_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().to_owned();
+        let cleanup = Cleanup::default();
+        let (release, gate) = mpsc::channel();
+        let bridge = Bridge::open_worker(
+            egui::Context::default(),
+            cleanup.clone(),
+            false,
+            AuditionOutput::SelectedDevice,
+            move || {
+                gate.recv().unwrap();
+                OfflinePreview::open_saved(Some(&path))
+            },
+        );
+        bridge
+            .tx
+            .as_ref()
+            .unwrap()
+            .try_send(Command::Setting(PreviewAction::DismissNativeWelcome))
+            .unwrap();
+        drop(bridge);
+        release.send(()).unwrap();
+        cleanup.finish(std::time::Duration::from_secs(5)).unwrap();
+        let reopened = OfflinePreview::open_saved(Some(parent.path())).unwrap();
+        assert_eq!(
+            reopened.snapshot_since(None).unwrap()["preferences"]["native_welcome_dismissed"],
+            true
+        );
     }
 
     #[cfg(feature = "qa-fixtures")]

@@ -80,6 +80,7 @@ pub struct OnboardingView {
     room: Option<u64>,
     doubao: bool,
     done: bool,
+    dismissed: bool,
 }
 impl OnboardingView {
     /// Only accepts the isolated offline facade. Do not consume uncorrelated
@@ -91,6 +92,9 @@ impl OnboardingView {
         Ok(Self {
             uid: s["account"]["user_id"].as_u64().filter(|v| *v > 0),
             room: s["setup"]["room_id"].as_u64().filter(|v| *v > 0),
+            dismissed: s["preferences"]["native_welcome_dismissed"]
+                .as_bool()
+                .unwrap_or(false),
             done: s["onboarding_done"].as_bool().ok_or("缺少首次引导状态")?,
             doubao: s["doubao_login_expired"].as_bool() != Some(true)
                 && s["connections"].as_array().is_some_and(|c| {
@@ -101,8 +105,8 @@ impl OnboardingView {
                 }),
         })
     }
-    pub fn completed(&self) -> bool {
-        self.done
+    pub fn needs_welcome(&self) -> bool {
+        !self.done && !self.dismissed
     }
 
     fn target(&self) -> Option<(u64, u64)> {
@@ -144,6 +148,7 @@ struct Attempt {
 
 #[derive(Default)]
 pub struct Guide {
+    awaiting_lake: bool,
     step: Step,
     pending: Option<Attempt>,
     status: Qr,
@@ -155,7 +160,44 @@ impl Drop for Guide {
         self.retire(Qr::Idle);
     }
 }
+pub enum LakeAction {
+    SaveLanding,
+    Enter,
+}
+
 impl Guide {
+    pub fn open_lake(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &OnboardingView,
+        saved: bool,
+        pending: bool,
+        english: bool,
+    ) -> Option<LakeAction> {
+        if self.awaiting_lake && !pending {
+            self.awaiting_lake = false;
+            if view.dismissed {
+                return Some(LakeAction::Enter);
+            }
+        }
+        let remember = saved && !view.dismissed;
+        let label = match (english, remember) {
+            (false, true) => "进入湖面，下次直接打开",
+            (true, true) => "Open lake and start here next time",
+            (false, false) => "进入湖面",
+            (true, false) => "Open lake",
+        };
+        if !ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+            return None;
+        }
+        if remember {
+            self.awaiting_lake = true;
+            Some(LakeAction::SaveLanding)
+        } else {
+            Some(LakeAction::Enter)
+        }
+    }
+
     fn retire(&mut self, status: Qr) {
         if let Some(a) = self.pending.take() {
             a.read.token.store(true, Ordering::Release);
