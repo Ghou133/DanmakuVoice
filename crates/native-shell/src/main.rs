@@ -648,12 +648,12 @@ impl App {
         let Some(dest) = self.leave.dest else {
             return;
         };
+        if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.room_cancel.as_ref()) {
+            cancel.cancel();
+        }
         if dest == Nav::Exit {
             self.drive_exit(ctx);
             return;
-        }
-        if let Some(cancel) = self.bridge.as_ref().and_then(|b| b.room_cancel.as_ref()) {
-            cancel.cancel();
         }
         if let Some(page) = &mut self.readings
             && let Some(b) = &mut self.bridge

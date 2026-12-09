@@ -58,6 +58,8 @@ fn saved_profile_exit_waits_for_sqlite_retry_discard_and_late_receipts() {
         wait(|| b.receive().is_some());
         let revision = b.view.as_ref().unwrap().revision;
         let mut app = scene_harness(false);
+        let cancel = danmakuvoice::preview_sounds::CancellationToken::new();
+        b.room_cancel = Some(cancel.clone());
         app.bridge = Some(b);
         app.drawer = true;
         let mut page = ReadingsPane::default();
@@ -95,6 +97,7 @@ fn saved_profile_exit_waits_for_sqlite_retry_discard_and_late_receipts() {
                 .commands
                 .contains(&egui::ViewportCommand::CancelClose)
         );
+        assert!(cancel.is_cancelled());
         assert!(!app.exit_authorized);
         app.leave.exit_since = Some(Instant::now() - Duration::from_secs(3));
         let deadline = app.leave.exit_since;
