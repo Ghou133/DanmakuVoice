@@ -24,6 +24,9 @@ impl LakeVolume {
         }
         let value = self.queued.or(self.sent).unwrap_or(saved);
         let response = ui.interact(bounds, ui.id().with("lake-volume"), Sense::click());
+        if response.clicked() {
+            response.request_focus();
+        }
         let hovered = ui.rect_contains_pointer(wheel_bounds);
         let mut next = value;
         let focused = response.has_focus();
