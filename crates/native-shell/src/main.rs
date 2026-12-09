@@ -1277,6 +1277,9 @@ impl eframe::App for App {
                         Some(voices::VoiceAction::Speech(value)) => {
                             b.submit(danmakuvoice::PreviewAction::Speech(value))
                         }
+                        Some(voices::VoiceAction::AddConnection(revision, kind)) => {
+                            b.add_local_connection(revision, kind)
+                        }
                         Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
                         Some(voices::VoiceAction::Edit(id)) => {
                             self.editing_preset = Some(id);

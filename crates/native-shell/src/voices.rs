@@ -1,5 +1,5 @@
 //! Controller voice inventory and offline default selection.
-use danmakuvoice::preview_presets::DefaultPresetEdit;
+use danmakuvoice::preview_presets::{DefaultPresetEdit, LocalServiceKind};
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -71,11 +71,13 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
+    local_connections: [bool; 2],
 }
 
 pub enum VoiceAction {
     Edit(String),
     Speech(bool),
+    AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
 }
 
@@ -176,7 +178,15 @@ impl VoicePanel {
                 selected: selected == Some(id),
             });
         }
-        Ok(Self { rows })
+        let local_connections = ["dots", "gpt_sovits"].map(|provider| {
+            conns
+                .iter()
+                .any(|conn| conn["settings"]["provider"].as_str() == Some(provider))
+        });
+        Ok(Self {
+            rows,
+            local_connections,
+        })
     }
     pub fn current_name(&self) -> Option<&str> {
         self.rows
@@ -219,6 +229,40 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        ui.horizontal_wrapped(|ui| {
+            for ((kind, label), configured) in [
+                (LocalServiceKind::Dots, "dots.tts"),
+                (LocalServiceKind::GptSovits, "GPT-SoVITS"),
+            ]
+            .into_iter()
+            .zip(self.local_connections)
+            {
+                if configured {
+                    ui.label(if english {
+                        format!("{label} configured")
+                    } else {
+                        format!("{label} 已配置")
+                    });
+                } else {
+                    let text = if english {
+                        format!("Add {label} connection")
+                    } else {
+                        format!("添加 {label} 连接")
+                    };
+                    let button = ui
+                        .add_enabled(enabled, egui::Button::new(text))
+                        .on_hover_text(if english {
+                            "Save the local address without starting the service"
+                        } else {
+                            "保存本地地址，不启动服务"
+                        });
+                    witness(label, &button);
+                    if button.clicked() {
+                        action = Some(VoiceAction::AddConnection(revision, kind));
+                    }
+                }
+            }
+        });
         ui.separator();
         if self.rows.is_empty() {
             ui.label(if english {
@@ -228,7 +272,12 @@ impl VoicePanel {
             });
         } else {
             egui::ScrollArea::vertical()
-                .max_height(250.)
+                .max_height(
+                    (ui.available_height()
+                        - ui.spacing().interact_size.y
+                        - ui.spacing().item_spacing.y)
+                        .clamp(0.0, 250.0),
+                )
                 .show(ui, |ui| {
                     for row in &self.rows {
                         ui.horizontal_wrapped(|ui| {
@@ -278,11 +327,6 @@ impl VoicePanel {
                     }
                 });
         }
-        ui.weak(if english {
-            "Offline preview: no audition or service start."
-        } else {
-            "离线预览不试听，也不启动语音服务。"
-        });
         action
     }
 }
@@ -292,22 +336,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn offline_voice_click_uses_the_displayed_revision_and_waits_for_confirmation() {
-        let snapshot = |selected: Option<&str>| {
-            json!({
-                "presets": [
-                    {"id":"a","name":"Same name","provider":"dots","connection_id":"p"},
-                    {"id":"b","name":"Same name","provider":"dots","connection_id":"p"}
-                ],
-                "connections": [{"id":"p"}],
-                "rules": {"default_preset_id":selected}
-            })
-        };
-        let view = VoicePanel::read(&snapshot(Some("a"))).unwrap();
+    fn click_frames(
+        target: &str,
+        revision: u64,
+    ) -> impl FnMut(&VoicePanel, bool, Option<bool>) -> Option<VoiceAction> {
         let ctx = egui::Context::default();
         let mut point = egui::Pos2::ZERO;
-        let mut frame = |view: &VoicePanel, enabled, pressed: Option<bool>| {
+        move |view: &VoicePanel, enabled, pressed: Option<bool>| {
             let events = pressed
                 .map(|pressed| {
                     vec![
@@ -332,8 +367,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = view.draw(ui, true, enabled, true, 43, |id, button| {
-                        if id == "b" {
+                    action = view.draw(ui, true, enabled, true, revision, |id, button| {
+                        if id == target {
                             point = button.rect.center();
                         }
                     });
@@ -341,7 +376,56 @@ mod tests {
             );
             output.textures_delta.clear();
             action
+        }
+    }
+
+    #[test]
+    fn empty_voice_panel_registers_each_local_service_from_its_button() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let profile = danmakuvoice::OfflinePreview::open().unwrap();
+            let mut snapshot = profile.snapshot_since(None).unwrap();
+            for (label, expected) in [
+                ("dots.tts", LocalServiceKind::Dots),
+                ("GPT-SoVITS", LocalServiceKind::GptSovits),
+            ] {
+                let view = VoicePanel::read(&snapshot).unwrap();
+                let revision = snapshot["config_revision"].as_u64().unwrap();
+                let mut frame = click_frames(label, revision);
+                assert!(frame(&view, true, None).is_none());
+                assert!(frame(&view, true, Some(true)).is_none());
+                let Some(VoiceAction::AddConnection(ticket, kind)) =
+                    frame(&view, true, Some(false))
+                else {
+                    panic!("expected clicked connection");
+                };
+                assert_eq!((ticket, kind), (revision, expected));
+                snapshot = profile.add_local_connection(ticket, kind).await.unwrap();
+            }
+            assert_eq!(
+                VoicePanel::read(&snapshot).unwrap().local_connections,
+                [true, true]
+            );
+        });
+    }
+
+    #[test]
+    fn offline_voice_click_uses_the_displayed_revision_and_waits_for_confirmation() {
+        let snapshot = |selected: Option<&str>| {
+            json!({
+                "presets": [
+                    {"id":"a","name":"Same name","provider":"dots","connection_id":"p"},
+                    {"id":"b","name":"Same name","provider":"dots","connection_id":"p"}
+                ],
+                "connections": [{"id":"p"}],
+                "rules": {"default_preset_id":selected}
+            })
         };
+        let view = VoicePanel::read(&snapshot(Some("a"))).unwrap();
+        let mut frame = click_frames("b", 43);
         assert!(frame(&view, false, None).is_none());
         assert!(frame(&view, false, Some(true)).is_none());
         assert!(frame(&view, false, Some(false)).is_none());

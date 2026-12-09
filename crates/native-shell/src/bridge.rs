@@ -96,6 +96,7 @@ enum Command {
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
+    AddConnection(u64, danmakuvoice::preview_presets::LocalServiceKind),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
@@ -313,6 +314,11 @@ impl Bridge {
                     Command::Obs(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_obs_settings(edit))
+                            .and_then(View::read),
+                    )),
+                    Command::AddConnection(revision, kind) => send(Reply::View(
+                        runtime
+                            .block_on(controller.add_local_connection(revision, kind))
                             .and_then(View::read),
                     )),
                     Command::DefaultPreset(edit) => send(Reply::View(
@@ -536,6 +542,14 @@ impl Bridge {
     }
     pub fn save_obs(&mut self, edit: danmakuvoice::preview_obs::ObsSettingsEdit) {
         self.queue_change(Command::Obs(edit));
+    }
+
+    pub fn add_local_connection(
+        &mut self,
+        revision: u64,
+        kind: danmakuvoice::preview_presets::LocalServiceKind,
+    ) {
+        self.queue_change(Command::AddConnection(revision, kind));
     }
 
     pub fn select_default_preset(

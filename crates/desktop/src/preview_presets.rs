@@ -5,6 +5,7 @@ use super::{
     validate_preset_fields,
 };
 use crate::OfflinePreview;
+pub use crate::local_service::Kind as LocalServiceKind;
 
 pub const DEMO_PRESET_ID: &str = "native-preview-demo-preset";
 const DEMO_CONNECTION_ID: &str = "native-preview-demo-connection";
@@ -33,6 +34,65 @@ fn is_demo(preset: &VoicePreset) -> bool {
 }
 
 impl OfflinePreview {
+    /// Register only the legacy loopback connection. Directory selection and
+    /// starting or probing a service are separate user actions.
+    pub async fn add_local_connection(
+        &self,
+        revision: u64,
+        kind: LocalServiceKind,
+    ) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法添加本地连接".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("服务设置已更新，请核对后重试".into());
+            }
+            let (name, settings) = match kind {
+                LocalServiceKind::Dots => (
+                    "dots.tts",
+                    ConnectionSettings::Dots {
+                        endpoint: "http://127.0.0.1:9881".into(),
+                        timeout_secs: 30,
+                    },
+                ),
+                LocalServiceKind::GptSovits => (
+                    "GPT-SoVITS",
+                    ConnectionSettings::GptSovits {
+                        endpoint: "http://127.0.0.1:9880".into(),
+                        timeout_secs: 30,
+                    },
+                ),
+            };
+            if state
+                .store
+                .connections()
+                .map_err(display)?
+                .iter()
+                .any(|c| c.settings.provider() == settings.provider())
+            {
+                return Err("该服务已有连接".into());
+            }
+            let connection = ServiceConnection {
+                id: super::Uuid::new_v4().to_string(),
+                name: name.into(),
+                settings,
+                has_credential: false,
+            };
+            state
+                .store
+                .with_savepoint(|store| {
+                    store.save_connection(&connection)?;
+                    super::Controller::ensure_first_default_in(store, None)
+                })
+                .map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
     pub async fn select_default_preset(&self, edit: DefaultPresetEdit) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         {
@@ -143,6 +203,54 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn empty_profile_local_connections_survive_reopen_and_reject_stale_or_duplicate_adds() {
+        let preview = OfflinePreview::open().unwrap();
+        let initial = preview.snapshot_since(None).unwrap();
+        let revision = |s: &Value| s["config_revision"].as_u64().unwrap();
+        let dots = preview
+            .add_local_connection(revision(&initial), LocalServiceKind::Dots)
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .add_local_connection(revision(&initial), LocalServiceKind::GptSovits)
+                .await
+                .unwrap_err()
+                .contains("已更新")
+        );
+        assert!(
+            preview
+                .add_local_connection(revision(&dots), LocalServiceKind::Dots)
+                .await
+                .unwrap_err()
+                .contains("已有")
+        );
+        let both = preview
+            .add_local_connection(revision(&dots), LocalServiceKind::GptSovits)
+            .await
+            .unwrap();
+        assert_eq!(initial["queue"], both["queue"]);
+        assert_eq!(initial["presets"], both["presets"]);
+        for key in ["dots", "gpt_sovits"] {
+            assert_eq!(both["local_services"][key]["owned"], false);
+        }
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let connections = DataStore::open(_profile.path())
+            .unwrap()
+            .connections()
+            .unwrap();
+        assert_eq!(connections.len(), 2);
+        for (name, port) in [("dots.tts", 9881), ("GPT-SoVITS", 9880)] {
+            let conn = connections.iter().find(|c| c.name == name).unwrap();
+            let settings = serde_json::to_value(&conn.settings).unwrap();
+            assert_eq!(settings["endpoint"], format!("http://127.0.0.1:{port}"));
+            assert_eq!(settings["timeout_secs"], 30);
+            assert!(!conn.has_credential);
+        }
+    }
 
     #[tokio::test]
     async fn native_default_selection_updates_the_legacy_fields_and_rejects_old_revisions() {
