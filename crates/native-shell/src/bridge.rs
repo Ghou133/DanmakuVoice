@@ -667,11 +667,42 @@ impl Bridge {
     }
 
     pub fn receive(&mut self) -> Option<View> {
-        let v = self
-            .result
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()?;
+        let reply = self.take_reply()?;
+        self.apply_reply(reply)
+    }
+
+    fn take_reply(&self) -> Option<Reply> {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Classify the exact receipt consumed in this pass, separately from old
+    /// notices still displayed by other pages.
+    pub(super) fn receive_for_exit(&mut self) -> bool {
+        let Some(reply) = self.take_reply() else {
+            return false;
+        };
+        let failed = matches!(
+            &reply,
+            Reply::View(Err(_))
+                | Reply::SavedModel(Err(_))
+                | Reply::Restored(Err(_))
+                | Reply::AddedDots(Err(_))
+                | Reply::Backup(Err(_))
+                | Reply::DotsReference { result: Err(_), .. }
+                | Reply::Preset {
+                    receipt: Err(_),
+                    ..
+                }
+                | Reply::ViewerAlias {
+                    receipt: Err(_),
+                    ..
+                }
+        );
+        self.apply_reply(reply);
+        failed
+    }
+
+    fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
             Reply::Audition(result) => {
