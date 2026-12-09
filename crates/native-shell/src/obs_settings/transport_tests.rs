@@ -658,10 +658,33 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     }
     let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
     let first = block(&mut w);
-    w.drag(first.center(), egui::vec2(35., -38.));
+    let from = first.center();
+    let delta = egui::vec2(35., -38.);
+    w.pointer(from, true);
+    w.frame(vec![Event::PointerMoved(from + delta)]);
+    assert!(!w.bridge.pending);
+    for _ in 0..12 {
+        w.frame(vec![]);
+    }
+    assert!(w.bridge.pending, "autosave before release");
+    let end = from + delta + egui::vec2(20., 0.);
+    w.frame(vec![Event::PointerMoved(end)]);
+    w.pointer(end, false);
+    w.wait();
+    let older = w.bridge.view.as_ref().unwrap().overlay.settings.offset_x;
+    w.frame(vec![]);
+    assert!(w.bridge.pending, "release flush after older receipt");
+    w.wait();
+    assert_ne!(
+        older,
+        w.bridge.view.as_ref().unwrap().overlay.settings.offset_x
+    );
     let moved = block(&mut w);
     assert_ne!(moved.min, first.min);
     w.drag(moved.max - egui::vec2(4., 4.), egui::vec2(22., 7.));
+    w.wait();
+    let scale = w.bridge.view.as_ref().unwrap().overlay.settings.scale;
+    assert_eq!(scale, (scale * 100.).round() / 100.);
     let scaled = block(&mut w);
     assert!(scaled.width() > first.width());
     // Leave the preceding drag outside egui's multi-click interval.
@@ -681,6 +704,44 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
         },
         Event::Text("Placement fixture".into()),
     ]);
+    fn key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    w.frame(vec![key(Key::Escape)]);
+    assert!(!w.bridge.pending);
+    for _ in 0..40 {
+        w.frame(vec![]);
+    }
+    w.click_at(title);
+    w.click_at(title);
+    w.frame(vec![
+        Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        Event::Ime(egui::ImeEvent::Preedit {
+            text: "xing".into(),
+            active_range_chars: None,
+        }),
+    ]);
+    w.frame(vec![
+        Event::Ime(egui::ImeEvent::Commit("星".into())),
+        key(Key::Enter),
+    ]);
+    assert!(!w.bridge.pending);
+    w.frame(vec![Event::Text("光".into())]);
+    w.frame(vec![key(Key::Enter)]);
+    assert!(w.bridge.pending);
+    w.wait();
     for label in ["暗角", "历史清晰度"] {
         let pos = w.locate(label).unwrap();
         w.click_at(egui::pos2(43., pos.y));
@@ -690,18 +751,18 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     w.wait();
     let overlay = &w.bridge.view.as_ref().unwrap().overlay;
     assert!(!overlay.running);
-    assert_eq!(overlay.settings.title, "Placement fixture");
+    assert_eq!(overlay.settings.title, "星光");
     assert!(overlay.settings.scale > initial.scale);
     assert_ne!(overlay.settings.offset_x, initial.offset_x);
     assert_ne!(overlay.settings.vignette, initial.vignette);
     assert_ne!(overlay.settings.history_opacity, initial.history_opacity);
     let grown = block(&mut w);
     w.drag(grown.max - egui::vec2(4., 4.), egui::vec2(-15., -5.));
+    w.wait();
     let smaller = block(&mut w);
     assert!(smaller.width() < grown.width());
-    w.click("保存叠加层设置");
-    w.wait();
     let mut expected = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    w.click("礼物");
     for _ in 0..40 {
         w.frame(vec![]);
     }
@@ -718,11 +779,34 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
         },
         Event::Text("Subtitle fixture".into()),
     ]);
-    w.click("保存叠加层设置");
+    w.click_at(smaller.max + egui::vec2(30., 10.));
     assert!(w.bridge.pending);
     w.wait();
     expected.tagline = "Subtitle fixture".into();
     assert_eq!(w.bridge.view.as_ref().unwrap().overlay.settings, expected);
+    let stage = w
+        .frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_gray(31) => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    w.drag(smaller.center(), egui::vec2(-500., -500.));
+    w.wait();
+    let clipped = block(&mut w);
+    let ratio = stage.width() / 1920.;
+    let snapped = |margin: f32| {
+        if (margin - 18.).abs() <= 12. {
+            margin
+        } else {
+            18.
+        }
+    };
+    assert!((clipped.left() - stage.left() - snapped(72. * expected.scale * ratio)).abs() < ratio);
+    assert!((clipped.top() - stage.top() - snapped(48. * expected.scale * ratio)).abs() < ratio);
+    expected = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
     let Window {
         bridge,
         cleanup,
