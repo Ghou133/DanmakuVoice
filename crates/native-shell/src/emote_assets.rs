@@ -161,7 +161,9 @@ impl Assets {
             .collect()
     }
     fn texture(&mut self, ctx: &Context, raw: &str) -> Option<TextureId> {
-        self.texture_with(ctx, raw, self.session.is_some(), download)
+        // Synthetic account sessions exercise the same painter with injected images.
+        let allow_download = self.session.is_some() && !cfg!(any(test, feature = "qa-fixtures"));
+        self.texture_with(ctx, raw, allow_download, download)
     }
     fn texture_with<F: std::future::Future<Output = Option<ColorImage>> + Send + 'static>(
         &mut self,
