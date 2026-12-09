@@ -49,6 +49,12 @@ impl Public {
         }
     }
 
+    fn set_language(&self, english: bool) -> bool {
+        self.english.swap(english, Ordering::AcqRel) != english
+    }
+    fn labels(&self) -> (&'static str, &'static str, &'static str, &'static str) {
+        labels(self.english.load(Ordering::Acquire))
+    }
     fn take(&self) -> Option<TrayAction> {
         match self.pending.swap(0, Ordering::AcqRel) {
             SHOW => Some(TrayAction::Show),
@@ -109,7 +115,7 @@ impl Tray {
         self.public.take()
     }
     pub fn set_english(&self, english: bool) {
-        if self.public.english.swap(english, Ordering::AcqRel) != english {
+        if self.public.set_language(english) {
             unsafe {
                 PostMessageW(self.hwnd as HWND, LOCALE, 0, 0);
             }
@@ -196,7 +202,7 @@ fn data(hwnd: HWND, ui: &Ui) -> NOTIFYICONDATAW {
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
         ..Default::default()
     };
-    let tip = labels(ui.public.english.load(Ordering::Acquire)).0;
+    let tip = ui.public.labels().0;
     for (dst, ch) in d.szTip.iter_mut().zip(tip.encode_utf16()) {
         *dst = ch;
     }
@@ -214,7 +220,7 @@ fn install(hwnd: HWND, ui: &Ui) -> bool {
     true
 }
 fn popup(hwnd: HWND, ui: &Ui, pos: Option<POINT>) {
-    let (_, show, exit, hide) = labels(ui.public.english.load(Ordering::Acquire));
+    let (_, show, exit, hide) = ui.public.labels();
     if ui.menu_open.replace(true) {
         return;
     }
@@ -281,6 +287,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 _ => {}
             },
             LOCALE => unsafe {
+                if ui.menu_open.get() {
+                    EndMenu();
+                }
                 Shell_NotifyIconW(NIM_MODIFY, &data(hwnd, ui));
             },
             STOP => unsafe {
@@ -436,14 +445,14 @@ mod tests {
             out.textures_delta.clear();
             assert_eq!(out.viewport_output[&ViewportId::ROOT].commands, commands);
         }
-        assert_eq!(
-            labels(false),
-            ("超绝可爱弹幕姬", "显示窗口", "退出", "隐藏窗口")
-        );
-        assert_eq!(
-            labels(true),
-            ("DanmakuVoice", "Show window", "Exit", "Hide window")
-        );
+        for (en, expected) in [
+            (true, ("DanmakuVoice", "Show window", "Exit", "Hide window")),
+            (false, ("超绝可爱弹幕姬", "显示窗口", "退出", "隐藏窗口")),
+        ] {
+            assert!(public.set_language(en));
+            assert_eq!(public.labels(), expected);
+            assert!(!public.set_language(en));
+        }
     }
     #[test]
     #[ignore = "creates a temporary Explorer tray icon; requires an interactive Windows test desktop"]
