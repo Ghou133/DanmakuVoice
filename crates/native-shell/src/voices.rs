@@ -72,12 +72,14 @@ struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct VoicePanel {
     rows: Vec<Row>,
+    doubao_resume: bool,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
     local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
 }
 
 pub enum VoiceAction {
+    ResumeDoubao(u64),
     Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
     NewDots(String),
@@ -304,6 +306,13 @@ impl VoicePanel {
             .unwrap_or_default();
         Ok(Self {
             bindings,
+            doubao_resume: matches!(
+                s["doubao_pause_reason"].as_str(),
+                Some("rate_limited" | "account_blocked")
+            ) && s["doubao_login_expired"].as_bool() != Some(true)
+                && conns
+                    .iter()
+                    .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true),
             rows,
             local_directories: ["dots", "gpt_sovits"].map(|key| {
                 s["local_services"][key]["directory"]
@@ -375,6 +384,20 @@ impl VoicePanel {
             )
             .changed();
         let mut action = changed.then_some(VoiceAction::Speech(value));
+        if self.doubao_resume {
+            let resume = ui.add_enabled(
+                enabled,
+                egui::Button::new(if english {
+                    "Resume Doubao speech"
+                } else {
+                    "恢复豆包播报"
+                }),
+            );
+            witness("resume-doubao", &resume);
+            if resume.clicked() {
+                action = Some(VoiceAction::ResumeDoubao(revision));
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             for ((kind, label), configured) in [
                 (LocalServiceKind::Dots, "dots.tts"),
@@ -643,6 +666,31 @@ mod tests {
             );
             output.textures_delta.clear();
             action
+        }
+    }
+
+    #[test]
+    fn only_recoverable_doubao_pauses_offer_a_revision_bound_resume() {
+        for (reason, expired, authorized, expected) in [
+            ("rate_limited", false, true, true),
+            ("account_blocked", false, true, true),
+            ("authentication", true, true, false),
+            ("rate_limited", false, false, false),
+        ] {
+            let snapshot = json!({"presets":[], "connections":[{"settings":{"provider":"doubao"},"has_credential":authorized}],
+                "doubao_pause_reason":reason,"doubao_login_expired":expired});
+            let model = VoicePanel::read(&snapshot).unwrap();
+            assert_eq!(model.doubao_resume, expected);
+            let mut click = click_frames("resume-doubao", 57);
+            click(&model, true, None);
+            click(&model, true, Some(true));
+            assert_eq!(
+                matches!(
+                    click(&model, true, Some(false)),
+                    Some(VoiceAction::ResumeDoubao(57))
+                ),
+                expected
+            );
         }
     }
 

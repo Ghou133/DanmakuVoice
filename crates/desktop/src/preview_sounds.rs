@@ -58,6 +58,33 @@ enum Target {
 }
 
 impl OfflinePreview {
+    /// A manual resume clears only a recoverable provider pause. It neither
+    /// enqueues a request nor updates the credential or selected voice.
+    pub async fn resume_doubao(&self, revision: u64) -> Result<Value, String> {
+        let _change = self.changes.lock().await;
+        {
+            let state = self.app.lock()?;
+            if !state.saved_account_qr || state.shutdown.is_cancelled() {
+                return Err("当前档案无法恢复豆包 / Unavailable in this profile".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("声音设置已更新 / Voice settings changed".into());
+            }
+            if !state
+                .store
+                .connections()
+                .map_err(display)?
+                .iter()
+                .any(|c| c.settings.provider() == Provider::Doubao && c.has_credential)
+            {
+                return Err("请先登录豆包 / Sign in to Doubao first".into());
+            }
+        }
+        self.app
+            .dispatch("doubao.resume", serde_json::json!({}))
+            .await
+    }
+
     pub async fn audition_asset(
         &self,
         request: AssetAudition,
