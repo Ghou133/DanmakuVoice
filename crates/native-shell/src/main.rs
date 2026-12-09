@@ -566,7 +566,7 @@ impl ControllerQaBackend for controller_transport_host::ControllerTransportHost 
 
 #[cfg(feature = "qa-fixtures")]
 enum ControllerQa {
-    Login(ControllerLoginQa),
+    Login(Box<ControllerLoginQa>),
     Transport(ControllerLoginQa<controller_transport_host::ControllerTransportHost>),
 }
 
@@ -2277,11 +2277,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         app_retired_controller_receive,
                         app_retired_controller_transport,
                     ) {
-                        (Some(retired), None) => ControllerQa::Login(ControllerLoginQa {
+                        (Some(retired), None) => ControllerQa::Login(Box::new(ControllerLoginQa {
                             login,
                             receive: Some(controller_receive::ControllerReceive::default()),
                             retired,
-                        }),
+                        })),
                         (None, Some(retired)) => ControllerQa::Transport(ControllerLoginQa {
                             login,
                             receive: Some(
