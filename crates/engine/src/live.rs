@@ -595,6 +595,20 @@ impl LiveController {
         Ok(())
     }
 
+    #[cfg(feature = "qa-fixtures")]
+    pub async fn start_fixture(
+        &self,
+        room_id: u64,
+        dials: mpsc::UnboundedSender<mpsc::Sender<LiveEvent>>,
+    ) -> Result<(), LiveError> {
+        let mut running = self.running.lock().await;
+        self.check_can_start(&mut running, room_id).await?;
+        let (sender, events) = mpsc::channel(LIVE_EVENT_CHANNEL_CAPACITY);
+        self.room.start_fixture(room_id, sender, dials).await?;
+        *running = Some(self.spawn_worker(room_id, events, true));
+        Ok(())
+    }
+
     /// Inject events into an isolated test session without opening a room transport.
     #[cfg(any(test, feature = "qa-fixtures"))]
     #[doc(hidden)]

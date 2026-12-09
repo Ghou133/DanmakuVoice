@@ -831,6 +831,35 @@ pub struct BiliRoomClient {
 }
 
 impl BiliRoomClient {
+    #[cfg(feature = "qa-fixtures")]
+    pub(crate) async fn start_fixture(
+        &self,
+        room_id: u64,
+        events: mpsc::Sender<LiveEvent>,
+        dials: mpsc::UnboundedSender<mpsc::Sender<LiveEvent>>,
+    ) -> Result<(), BiliError> {
+        self.start_task(room_id, move |cancel, state| {
+            tokio::spawn(async move {
+                let result = retry_room(room_id, &events, &cancel, &state, false, || async {
+                    let (feed, mut inbound) = mpsc::channel(32);
+                    if dials.send(feed).is_err() {
+                        return ConnectionEnd::Cancelled;
+                    }
+                    state.send_replace(RoomState::Connected { room_id });
+                    while let Some(event) = inbound.recv().await {
+                        if events.send(event).await.is_err() {
+                            return ConnectionEnd::ReceiverClosed;
+                        }
+                    }
+                    ConnectionEnd::Failed(ConnectionFailureStage::Stream)
+                })
+                .await;
+                state.send_replace(result);
+            })
+        })
+        .await
+    }
+
     pub fn new() -> Result<Self, BiliError> {
         let (state_tx, _) = watch::channel(RoomState::Stopped);
         let (audience_tx, _) = watch::channel(AudienceSnapshot::default());
@@ -1004,6 +1033,36 @@ async fn run_room(
     state: watch::Sender<RoomState>,
     audience: Option<&watch::Sender<AudienceSnapshot>>,
 ) -> RoomState {
+    retry_room(
+        display_room_id,
+        events,
+        &cancel,
+        &state,
+        audience.is_some(),
+        || async {
+            connect_once(
+                &api,
+                display_room_id,
+                session.as_ref(),
+                events,
+                &cancel,
+                &state,
+                audience,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+async fn retry_room<F: std::future::Future<Output = ConnectionEnd>>(
+    display_room_id: u64,
+    events: &mpsc::Sender<LiveEvent>,
+    cancel: &CancellationToken,
+    state: &watch::Sender<RoomState>,
+    diagnostics_enabled: bool,
+    mut dial: impl FnMut() -> F,
+) -> RoomState {
     let mut failures = 0u32;
     loop {
         if cancel.is_cancelled() || events.is_closed() {
@@ -1016,7 +1075,7 @@ async fn run_room(
         let result = tokio::select! {
             _ = cancel.cancelled() => return RoomState::Stopped,
             _ = events.closed() => return RoomState::Stopped,
-            result = connect_once(&api, display_room_id, session.as_ref(), events, &cancel, &state, audience) => result,
+            result = dial() => result,
         };
         if result == ConnectionEnd::SessionExpired {
             return RoomState::SessionExpired {
@@ -1025,7 +1084,7 @@ async fn run_room(
         }
         if result == ConnectionEnd::RoomNotFound {
             // Private receive trials never append to process-wide diagnostics.
-            if audience.is_some() {
+            if diagnostics_enabled {
                 diagnostics::record(
                     DiagnosticCode::RoomFailed,
                     Some(ConnectionFailureStage::ResolveRoom.diagnostic_number()),
@@ -1045,7 +1104,7 @@ async fn run_room(
         }
         let api_code = match result {
             ConnectionEnd::Failed(stage) => {
-                if audience.is_some() {
+                if diagnostics_enabled {
                     diagnostics::record(
                         DiagnosticCode::RoomFailed,
                         Some(stage.diagnostic_number()),
@@ -1054,7 +1113,7 @@ async fn run_room(
                 None
             }
             ConnectionEnd::Rejected(stage, code) => {
-                if audience.is_some() {
+                if diagnostics_enabled {
                     diagnostics::record(
                         DiagnosticCode::RoomFailed,
                         Some(stage.diagnostic_number()),
