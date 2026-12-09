@@ -40,6 +40,7 @@ mod pacing;
 mod readings;
 mod rule_toggles;
 mod settings;
+mod sound_file;
 #[cfg(windows)]
 mod tray;
 #[cfg(feature = "qa-fixtures")]
@@ -730,7 +731,7 @@ impl eframe::App for App {
             self.glass.release(gl);
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(b) = self.bridge.as_mut() {
             if let Some(v) = b.receive() {
@@ -1277,7 +1278,7 @@ impl eframe::App for App {
                                     })
                                     .inner;
                                 if let Some(edit) = edit {
-                                    b.edit_rule_toggle(edit);
+                                    b.edit_rule_toggle(edit, || sound_file::choose(frame));
                                 }
                                 return;
                             }

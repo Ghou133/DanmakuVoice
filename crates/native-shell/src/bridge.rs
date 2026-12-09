@@ -91,6 +91,7 @@ enum Command {
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
     RuleSample(danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest),
+    Sound(danmakuvoice::preview_sounds::SoundEdit),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
@@ -273,6 +274,11 @@ impl Bridge {
                     Command::RuleSample(request) => send(Reply::RuleSample(
                         runtime.block_on(controller.preview_saved_rule_sample(request)),
                     )),
+                    Command::Sound(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_sounds(edit))
+                            .and_then(View::read),
+                    )),
                     Command::RuleToggle(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.edit_rule_panel(edit))
@@ -411,10 +417,35 @@ impl Bridge {
     ) {
         self.queue_change(Command::DefaultPreset(edit));
     }
-    pub fn edit_rule_toggle(&mut self, edit: impl Into<crate::rule_toggles::RulePaneAction>) {
+    pub fn edit_rule_toggle(
+        &mut self,
+        edit: impl Into<crate::rule_toggles::RulePaneAction>,
+        choose: impl FnOnce() -> Result<Option<PathBuf>, String>,
+    ) {
+        use crate::rule_toggles::{RulePaneAction, SoundAction};
+        use danmakuvoice::preview_sounds::{SoundChange, SoundEdit};
+        if self.pending {
+            return;
+        }
         self.queue_change(match edit.into() {
-            crate::rule_toggles::RulePaneAction::Edit(e) => Command::RuleToggle(e),
-            crate::rule_toggles::RulePaneAction::Sample(r) => Command::RuleSample(r),
+            RulePaneAction::Edit(e) => Command::RuleToggle(e),
+            RulePaneAction::Sample(r) => Command::RuleSample(r),
+            RulePaneAction::Sound(SoundAction::Edit(e)) => Command::Sound(e),
+            RulePaneAction::Sound(SoundAction::ChooseFile { revision, replace }) => {
+                let source = match choose() {
+                    Ok(Some(source)) => source,
+                    Ok(None) => return,
+                    Err(error) => {
+                        self.error = Some(error);
+                        return;
+                    }
+                };
+                let change = match replace {
+                    Some(id) => SoundChange::Replace { id, source },
+                    None => SoundChange::Import(source),
+                };
+                Command::Sound(SoundEdit { revision, change })
+            }
         });
     }
     pub fn submit(&mut self, a: PreviewAction) {
@@ -455,6 +486,39 @@ mod tests {
     }
 
     #[test]
+    fn sound_picker_cancel_keeps_revision_and_import_waits_for_worker() {
+        use crate::rule_toggles::{RulePaneAction, SoundAction};
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(eframe::egui::Context::default(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let revision = bridge.view.as_ref().unwrap().revision;
+        let choose = || {
+            RulePaneAction::Sound(SoundAction::ChooseFile {
+                revision,
+                replace: None,
+            })
+        };
+        bridge.edit_rule_toggle(choose(), || Ok(None));
+        assert!(!bridge.pending);
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        assert!(bridge.submit_backup());
+        await_reply(&mut bridge);
+        let backup = bridge.backup_reply.take().unwrap().unwrap();
+        // Use the bridge-owned temporary directory as the injected picker source.
+        let source = backup.path.with_file_name("fixture.wav");
+        std::fs::write(&source, b"temporary fixture bytes").unwrap();
+        bridge.edit_rule_toggle(choose(), || Ok(Some(source)));
+        assert!(bridge.pending);
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        await_reply(&mut bridge);
+        assert!(!bridge.pending);
+        assert!(bridge.error.is_none());
+        assert_ne!(bridge.view.as_ref().unwrap().revision, revision);
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
     fn sample_receipts_do_not_mask_existing_notices_or_survive_a_rules_change() {
         use danmakuvoice::preview_rule_toggles::{
             RulePanelAction, RulePanelEdit, RuleTemplate, sample::RuleSampleRequest,
@@ -468,20 +532,29 @@ mod tests {
             kind: RuleTemplate::Chat,
         };
         b.error = Some("existing offline notice".into());
-        b.edit_rule_toggle(crate::rule_toggles::RulePaneAction::Sample(request));
+        b.edit_rule_toggle(
+            crate::rule_toggles::RulePaneAction::Sample(request),
+            || unreachable!(),
+        );
         await_reply(&mut b);
         let v = b.view.as_ref().unwrap();
         assert_eq!(v.revision, revision);
         assert_eq!(v.rule_toggles.sample.as_ref().unwrap().request, request);
         assert_eq!(b.error.as_deref(), Some("existing offline notice"));
-        b.edit_rule_toggle(RulePanelAction::Events(RulePanelEdit {
-            revision,
-            danmaku_template: Some("新版：{message}".into()),
-            ..Default::default()
-        }));
+        b.edit_rule_toggle(
+            RulePanelAction::Events(RulePanelEdit {
+                revision,
+                danmaku_template: Some("新版：{message}".into()),
+                ..Default::default()
+            }),
+            || unreachable!(),
+        );
         await_reply(&mut b);
         assert!(b.view.as_ref().unwrap().rule_toggles.sample.is_none());
-        b.edit_rule_toggle(crate::rule_toggles::RulePaneAction::Sample(request));
+        b.edit_rule_toggle(
+            crate::rule_toggles::RulePaneAction::Sample(request),
+            || unreachable!(),
+        );
         await_reply(&mut b);
         assert!(b.error.as_deref().unwrap().contains("已更新"));
         assert!(b.view.as_ref().unwrap().rule_toggles.sample.is_none());
@@ -507,12 +580,12 @@ mod tests {
             revision,
             settings: settings.clone(),
         };
-        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit.clone()));
+        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit.clone()), || unreachable!());
         assert!(bridge.pending);
         await_reply(&mut bridge);
         let accepted = bridge.view.as_ref().unwrap().revision;
         assert_ne!(accepted, revision);
-        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit));
+        bridge.edit_rule_toggle(RulePanelAction::GiftGroup(edit), || unreachable!());
         await_reply(&mut bridge);
         assert!(bridge.error.as_ref().unwrap().contains("已更新"));
         assert_eq!(bridge.view.as_ref().unwrap().revision, accepted);

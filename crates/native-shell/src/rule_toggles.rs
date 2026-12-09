@@ -1,6 +1,7 @@
 //! Typed, revision-bound controls for the isolated preview only.
 mod gift_group;
 mod sample;
+mod sounds;
 mod template;
 use danmakuvoice::preview_rule_toggles::{
     GiftMergeSettings, RulePanelAction, RulePanelEdit, RuleTemplate, RuleToggle,
@@ -12,7 +13,9 @@ use danmakuvoice::preview_rule_toggles::sample::{RuleSampleRequest, RuleSampleRe
 pub enum RulePaneAction {
     Edit(RulePanelAction),
     Sample(RuleSampleRequest),
+    Sound(sounds::Action),
 }
+pub use sounds::Action as SoundAction;
 impl From<RulePanelAction> for RulePaneAction {
     fn from(value: RulePanelAction) -> Self {
         Self::Edit(value)
@@ -24,6 +27,7 @@ enum Section {
     Events,
     Group,
     Sample,
+    Sounds,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -32,6 +36,7 @@ pub struct RuleToggles {
     minimum: [f64; 2],
     templates: [String; RuleTemplate::ALL.len()],
     gift_group: GiftMergeSettings,
+    sounds: sounds::SoundSettings,
     pub(crate) sample: Option<std::sync::Arc<RuleSampleResult>>,
 }
 
@@ -100,6 +105,7 @@ impl RuleToggles {
         }
         flags.gift_group = serde_json::from_value(snapshot["live_settings"]["gift_merge"].clone())
             .map_err(|_| "礼物合并设置未就绪")?;
+        flags.sounds = sounds::SoundSettings::read(snapshot)?;
         Ok(flags)
     }
 
@@ -117,6 +123,7 @@ impl RuleToggles {
                 (Section::Events, "播报规则", "Announcement rules"),
                 (Section::Group, "礼物合并", "Gift grouping"),
                 (Section::Sample, "规则预览", "Rule preview"),
+                (Section::Sounds, "关键词音效", "Keyword sounds"),
             ] {
                 ui.selectable_value(&mut section, s, if english { en } else { zh });
             }
@@ -141,6 +148,10 @@ impl RuleToggles {
                 |_, _| {},
             )
             .map(RulePaneAction::Sample),
+            Section::Sounds => self
+                .sounds
+                .show(ui, revision, english, enabled)
+                .map(RulePaneAction::Sound),
         }
     }
 

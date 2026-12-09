@@ -1,0 +1,379 @@
+use danmakuvoice::preview_sounds::{SoundChange, SoundEdit, SoundRule};
+use eframe::egui::{self, Ui};
+use serde_json::Value;
+
+pub enum Action {
+    Edit(SoundEdit),
+    ChooseFile {
+        revision: u64,
+        replace: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct SoundSettings {
+    rules: Vec<SoundRule>,
+    assets: Vec<Asset>,
+}
+
+#[derive(Clone, Debug)]
+struct Asset {
+    id: String,
+    name: String,
+}
+
+#[derive(Clone)]
+struct Draft {
+    revision: u64,
+    row: Option<usize>,
+    trigger: String,
+    asset: String,
+    composing: bool,
+    submitted: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormControl {
+    Keyword,
+    Save,
+}
+
+impl SoundSettings {
+    pub(super) fn read(snapshot: &Value) -> Result<Self, String> {
+        let rules = serde_json::from_value(snapshot["rules"]["sounds"].clone())
+            .map_err(|_| "关键词音效规则未就绪")?;
+        let assets = snapshot["assets"]
+            .as_array()
+            .ok_or("音效素材未就绪")?
+            .iter()
+            .map(|a| {
+                Ok(Asset {
+                    id: a["id"].as_str().ok_or("音效缺少标识")?.to_owned(),
+                    name: a["name"].as_str().ok_or("音效缺少名称")?.to_owned(),
+                })
+            })
+            .collect::<Result<_, &str>>()?;
+        Ok(Self { rules, assets })
+    }
+
+    pub(super) fn show(
+        &self,
+        ui: &mut Ui,
+        revision: u64,
+        english: bool,
+        enabled: bool,
+    ) -> Option<Action> {
+        self.draw(ui, revision, english, enabled, |_, _| {})
+    }
+
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        revision: u64,
+        english: bool,
+        enabled: bool,
+        mut witness: impl FnMut(FormControl, &egui::Response),
+    ) -> Option<Action> {
+        let tr = |zh, en| if english { en } else { zh };
+        let edit = |change| Action::Edit(SoundEdit { revision, change });
+        let draft_id = ui.make_persistent_id("keyword-sound-draft");
+        let confirm_id = ui.make_persistent_id("keyword-sound-delete");
+        let mut draft = ui.data(|d| d.get_temp::<Draft>(draft_id));
+        let mut confirm = ui
+            .data(|d| d.get_temp::<(u64, String)>(confirm_id))
+            .filter(|(rev, _)| *rev == revision);
+        if let Some(d) = &draft
+            && d.submitted
+            && d.revision != revision
+            && self
+                .rules
+                .get(d.row.unwrap_or_else(|| self.rules.len().saturating_sub(1)))
+                .is_some_and(|r| r.trigger == d.trigger.trim() && r.asset_id == d.asset)
+        {
+            draft = None;
+        }
+
+        let mut action = None;
+        let browse = enabled && draft.is_none() && confirm.is_none();
+        for (index, rule) in self.rules.iter().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&rule.trigger);
+                    if let Some(asset) = self.assets.iter().find(|a| a.id == rule.asset_id) {
+                        ui.weak(&asset.name);
+                    }
+                    if ui
+                        .add_enabled(browse, egui::Button::new(tr("编辑", "Edit")))
+                        .clicked()
+                    {
+                        draft = Some(Draft {
+                            revision,
+                            row: Some(index),
+                            trigger: rule.trigger.clone(),
+                            asset: rule.asset_id.clone(),
+                            composing: false,
+                            submitted: false,
+                        });
+                    }
+                    if ui
+                        .add_enabled(browse, egui::Button::new(tr("移除此规则", "Remove rule")))
+                        .clicked()
+                    {
+                        action = Some(edit(SoundChange::RemoveRule(index)));
+                    }
+                });
+            });
+        }
+        if ui
+            .add_enabled(
+                browse && !self.assets.is_empty(),
+                egui::Button::new(tr("添加关键词", "Add keyword")),
+            )
+            .clicked()
+        {
+            draft = Some(Draft {
+                revision,
+                row: None,
+                trigger: String::new(),
+                asset: self.assets[0].id.clone(),
+                composing: false,
+                submitted: false,
+            });
+        }
+        let mut discard = false;
+        if let Some(d) = &mut draft {
+            let current = d.revision == revision;
+            let label = ui.label(tr("关键词", "Keyword"));
+            let text = ui
+                .add_enabled(
+                    enabled && current,
+                    egui::TextEdit::singleline(&mut d.trigger),
+                )
+                .labelled_by(label.id);
+            let ime_frame = super::ime_state(ui, &text, &mut d.composing);
+            witness(FormControl::Keyword, &text);
+            let selected = self.assets.iter().find(|a| a.id == d.asset);
+            ui.add_enabled_ui(enabled && current, |ui| {
+                egui::ComboBox::from_id_salt("keyword-sound-choice")
+                    .selected_text(selected.map_or(tr("选择音效", "Choose sound"), |a| &a.name))
+                    .show_ui(ui, |ui| {
+                        for asset in &self.assets {
+                            ui.push_id(&asset.id, |ui| {
+                                ui.selectable_value(&mut d.asset, asset.id.clone(), &asset.name);
+                            });
+                        }
+                    });
+            });
+            let save = ui.add_enabled(
+                enabled
+                    && current
+                    && !d.composing
+                    && !ime_frame
+                    && !d.trigger.trim().is_empty()
+                    && self.assets.iter().any(|a| a.id == d.asset),
+                egui::Button::new(tr("保存规则", "Save rule")),
+            );
+            witness(FormControl::Save, &save);
+            if save.clicked() {
+                d.submitted = true;
+                action = Some(edit(SoundChange::SaveRule {
+                    row: d.row,
+                    rule: SoundRule {
+                        trigger: d.trigger.clone(),
+                        asset_id: d.asset.clone(),
+                    },
+                }));
+            }
+            discard = ui.button(tr("放弃编辑", "Discard edit")).clicked();
+            if !current {
+                ui.label(tr(
+                    "设置已更新，请放弃旧草稿后重试。",
+                    "Settings changed. Discard this draft and reopen the rule.",
+                ));
+            }
+        }
+        if discard {
+            draft = None;
+        }
+
+        ui.separator();
+        ui.strong(tr("用过的音效", "Sound library"));
+        if ui
+            .add_enabled(
+                browse,
+                egui::Button::new(tr("从电脑选择音频", "Choose audio file")),
+            )
+            .clicked()
+        {
+            action = Some(Action::ChooseFile {
+                revision,
+                replace: None,
+            });
+        }
+        for asset in &self.assets {
+            ui.push_id(&asset.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&asset.name);
+                    if confirm.as_ref().is_some_and(|(_, id)| id == &asset.id) {
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(tr("确认移除素材", "Confirm removal")),
+                            )
+                            .clicked()
+                        {
+                            action = Some(edit(SoundChange::DeleteAsset(asset.id.clone())));
+                            confirm = None;
+                        }
+                        if ui.button(tr("取消", "Cancel")).clicked() {
+                            confirm = None;
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(browse, egui::Button::new(tr("替换文件", "Replace file")))
+                            .clicked()
+                        {
+                            action = Some(Action::ChooseFile {
+                                revision,
+                                replace: Some(asset.id.clone()),
+                            });
+                        }
+                        let used = self.rules.iter().any(|r| r.asset_id == asset.id);
+                        if ui
+                            .add_enabled(
+                                browse && !used,
+                                egui::Button::new(tr("移除素材", "Remove asset")),
+                            )
+                            .clicked()
+                        {
+                            confirm = Some((revision, asset.id.clone()));
+                        }
+                    }
+                });
+            });
+        }
+        ui.data_mut(|d| {
+            d.remove::<Draft>(draft_id);
+            if let Some(draft) = draft {
+                d.insert_temp(draft_id, draft);
+            }
+            d.remove::<(u64, String)>(confirm_id);
+            if let Some(confirm) = confirm {
+                d.insert_temp(confirm_id, confirm);
+            }
+        });
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
+
+    #[test]
+    fn keyword_form_sends_one_revision_bound_edit_and_blocks_ime_candidates() {
+        let model = SoundSettings {
+            assets: vec![Asset {
+                id: "sound-1".into(),
+                name: "水花".into(),
+            }],
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        let mut field = None;
+        let mut save_position = egui::Pos2::ZERO;
+        let mut run =
+            |revision, events: Vec<Event>, click: Option<bool>, focus| {
+                let mut events = events;
+                if focus {
+                    context.memory_mut(|memory| memory.request_focus(field.unwrap()));
+                }
+                if let Some(pressed) = click {
+                    events.extend([
+                        Event::PointerMoved(save_position),
+                        Event::PointerButton {
+                            pos: save_position,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+                let mut action = None;
+                let mut output =
+                    context.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(520., 440.),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let id = ui.make_persistent_id("keyword-sound-draft");
+                            if field.is_none() {
+                                ui.data_mut(|data| {
+                                    data.insert_temp(
+                                        id,
+                                        Draft {
+                                            revision: 9,
+                                            row: None,
+                                            trigger: String::new(),
+                                            asset: "sound-1".into(),
+                                            composing: false,
+                                            submitted: false,
+                                        },
+                                    )
+                                });
+                            }
+                            action = model.draw(ui, revision, true, true, |control, response| {
+                                match control {
+                                    FormControl::Keyword => field = Some(response.id),
+                                    FormControl::Save => save_position = response.rect.center(),
+                                }
+                            });
+                        },
+                    );
+                output.textures_delta.clear();
+                action
+            };
+        assert!(run(9, vec![], None, false).is_none());
+        assert!(run(9, vec![Event::Text("水花".into())], None, true).is_none());
+        assert!(run(9, vec![], Some(true), false).is_none());
+        assert!(matches!(
+            run(9, vec![], Some(false), false),
+            Some(Action::Edit(SoundEdit {
+                revision: 9,
+                change: SoundChange::SaveRule { row: None, rule },
+            })) if rule.trigger == "水花" && rule.asset_id == "sound-1"
+        ));
+        assert!(run(10, vec![], Some(true), false).is_none());
+        assert!(run(10, vec![], Some(false), false).is_none());
+        assert!(
+            run(
+                9,
+                vec![
+                    Event::Ime(ImeEvent::Preedit {
+                        text: "候".into(),
+                        active_range_chars: None
+                    }),
+                    Event::Ime(ImeEvent::Commit("\n".into())),
+                    Event::Key {
+                        key: Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE
+                    }
+                ],
+                None,
+                true,
+            )
+            .is_none()
+        );
+        assert!(run(9, vec![], Some(true), false).is_none());
+        assert!(run(9, vec![], Some(false), false).is_none());
+    }
+}
