@@ -27,7 +27,9 @@ fn allowed(raw: &str) -> Option<reqwest::Url> {
     .then_some(url)
 }
 
-async fn download(url: reqwest::Url) -> Option<ColorImage> {
+const MAX_BYTES: usize = 512 * 1024;
+
+async fn download(url: reqwest::Url) -> Option<Decoded> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -38,9 +40,29 @@ async fn download(url: reqwest::Url) -> Option<ColorImage> {
     if !response.status().is_success() {
         return None;
     }
+    if let Some(header) = response.headers().get(reqwest::header::CONTENT_TYPE) {
+        let mime = header
+            .to_str()
+            .ok()?
+            .split(';')
+            .next()?
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            mime.as_str(),
+            "image/png"
+                | "image/jpeg"
+                | "image/gif"
+                | "image/webp"
+                | "image/avif"
+                | "application/octet-stream"
+        ) {
+            return None;
+        }
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 512 * 1024 {
+        if chunk.len() > MAX_BYTES - bytes.len() {
             return None;
         }
         bytes.extend_from_slice(&chunk);
@@ -48,8 +70,109 @@ async fn download(url: reqwest::Url) -> Option<ColorImage> {
     decode(&bytes)
 }
 
+struct Decoded {
+    first: ColorImage,
+    later: Vec<ColorImage>,
+    ends_ms: Vec<u64>,
+    cycles: Option<u32>,
+}
+
+impl Decoded {
+    fn still(first: ColorImage) -> Self {
+        Self {
+            first,
+            later: Vec::new(),
+            ends_ms: Vec::new(),
+            cycles: Some(1),
+        }
+    }
+}
+
+fn animation<'a>(
+    mut decoder: impl image::AnimationDecoder<'a> + image::ImageDecoder,
+    cycles: Option<u32>,
+) -> Option<Decoded> {
+    let (width, height) = decoder.dimensions();
+    if width.min(height) == 0 || width.max(height) > 512 {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(16 << 20);
+    decoder.set_limits(limits).ok()?;
+    let capacity = (4 * 1024 * 1024 / (width * height * 4)).min(32) as usize;
+    let unpack = |frame: image::Frame| {
+        let (num, den) = frame.delay().numer_denom_ms();
+        let delay = if num == 0 {
+            100
+        } else {
+            u64::from(num).div_ceil(u64::from(den)).max(20)
+        };
+        let pixels = frame.into_buffer();
+        (pixels.dimensions() == (width, height)).then(|| {
+            (
+                ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels),
+                delay,
+            )
+        })
+    };
+    let mut frames = decoder.into_frames();
+    let (first, mut end) = unpack(frames.next()?.ok()?)?;
+    let mut later = Vec::new();
+    let mut ends_ms = vec![end];
+    for frame in frames {
+        if ends_ms.len() == capacity {
+            return Some(Decoded::still(first));
+        }
+        let Some((pixels, delay)) = frame.ok().and_then(&unpack) else {
+            return Some(Decoded::still(first));
+        };
+        end += delay;
+        later.push(pixels);
+        ends_ms.push(end);
+    }
+    Some(Decoded {
+        first,
+        later,
+        ends_ms,
+        cycles,
+    })
+}
+
+fn decode(bytes: &[u8]) -> Option<Decoded> {
+    use image::ImageFormat;
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let cursor = std::io::Cursor::new(bytes);
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Gif => {
+            // GIF counts repeats after the first play. An absent extension plays once.
+            let cycles = match gif::DecodeOptions::new().read_info(bytes).ok()?.repeat() {
+                gif::Repeat::Finite(extra) => Some(u32::from(extra) + 1),
+                gif::Repeat::Infinite => None,
+            };
+            animation(image::codecs::gif::GifDecoder::new(cursor).ok()?, cycles)
+        }
+        ImageFormat::WebP => {
+            let decoder = image::codecs::webp::WebPDecoder::new(cursor).ok()?;
+            if decoder.has_animation() {
+                use image::{AnimationDecoder, metadata::LoopCount};
+                let cycles = match decoder.loop_count() {
+                    LoopCount::Infinite => None,
+                    LoopCount::Finite(n) => Some(n.get()),
+                };
+                animation(decoder, cycles)
+            } else {
+                drop(decoder);
+                decode_static(bytes).map(Decoded::still)
+            }
+        }
+        _ => decode_static(bytes).map(Decoded::still),
+    }
+}
+
 #[cfg(windows)]
-fn decode(bytes: &[u8]) -> Option<ColorImage> {
+fn decode_static(bytes: &[u8]) -> Option<ColorImage> {
     use windows::Win32::{Graphics::Imaging::*, System::Com::*, UI::Shell::SHCreateMemStream};
     if !matches!(
         image::guess_format(bytes).ok()?,
@@ -95,7 +218,7 @@ fn decode(bytes: &[u8]) -> Option<ColorImage> {
 }
 
 #[cfg(not(windows))]
-fn decode(bytes: &[u8]) -> Option<ColorImage> {
+fn decode_static(bytes: &[u8]) -> Option<ColorImage> {
     let reader = || {
         image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
@@ -112,12 +235,28 @@ fn decode(bytes: &[u8]) -> Option<ColorImage> {
     ))
 }
 
+fn playback(ends_ms: &[u64], cycles: Option<u32>, elapsed: Duration) -> (usize, Option<Duration>) {
+    if cycles.is_some_and(|n| {
+        elapsed.as_millis() >= u128::from(*ends_ms.last().unwrap()) * u128::from(n)
+    }) {
+        return (ends_ms.len() - 1, None);
+    }
+    let phase = elapsed.as_nanos() % (u128::from(*ends_ms.last().unwrap()) * 1_000_000);
+    let index = ends_ms.partition_point(|&end| u128::from(end) * 1_000_000 <= phase);
+    let remaining = u128::from(ends_ms[index]) * 1_000_000 - phase;
+    (index, Some(Duration::from_nanos(remaining as u64)))
+}
+
+struct Motion {
+    decoded: Decoded,
+    started: std::time::Instant,
+    index: usize,
+    pass: Option<u64>,
+}
+
 enum Slot {
-    Pending(
-        tokio::task::JoinHandle<()>,
-        mpsc::Receiver<Option<ColorImage>>,
-    ),
-    Ready(TextureHandle),
+    Pending(tokio::task::JoinHandle<()>, mpsc::Receiver<Option<Decoded>>),
+    Ready(TextureHandle, Option<Box<Motion>>),
     Failed,
 }
 impl Drop for Slot {
@@ -129,6 +268,7 @@ impl Drop for Slot {
 }
 #[derive(Default)]
 pub(crate) struct Assets {
+    pub motion_allowed: bool,
     pub(crate) archive: String,
     session: Option<NativeRoomSession>,
     entries: VecDeque<(String, Slot, u64)>,
@@ -138,7 +278,7 @@ impl Assets {
     #[cfg(test)]
     pub(crate) fn inject(&mut self, url: &str, texture: TextureHandle) {
         self.entries
-            .push_back((url.into(), Slot::Ready(texture), 0));
+            .push_back((url.into(), Slot::Ready(texture, None), 0));
     }
     pub fn scope(&mut self, session: Option<NativeRoomSession>, archive: &str) {
         if self.session != session || self.archive != archive {
@@ -165,7 +305,7 @@ impl Assets {
         let allow_download = self.session.is_some() && !cfg!(any(test, feature = "qa-fixtures"));
         self.texture_with(ctx, raw, allow_download, download)
     }
-    fn texture_with<F: std::future::Future<Output = Option<ColorImage>> + Send + 'static>(
+    fn texture_with<F: std::future::Future<Output = Option<Decoded>> + Send + 'static>(
         &mut self,
         ctx: &Context,
         raw: &str,
@@ -177,8 +317,24 @@ impl Assets {
         for (_, slot, _) in &mut self.entries {
             if let Slot::Pending(_, rx) = slot {
                 *slot = match rx.try_recv() {
-                    Ok(Some(image)) => {
-                        Slot::Ready(ctx.load_texture("received emote", image, Default::default()))
+                    Ok(Some(decoded)) => {
+                        let (pixels, motion) = if decoded.later.is_empty() {
+                            (decoded.first, None)
+                        } else {
+                            (
+                                decoded.first.clone(),
+                                Some(Box::new(Motion {
+                                    decoded,
+                                    started: std::time::Instant::now(),
+                                    index: 0,
+                                    pass: None,
+                                })),
+                            )
+                        };
+                        Slot::Ready(
+                            ctx.load_texture("received emote", pixels, Default::default()),
+                            motion,
+                        )
                     }
                     Err(mpsc::TryRecvError::Empty) => continue,
                     _ => Slot::Failed,
@@ -229,7 +385,32 @@ impl Assets {
         };
         self.entries[index].2 = pass;
         let slot = &mut self.entries[index].1;
-        if let Slot::Ready(tex) = slot {
+        if let Slot::Ready(tex, motion) = slot {
+            if let Some(motion) = motion.as_mut().filter(|motion| motion.pass != Some(pass)) {
+                motion.pass = Some(pass);
+                let index = if self.motion_allowed {
+                    let (index, remaining) = playback(
+                        &motion.decoded.ends_ms,
+                        motion.decoded.cycles,
+                        motion.started.elapsed(),
+                    );
+                    if let Some(remaining) = remaining {
+                        ctx.request_repaint_after(remaining);
+                    }
+                    index
+                } else {
+                    0
+                };
+                if motion.index != index {
+                    let pixels = if index == 0 {
+                        &motion.decoded.first
+                    } else {
+                        &motion.decoded.later[index - 1]
+                    };
+                    tex.set(pixels.clone(), Default::default());
+                    motion.index = index;
+                }
+            }
             Some(tex.id())
         } else {
             None
@@ -241,6 +422,56 @@ impl Assets {
 mod tests {
     use super::*;
     use eframe::egui::{Color32, FontFamily, Shape};
+    const GIF: &[u8] = b"GIF89a\x02\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x04\x03\x00\x00\x00\x2c\x01\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x21\xf9\x04\x04\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b";
+
+    #[test]
+    fn gif_composites_and_schedules_only_to_next_boundary() {
+        let decoded = decode(GIF).unwrap();
+        assert_eq!(decoded.first.size, [2, 1]);
+        assert_eq!(decoded.first.pixels, [Color32::TRANSPARENT, Color32::RED]);
+        assert_eq!(decoded.later[0].pixels, [Color32::BLUE, Color32::RED]);
+        assert_eq!(decoded.ends_ms, [30, 100]);
+        assert_eq!(decoded.cycles, Some(1));
+        assert_eq!(
+            playback(&decoded.ends_ms, decoded.cycles, Duration::from_millis(100)),
+            (1, None)
+        );
+        for (elapsed, index, remaining) in
+            [(29_500, 0, 500), (30_000, 1, 70_000), (500_000, 0, 30_000)]
+        {
+            assert_eq!(
+                playback(&decoded.ends_ms, None, Duration::from_micros(elapsed)),
+                (index, Some(Duration::from_micros(remaining)))
+            );
+        }
+    }
+
+    #[test]
+    fn animated_webp_stops_after_its_declared_cycle_count() {
+        // Two 2x2 lossless VP8L frames, 30 ms red and 70 ms blue, two cycles.
+        const CLIP: &[u8] = include_bytes!("../tests/fixtures/received-emote.webp");
+        let decoded = decode(CLIP).unwrap();
+        assert_eq!(decoded.first.pixels, [Color32::RED; 4]);
+        assert_eq!(decoded.later[0].pixels, [Color32::BLUE; 4]);
+        assert_eq!(decoded.cycles, Some(2));
+        assert_eq!(
+            playback(&decoded.ends_ms, decoded.cycles, Duration::from_millis(200)),
+            (1, None)
+        );
+    }
+
+    #[test]
+    fn gif_frame_limit_keeps_composited_first() {
+        let mut bytes = GIF[..19].to_vec();
+        for _ in 0..17 {
+            bytes.extend_from_slice(&GIF[19..GIF.len() - 1]);
+        }
+        bytes.push(0x3b);
+        let decoded = decode(&bytes).unwrap();
+        assert!(decoded.later.is_empty());
+        assert_eq!(decoded.first.pixels, [Color32::TRANSPARENT, Color32::RED]);
+    }
+
     #[test]
     fn received_emote_history_paints_memory_texture_between_fallback_runs() {
         let ctx = Context::default();
@@ -351,7 +582,7 @@ mod tests {
         let ctx = Context::default();
         let mut senders = Vec::new();
         for index in 0..8 {
-            let (tx, rx) = tokio::sync::oneshot::channel::<ColorImage>();
+            let (tx, rx) = tokio::sync::oneshot::channel::<Decoded>();
             assets.texture_with(
                 &ctx,
                 &format!("https://i0.hdslb.com/bfs/{index}.png"),
