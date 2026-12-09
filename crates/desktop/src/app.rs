@@ -5255,6 +5255,36 @@ fn extract_diagnostic_tokens(text: &str) -> Vec<String> {
 }
 
 impl crate::OfflinePreview {
+    /// Commit exactly the settings covered by the Advanced confirmation. Hold the
+    /// controller lock from the revision check through SQLite commit and cache invalidation.
+    pub async fn reset_advanced(&self, revision: u64) -> Result<Value, String> {
+        let _serialize = self.changes.lock().await;
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法恢复高级设置".into());
+            }
+            if state.config_snapshot.is_none() || state.config_revision != revision {
+                return Err("高级设置已更新，请核对后重试".into());
+            }
+            state
+                .store
+                .with_savepoint(|store| {
+                    let mut rules = store.load_rules()?;
+                    rules.events = Default::default();
+                    rules.templates = Default::default();
+                    rules.sounds.clear();
+                    store.save_rules(&rules)?;
+                    let mut live = store.load_live_settings()?;
+                    live.gift_merge = Default::default();
+                    store.save_live_settings(&live)
+                })
+                .map_err(display)?;
+            state.config_snapshot = None;
+        }
+        self.app.snapshot()
+    }
+
     pub async fn clear_reviewed_profile(&self, revision: u64) -> Result<Value, String> {
         self.clear_reviewed_profile_with(revision, crate::startup::clear_native_run)
             .await

@@ -19,7 +19,7 @@ pub enum RulePanelAction {
 impl OfflinePreview {
     pub async fn edit_rule_panel(&self, edit: RulePanelAction) -> Result<Value, String> {
         match edit {
-            RulePanelAction::Events(e) => self.edit_event_rules(e).await,
+            RulePanelAction::Events(e) => self.save_event_edit(e, true).await,
             RulePanelAction::GiftGroup(e) => self.edit_gift_group(e).await,
         }
     }
