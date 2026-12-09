@@ -16,28 +16,41 @@ pub struct CaptionFormat {
     pub font_size: f32,
     pub line_height: f32,
 }
+// UAX #29 keeps connector punctuation with its word, including a run of underscores.
+fn word_character(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(c, '_' | '\u{203f}'..='\u{2040}' | '\u{2054}' | '\u{fe33}'..='\u{fe34}' | '\u{fe4d}'..='\u{fe4f}' | '\u{ff3f}')
+}
+
 /// No float thresholds. Keep whitespace + non-CJK words together, allocate
 /// whole CJK grapheme opportunities, then split the nearest of two boundaries.
 pub fn format_caption(text: &str, window_width: f32) -> CaptionFormat {
-    let mut groups: Vec<(&str, usize)> = Vec::new();
+    // Each group ends at a UTF-8 byte boundary in the original caption.
+    let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut total = 0usize;
-    for word in text.split_word_bounds() {
-        let cjk = CJK.is_match(word);
-        let weight = |g: &str| {
-            if CJK.is_match(g) || FULL.is_match(g) {
-                100
-            } else {
-                55
-            }
-        };
-        if !cjk && word.chars().any(char::is_alphanumeric) {
+    let weight = |g: &str| {
+        if CJK.is_match(g) || FULL.is_match(g) {
+            100
+        } else {
+            55
+        }
+    };
+    for (start, word) in text.split_word_bound_indices() {
+        if word.chars().all(char::is_whitespace)
+            && let Some((end, width)) = groups.last_mut()
+        {
+            let n = word.graphemes(true).map(weight).sum::<usize>();
+            *end = start + word.len();
+            *width += n;
+            total += n;
+        } else if !CJK.is_match(word) && word.chars().any(word_character) {
             let n = word.graphemes(true).map(weight).sum();
-            groups.push((word, n));
+            groups.push((start + word.len(), n));
             total += n;
         } else {
-            for g in word.graphemes(true) {
+            for (index, g) in word.grapheme_indices(true) {
                 let n = weight(g);
-                groups.push((g, n));
+                groups.push((start + index + g.len(), n));
                 total += n;
             }
         }
@@ -53,15 +66,8 @@ pub fn format_caption(text: &str, window_width: f32) -> CaptionFormat {
     let mut rendered = String::with_capacity(text.len() + 2);
     let mut line = 1;
     let mut len = 0usize;
-    // Form contiguous groups with trailing whitespace, as in the source DOM.
-    let mut i = 0;
-    while i < groups.len() {
-        let mut j = i + 1;
-        let mut n = groups[i].1;
-        while j < groups.len() && groups[j].0.chars().all(char::is_whitespace) {
-            n += groups[j].1;
-            j += 1;
-        }
+    let mut start = 0;
+    for (index, &(end, n)) in groups.iter().enumerate() {
         if line < lines
             && len > 0
             && len + n > target
@@ -71,12 +77,10 @@ pub fn format_caption(text: &str, window_width: f32) -> CaptionFormat {
             len = 0;
             line += 1;
         }
-        for (s, _) in &groups[i..j] {
-            rendered.push_str(s);
-        }
+        rendered.push_str(&text[start..end]);
+        start = end;
         len += n;
-        i = j;
-        if i < groups.len() && line < lines && len >= target {
+        if index + 1 < groups.len() && line < lines && len >= target {
             rendered.push('\n');
             len = 0;
             line += 1;
@@ -140,6 +144,22 @@ pub fn matched_progress(job: Option<u64>, clock: Option<(u64, u64, u64)>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn connector_words_and_leading_spaces_match_lake_letters() {
+        assert_eq!(
+            format_caption("hi ____________ hi", 1040.).text,
+            "hi \n____________ hi"
+        );
+        assert_eq!(
+            format_caption("hi ............ hi", 1040.).text,
+            "hi ......\n...... hi"
+        );
+        assert_eq!(
+            format_caption("          三个字", 1040.).text,
+            "         \n 三个字"
+        );
+    }
+
     #[test]
     fn matches_source_thresholds_and_does_not_split_words() {
         assert_eq!(
