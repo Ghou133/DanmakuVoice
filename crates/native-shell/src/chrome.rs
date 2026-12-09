@@ -221,6 +221,42 @@ mod tests {
             assert_eq!(drawer, opened);
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn chrome_hit_targets_survive_dpi_changes_on_the_same_viewport() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, true).unwrap();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let mut drawer = false;
+        // Move the same logical window across simulated displays. At the
+        // narrowest supported window, hit each control in physical pixels.
+        for scale in [1., 1.25, 1.5, 2., 1.] {
+            let physical = vec2(780., 580.) * scale;
+            for (offset, command) in [
+                (115., V::Minimized(true)),
+                (69., V::Maximized(true)),
+                (23., V::Close),
+            ] {
+                let pixel_x = (physical.x - offset * scale).round();
+                let offset_points = (physical.x - pixel_x) / scale;
+                let commands = click_titlebar(
+                    &ctx,
+                    physical / scale,
+                    scale,
+                    offset_points,
+                    false,
+                    &mut drawer,
+                );
+                assert_eq!(commands, [command], "scale {scale}");
+                assert_eq!(ctx.pixels_per_point(), scale);
+            }
+            let before = drawer;
+            click_titlebar(&ctx, physical / scale, scale, 159., false, &mut drawer);
+            assert_ne!(before, drawer);
+        }
+    }
     #[test]
     fn logical_resize_hits_edges_only() {
         let r = Rect::from_min_size(pos2(100., 80.), vec2(1040., 740.));

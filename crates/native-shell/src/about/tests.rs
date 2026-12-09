@@ -16,6 +16,16 @@ impl Surface {
 }
 
 fn frame(ctx: &Context, events: Vec<Event>, draw: impl FnMut(&mut egui::Ui)) -> Surface {
+    scaled_frame(ctx, events, vec2(1040., 740.), 1., draw)
+}
+
+fn scaled_frame(
+    ctx: &Context,
+    events: Vec<Event>,
+    size: egui::Vec2,
+    scale: f32,
+    draw: impl FnMut(&mut egui::Ui),
+) -> Surface {
     fn collect(shape: &Shape, labels: &mut Vec<(String, Pos2)>) {
         match shape {
             Shape::Text(t) => {
@@ -25,14 +35,17 @@ fn frame(ctx: &Context, events: Vec<Event>, draw: impl FnMut(&mut egui::Ui)) -> 
             _ => {}
         }
     }
-    let mut output = ctx.run_ui(
-        RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.))),
-            events,
-            ..Default::default()
-        },
-        draw,
-    );
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
+    let mut output = ctx.run_ui(input, draw);
     output.textures_delta.clear();
     let mut labels = Vec::new();
     for s in output.shapes {
@@ -203,8 +216,10 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
             Some(parent.path().into()),
         ));
         let deadline = Instant::now() + Duration::from_secs(10);
+        let scale = std::cell::Cell::new(1.);
+        let size = vec2(780., 580.);
         let draw = |app: &mut crate::App, events| {
-            frame(&ctx, events, |ui| {
+            scaled_frame(&ctx, events, size, scale.get(), |ui| {
                 eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
             })
         };
@@ -215,8 +230,10 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
         }
         assert!(!app.drawer && app.guide.is_none());
         let mut render = |events| draw(&mut app, events);
-        // Center of the normal 34-point Settings button in the 1040-point title bar.
-        click(pos2(881., 20.), &mut render);
+        // First open settings at 100%, then move the open drawer to a second display.
+        click(pos2(size.x - 159., 20.), &mut render);
+        scale.set(if english { 2. } else { 1.5 });
+        render(vec![]);
         let home = render(vec![]);
         let view = click(
             home.button(if english { "About" } else { "关于" }),
@@ -228,6 +245,15 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
             snapshot["app_version"].as_str().unwrap()
         ));
         view.button(snapshot["data_dir"].as_str().unwrap());
+        let back = view.button(if english {
+            "Back to settings"
+        } else {
+            "返回设置"
+        });
+        assert!(Rect::from_min_size(Pos2::ZERO, size).contains(back));
+        let home = click(back, &mut render);
+        home.button(if english { "About" } else { "关于" });
+        assert_eq!(ctx.pixels_per_point(), scale.get());
         drop(app);
         cleanup.finish(Duration::from_secs(3)).unwrap();
     }
