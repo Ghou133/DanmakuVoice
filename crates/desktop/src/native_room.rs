@@ -21,7 +21,6 @@ pub struct NativeRoomSession {
     generation: u64,
 }
 
-<<<<<<< HEAD
 /// The account and receiving session shown when the user requested sign-out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeLogout {
@@ -49,7 +48,9 @@ impl NativeLogout {
             return Err("账号、接收会话或设置已变化，请重新确认".into());
         }
         Ok(())
-=======
+    }
+}
+
 impl NativeRoomSession {
     #[cfg(feature = "qa-native-login")]
     pub fn fixture(generation: u64) -> Self {
@@ -61,7 +62,6 @@ impl NativeRoomSession {
 
     pub(super) fn matches(self, profile: uuid::Uuid, generation: u64) -> bool {
         self.profile == profile && self.generation == generation
->>>>>>> 0e029e4 (Bind native viewer moderation and undo to the active account room)
     }
 }
 

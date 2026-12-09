@@ -10,6 +10,7 @@ mod chat_send;
 pub use chat_send::{NativeChatAction, NativeChatScope};
 #[path = "moderation.rs"]
 mod moderation;
+pub use moderation::{ViewerAction, ViewerTarget};
 #[path = "native_bili_qr.rs"]
 pub mod native_bili_qr;
 #[path = "native_room.rs"]

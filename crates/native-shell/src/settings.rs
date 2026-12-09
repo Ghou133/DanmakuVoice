@@ -279,6 +279,7 @@ mod tests {
             english: false,
             volume: 0,
             muted: false,
+            moderation_enabled: false,
             speech: false,
             revision: 1,
             console: Default::default(),

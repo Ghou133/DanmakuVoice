@@ -19,6 +19,7 @@ pub struct View {
     pub english: bool,
     pub volume: u8,
     pub muted: bool,
+    pub moderation_enabled: bool,
     pub speech: bool,
     pub revision: u64,
     pub console: crate::broadcast_console::ConsoleView,
@@ -46,6 +47,7 @@ impl View {
         Ok(Box::new(Self {
             chat,
             about: crate::about::AboutInfo::read(&v)?,
+            moderation_enabled: p["broadcast_console"] == true,
             day: match p["appearance"].as_str() {
                 Some("dark") => Some(false),
                 Some("light") => Some(true),
@@ -112,6 +114,7 @@ enum Command {
         danmakuvoice::native_console::ConsoleScope,
         danmakuvoice::native_console::ConsoleAction,
     ),
+    ViewerModeration(crate::viewer_moderation::Request),
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
@@ -201,6 +204,7 @@ enum Reply {
         signed_out: bool,
         view: Result<Box<View>, String>,
     },
+    ViewerModeration,
     RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     Console(
@@ -489,6 +493,15 @@ impl Bridge {
                     break;
                 }
                 match action {
+                    Command::ViewerModeration(req) => {
+                        let result = runtime.block_on(controller.moderate_viewer(
+                            &req.target,
+                            req.action,
+                            req.room,
+                        ));
+                        let _ = req.reply.send(result);
+                        send(Reply::ViewerModeration);
+                    }
                     #[cfg(test)]
                     Command::RuntimeHandle(out) => {
                         out.send(runtime.handle().clone()).unwrap();
@@ -887,6 +900,7 @@ impl Bridge {
                 self.chat.settle(scope, current, result);
                 view
             }
+            Reply::ViewerModeration => return None,
             Reply::Audition(result) => {
                 self.audition_cancel = None;
                 self.audition_result = Some(result);
@@ -1231,6 +1245,9 @@ impl Bridge {
         }
         self.queue_change(Command::ViewerAlias(edit));
         self.pending
+    }
+    pub fn moderate_viewer(&mut self, request: crate::viewer_moderation::Request) {
+        self.queue_change(Command::ViewerModeration(request));
     }
     pub fn edit_viewer_voice(&mut self, edit: danmakuvoice::preview_bindings::ViewerVoiceEdit) {
         self.queue_change(Command::ViewerVoice(edit));
