@@ -1,7 +1,7 @@
 //! An event-loop independent, deterministic lake scene. No network, files, UI polling,
 //! or primary/business state. All geometry is in logical pixels, including the titlebar.
-mod glass;
 pub mod emotes;
+mod glass;
 mod motion;
 pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
