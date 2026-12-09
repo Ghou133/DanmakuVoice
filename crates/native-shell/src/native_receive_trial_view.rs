@@ -1,6 +1,7 @@
-//! Non-wired presentation for a future explicit, receive-only native trial.
+//! Read-only presentation for the explicit, receive-only native trial.
 //! The caller owns the authorization and lifecycle. No phase or displayed
 //! count constitutes authority, and the view cannot connect or access a profile.
+use danmakuvoice::{EventKind, NativeReceivePhase, NativeReceiveRow, NativeReceiveView};
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -12,12 +13,14 @@ pub(crate) enum Phase {
     Connecting,
     Connected,
     Reconnecting,
+    Stopping,
     /// Compare the original opaque authorization, not just the numeric room
     /// ID. A replaced or revoked authorization cannot enable Start.
     Stopped {
         same_authority: bool,
     },
     Unavailable,
+    RoomUnavailable,
     SignInExpired,
     /// The current authorization exhausted its receive budget.
     LimitReached,
@@ -34,14 +37,18 @@ type CopyPair = (&'static str, &'static str);
 const START: CopyPair = ("开始接收弹幕", "Start receiving chat");
 const STOP: CopyPair = ("停止接收弹幕", "Stop receiving chat");
 const DISCLOSURE: CopyPair = (
-    "点击开始后，会连接哔哩哔哩，只接收本次核验房间的弹幕。不会发送弹幕、语音播报或连接 OBS。",
-    "Choosing Start connects to Bilibili to receive chat only from the room verified for this sign-in. It does not send chat, speak, or connect to OBS.",
+    "点击开始后，会连接哔哩哔哩，只接收本次核验房间的直播消息。记录暂存在内存，不会发送弹幕、语音播报或连接 OBS。",
+    "Start connects to Bilibili to receive live messages only from the room verified for this sign-in. Records stay in memory. This trial does not send chat, speak, or connect to OBS.",
 );
 
 const LIMIT_REACHED: CopyPair = (
     "已达接收上限并停止接收。先前归档仍保留；重新开始需要新的房间授权。",
     "Receive limit reached. Receiving has stopped; archived messages are retained. Starting again requires a new room authorization.",
 );
+
+fn label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text.into()).selectable(false).wrap())
+}
 
 /// Show a consent choice and a current-session count, if verified by the
 /// caller. No lifecycle transition happens here; the caller must recheck its
@@ -52,10 +59,6 @@ pub(crate) fn show(
     current_count: Option<u64>,
     english: bool,
 ) -> Option<Action> {
-    fn label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-        ui.add(egui::Label::new(text.into()).selectable(false).wrap())
-    }
-
     let t = |pair: CopyPair| if english { pair.1 } else { pair.0 };
     label(
         ui,
@@ -77,6 +80,7 @@ pub(crate) fn show(
             "接收暂时中断，正在重连。",
             "Chat interrupted. Reconnecting.",
         ),
+        Phase::Stopping => ("正在停止接收。", "Stopping chat reception."),
         Phase::Stopped {
             same_authority: true,
         } => (
@@ -90,6 +94,10 @@ pub(crate) fn show(
             "Chat stopped. Verify the room before starting again.",
         ),
         Phase::Unavailable => ("接收试用暂不可用。", "The receive trial is unavailable."),
+        Phase::RoomUnavailable => (
+            "无法连接已核验的房间。请重新登录并核验房间。",
+            "The verified room is unavailable. Sign in and verify the room again.",
+        ),
         Phase::SignInExpired => (
             "登录已失效。请重新登录并核验房间。",
             "Sign-in expired. Sign in and verify the room again.",
@@ -107,17 +115,17 @@ pub(crate) fn show(
         match phase {
             Phase::Connected => {
                 let text = if english {
-                    format!("Messages archived this session: {count}.")
+                    format!("Live events archived this session: {count}.")
                 } else {
-                    format!("本次已归档 {count} 条弹幕。")
+                    format!("本次已归档 {count} 条直播消息。")
                 };
                 label(ui, text);
             }
             Phase::Reconnecting | Phase::LimitReached => {
                 let text = if english {
-                    format!("Keeping the messages already archived this session: {count}.")
+                    format!("Keeping the live events already archived this session: {count}.")
                 } else {
-                    format!("本次已保留 {count} 条归档弹幕。")
+                    format!("本次保留已归档的 {count} 条直播消息。")
                 };
                 label(ui, text);
             }
@@ -134,10 +142,12 @@ pub(crate) fn show(
             ("native-receive-trial-stop", STOP, Action::Stop)
         }
         Phase::NotVerified
+        | Phase::Stopping
         | Phase::Stopped {
             same_authority: false,
         }
         | Phase::Unavailable
+        | Phase::RoomUnavailable
         | Phase::SignInExpired
         | Phase::LimitReached
         | Phase::Failed => {
@@ -148,6 +158,76 @@ pub(crate) fn show(
         .inner
         .clicked()
         .then_some(action)
+}
+
+const LATEST_ROWS: usize = 64;
+const HISTORY_SCROLL: &str = "native-receive-trial-history";
+const HISTORY_TITLE: CopyPair = ("本次接收记录", "This session’s receive history");
+const HISTORY_EMPTY: CopyPair = ("尚未归档直播消息。", "No live events archived yet.");
+const HISTORY_UNNAMED: CopyPair = ("未提供昵称", "No display name");
+
+fn history_rows(view: Option<&NativeReceiveView>) -> Option<&[NativeReceiveRow]> {
+    let view = view?;
+    if !matches!(
+        view.phase,
+        NativeReceivePhase::Connected
+            | NativeReceivePhase::Reconnecting
+            | NativeReceivePhase::LimitReached
+    ) {
+        return None;
+    }
+    let page = view.page.as_ref()?;
+    // Desktop supplies newest first. Do not sort by displayed data, fill
+    // missing rows from a previous frame, or derive the count from this slice.
+    Some(&page.rows[..page.rows.len().min(LATEST_ROWS)])
+}
+
+/// Render only the current authorization's bounded desktop projection.
+/// Pass None before authorization or immediately upon hiding/revoking it.
+/// Even an unexpected page on a non-displayable phase cannot render.
+pub(crate) fn show_history(ui: &mut egui::Ui, view: Option<&NativeReceiveView>, english: bool) {
+    let Some(rows) = history_rows(view) else {
+        // Keep no stale scroll position when a scope is hidden/replaced.
+        egui::scroll_area::State::default().store(ui.ctx(), ui.make_persistent_id(HISTORY_SCROLL));
+        return;
+    };
+    let t = |pair: CopyPair| if english { pair.1 } else { pair.0 };
+    label(ui, egui::RichText::new(t(HISTORY_TITLE)).strong());
+    if rows.is_empty() {
+        label(ui, t(HISTORY_EMPTY));
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt(HISTORY_SCROLL)
+        .max_height(256.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for row in rows {
+                ui.push_id(row.sequence, |ui| {
+                    let kind = match row.kind {
+                        EventKind::Danmaku => ("弹幕", "Chat"),
+                        EventKind::Gift => ("礼物", "Gift"),
+                        EventKind::SuperChat => ("醒目留言", "Super Chat"),
+                        EventKind::Guard => ("上舰", "Membership"),
+                        EventKind::Entry => ("进入房间", "Room entry"),
+                    };
+                    label(ui, t(kind));
+                    let name = if row.user_name.trim().is_empty() {
+                        t(HISTORY_UNNAMED)
+                    } else {
+                        row.user_name.as_str()
+                    };
+                    label(ui, name);
+                    if !row.text.trim().is_empty() {
+                        // Label is inert even for URL-looking or markup-like
+                        // text: no links, media, or text selection.
+                        label(ui, row.text.as_str());
+                    }
+                    ui.separator();
+                });
+            }
+        });
 }
 
 #[cfg(test)]
@@ -173,6 +253,14 @@ mod tests {
         count: Option<u64>,
         english: bool,
         events: Vec<egui::Event>,
+    ) -> Frame {
+        render_frame(ctx, events, |ui| show(ui, phase, count, english))
+    }
+
+    fn render_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        mut paint: impl FnMut(&mut egui::Ui) -> Option<Action>,
     ) -> Frame {
         fn collect(shape: &egui::Shape, labels: &mut Vec<(String, egui::Pos2)>) {
             match shape {
@@ -201,7 +289,7 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| action = show(ui, phase, count, english),
+            |ui| action = paint(ui),
         );
         out.textures_delta.clear();
         assert!(out.platform_output.commands.is_empty());
@@ -246,6 +334,152 @@ mod tests {
         one(false)
     }
 
+    fn page(phase: NativeReceivePhase, rows: Vec<NativeReceiveRow>) -> NativeReceiveView {
+        NativeReceiveView {
+            phase,
+            page: Some(danmakuvoice::NativeReceivePage {
+                messages: rows.len() as u64,
+                rows,
+            }),
+        }
+    }
+
+    fn item(sequence: u64, kind: EventKind, name: &str, text: &str) -> NativeReceiveRow {
+        NativeReceiveRow {
+            sequence,
+            kind,
+            user_name: name.into(),
+            text: text.into(),
+        }
+    }
+
+    fn history_frame(
+        ctx: &egui::Context,
+        view: Option<&NativeReceiveView>,
+        english: bool,
+    ) -> Frame {
+        render_frame(ctx, vec![], |ui| {
+            show_history(ui, view, english);
+            None
+        })
+    }
+
+    #[test]
+    fn retained_history_is_plain_text_with_readable_event_fields() {
+        let inert = "<img>[example](https://example.invalid/asset.png)";
+        for (kind, labels, name, body) in [
+            (EventKind::Danmaku, ("弹幕", "Chat"), "Test viewer", inert),
+            (EventKind::Gift, ("礼物", "Gift"), "Test giver", "星 ×2"),
+            (
+                EventKind::SuperChat,
+                ("醒目留言", "Super Chat"),
+                "Highlighted viewer",
+                "留言",
+            ),
+            (
+                EventKind::Guard,
+                ("上舰", "Membership"),
+                "Test member",
+                "合成舰长",
+            ),
+            (EventKind::Entry, ("进入房间", "Room entry"), "", ""),
+        ] {
+            for english in [false, true] {
+                let view = page(
+                    NativeReceivePhase::Connected,
+                    vec![item(5, kind, name, body)],
+                );
+                let out = history_frame(&egui::Context::default(), Some(&view), english);
+                assert!(
+                    out.find(if english { labels.1 } else { labels.0 })
+                        .is_some()
+                );
+                let expected_name = if name.is_empty() {
+                    if english {
+                        HISTORY_UNNAMED.1
+                    } else {
+                        HISTORY_UNNAMED.0
+                    }
+                } else {
+                    name
+                };
+                assert!(out.find(expected_name).is_some());
+                if body.is_empty() {
+                    assert_eq!(out.labels.len(), 3);
+                } else {
+                    assert!(out.find(body).is_some(), "body was not rendered literally");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn masked_or_missing_page_never_reuses_last_visible_row() {
+        let ctx = egui::Context::default();
+        let prior_name = "Test previous session";
+        let prior_message = "Previous sample message must disappear";
+        for phase in [
+            NativeReceivePhase::Connected,
+            NativeReceivePhase::Reconnecting,
+            NativeReceivePhase::LimitReached,
+        ] {
+            let view = page(
+                phase,
+                vec![item(9, EventKind::Danmaku, prior_name, prior_message)],
+            );
+            let active = history_frame(&ctx, Some(&view), true);
+            assert!(active.find(prior_name).is_some());
+            assert!(active.find(prior_message).is_some());
+        }
+
+        for phase in [
+            NativeReceivePhase::Ready,
+            NativeReceivePhase::Connecting,
+            NativeReceivePhase::RoomUnavailable,
+            NativeReceivePhase::SignInExpired,
+            NativeReceivePhase::Stopped,
+            NativeReceivePhase::Failed,
+        ] {
+            // An unexpected stale page still isn't rendered after the phase changes.
+            let hidden = page(
+                phase,
+                vec![item(9, EventKind::Danmaku, prior_name, prior_message)],
+            );
+            assert!(
+                history_frame(&ctx, Some(&hidden), true).labels.is_empty(),
+                "{phase:?}"
+            );
+        }
+
+        let missing = NativeReceiveView {
+            phase: NativeReceivePhase::Connected,
+            page: None,
+        };
+        assert!(history_frame(&ctx, Some(&missing), true).labels.is_empty());
+        assert!(history_frame(&ctx, None, true).labels.is_empty());
+        let live_but_empty = page(NativeReceivePhase::Connected, vec![]);
+        let empty = history_frame(&ctx, Some(&live_but_empty), true);
+        assert!(empty.find(HISTORY_EMPTY.1).is_some());
+        assert!(empty.find(prior_name).is_none());
+    }
+
+    #[test]
+    fn history_never_exceeds_newest_sixty_four_from_desktop() {
+        let view = page(
+            NativeReceivePhase::Connected,
+            (1..=70)
+                .rev()
+                .map(|n| item(n, EventKind::Danmaku, "Test viewer", "Sample message"))
+                .collect(),
+        );
+        let rows = history_rows(Some(&view)).expect("current desktop projection");
+        assert_eq!(
+            (rows.len(), rows[0].sequence, rows[63].sequence),
+            (64, 70, 7)
+        );
+        assert_eq!(view.page.as_ref().unwrap().messages, 70);
+    }
+
     #[test]
     fn fresh_render_never_starts_and_buttons_follow_only_current_authority() {
         let cases = [
@@ -254,6 +488,7 @@ mod tests {
             (Phase::Connecting, Some(STOP)),
             (Phase::Connected, Some(STOP)),
             (Phase::Reconnecting, Some(STOP)),
+            (Phase::Stopping, None),
             (
                 Phase::Stopped {
                     same_authority: true,
@@ -267,6 +502,7 @@ mod tests {
                 None,
             ),
             (Phase::Unavailable, None),
+            (Phase::RoomUnavailable, None),
             (Phase::SignInExpired, None),
             (Phase::LimitReached, None),
             (Phase::Failed, None),
@@ -313,7 +549,7 @@ mod tests {
         assert_eq!(click(&ctx, Phase::Ready, start, None), Some(Action::Start));
 
         let active = frame(&ctx, Phase::Connected, Some(0), false, vec![]);
-        assert!(active.find("本次已归档 0 条弹幕。").is_some());
+        assert!(active.find("本次已归档 0 条直播消息。").is_some());
         assert!(active.find(START.0).is_none());
         let stop = active.find(STOP.0).expect("explicit Stop");
         assert_eq!(

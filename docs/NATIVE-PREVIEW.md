@@ -78,6 +78,18 @@ pwsh -NoProfile -File scripts/test-native-controller-receive-package.ps1 -Packag
 
 当前证据仅覆盖框架、离屏控件、后台状态和清理边界，不能替代真实扫码、手机验码或 Windows 窗口验收。
 
+### 只看接收的独立试用（非默认，真实手验待本人）
+
+这个模式允许由本人登录后、再明确开始接收。Windows 构建用 `scripts/build-native-preview.ps1 -NativeReceiveTrial -OutputDirectory <新目录>`；静态检查用 `scripts/test-native-controller-receive-package.ps1 -ExpectedMode PrivateReceive -PackageDirectory <该目录>`。仅在元数据列出 `nativeReceiveTrialRun` 的配套包中使用。启动命令只有一个参数，不能与其他模式混用：
+
+```powershell
+& '<测试件目录>\DanmakuVoice-native-preview.exe' --native-receive-trial
+```
+
+打开空白窗口不会联网，不碰现有资料。只有本人主动开始才能发起扫码；用官方手机端完成确认。核验本人房间后仍不会自动接收；只有再点「开始接收」才连接本人直播间。只看最近历史，停止时清除界面结果并结束后台任务；新核验不能沿用旧归档。当前试用最多保留 4096 条本次有效事件，达到上限停止接收。退出后清理独立临时资料，不表示服务端注销。
+
+不会发弹幕、播报、启用声卡或 OBS。自动验收只用合成授权、注入接收和离屏控件，不把它当成已完成真实平台验收。不要回传二维码、会话、账号和房间标识；只需反馈停在哪个阶段。
+
 ## 重建与回退
 
 - 有本地仓库和锁定版本生态缓存时，从干净的预览提交运行 `pwsh -File scripts/build-native-preview.ps1 -OutputDirectory <新的目录>`。脚本仅本地构建，输出同源码提交与二进制哈希；独立 [发行验收](NATIVE-RELEASE-GATES.md) 仍然适用。

@@ -1,5 +1,6 @@
-//! Native, side-by-side candidate. Never opens the user's real profile or
-//! performs a login, chat/OBS/platform action or a TTS request.
+//! The default native candidate stays offline and does not open the old
+//! profile. Separate opt-in trials use fresh profiles, without chat sending,
+//! speech or OBS.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod backup;
 mod bridge;
@@ -30,7 +31,7 @@ mod live_fixture_scene;
 mod native_login_trial_host;
 #[cfg(feature = "native-login-trial")]
 mod native_login_trial_view;
-#[cfg(all(test, feature = "native-receive-trial"))]
+#[cfg(feature = "native-receive-trial")]
 mod native_receive_trial_view;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
@@ -56,6 +57,10 @@ use std::{
 const NATIVE_LOGIN_TRIAL_ISOLATION_ERROR: &str =
     "--native-login-trial is a separate temporary sign-in mode";
 
+#[cfg(feature = "native-receive-trial")]
+const NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR: &str =
+    "--native-receive-trial is a separate private room receive mode";
+
 #[derive(Default)]
 struct Options {
     day: bool,
@@ -69,6 +74,8 @@ struct Options {
     qa_controller_login: bool,
     qa_controller_receive: bool,
     native_login_trial: bool,
+    #[cfg(feature = "native-receive-trial")]
+    native_receive_trial: bool,
     seconds: Option<u64>,
     scene_only: bool,
     scene_time_ms: Option<u64>,
@@ -88,7 +95,7 @@ impl Options {
 
     fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut args = args.peekable();
-        // The separately shipped QR trial has exactly one accepted argv token.
+        // Each separate native trial has exactly one accepted argv token.
         // Check the tokens, not their final values: ignored theme flags and a
         // repeated opt-in must not silently become part of the login launcher.
         #[cfg(feature = "native-login-trial")]
@@ -99,6 +106,18 @@ impl Options {
             }
             return Ok(Self {
                 native_login_trial: true,
+                ..Self::default()
+            });
+        }
+
+        #[cfg(feature = "native-receive-trial")]
+        if args.peek().and_then(|arg| arg.to_str()) == Some("--native-receive-trial") {
+            args.next();
+            if args.next().is_some() {
+                return Err(NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR.into());
+            }
+            return Ok(Self {
+                native_receive_trial: true,
                 ..Self::default()
             });
         }
@@ -120,6 +139,7 @@ impl Options {
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-login")=>res.qa_controller_login=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-receive")=>res.qa_controller_receive=true,
                 #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>return Err(NATIVE_LOGIN_TRIAL_ISOLATION_ERROR.into()),
+                #[cfg(feature="native-receive-trial")] Some("--native-receive-trial")=>return Err(NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR.into()),
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -1407,9 +1427,166 @@ impl eframe::App for App {
 }
 
 #[cfg(feature = "native-login-trial")]
+#[derive(Clone, Copy)]
+enum NativeTrialKind {
+    Login,
+    #[cfg(feature = "native-receive-trial")]
+    Receive,
+}
+
+#[cfg(feature = "native-login-trial")]
 struct TrialWindow {
     host: native_login_trial_host::NativeLoginTrialHost,
     view: native_login_trial_view::NativeLoginTrialView,
+    #[cfg(feature = "native-receive-trial")]
+    receive_mode: bool,
+}
+
+#[cfg(feature = "native-login-trial")]
+impl TrialWindow {
+    fn draw_login(&mut self, ui: &mut egui::Ui, snapshot: &native_login_trial_host::Snapshot) {
+        use native_login_trial_view::LoginTrialAction;
+        match self.view.show(ui, snapshot, false) {
+            Some(LoginTrialAction::Begin) => {
+                let _ = self.host.begin();
+            }
+            Some(LoginTrialAction::Cancel(id)) => {
+                let _ = self.host.cancel(&id);
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    fn draw_receive(&mut self, ui: &mut egui::Ui, login: &native_login_trial_host::Snapshot) {
+        use danmakuvoice::NativeBiliQrStatus;
+        use native_login_trial_host::Phase as LoginPhase;
+        use native_receive_trial_view::{Action, Phase, show, show_history};
+        let verified = match (&login.phase, login.owner.as_ref()) {
+            (LoginPhase::Active(NativeBiliQrStatus::OwnRoomReady { room, .. }), Some(owner)) => {
+                Some((owner, *room))
+            }
+            _ => None,
+        };
+        let Some((owner, room)) = verified else {
+            // Only the normal QR controller can produce room authorization.
+            self.draw_login(ui, login);
+            ui.separator();
+            let _ = show(ui, Phase::NotVerified, None, false);
+            show_history(ui, None, false);
+            return;
+        };
+
+        // The QR pane says receipt is not connected. Once it has verified
+        // the room, replace it with receipt state and a separately gated
+        // fresh-login control, not another Start while receipt is settling.
+        self.view.retire();
+        if self.host.can_begin_login()
+            && ui
+                .push_id("native-receive-trial-fresh-login", |ui| {
+                    ui.button("重新扫码登录")
+                })
+                .inner
+                .clicked()
+            && self.host.begin()
+        {
+            // A fresh login retires old authorization before any history paint.
+            ui.ctx().request_repaint();
+            show_history(ui, None, false);
+            return;
+        }
+
+        let receive = self.host.receive_snapshot();
+        let (phase, displayed) = receive_trial_presentation(owner, receive.as_ref());
+        // Render the decision first. If Stop is accepted, neither the count
+        // nor any history/room detail has been emitted in this frame.
+        match show(ui, phase, None, false) {
+            Some(Action::Start) if self.host.begin_receive(owner) => {
+                ui.ctx().request_repaint();
+            }
+            Some(Action::Stop) if self.host.stop_receive(owner) => {
+                ui.ctx().request_repaint();
+                show_history(ui, None, false);
+                return;
+            }
+            _ => {}
+        }
+        if matches!(
+            phase,
+            Phase::Ready
+                | Phase::Connecting
+                | Phase::Connected
+                | Phase::Reconnecting
+                | Phase::Stopped {
+                    same_authority: true
+                }
+        ) {
+            ui.add(egui::Label::new(format!("本次核验直播间：{room}")).selectable(false));
+        }
+        if let Some(page) = displayed.and_then(|view| view.page.as_ref()) {
+            ui.add(
+                egui::Label::new(format!("本次已归档 {} 条弹幕。", page.messages))
+                    .selectable(false),
+            );
+        }
+        show_history(ui, displayed, false);
+    }
+}
+
+#[cfg(feature = "native-receive-trial")]
+fn receive_trial_presentation<'a>(
+    owner: &native_login_trial_host::AttemptId,
+    snapshot: Option<&'a native_login_trial_host::ReceiveSnapshot>,
+) -> (
+    native_receive_trial_view::Phase,
+    Option<&'a danmakuvoice::NativeReceiveView>,
+) {
+    use danmakuvoice::NativeReceivePhase as CorePhase;
+    use native_login_trial_host::ReceivePhase as HostPhase;
+    use native_receive_trial_view::Phase;
+
+    let Some(snapshot) = snapshot.filter(|snapshot| snapshot.owner.as_ref() == Some(owner)) else {
+        return (Phase::NotVerified, None);
+    };
+    // Outer host phases attest the checked lifecycle. Never infer a new
+    // consent from a transport's phase or counts.
+    match &snapshot.phase {
+        HostPhase::Unavailable => (Phase::Unavailable, None),
+        HostPhase::Ready => (Phase::Ready, None),
+        HostPhase::Starting => (Phase::Connecting, None),
+        HostPhase::Stopping => (Phase::Stopping, None),
+        HostPhase::Stopped => (
+            Phase::Stopped {
+                same_authority: true,
+            },
+            None,
+        ),
+        HostPhase::NeedsVerification => (
+            Phase::Stopped {
+                same_authority: false,
+            },
+            None,
+        ),
+        HostPhase::Failed => (Phase::Failed, None),
+        HostPhase::Active(view) => match view.phase {
+            CorePhase::Connecting => (Phase::Connecting, None),
+            CorePhase::Connected => (Phase::Connected, Some(view.as_ref())),
+            CorePhase::Reconnecting => (Phase::Reconnecting, Some(view.as_ref())),
+            _ => (Phase::Stopping, None),
+        },
+        HostPhase::Terminal(view) => match view.phase {
+            CorePhase::LimitReached => (Phase::LimitReached, Some(view.as_ref())),
+            CorePhase::SignInExpired => (Phase::SignInExpired, None),
+            CorePhase::RoomUnavailable => (Phase::RoomUnavailable, None),
+            CorePhase::Stopped => (
+                Phase::Stopped {
+                    same_authority: false,
+                },
+                None,
+            ),
+            _ => (Phase::Failed, None),
+        },
+    }
 }
 
 #[cfg(feature = "native-login-trial")]
@@ -1424,21 +1601,22 @@ impl eframe::App for TrialWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        use native_login_trial_view::LoginTrialAction;
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            self.view.retire();
+            self.host.request_close();
+            return;
+        }
         if ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false)) {
             self.view.suspend_texture();
             return;
         }
         let snapshot = self.host.snapshot();
-        match self.view.show(ui, &snapshot, false) {
-            Some(LoginTrialAction::Begin) => {
-                let _ = self.host.begin();
-            }
-            Some(LoginTrialAction::Cancel(id)) => {
-                let _ = self.host.cancel(&id);
-            }
-            None => {}
+        #[cfg(feature = "native-receive-trial")]
+        if self.receive_mode {
+            self.draw_receive(ui, &snapshot);
+            return;
         }
+        self.draw_login(ui, &snapshot);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -1448,28 +1626,44 @@ impl eframe::App for TrialWindow {
 }
 
 #[cfg(feature = "native-login-trial")]
-fn run_native_login_trial() -> Result<(), Box<dyn std::error::Error>> {
+fn run_native_trial(kind: NativeTrialKind) -> Result<(), Box<dyn std::error::Error>> {
+    let (title, inner, minimum) = match kind {
+        NativeTrialKind::Login => ("DanmakuVoice · 独立登录试用", [620., 640.], [420., 500.]),
+        #[cfg(feature = "native-receive-trial")]
+        NativeTrialKind::Receive => ("DanmakuVoice · 独立接收试用", [720., 740.], [520., 560.]),
+    };
     let cleanup = bridge::Cleanup::default();
     let actor_cleanup = cleanup.clone();
     let app_result = eframe::run_native(
-        "DanmakuVoice · 独立登录试验",
+        title,
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([620., 640.])
-                .with_min_inner_size([420., 500.]),
+                .with_inner_size(inner)
+                .with_min_inner_size(minimum),
             renderer: eframe::Renderer::Glow,
             ..Default::default()
         },
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx, true)?;
-            let wake = cc.egui_ctx.clone();
-            let host = native_login_trial_host::NativeLoginTrialHost::open(
-                move || wake.request_repaint(),
-                actor_cleanup,
-            )?;
+            let ctx = cc.egui_ctx.clone();
+            let wake = move || ctx.request_repaint();
+            let host = match kind {
+                NativeTrialKind::Login => {
+                    native_login_trial_host::NativeLoginTrialHost::open(wake, actor_cleanup)?
+                }
+                #[cfg(feature = "native-receive-trial")]
+                NativeTrialKind::Receive => {
+                    native_login_trial_host::NativeLoginTrialHost::open_receive(
+                        wake,
+                        actor_cleanup,
+                    )?
+                }
+            };
             Ok(Box::new(TrialWindow {
                 host,
                 view: Default::default(),
+                #[cfg(feature = "native-receive-trial")]
+                receive_mode: matches!(kind, NativeTrialKind::Receive),
             }))
         }),
     );
@@ -1482,9 +1676,13 @@ fn run_native_login_trial() -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let options = Options::parse()?;
+    #[cfg(feature = "native-receive-trial")]
+    if options.native_receive_trial {
+        return run_native_trial(NativeTrialKind::Receive);
+    }
     #[cfg(feature = "native-login-trial")]
     if options.native_login_trial {
-        return run_native_login_trial();
+        return run_native_trial(NativeTrialKind::Login);
     }
     let capture = options.capture.is_some();
     let verify_engine = options.smoke && options.engine;
@@ -1851,6 +2049,8 @@ mod history_count_tests {
 #[cfg(test)]
 mod fixture_arguments {
     use super::Options;
+    #[cfg(feature = "native-receive-trial")]
+    use super::{NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR, receive_trial_presentation};
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse_args(args.iter().map(std::ffi::OsString::from))
     }
@@ -1886,6 +2086,163 @@ mod fixture_arguments {
         ] {
             assert!(parse(&["--qa-controller-receive", flag, value]).is_err());
             assert!(parse(&[flag, value, "--qa-controller-receive"]).is_err());
+        }
+    }
+
+    #[test]
+    fn native_receive_trial_requires_its_own_single_exact_opt_in() {
+        const TRIAL: &str = "--native-receive-trial";
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--offline-engine"]).is_ok());
+        assert!(parse(&["--native-receive-trial=true"]).is_err());
+        assert!(parse(&["--NATIVE-RECEIVE-TRIAL"]).is_err());
+
+        #[cfg(not(feature = "native-receive-trial"))]
+        assert!(parse(&[TRIAL]).is_err());
+
+        #[cfg(feature = "native-receive-trial")]
+        {
+            assert!(!parse(&[]).unwrap().native_receive_trial);
+            assert!(
+                !parse(&["--native-login-trial"])
+                    .unwrap()
+                    .native_receive_trial
+            );
+            let trial = parse(&[TRIAL]).unwrap();
+            assert!(trial.native_receive_trial);
+            assert!(!trial.native_login_trial && !trial.controller_qa() && !trial.engine);
+            assert!(trial.capture.is_none() && !trial.tray && !trial.settings);
+            assert_eq!(
+                parse(&[TRIAL, "--native-login-trial"]).err().as_deref(),
+                Some(NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR)
+            );
+            for other in [
+                TRIAL,
+                "",
+                "unused-profile",
+                "--native-login-trial",
+                "--offline-engine",
+                "--qa-core-flow",
+                "--qa-controller-login",
+                "--qa-controller-receive",
+                "--synthetic-feed",
+                "--fixture",
+                "--voice-editor-fixture",
+                "--overlay-preview-fixture",
+                "--day",
+                "--night",
+                "--deep",
+                "--tray",
+                "--settings",
+                "--scene-only",
+                "--smoke",
+                "--clipboard",
+            ] {
+                assert!(
+                    parse(&[TRIAL, other]).is_err(),
+                    "accepted trailing {other:?}"
+                );
+                assert!(
+                    parse(&[other, TRIAL]).is_err(),
+                    "accepted leading {other:?}"
+                );
+            }
+            for (flag, value) in [
+                ("--capture", "unused.png"),
+                ("--scene-time-ms", "1000"),
+                ("--fixture-seconds", "1"),
+                ("--room", "123"),
+                ("--profile", "unused-profile"),
+                ("--endpoint", "unused-provider"),
+            ] {
+                assert!(
+                    parse(&[TRIAL, flag, value]).is_err(),
+                    "accepted trailing {flag}"
+                );
+                assert!(
+                    parse(&[flag, value, TRIAL]).is_err(),
+                    "accepted leading {flag}"
+                );
+            }
+            assert!(parse(&["--capture", TRIAL]).is_err());
+        }
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    #[test]
+    fn native_receive_presentation_never_reuses_a_stale_scope_or_terminal_consent() {
+        use crate::native_login_trial_host::{AttemptId, ReceivePhase, ReceiveSnapshot};
+        use crate::native_receive_trial_view::Phase;
+        use danmakuvoice::{NativeReceivePage, NativeReceivePhase, NativeReceiveView};
+        use std::sync::Arc;
+
+        let owner = AttemptId::new();
+        let newer = AttemptId::new();
+        let scoped = |phase| ReceiveSnapshot {
+            owner: Some(owner.clone()),
+            phase,
+        };
+        let with_page = |phase| {
+            Arc::new(NativeReceiveView {
+                phase,
+                page: Some(NativeReceivePage {
+                    messages: 4,
+                    rows: vec![],
+                }),
+            })
+        };
+
+        let active = scoped(ReceivePhase::Active(with_page(
+            NativeReceivePhase::Connected,
+        )));
+        let (phase, page) = receive_trial_presentation(&owner, Some(&active));
+        assert_eq!(phase, Phase::Connected);
+        assert_eq!(
+            page.and_then(|view| view.page.as_ref())
+                .map(|page| page.messages),
+            Some(4)
+        );
+        let (phase, page) = receive_trial_presentation(&newer, Some(&active));
+        assert_eq!(phase, Phase::NotVerified);
+        assert!(page.is_none());
+
+        let capped = scoped(ReceivePhase::Terminal(with_page(
+            NativeReceivePhase::LimitReached,
+        )));
+        let (phase, page) = receive_trial_presentation(&owner, Some(&capped));
+        assert_eq!(phase, Phase::LimitReached);
+        assert!(page.is_some());
+        let old_terminal = scoped(ReceivePhase::Terminal(with_page(
+            NativeReceivePhase::RoomUnavailable,
+        )));
+        let (phase, page) = receive_trial_presentation(&owner, Some(&old_terminal));
+        assert_eq!(phase, Phase::RoomUnavailable);
+        assert!(page.is_none());
+
+        for (host, visible) in [
+            (ReceivePhase::Starting, Phase::Connecting),
+            (ReceivePhase::Stopping, Phase::Stopping),
+            (
+                ReceivePhase::Terminal(with_page(NativeReceivePhase::Ready)),
+                Phase::Failed,
+            ),
+            (
+                ReceivePhase::NeedsVerification,
+                Phase::Stopped {
+                    same_authority: false,
+                },
+            ),
+            (
+                ReceivePhase::Stopped,
+                Phase::Stopped {
+                    same_authority: true,
+                },
+            ),
+        ] {
+            let snapshot = scoped(host);
+            let (phase, page) = receive_trial_presentation(&owner, Some(&snapshot));
+            assert_eq!(phase, visible);
+            assert!(page.is_none());
         }
     }
 

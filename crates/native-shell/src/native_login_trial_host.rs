@@ -2,6 +2,11 @@
 //! is opened by startup, drawing, or an idle worker.
 use crate::bridge::Cleanup;
 use danmakuvoice::{NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeLoginTrial};
+#[cfg(feature = "native-receive-trial")]
+use danmakuvoice::{
+    NativeReceiveError, NativeReceivePhase, NativeReceiveTrial, NativeReceiveView,
+    NativeReceiveWatch,
+};
 use std::{
     future::{Future, poll_fn},
     sync::{Arc, Mutex, MutexGuard},
@@ -30,6 +35,87 @@ impl PartialEq for AttemptId {
 }
 impl Eq for AttemptId {}
 
+#[cfg(feature = "native-receive-trial")]
+#[derive(Clone)]
+struct ReceiveId(Arc<()>);
+
+#[cfg(feature = "native-receive-trial")]
+impl ReceiveId {
+    fn new() -> Self {
+        Self(Arc::new(()))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+enum Command {
+    BeginLogin(AttemptId),
+    #[cfg(feature = "native-receive-trial")]
+    BeginReceive {
+        owner: AttemptId,
+        epoch: ReceiveId,
+    },
+}
+
+#[cfg(feature = "native-receive-trial")]
+#[derive(Clone)]
+pub(crate) enum ReceivePhase {
+    Unavailable,
+    Ready,
+    Starting,
+    Active(Arc<NativeReceiveView>),
+    Stopping,
+    Stopped,
+    Terminal(Arc<NativeReceiveView>),
+    NeedsVerification,
+    Failed,
+}
+
+#[cfg(feature = "native-receive-trial")]
+#[derive(Clone)]
+pub(crate) struct ReceiveSnapshot {
+    pub(crate) owner: Option<AttemptId>,
+    pub(crate) phase: ReceivePhase,
+}
+
+#[cfg(feature = "native-receive-trial")]
+struct ReceiveState {
+    enabled: bool,
+    snapshot: ReceiveSnapshot,
+    epoch: Option<ReceiveId>,
+}
+
+#[cfg(feature = "native-receive-trial")]
+impl ReceiveState {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            snapshot: ReceiveSnapshot {
+                owner: None,
+                phase: ReceivePhase::Unavailable,
+            },
+            epoch: None,
+        }
+    }
+
+    fn matches(&self, owner: &AttemptId, epoch: &ReceiveId) -> bool {
+        self.snapshot.owner.as_ref() == Some(owner)
+            && self
+                .epoch
+                .as_ref()
+                .is_some_and(|current| current.same(epoch))
+    }
+
+    fn busy(&self) -> bool {
+        matches!(
+            self.snapshot.phase,
+            ReceivePhase::Starting | ReceivePhase::Active(_) | ReceivePhase::Stopping
+        )
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Phase {
     Idle,
@@ -46,6 +132,36 @@ pub(crate) struct Snapshot {
     pub(crate) phase: Phase,
 }
 
+struct Visible {
+    login: Snapshot,
+    #[cfg(feature = "native-receive-trial")]
+    receive: ReceiveState,
+}
+
+impl std::ops::Deref for Visible {
+    type Target = Snapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.login
+    }
+}
+
+impl std::ops::DerefMut for Visible {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.login
+    }
+}
+
+impl Visible {
+    fn can_begin_login(&self) -> bool {
+        #[cfg(feature = "native-receive-trial")]
+        if self.receive.busy() {
+            return false;
+        }
+        self.phase.can_begin()
+    }
+}
+
 impl Phase {
     fn can_begin(&self) -> bool {
         match self {
@@ -57,22 +173,28 @@ impl Phase {
 }
 
 struct Shared {
-    visible: Mutex<Snapshot>,
+    visible: Mutex<Visible>,
     interrupt: Notify,
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(receive_enabled: bool) -> Self {
+        #[cfg(not(feature = "native-receive-trial"))]
+        debug_assert!(!receive_enabled);
         Self {
-            visible: Mutex::new(Snapshot {
-                owner: None,
-                phase: Phase::Idle,
+            visible: Mutex::new(Visible {
+                login: Snapshot {
+                    owner: None,
+                    phase: Phase::Idle,
+                },
+                #[cfg(feature = "native-receive-trial")]
+                receive: ReceiveState::new(receive_enabled),
             }),
             interrupt: Notify::new(),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Snapshot> {
+    fn lock(&self) -> MutexGuard<'_, Visible> {
         self.visible.lock().unwrap_or_else(|err| err.into_inner())
     }
 
@@ -105,9 +227,93 @@ impl Shared {
     }
 }
 
+#[cfg(feature = "native-receive-trial")]
+impl Shared {
+    fn enable_verified_receive(&self, owner: &AttemptId, wake: &impl Fn()) -> bool {
+        let mut visible = self.lock();
+        if !visible.receive.enabled
+            || visible.owner.as_ref() != Some(owner)
+            || !matches!(
+                visible.phase,
+                Phase::Active(NativeBiliQrStatus::OwnRoomReady { .. })
+            )
+            || !matches!(visible.receive.snapshot.phase, ReceivePhase::Unavailable)
+        {
+            return false;
+        }
+        visible.receive.snapshot = ReceiveSnapshot {
+            owner: Some(owner.clone()),
+            phase: ReceivePhase::Ready,
+        };
+        drop(visible);
+        wake();
+        true
+    }
+
+    fn owns_receive(&self, owner: &AttemptId, epoch: &ReceiveId) -> bool {
+        let visible = self.lock();
+        visible.owner.as_ref() == Some(owner)
+            && visible.receive.matches(owner, epoch)
+            && matches!(
+                visible.receive.snapshot.phase,
+                ReceivePhase::Starting | ReceivePhase::Active(_)
+            )
+    }
+
+    fn publish_receive(
+        &self,
+        owner: &AttemptId,
+        epoch: &ReceiveId,
+        view: Arc<NativeReceiveView>,
+        wake: &impl Fn(),
+    ) {
+        let mut visible = self.lock();
+        if visible.owner.as_ref() != Some(owner)
+            || !visible.receive.matches(owner, epoch)
+            || !matches!(
+                visible.receive.snapshot.phase,
+                ReceivePhase::Starting | ReceivePhase::Active(_)
+            )
+        {
+            return;
+        }
+        visible.receive.snapshot.phase = ReceivePhase::Active(view);
+        drop(visible);
+        wake();
+    }
+
+    fn finish_receive(
+        &self,
+        owner: &AttemptId,
+        epoch: &ReceiveId,
+        outcome: ReceivePhase,
+        wake: &impl Fn(),
+    ) {
+        let mut visible = self.lock();
+        if visible.owner.as_ref() != Some(owner) || !visible.receive.matches(owner, epoch) {
+            return;
+        }
+        let outcome = if matches!(visible.receive.snapshot.phase, ReceivePhase::Stopping) {
+            // Never re-publish a page after an explicit Stop, including when
+            // Stop races a terminal view that has already been observed.
+            if matches!(outcome, ReceivePhase::Terminal(_)) {
+                ReceivePhase::NeedsVerification
+            } else {
+                ReceivePhase::Stopped
+            }
+        } else {
+            outcome
+        };
+        visible.receive.epoch = None;
+        visible.receive.snapshot.phase = outcome;
+        drop(visible);
+        wake();
+    }
+}
+
 pub(crate) struct NativeLoginTrialHost {
     shared: Arc<Shared>,
-    tx: Option<mpsc::Sender<AttemptId>>,
+    tx: Option<mpsc::Sender<Command>>,
 }
 
 impl NativeLoginTrialHost {
@@ -115,7 +321,23 @@ impl NativeLoginTrialHost {
         wake: impl Fn() + Send + Sync + 'static,
         cleanup: Cleanup,
     ) -> Result<Self, String> {
-        let shared = Arc::new(Shared::new());
+        Self::open_internal(wake, cleanup, false)
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn open_receive(
+        wake: impl Fn() + Send + Sync + 'static,
+        cleanup: Cleanup,
+    ) -> Result<Self, String> {
+        Self::open_internal(wake, cleanup, true)
+    }
+
+    fn open_internal(
+        wake: impl Fn() + Send + Sync + 'static,
+        cleanup: Cleanup,
+        receive_enabled: bool,
+    ) -> Result<Self, String> {
+        let shared = Arc::new(Shared::new(receive_enabled));
         let (tx, rx) = mpsc::channel(1);
         let state = shared.clone();
         let reporter = cleanup.clone();
@@ -132,6 +354,10 @@ impl NativeLoginTrialHost {
                     let mut visible = state.lock();
                     if !matches!(visible.phase, Phase::Closed) {
                         visible.phase = Phase::Unavailable;
+                        #[cfg(feature = "native-receive-trial")]
+                        {
+                            visible.receive = ReceiveState::new(visible.receive.enabled);
+                        }
                         drop(visible);
                         wake();
                     }
@@ -166,17 +392,90 @@ impl NativeLoginTrialHost {
             return false;
         };
         let mut visible = self.shared.lock();
-        if !visible.phase.can_begin() {
+        if !visible.can_begin_login() {
             return false;
         }
         let owner = AttemptId::new();
-        if tx.try_send(owner.clone()).is_err() {
+        if tx.try_send(Command::BeginLogin(owner.clone())).is_err() {
             visible.owner = None;
             visible.phase = Phase::Unavailable;
             return false;
         }
         visible.owner = Some(owner);
         visible.phase = Phase::Opening;
+        #[cfg(feature = "native-receive-trial")]
+        {
+            visible.receive = ReceiveState::new(visible.receive.enabled);
+        }
+        true
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn can_begin_login(&self) -> bool {
+        self.tx.is_some() && self.shared.lock().can_begin_login()
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn receive_snapshot(&self) -> Option<ReceiveSnapshot> {
+        let visible = self.shared.lock();
+        visible
+            .receive
+            .enabled
+            .then(|| visible.receive.snapshot.clone())
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn begin_receive(&self, owner: &AttemptId) -> bool {
+        let Some(tx) = &self.tx else {
+            return false;
+        };
+        let mut visible = self.shared.lock();
+        if visible.owner.as_ref() != Some(owner)
+            || !matches!(
+                visible.phase,
+                Phase::Active(NativeBiliQrStatus::OwnRoomReady { .. })
+            )
+            || !visible.receive.enabled
+            || visible.receive.snapshot.owner.as_ref() != Some(owner)
+            || !matches!(
+                visible.receive.snapshot.phase,
+                ReceivePhase::Ready | ReceivePhase::Stopped
+            )
+        {
+            return false;
+        }
+        let epoch = ReceiveId::new();
+        if tx
+            .try_send(Command::BeginReceive {
+                owner: owner.clone(),
+                epoch: epoch.clone(),
+            })
+            .is_err()
+        {
+            return false;
+        }
+        visible.receive.epoch = Some(epoch);
+        visible.receive.snapshot.phase = ReceivePhase::Starting;
+        true
+    }
+
+    #[cfg(feature = "native-receive-trial")]
+    pub(crate) fn stop_receive(&self, owner: &AttemptId) -> bool {
+        let mut visible = self.shared.lock();
+        if visible.owner.as_ref() != Some(owner)
+            || visible.receive.snapshot.owner.as_ref() != Some(owner)
+            || !matches!(
+                visible.receive.snapshot.phase,
+                ReceivePhase::Starting | ReceivePhase::Active(_)
+            )
+        {
+            return false;
+        }
+        // Revocation does not wait behind a full Start queue or transport
+        // await. Keep the identity only so the worker can finish its join.
+        visible.receive.snapshot.phase = ReceivePhase::Stopping;
+        drop(visible);
+        self.shared.interrupt.notify_one();
         true
     }
 
@@ -201,6 +500,10 @@ impl NativeLoginTrialHost {
             let mut visible = self.shared.lock();
             visible.owner = None;
             visible.phase = Phase::Closed;
+            #[cfg(feature = "native-receive-trial")]
+            {
+                visible.receive = ReceiveState::new(visible.receive.enabled);
+            }
         }
         drop(self.tx.take());
         self.shared.interrupt.notify_one();
@@ -214,46 +517,225 @@ impl Drop for NativeLoginTrialHost {
 }
 
 async fn run(
-    mut rx: mpsc::Receiver<AttemptId>,
+    mut rx: mpsc::Receiver<Command>,
     shared: &Shared,
     wake: &impl Fn(),
 ) -> Result<(), &'static str> {
-    let mut trial = None;
-    while let Some(owner) = rx.recv().await {
-        if !shared.owns(&owner) {
-            shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
-            continue;
-        }
-        if trial.is_none() {
-            match NativeLoginTrial::open() {
-                Ok(open) => trial = Some(open),
+    let mut trial: Option<NativeLoginTrial> = None;
+    #[cfg(feature = "native-receive-trial")]
+    let mut verified: Option<(AttemptId, NativeBiliQrAttempt)> = None;
+    let run_result: Result<(), &'static str> = async {
+        while let Some(command) = rx.recv().await {
+            let owner = match command {
+                Command::BeginLogin(owner) => owner,
+                #[cfg(feature = "native-receive-trial")]
+                Command::BeginReceive { owner, epoch } => {
+                    if !shared.owns_receive(&owner, &epoch) {
+                        shared.finish_receive(&owner, &epoch, ReceivePhase::Stopped, wake);
+                        continue;
+                    }
+                    let ticket = verified
+                        .as_ref()
+                        .and_then(|(current, ticket)| (current == &owner).then_some(ticket));
+                    if let (Some(trial), Some(ticket)) = (trial.as_mut(), ticket) {
+                        match trial.authorize_receive(ticket) {
+                            Ok(mut work) => {
+                                drive_receive_with(&mut work, &owner, &epoch, shared, wake).await?;
+                            }
+                            Err(_) => {
+                                shared.finish_receive(&owner, &epoch, ReceivePhase::Failed, wake)
+                            }
+                        }
+                    } else {
+                        shared.finish_receive(&owner, &epoch, ReceivePhase::Failed, wake);
+                    }
+                    continue;
+                }
+            };
+            #[cfg(feature = "native-receive-trial")]
+            {
+                verified = None;
+            }
+            if !shared.owns(&owner) {
+                shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
+                continue;
+            }
+            if trial.is_none() {
+                match NativeLoginTrial::open() {
+                    Ok(open) => trial = Some(open),
+                    Err(_) => {
+                        shared.publish(&owner, Phase::Unavailable, wake);
+                        shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
+                        continue;
+                    }
+                }
+            }
+            if !shared.owns(&owner) {
+                shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
+                continue;
+            }
+            let trial = trial.as_ref().expect("trial has been initialized");
+            match trial.start() {
+                Ok(ticket) => {
+                    drive_attempt(trial, &owner, &ticket, shared, wake).await;
+                    #[cfg(feature = "native-receive-trial")]
+                    if matches!(
+                        trial.status(&ticket),
+                        Some(NativeBiliQrStatus::OwnRoomReady { .. })
+                    ) && shared.enable_verified_receive(&owner, wake)
+                    {
+                        verified = Some((owner.clone(), ticket));
+                    }
+                }
                 Err(_) => {
                     shared.publish(&owner, Phase::Unavailable, wake);
                     shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
-                    continue;
                 }
             }
         }
-        if !shared.owns(&owner) {
-            shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
-            continue;
-        }
-        let trial = trial.as_ref().expect("trial has been initialized");
-        match trial.start() {
-            Ok(ticket) => drive_attempt(trial, &owner, &ticket, shared, wake).await,
-            Err(_) => {
-                shared.publish(&owner, Phase::Unavailable, wake);
-                shared.finish_cancel(&owner, NativeBiliQrStatus::Canceled, wake);
-            }
-        }
+        Ok(())
     }
-    if let Some(trial) = trial {
+    .await;
+    let profile_result = trial.map_or(Ok(()), |trial| {
         trial
             .close()
-            .map_err(|_| "Could not remove the temporary native sign-in trial profile")?;
+            .map_err(|_| "Could not remove the temporary native sign-in trial profile")
+    });
+    run_result.and(profile_result)
+}
+
+#[cfg(feature = "native-receive-trial")]
+trait ReceiveUpdates {
+    async fn changed(&mut self) -> bool;
+}
+
+#[cfg(feature = "native-receive-trial")]
+impl ReceiveUpdates for NativeReceiveWatch {
+    async fn changed(&mut self) -> bool {
+        NativeReceiveWatch::changed(self).await
     }
+}
+
+#[cfg(feature = "native-receive-trial")]
+trait ReceiveWork {
+    type Updates: ReceiveUpdates;
+    async fn start(&mut self) -> Result<(), NativeReceiveError>;
+    fn watch(&self) -> Option<Self::Updates>;
+    fn view(&self) -> NativeReceiveView;
+    async fn stop(&mut self) -> Result<(), NativeReceiveError>;
+}
+
+#[cfg(feature = "native-receive-trial")]
+impl ReceiveWork for NativeReceiveTrial<'_> {
+    type Updates = NativeReceiveWatch;
+
+    async fn start(&mut self) -> Result<(), NativeReceiveError> {
+        NativeReceiveTrial::start(self).await
+    }
+
+    fn watch(&self) -> Option<Self::Updates> {
+        NativeReceiveTrial::watch(self)
+    }
+
+    fn view(&self) -> NativeReceiveView {
+        NativeReceiveTrial::view(self)
+    }
+
+    async fn stop(&mut self) -> Result<(), NativeReceiveError> {
+        NativeReceiveTrial::stop(self).await
+    }
+}
+
+#[cfg(feature = "native-receive-trial")]
+async fn drive_receive_with(
+    work: &mut impl ReceiveWork,
+    owner: &AttemptId,
+    epoch: &ReceiveId,
+    shared: &Shared,
+    wake: &impl Fn(),
+) -> Result<(), &'static str> {
+    let start = {
+        let future = work.start();
+        tokio::pin!(future);
+        loop {
+            if !shared.owns_receive(owner, epoch) {
+                break None;
+            }
+            let result = tokio::select! {
+                biased;
+                _ = shared.interrupt.notified() => continue,
+                result = poll_fn(|cx| {
+                    if !shared.owns_receive(owner, epoch) {
+                        return Poll::Ready(None);
+                    }
+                    future.as_mut().poll(cx).map(Some)
+                }) => result,
+            };
+            break result;
+        }
+        // If revoked during start, only its waiter is abandoned. The
+        // facade retains the controller, which is always stopped below.
+    };
+    let outcome = match start {
+        None => ReceivePhase::Stopped,
+        Some(Err(_)) => ReceivePhase::Failed,
+        Some(Ok(())) => {
+            // Subscribe before reading the projection so that a transition
+            // between these operations is either read now or seen on wake.
+            let mut watch = work.watch();
+            loop {
+                let view = Arc::new(work.view());
+                if receive_is_terminal(view.phase) {
+                    break ReceivePhase::Terminal(view);
+                }
+                if !shared.owns_receive(owner, epoch) {
+                    break ReceivePhase::Stopped;
+                }
+                shared.publish_receive(owner, epoch, view, wake);
+                if let Some(updates) = watch.as_mut() {
+                    let changed = tokio::select! {
+                        biased;
+                        _ = shared.interrupt.notified() => continue,
+                        changed = updates.changed() => changed,
+                    };
+                    if !changed {
+                        let final_view = Arc::new(work.view());
+                        break if receive_is_terminal(final_view.phase) {
+                            ReceivePhase::Terminal(final_view)
+                        } else {
+                            ReceivePhase::Failed
+                        };
+                    }
+                } else {
+                    shared.interrupt.notified().await;
+                }
+            }
+        }
+    };
+    // Do not select or timeout this future. The UI has already masked Stop
+    // or Close and may not grant a successor until this actual join returns.
+    work.stop()
+        .await
+        .map_err(|_| "Could not stop the temporary native receive trial")?;
+    shared.finish_receive(owner, epoch, outcome, wake);
     Ok(())
 }
+
+#[cfg(feature = "native-receive-trial")]
+fn receive_is_terminal(phase: NativeReceivePhase) -> bool {
+    matches!(
+        phase,
+        NativeReceivePhase::RoomUnavailable
+            | NativeReceivePhase::SignInExpired
+            | NativeReceivePhase::LimitReached
+            | NativeReceivePhase::Stopped
+            | NativeReceivePhase::Failed
+    )
+}
+
+#[cfg(all(test, feature = "native-receive-trial"))]
+#[path = "native_receive_actor_tests.rs"]
+mod receive_actor_tests;
 
 async fn drive_attempt(
     trial: &NativeLoginTrial,
@@ -468,11 +950,19 @@ mod tests {
     };
     use tokio::sync::oneshot;
 
-    fn fixture() -> (NativeLoginTrialHost, mpsc::Receiver<AttemptId>) {
+    fn take_login(rx: &mut mpsc::Receiver<Command>) -> AttemptId {
+        match rx.try_recv().unwrap() {
+            Command::BeginLogin(owner) => owner,
+            #[cfg(feature = "native-receive-trial")]
+            Command::BeginReceive { .. } => panic!("expected a login command"),
+        }
+    }
+
+    fn fixture() -> (NativeLoginTrialHost, mpsc::Receiver<Command>) {
         let (tx, rx) = mpsc::channel(1);
         (
             NativeLoginTrialHost {
-                shared: Arc::new(Shared::new()),
+                shared: Arc::new(Shared::new(false)),
                 tx: Some(tx),
             },
             rx,
@@ -485,7 +975,7 @@ mod tests {
         assert!(matches!(host.snapshot().phase, Phase::Idle));
         assert!(host.begin());
         assert!(!host.begin());
-        let previous = rx.try_recv().unwrap();
+        let previous = take_login(&mut rx);
         assert!(host.cancel(&previous));
         assert!(!host.cancel(&previous));
         assert!(matches!(host.snapshot().phase, Phase::Canceling));
@@ -493,7 +983,7 @@ mod tests {
         host.shared
             .finish_cancel(&previous, NativeBiliQrStatus::Canceled, &|| {});
         assert!(host.begin());
-        let current = rx.try_recv().unwrap();
+        let current = take_login(&mut rx);
         assert!(current != previous);
         assert!(!host.cancel(&previous));
         host.shared.publish(&previous, Phase::Unavailable, &|| {
@@ -507,7 +997,7 @@ mod tests {
     fn before_dispatch_cancel_never_polls_outgoing_future() {
         let (host, mut rx) = fixture();
         assert!(host.begin());
-        let owner = rx.try_recv().unwrap();
+        let owner = take_login(&mut rx);
         assert!(host.cancel(&owner));
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -532,7 +1022,7 @@ mod tests {
     fn cancel_in_first_refresh_does_not_poll_outgoing_future() {
         let (host, mut rx) = fixture();
         assert!(host.begin());
-        let owner = rx.try_recv().unwrap();
+        let owner = take_login(&mut rx);
         let polled = Cell::new(false);
         let canceled = Cell::new(0);
         let result = tokio::runtime::Builder::new_current_thread()
@@ -562,7 +1052,7 @@ mod tests {
     fn out_of_band_cancel_drains_already_started_work() {
         let (host, mut rx) = fixture();
         assert!(host.begin());
-        let owner = rx.try_recv().unwrap();
+        let owner = take_login(&mut rx);
         let (started, ready) = oneshot::channel();
         let (released, release) = oneshot::channel();
         let settled = Cell::new(false);

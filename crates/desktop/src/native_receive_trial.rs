@@ -3,7 +3,7 @@
 use super::{NativeBiliQrAttempt, NativeLoginTrial};
 use danmakuvoice_engine::{
     bilibili::{BiliSession, RoomState},
-    live::{LiveController, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS},
+    live::{LiveController, LiveSnapshot, PRIVATE_RECEIVE_TRIAL_MAX_EVENTS},
     live_history::{HistoryPage, LiveHistory},
     model::EventKind,
 };
@@ -27,6 +27,16 @@ pub enum NativeReceivePhase {
 pub struct NativeReceiveView {
     pub phase: NativeReceivePhase,
     pub page: Option<NativeReceivePage>,
+}
+
+/// Event-driven wake only. Engine snapshots stay private; the host always
+/// resamples the sanitized view for its still-current authorization.
+pub struct NativeReceiveWatch(tokio::sync::watch::Receiver<LiveSnapshot>);
+
+impl NativeReceiveWatch {
+    pub async fn changed(&mut self) -> bool {
+        self.0.changed().await.is_ok()
+    }
 }
 
 /// Plain text only: platform IDs and avatar/emote links never cross this
@@ -183,6 +193,14 @@ impl NativeReceiveTrial<'_> {
         NativeReceiveView { phase, page }
     }
 
+    /// Subscribe before sampling the first view so no publication is lost
+    /// between opening the watch and drawing the first frame.
+    pub fn watch(&self) -> Option<NativeReceiveWatch> {
+        self.transport
+            .as_ref()
+            .map(|transport| NativeReceiveWatch(transport.subscribe()))
+    }
+
     /// Immediately retire display, then retain the handle until joined.
     /// A canceled stop waiter may call stop again to finish this work.
     pub async fn stop(&mut self) -> Result<(), NativeReceiveError> {
@@ -242,3 +260,18 @@ fn display_text(value: &str, max: usize) -> String {
 #[cfg(test)]
 #[path = "native_receive_trial_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wake_does_not_expose_snapshots_and_reports_sender_closed() {
+        let (sender, receiver) = tokio::sync::watch::channel(LiveSnapshot::default());
+        let mut watch = NativeReceiveWatch(receiver);
+        sender.send_modify(|current| current.running = true);
+        assert!(watch.changed().await);
+        drop(sender);
+        assert!(!watch.changed().await);
+    }
+}

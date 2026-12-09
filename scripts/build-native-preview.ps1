@@ -4,9 +4,13 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$UseDynamicCrt,
     [switch]$QaFixtures,
-    [switch]$NativeLoginTrial
+    [switch]$NativeLoginTrial,
+    [switch]$NativeReceiveTrial
 )
 $ErrorActionPreference = 'Stop'
+if ($NativeReceiveTrial -and ($QaFixtures -or $NativeLoginTrial)) {
+    throw '-NativeReceiveTrial must use a separate build from -QaFixtures or -NativeLoginTrial.'
+}
 if ($QaFixtures -and $NativeLoginTrial) {
     throw '-QaFixtures and -NativeLoginTrial must use separate preview builds.'
 }
@@ -41,6 +45,7 @@ try {
     $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '--target', $target)
     if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
     elseif ($NativeLoginTrial) { $flags += @('--no-default-features', '--features', 'native-login-trial') }
+    elseif ($NativeReceiveTrial) { $flags += @('--no-default-features', '--features', 'native-receive-trial') }
     Push-Location -LiteralPath $root
     try {
         cargo @flags
@@ -59,6 +64,8 @@ try {
             'Internal synthetic QA build, not a Store release candidate or upgrade'
         } elseif ($NativeLoginTrial) {
             'Opt-in local sign-in trial, not a Store release candidate or upgrade'
+        } elseif ($NativeReceiveTrial) {
+            'Opt-in private room receive trial, not a Store release candidate or upgrade'
         } else {
             'Isolated development preview, not a Store release candidate or upgrade'
         }
@@ -84,6 +91,9 @@ try {
     } elseif ($NativeLoginTrial) {
         $stamp['nativeLoginTrialRun'] = 'DanmakuVoice-native-preview.exe --native-login-trial'
         $stamp['nativeLoginTrialBoundary'] = 'Fresh temporary local profile. Contacts Bilibili for QR sign-in and own-room lookup only after the user starts sign-in. No existing profile, live-room reception, TTS, audio output, or OBS. Local cleanup is not service logout.'
+    } elseif ($NativeReceiveTrial) {
+        $stamp['nativeReceiveTrialRun'] = 'DanmakuVoice-native-preview.exe --native-receive-trial'
+        $stamp['nativeReceiveTrialBoundary'] = 'Fresh temporary profile. Explicit sign-in contacts Bilibili for QR sign-in and own-room verification. A separate Start Receive action enables read-only reception only in that verified room. No existing profile, TTS, audio output, OBS, chat sending, moderation, or broadcast controls. Local cleanup is not service logout.'
     }
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp

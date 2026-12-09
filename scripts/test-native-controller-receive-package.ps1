@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
-    [ValidateSet('Receive','Plain','Trial')][string]$ExpectedMode = 'Receive',
+    [ValidateSet('Receive','Plain','Trial','PrivateReceive')][string]$ExpectedMode = 'Receive',
     [string]$OutputJson
 )
 $ErrorActionPreference = 'Stop'
@@ -151,13 +151,29 @@ if ($info -isnot [Collections.IDictionary] -or
 $flag = '--qa-controller-receive'
 $receive = $ExpectedMode -eq 'Receive'
 $trial = $ExpectedMode -eq 'Trial'
+$privateReceive = $ExpectedMode -eq 'PrivateReceive'
+if (!$privateReceive -and @($info.Keys | Where-Object { $_ -match '^nativeReceiveTrial(?:Run|Boundary)$' }).Count -gt 0) {
+    throw 'Only PrivateReceive mode may advertise the native room receive command or boundary.'
+}
 if (!$trial -and @($info.Keys | Where-Object { $_ -match '^nativeLoginTrial(?:Run|Boundary)$' }).Count -gt 0) {
     throw 'Only Trial mode may advertise the native sign-in command or boundary.'
 }
 $trialFlag = '--native-login-trial'
 # This full conflict message is emitted from the feature-gated parser branch.
 $trialParserMarker = '--native-login-trial is a separate temporary sign-in mode'
-if ($trial) {
+$privateReceiveFlag = '--native-receive-trial'
+$privateReceiveMarker = '--native-receive-trial is a separate private room receive mode'
+if ($privateReceive) {
+    $qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
+    if ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
+        throw 'Native room receive trial must not advertise QA features or commands.'
+    }
+    if ($info.nativeReceiveTrialRun -cne "$exeName $privateReceiveFlag" -or
+        $info.nativeReceiveTrialBoundary -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($info.nativeReceiveTrialBoundary)) {
+        throw 'Expected trial metadata for the exact native room receive command.'
+    }
+} elseif ($trial) {
     $qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
     if ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
         throw 'Native sign-in trial must not advertise QA features or commands.'
@@ -195,6 +211,10 @@ if ($trial) {
     $trialMarker = [DanmakuPreviewPeImports]::HasAscii($image, $trialParserMarker)
     if (!$trialMarker) { throw 'Expected the feature-specific native sign-in trial parser marker in the image.' }
 }
+if ($privateReceive) {
+    $privateReceiveMarkerPresent = [DanmakuPreviewPeImports]::HasAscii($image, $privateReceiveMarker)
+    if (!$privateReceiveMarkerPresent) { throw 'Expected the feature-specific native room receive trial parser marker in the image.' }
+}
 
 $tables = [DanmakuPreviewPeImports]::Read($image)
 $direct = $tables[0]
@@ -222,6 +242,10 @@ $result = [pscustomobject][ordered]@{
 if ($trial) {
     $result | Add-Member -NotePropertyName nativeLoginTrialRun -NotePropertyValue $info.nativeLoginTrialRun
     $result | Add-Member -NotePropertyName nativeLoginTrialParserMarkerPresent -NotePropertyValue $trialMarker
+}
+if ($privateReceive) {
+    $result | Add-Member -NotePropertyName nativeReceiveTrialRun -NotePropertyValue $info.nativeReceiveTrialRun
+    $result | Add-Member -NotePropertyName nativeReceiveTrialParserMarkerPresent -NotePropertyValue $privateReceiveMarkerPresent
 }
 if ($OutputJson) {
     $path = [IO.Path]::GetFullPath($OutputJson)
