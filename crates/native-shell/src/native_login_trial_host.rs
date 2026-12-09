@@ -3,8 +3,9 @@
 use crate::bridge::Cleanup;
 use danmakuvoice::{NativeBiliQrAttempt, NativeBiliQrError, NativeBiliQrStatus, NativeLoginTrial};
 use std::{
-    future::Future,
+    future::{Future, poll_fn},
     sync::{Arc, Mutex, MutexGuard},
+    task::Poll,
     thread,
     time::{Duration, Instant},
 };
@@ -362,22 +363,40 @@ async fn settle_advance<F: Future>(
         return None;
     }
     tokio::pin!(future);
+    let mut dispatched = false;
     let mut expiration = refresh();
     loop {
         if !shared.owns(owner) {
-            // Signal the exact ticket before draining its future. Do not
-            // abandon Application::advance in a local stop/commit phase.
+            // Signal the exact ticket before draining work that already
+            // started. A refresh may have revoked it before its first poll.
             cancel();
-            return Some(future.await);
+            return if dispatched { Some(future.await) } else { None };
         }
         let next = Instant::now() + PROGRESS_INTERVAL;
         let next = expiration.map_or(next, |at| at.min(next));
-        tokio::select! {
+        let result = tokio::select! {
             biased;
-            _ = shared.interrupt.notified() => {},
-            result = &mut future => return Some(result),
-            _ = tokio::time::sleep_until(next.into()) => expiration = refresh(),
+            _ = shared.interrupt.notified() => continue,
+            result = poll_fn(|cx| {
+                if !dispatched {
+                    // Decide dispatch at first poll, without holding the
+                    // UI state lock while executing controller work.
+                    if !shared.owns(owner) {
+                        return Poll::Ready(None);
+                    }
+                    dispatched = true;
+                }
+                future.as_mut().poll(cx).map(Some)
+            }) => result,
+            _ = tokio::time::sleep_until(next.into()) => {
+                expiration = refresh();
+                continue;
+            }
+        };
+        if result.is_none() {
+            cancel();
         }
+        return result;
     }
 }
 
@@ -507,6 +526,36 @@ mod tests {
                 .await;
                 assert!(result.is_none());
             });
+    }
+
+    #[test]
+    fn cancel_in_first_refresh_does_not_poll_outgoing_future() {
+        let (host, mut rx) = fixture();
+        assert!(host.begin());
+        let owner = rx.try_recv().unwrap();
+        let polled = Cell::new(false);
+        let canceled = Cell::new(0);
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(settle_advance(
+                async {
+                    polled.set(true);
+                    73
+                },
+                &owner,
+                &host.shared,
+                || {
+                    assert!(host.cancel(&owner));
+                    None
+                },
+                || canceled.set(canceled.get() + 1),
+            ));
+        assert_eq!(result, None);
+        assert!(!polled.get());
+        assert_eq!(canceled.get(), 1);
+        assert!(matches!(host.snapshot().phase, Phase::Canceling));
     }
 
     #[test]

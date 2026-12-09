@@ -400,6 +400,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unconfigured_tts_leaves_the_tagged_archive_readable_without_output() {
+        // Keep a loopback probe available to detect accidental requests, but
+        // give the real worker a fresh profile with no connection or preset.
+        let (memory, mut request_in_flight) = MemoryAnnouncement::start_held().await.unwrap();
+        let fixture = AnnouncementFixture::new(memory.scheduler(), |store| {
+            assert!(store.connections()?.is_empty());
+            assert!(store.presets()?.is_empty());
+            assert!(store.load_rules()?.events.danmaku_on);
+            Ok(())
+        })
+        .unwrap();
+        let mut preview = SyntheticAnnouncementPreview {
+            feed: SyntheticFeed::start_inner(Some(fixture)).unwrap(),
+            memory: Some(memory),
+            current: None,
+            deadline: None,
+            closed: false,
+        };
+
+        let tag = preview.enqueue_sample().await.unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), preview.wait_receipt(&tag))
+                .await
+                .unwrap(),
+            Err(SyntheticAnnouncementError::PlaybackFailed)
+        );
+        let snapshot = preview.feed.snapshot();
+        assert!(snapshot.running);
+        assert_eq!(
+            (
+                snapshot.received,
+                snapshot.no_voice,
+                snapshot.enqueued,
+                snapshot.errors
+            ),
+            (1, 1, 0, 0)
+        );
+        assert_eq!(snapshot.recent_results.len(), 1);
+        let processed = &snapshot.recent_results[0];
+        assert_eq!(processed.outcome, LiveEventOutcome::NoVoice);
+        assert_eq!(
+            processed.event.platform_event_id.as_deref(),
+            Some(tag.event_id())
+        );
+        assert_eq!(processed.event.message, "合成样例 1");
+
+        let page = preview.history_page(&tag, None, 5).unwrap();
+        assert_eq!(page.stats.session_id, tag.session_id());
+        assert_eq!(page.stats.messages, 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].sequence, 1);
+        assert_eq!(page.items[0].event, processed.event);
+
+        let memory = preview.memory.as_ref().unwrap();
+        assert!(memory.subscribe().borrow().recent.is_empty());
+        {
+            let queue = memory.scheduler().state();
+            let queue = queue.borrow();
+            assert!(
+                queue.current.is_none() && queue.pending.is_empty() && queue.history.is_empty()
+            );
+        }
+        assert_eq!(
+            request_in_flight.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        timeout(Duration::from_secs(5), preview.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            request_in_flight.await.is_err(),
+            "unexpected provider request"
+        );
+    }
+
+    #[tokio::test]
     async fn stops_a_proven_in_flight_request_before_a_fresh_session() {
         let (memory, request_in_flight) = MemoryAnnouncement::start_held().await.unwrap();
         let mut held = SyntheticAnnouncementPreview::from_memory(memory)

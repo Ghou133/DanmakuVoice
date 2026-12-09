@@ -50,6 +50,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "native-login-trial")]
+const NATIVE_LOGIN_TRIAL_ISOLATION_ERROR: &str =
+    "--native-login-trial is a separate temporary sign-in mode";
+
 #[derive(Default)]
 struct Options {
     day: bool,
@@ -80,7 +84,23 @@ impl Options {
         Self::parse_args(std::env::args_os().skip(1))
     }
 
-    fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
+    fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
+        let mut args = args.peekable();
+        // The separately shipped QR trial has exactly one accepted argv token.
+        // Check the tokens, not their final values: ignored theme flags and a
+        // repeated opt-in must not silently become part of the login launcher.
+        #[cfg(feature = "native-login-trial")]
+        if args.peek().and_then(|arg| arg.to_str()) == Some("--native-login-trial") {
+            args.next();
+            if args.next().is_some() {
+                return Err(NATIVE_LOGIN_TRIAL_ISOLATION_ERROR.into());
+            }
+            return Ok(Self {
+                native_login_trial: true,
+                ..Self::default()
+            });
+        }
+
         let mut res = Self::default();
 
         while let Some(arg) = args.next() {
@@ -97,7 +117,7 @@ impl Options {
                 #[cfg(feature="qa-fixtures")] Some("--qa-core-flow")=>res.qa_core_flow=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-login")=>res.qa_controller_login=true,
                 #[cfg(feature="qa-fixtures")] Some("--qa-controller-receive")=>res.qa_controller_receive=true,
-                #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>res.native_login_trial=true,
+                #[cfg(feature="native-login-trial")] Some("--native-login-trial")=>return Err(NATIVE_LOGIN_TRIAL_ISOLATION_ERROR.into()),
                 #[cfg(feature="qa-fixtures")] Some("--fixture-seconds")=>res.seconds=Some(args.next().and_then(|v|v.to_str().and_then(|s|s.parse::<u64>().ok())).filter(|v|(1..=1800).contains(v)).ok_or("fixture duration must be 1..1800 s")?),
                 Some("--settings")=>res.settings=true,
                 Some("--smoke") => res.smoke=true,
@@ -114,25 +134,6 @@ impl Options {
                 }
                 _ => return Err("usage: danmakuvoice-native [--day|--night] [--deep] [--offline-engine] [--smoke] [--capture new.png]".into())
             }
-        }
-        if res.native_login_trial
-            && (res.controller_qa()
-                || res.engine
-                || res.qa_core_flow
-                || res.synthetic_feed
-                || res.fixture
-                || res.tray
-                || res.smoke
-                || res.capture.is_some()
-                || res.scene_only
-                || res.scene_time_ms.is_some()
-                || res.seconds.is_some()
-                || res.deep
-                || res.settings
-                || res.overlay_preview_fixture
-                || res.voice_editor_fixture)
-        {
-            return Err("--native-login-trial is a separate temporary sign-in mode".into());
         }
         if res.qa_controller_login && res.qa_controller_receive {
             return Err(
@@ -1887,6 +1888,77 @@ mod fixture_arguments {
     }
 
     #[test]
+    fn native_login_trial_requires_the_single_exact_opt_in() {
+        const TRIAL: &str = "--native-login-trial";
+        assert!(!parse(&[]).unwrap().native_login_trial);
+        assert!(!parse(&["--offline-engine"]).unwrap().native_login_trial);
+        assert!(parse(&["--native-login-trial=true"]).is_err());
+        assert!(parse(&["--NATIVE-LOGIN-TRIAL"]).is_err());
+
+        #[cfg(not(feature = "native-login-trial"))]
+        assert!(parse(&[TRIAL]).is_err());
+
+        #[cfg(feature = "native-login-trial")]
+        {
+            let trial = parse(&[TRIAL]).unwrap();
+            assert!(trial.native_login_trial);
+            assert_eq!(
+                parse(&[TRIAL, "--day"]).err().as_deref(),
+                Some(super::NATIVE_LOGIN_TRIAL_ISOLATION_ERROR)
+            );
+            assert!(!trial.controller_qa() && !trial.engine && trial.capture.is_none());
+            for other in [
+                TRIAL,
+                "",
+                "unused-profile",
+                "--day",
+                "--night",
+                "--deep",
+                "--scene-only",
+                "--settings",
+                "--clipboard",
+                "--copy-qr",
+                "--tray",
+                "--smoke",
+                "--offline-engine",
+                "--fixture",
+                "--synthetic-feed",
+                "--qa-core-flow",
+                "--qa-controller-login",
+                "--qa-controller-receive",
+                "--voice-editor-fixture",
+                "--overlay-preview-fixture",
+            ] {
+                assert!(
+                    parse(&[TRIAL, other]).is_err(),
+                    "accepted trailing {other:?}"
+                );
+                assert!(
+                    parse(&[other, TRIAL]).is_err(),
+                    "accepted leading {other:?}"
+                );
+            }
+            for (flag, value) in [
+                ("--capture", "unused.png"),
+                ("--scene-time-ms", "1000"),
+                ("--fixture-seconds", "1"),
+                ("--profile", "unused-profile"),
+                ("--endpoint", "unused-provider"),
+            ] {
+                assert!(
+                    parse(&[TRIAL, flag, value]).is_err(),
+                    "accepted {flag} after trial"
+                );
+                assert!(
+                    parse(&[flag, value, TRIAL]).is_err(),
+                    "accepted {flag} before trial"
+                );
+            }
+            assert!(parse(&["--capture", TRIAL]).is_err());
+        }
+    }
+
+    #[test]
     fn diagnostic_flags_are_gated_and_cannot_mutate_non_fixture_runs() {
         let normal = parse(&["--offline-engine"]).unwrap();
         assert!(!normal.voice_editor_fixture);
@@ -1898,29 +1970,6 @@ mod fixture_arguments {
         assert!(!normal.qa_controller_login);
         assert!(!normal.qa_controller_receive);
         assert!(!normal.native_login_trial);
-        #[cfg(not(feature = "native-login-trial"))]
-        assert!(parse(&["--native-login-trial"]).is_err());
-        #[cfg(feature = "native-login-trial")]
-        {
-            assert!(parse(&["--native-login-trial"]).unwrap().native_login_trial);
-            for flag in [
-                "--qa-controller-login",
-                "--qa-controller-receive",
-                "--qa-core-flow",
-                "--synthetic-feed",
-                "--offline-engine",
-                "--tray",
-                "--smoke",
-                "--fixture",
-                "--settings",
-                "--deep",
-                "--scene-only",
-            ] {
-                assert!(parse(&["--native-login-trial", flag]).is_err());
-                assert!(parse(&[flag, "--native-login-trial"]).is_err());
-            }
-            assert!(parse(&["--native-login-trial", "--capture", "unused.png"]).is_err());
-        }
         for opt in ["--qa-controller-login", "--night", "--smoke"] {
             assert!(parse(&["--capture", opt]).is_err());
         }

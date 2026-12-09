@@ -3,9 +3,13 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$UseDynamicCrt,
-    [switch]$QaFixtures
+    [switch]$QaFixtures,
+    [switch]$NativeLoginTrial
 )
 $ErrorActionPreference = 'Stop'
+if ($QaFixtures -and $NativeLoginTrial) {
+    throw '-QaFixtures and -NativeLoginTrial must use separate preview builds.'
+}
 if (-not $IsWindows) { throw 'This build entry point is for Windows PowerShell 7 and MSVC.' }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
@@ -36,6 +40,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = if ($UseDynamicCrt) { '' } else { @('-C', 'target-feature=+crt-static') -join [char]0x1f }
     $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '--target', $target)
     if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
+    elseif ($NativeLoginTrial) { $flags += @('--no-default-features', '--features', 'native-login-trial') }
     Push-Location -LiteralPath $root
     try {
         cargo @flags
@@ -52,6 +57,8 @@ try {
     $stamp = [ordered]@{
         kind = if ($QaFixtures) {
             'Internal synthetic QA build, not a Store release candidate or upgrade'
+        } elseif ($NativeLoginTrial) {
+            'Opt-in local sign-in trial, not a Store release candidate or upgrade'
         } else {
             'Isolated development preview, not a Store release candidate or upgrade'
         }
@@ -74,6 +81,9 @@ try {
         $stamp['qaControllerLoginBoundary'] = 'Internal simulated login with a fresh profile; no QR, real account, or live-room connection.'
         $stamp['qaControllerReceiveRun'] = 'DanmakuVoice-native-preview.exe --qa-controller-receive'
         $stamp['qaControllerReceiveBoundary'] = 'Local simulated sign-in and room reception; synthetic messages and in-memory history. No real account, live-room connection, speaker output, or OBS.'
+    } elseif ($NativeLoginTrial) {
+        $stamp['nativeLoginTrialRun'] = 'DanmakuVoice-native-preview.exe --native-login-trial'
+        $stamp['nativeLoginTrialBoundary'] = 'Fresh temporary local profile. Contacts Bilibili for QR sign-in and own-room lookup only after the user starts sign-in. No existing profile, live-room reception, TTS, audio output, or OBS. Local cleanup is not service logout.'
     }
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp

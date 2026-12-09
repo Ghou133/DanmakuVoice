@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
-    [ValidateSet('Receive','Plain')][string]$ExpectedMode = 'Receive',
+    [ValidateSet('Receive','Plain','Trial')][string]$ExpectedMode = 'Receive',
     [string]$OutputJson
 )
 $ErrorActionPreference = 'Stop'
@@ -150,7 +150,24 @@ if ($info -isnot [Collections.IDictionary] -or
 }
 $flag = '--qa-controller-receive'
 $receive = $ExpectedMode -eq 'Receive'
-if ($receive) {
+$trial = $ExpectedMode -eq 'Trial'
+if (!$trial -and @($info.Keys | Where-Object { $_ -match '^nativeLoginTrial(?:Run|Boundary)$' }).Count -gt 0) {
+    throw 'Only Trial mode may advertise the native sign-in command or boundary.'
+}
+$trialFlag = '--native-login-trial'
+# This full conflict message is emitted from the feature-gated parser branch.
+$trialParserMarker = '--native-login-trial is a separate temporary sign-in mode'
+if ($trial) {
+    $qaMetadata = @($info.Keys | Where-Object { $_ -match '^qa' -and $_ -cne 'qaFixtures' })
+    if ($info.qaFixtures -or $qaMetadata.Count -gt 0) {
+        throw 'Native sign-in trial must not advertise QA features or commands.'
+    }
+    if ($info.nativeLoginTrialRun -cne "$exeName $trialFlag" -or
+        $info.nativeLoginTrialBoundary -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($info.nativeLoginTrialBoundary)) {
+        throw 'Expected trial metadata for the exact native sign-in command.'
+    }
+} elseif ($receive) {
     if (!$info.qaFixtures -or $info.qaControllerReceiveRun -cne "$exeName $flag" -or
         $info.qaControllerReceiveBoundary -isnot [string] -or
         [string]::IsNullOrWhiteSpace($info.qaControllerReceiveBoundary)) {
@@ -174,6 +191,10 @@ try {
 if ($image.Length -ne $info.bytes -or $sha -cne $info.sha256) { throw 'Preview SHA-256/size does not match preview.json.' }
 $marker = [DanmakuPreviewPeImports]::HasAscii($image, $flag)
 if ($receive -and !$marker) { throw 'Expected controller receive flag marker in the QA image.' }
+if ($trial) {
+    $trialMarker = [DanmakuPreviewPeImports]::HasAscii($image, $trialParserMarker)
+    if (!$trialMarker) { throw 'Expected the feature-specific native sign-in trial parser marker in the image.' }
+}
 
 $tables = [DanmakuPreviewPeImports]::Read($image)
 $direct = $tables[0]
@@ -197,6 +218,10 @@ $result = [pscustomobject][ordered]@{
     directImports = @($direct)
     delayImports = @($delayed)
     evidenceBoundary = 'Static metadata, byte marker and PE names only; does not establish argument behavior, runtime loading, or operator/platform acceptance.'
+}
+if ($trial) {
+    $result | Add-Member -NotePropertyName nativeLoginTrialRun -NotePropertyValue $info.nativeLoginTrialRun
+    $result | Add-Member -NotePropertyName nativeLoginTrialParserMarkerPresent -NotePropertyValue $trialMarker
 }
 if ($OutputJson) {
     $path = [IO.Path]::GetFullPath($OutputJson)
