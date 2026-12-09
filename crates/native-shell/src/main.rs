@@ -1618,7 +1618,7 @@ impl eframe::App for App {
             if self.voice_open
                 && !self.drawer
                 && let Some(b) = &mut self.bridge
-                && let Some(v) = &b.view
+                && b.view.is_some()
             {
                 let panel = danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Voice);
                 self.glass.paint_sheet(ui.painter(), panel, scene.night);
@@ -1628,244 +1628,254 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                let show_scan = b.doubao_scan.active();
-                b.doubao_scan.show(&mut child, english);
-                if show_scan {
-                    // The challenge and cancel action occupy the voice sheet.
-                } else if let Some(form) = &mut b.fish {
-                    let rev = v.revision;
-                    let action = form.show(
-                        &mut child,
-                        v.voices.fish_connection.as_deref(),
-                        rev,
-                        b.pending || b.lake_cancel.is_some(),
-                    );
-                    let preview = form.preview.take();
-                    if form.confirm_back && child.button(tr("继续编辑", "Keep editing")).clicked()
-                    {
-                        form.confirm_back = false;
-                    }
-                    if let Some(cancel) = &b.lake_cancel {
-                        if child.button(tr("取消试听", "Cancel preview")).clicked() {
-                            cancel.cancel();
-                        }
-                    } else if let Some(result) = &b.lake_result {
-                        child.label(
-                            result
-                                .as_ref()
-                                .err()
-                                .map_or(tr("试听完成", "Preview finished"), String::as_str),
-                        );
-                    }
-                    if child
-                        .add_enabled(
-                            !b.pending,
-                            egui::Button::new(if form.confirm_back {
-                                tr("放弃草稿并返回", "Discard draft and return")
-                            } else {
-                                tr("返回声音列表", "Back to voices")
-                            }),
-                        )
-                        .clicked()
-                    {
-                        if form.back() {
-                            b.fish = None;
-                        }
-                    } else if let Some(request) = action {
-                        b.fish_request(rev, request);
-                    } else if let Some((connection, model)) = preview {
-                        b.audition_lake(
-                            danmakuvoice::preview_sounds::LakeAudition::FishDraft {
-                                connection,
-                                model,
-                            },
+                voices::sheet_body(&mut child, |child| {
+                    let Some(v) = &b.view else { return };
+                    let show_scan = b.doubao_scan.active();
+                    b.doubao_scan.show(child, english);
+                    if show_scan {
+                        // The challenge and cancel action occupy the voice sheet.
+                    } else if let Some(form) = &mut b.fish {
+                        let rev = v.revision;
+                        let action = form.show(
+                            child,
+                            v.voices.fish_connection.as_deref(),
                             rev,
+                            b.pending || b.lake_cancel.is_some(),
                         );
-                    }
-                } else if let Some(form) = &mut self.model_form {
-                    match form.show(&mut child, v.revision, english, !b.pending, || {
-                        sound_file::choose_reference(frame)
-                    }) {
-                        Some(sovits_form::Action::Save(edit)) => b.save_model(*edit),
-                        Some(sovits_form::Action::Back) => self.model_form = None,
-                        None => {}
-                    }
-                } else if let Some(connection) = self.model_connection.as_deref() {
-                    let revision = v.revision;
-                    match sovits_catalog::show(
-                        &mut child,
-                        b.models.as_ref(),
-                        revision,
-                        english,
-                        !b.pending,
-                    ) {
-                        Some(sovits_catalog::Action::Pick(pair)) => {
-                            b.select_model(revision, connection, pair)
+                        let preview = form.preview.take();
+                        if form.confirm_back
+                            && child.button(tr("继续编辑", "Keep editing")).clicked()
+                        {
+                            form.confirm_back = false;
                         }
-                        Some(sovits_catalog::Action::Refresh) => {
-                            b.scan_models(revision, connection)
+                        if let Some(cancel) = &b.lake_cancel {
+                            if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                                cancel.cancel();
+                            }
+                        } else if let Some(result) = &b.lake_result {
+                            child.label(
+                                result
+                                    .as_ref()
+                                    .err()
+                                    .map_or(tr("试听完成", "Preview finished"), String::as_str),
+                            );
                         }
-                        Some(sovits_catalog::Action::Back) => self.model_connection = None,
-                        None => {}
-                    }
-                } else if let Some(editor) = &mut self.reference {
-                    if let Some((source, path, text)) =
-                        editor.show(&mut child, v.revision, english, !b.pending, || {
+                        if child
+                            .add_enabled(
+                                !b.pending,
+                                egui::Button::new(if form.confirm_back {
+                                    tr("放弃草稿并返回", "Discard draft and return")
+                                } else {
+                                    tr("返回声音列表", "Back to voices")
+                                }),
+                            )
+                            .clicked()
+                        {
+                            if form.back() {
+                                b.fish = None;
+                            }
+                        } else if let Some(request) = action {
+                            b.fish_request(rev, request);
+                        } else if let Some((connection, model)) = preview {
+                            b.audition_lake(
+                                danmakuvoice::preview_sounds::LakeAudition::FishDraft {
+                                    connection,
+                                    model,
+                                },
+                                rev,
+                            );
+                        }
+                    } else if let Some(form) = &mut self.model_form {
+                        match form.show(child, v.revision, english, !b.pending, || {
                             sound_file::choose_reference(frame)
-                        })
-                        && !b.save_dots_reference(source, path, text)
-                    {
-                        editor
-                            .settle(Err(tr("未能提交修改", "Could not submit the change").into()));
-                    }
-                } else if let Some(form) = &mut self.dots_form {
-                    if let Some(edit) =
-                        form.show(&mut child, v.revision, english, !b.pending, || {
-                            sound_file::choose_reference(frame)
-                        })
-                        && !b.add_dots_voice(edit)
-                    {
-                        form.error =
-                            Some(tr("保存请求未送达", "Save request could not be sent").into());
-                    }
-                } else if let Some(id) = self.editing_preset.as_deref() {
-                    if let Some(fields) = v.voices.fields(id) {
+                        }) {
+                            Some(sovits_form::Action::Save(edit)) => b.save_model(*edit),
+                            Some(sovits_form::Action::Back) => self.model_form = None,
+                            None => {}
+                        }
+                    } else if let Some(connection) = self.model_connection.as_deref() {
                         let revision = v.revision;
-                        let edit = if self.voice_editor.reviewing_removal(id, revision) {
-                            None
-                        } else {
-                            self.voice_editor
-                                .show(&mut child, fields, revision, english, !b.pending)
-                        };
-                        let remove = self.voice_editor.confirm_removal(
-                            &mut child,
-                            id,
-                            &fields.name,
+                        match sovits_catalog::show(
+                            child,
+                            b.models.as_ref(),
                             revision,
                             english,
-                            !b.pending && edit.is_none(),
-                        );
-                        if remove {
-                            b.remove_saved_preset(revision, id);
-                        } else if let Some(edit) = edit {
-                            if b.edit_saved_preset(id, edit.clone()) {
-                                self.voice_editor.submitted(edit);
-                            } else {
-                                self.voice_editor.failed_queue();
+                            !b.pending,
+                        ) {
+                            Some(sovits_catalog::Action::Pick(pair)) => {
+                                b.select_model(revision, connection, pair)
                             }
+                            Some(sovits_catalog::Action::Refresh) => {
+                                b.scan_models(revision, connection)
+                            }
+                            Some(sovits_catalog::Action::Back) => self.model_connection = None,
+                            None => {}
+                        }
+                    } else if let Some(editor) = &mut self.reference {
+                        if let Some((source, path, text)) =
+                            editor.show(child, v.revision, english, !b.pending, || {
+                                sound_file::choose_reference(frame)
+                            })
+                            && !b.save_dots_reference(source, path, text)
+                        {
+                            editor.settle(Err(
+                                tr("未能提交修改", "Could not submit the change").into()
+                            ));
+                        }
+                    } else if let Some(form) = &mut self.dots_form {
+                        if let Some(edit) =
+                            form.show(child, v.revision, english, !b.pending, || {
+                                sound_file::choose_reference(frame)
+                            })
+                            && !b.add_dots_voice(edit)
+                        {
+                            form.error =
+                                Some(tr("保存请求未送达", "Save request could not be sent").into());
+                        }
+                    } else if let Some(id) = self.editing_preset.as_deref() {
+                        if let Some(fields) = v.voices.fields(id) {
+                            let revision = v.revision;
+                            let edit = if self.voice_editor.reviewing_removal(id, revision) {
+                                None
+                            } else {
+                                self.voice_editor
+                                    .show(child, fields, revision, english, !b.pending)
+                            };
+                            let remove = self.voice_editor.confirm_removal(
+                                child,
+                                id,
+                                &fields.name,
+                                revision,
+                                english,
+                                !b.pending && edit.is_none(),
+                            );
+                            if remove {
+                                b.remove_saved_preset(revision, id);
+                            } else if let Some(edit) = edit {
+                                if b.edit_saved_preset(id, edit.clone()) {
+                                    self.voice_editor.submitted(edit);
+                                } else {
+                                    self.voice_editor.failed_queue();
+                                }
+                            }
+                        } else {
+                            child.label(tr("此声音预设已移除", "This voice preset was removed"));
+                        }
+                        if child
+                            .add_enabled(
+                                !self.voice_editor.saving(),
+                                egui::Button::new(tr("返回声音列表", "Back to voices")),
+                            )
+                            .clicked()
+                        {
+                            self.editing_preset = None;
+                            self.voice_editor = Default::default();
                         }
                     } else {
-                        child.label(tr("此声音预设已移除", "This voice preset was removed"));
+                        if let Some(cancel) = &b.lake_cancel {
+                            if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                                cancel.cancel();
+                            }
+                        } else if let Some(result) = &b.lake_result {
+                            child.label(match result {
+                                Ok(()) => tr("试听完成", "Preview finished"),
+                                Err(error) => error.as_str(),
+                            });
+                        }
+                        match v.voices.ui(
+                            child,
+                            v.english,
+                            !b.pending && b.lake_cancel.is_none(),
+                            v.speech,
+                            v.revision,
+                        ) {
+                            Some(voices::VoiceAction::BeginDoubao(revision)) => {
+                                b.begin_doubao(revision, false)
+                            }
+                            Some(voices::VoiceAction::Fish) => {
+                                b.fish = Some(fish_form::Form {
+                                    revision: v.revision,
+                                    ..Default::default()
+                                });
+                            }
+                            Some(voices::VoiceAction::WebDoubao(revision)) => {
+                                b.begin_doubao(revision, true)
+                            }
+                            Some(voices::VoiceAction::ResumeDoubao(revision)) => {
+                                b.resume_doubao(revision)
+                            }
+                            Some(voices::VoiceAction::Audition(target)) => {
+                                b.audition_lake(target, v.revision)
+                            }
+                            Some(voices::VoiceAction::Speech(value)) => {
+                                b.submit(danmakuvoice::PreviewAction::Speech(value))
+                            }
+                            Some(voices::VoiceAction::Service(rev, kind, id, action)) => {
+                                b.control_local_service(rev, kind, id, action)
+                            }
+                            Some(voices::VoiceAction::ChooseDirectory(revision, kind)) => b
+                                .choose_local_directory(revision, kind, || {
+                                    sound_file::choose_directory(frame)
+                                }),
+                            Some(voices::VoiceAction::ClearDirectory(revision, kind)) => {
+                                b.clear_local_directory(revision, kind)
+                            }
+                            Some(voices::VoiceAction::AddCatalog(revision, connection, voice)) => {
+                                b.add_catalog(revision, connection, voice)
+                            }
+                            Some(voices::VoiceAction::EditConnection(
+                                revision,
+                                id,
+                                name,
+                                timeout,
+                            )) => b.edit_saved_connection(revision, id, name, timeout),
+                            Some(voices::VoiceAction::AddConnection(revision, kind)) => {
+                                b.add_local_connection(revision, kind)
+                            }
+                            Some(voices::VoiceAction::ModelReference(id)) => {
+                                self.awaiting_reference = Some(id.clone());
+                                b.load_model_reference(v.revision, id);
+                            }
+                            Some(voices::VoiceAction::Reference(id)) => {
+                                if b.load_dots_reference(v.revision, id.clone()) {
+                                    self.reference = Some(reference_edit::Editor::new(id));
+                                }
+                            }
+                            Some(voices::VoiceAction::ScanModels(id)) => {
+                                b.scan_models(v.revision, &id);
+                                self.model_connection = Some(id);
+                            }
+                            Some(voices::VoiceAction::NewDots(id)) => {
+                                self.dots_form = Some(dots_form::Form::new(id, v.revision))
+                            }
+                            Some(voices::VoiceAction::Default(edit)) => {
+                                b.select_default_preset(edit)
+                            }
+                            Some(voices::VoiceAction::Edit(id)) => {
+                                self.editing_preset = Some(id);
+                                self.voice_editor = Default::default();
+                            }
+                            None => {}
+                        }
                     }
                     if child
                         .add_enabled(
-                            !self.voice_editor.saving(),
-                            egui::Button::new(tr("返回声音列表", "Back to voices")),
+                            !self.voice_editor.saving()
+                                && !((self.model_form.is_some()
+                                    || self.dots_form.is_some()
+                                    || self.reference.is_some())
+                                    && b.pending),
+                            egui::Button::new(tr("关闭", "Close")),
                         )
                         .clicked()
                     {
                         self.editing_preset = None;
                         self.voice_editor = Default::default();
+                        self.dots_form = None;
+                        self.reference = None;
+                        self.voice_open = false;
                     }
-                } else {
-                    if let Some(cancel) = &b.lake_cancel {
-                        if child.button(tr("取消试听", "Cancel preview")).clicked() {
-                            cancel.cancel();
-                        }
-                    } else if let Some(result) = &b.lake_result {
-                        child.label(match result {
-                            Ok(()) => tr("试听完成", "Preview finished"),
-                            Err(error) => error.as_str(),
-                        });
-                    }
-                    match v.voices.ui(
-                        &mut child,
-                        v.english,
-                        !b.pending && b.lake_cancel.is_none(),
-                        v.speech,
-                        v.revision,
-                    ) {
-                        Some(voices::VoiceAction::BeginDoubao(revision)) => {
-                            b.begin_doubao(revision, false)
-                        }
-                        Some(voices::VoiceAction::Fish) => {
-                            b.fish = Some(fish_form::Form {
-                                revision: v.revision,
-                                ..Default::default()
-                            });
-                        }
-                        Some(voices::VoiceAction::WebDoubao(revision)) => {
-                            b.begin_doubao(revision, true)
-                        }
-                        Some(voices::VoiceAction::ResumeDoubao(revision)) => {
-                            b.resume_doubao(revision)
-                        }
-                        Some(voices::VoiceAction::Audition(target)) => {
-                            b.audition_lake(target, v.revision)
-                        }
-                        Some(voices::VoiceAction::Speech(value)) => {
-                            b.submit(danmakuvoice::PreviewAction::Speech(value))
-                        }
-                        Some(voices::VoiceAction::Service(rev, kind, id, action)) => {
-                            b.control_local_service(rev, kind, id, action)
-                        }
-                        Some(voices::VoiceAction::ChooseDirectory(revision, kind)) => b
-                            .choose_local_directory(revision, kind, || {
-                                sound_file::choose_directory(frame)
-                            }),
-                        Some(voices::VoiceAction::ClearDirectory(revision, kind)) => {
-                            b.clear_local_directory(revision, kind)
-                        }
-                        Some(voices::VoiceAction::AddCatalog(revision, connection, voice)) => {
-                            b.add_catalog(revision, connection, voice)
-                        }
-                        Some(voices::VoiceAction::EditConnection(revision, id, name, timeout)) => {
-                            b.edit_saved_connection(revision, id, name, timeout)
-                        }
-                        Some(voices::VoiceAction::AddConnection(revision, kind)) => {
-                            b.add_local_connection(revision, kind)
-                        }
-                        Some(voices::VoiceAction::ModelReference(id)) => {
-                            self.awaiting_reference = Some(id.clone());
-                            b.load_model_reference(v.revision, id);
-                        }
-                        Some(voices::VoiceAction::Reference(id)) => {
-                            if b.load_dots_reference(v.revision, id.clone()) {
-                                self.reference = Some(reference_edit::Editor::new(id));
-                            }
-                        }
-                        Some(voices::VoiceAction::ScanModels(id)) => {
-                            b.scan_models(v.revision, &id);
-                            self.model_connection = Some(id);
-                        }
-                        Some(voices::VoiceAction::NewDots(id)) => {
-                            self.dots_form = Some(dots_form::Form::new(id, v.revision))
-                        }
-                        Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
-                        Some(voices::VoiceAction::Edit(id)) => {
-                            self.editing_preset = Some(id);
-                            self.voice_editor = Default::default();
-                        }
-                        None => {}
-                    }
-                }
-                if child
-                    .add_enabled(
-                        !self.voice_editor.saving()
-                            && !((self.model_form.is_some()
-                                || self.dots_form.is_some()
-                                || self.reference.is_some())
-                                && b.pending),
-                        egui::Button::new(tr("关闭", "Close")),
-                    )
-                    .clicked()
-                {
-                    self.editing_preset = None;
-                    self.voice_editor = Default::default();
-                    self.dots_form = None;
-                    self.reference = None;
-                    self.voice_open = false;
-                }
+                });
             }
             if self.drawer {
                 let panel =
