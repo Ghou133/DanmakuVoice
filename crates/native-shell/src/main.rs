@@ -3115,6 +3115,9 @@ mod navigation_tests {
     mod chat_tests;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
+    mod ordinary_lake;
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
     #[test]
     fn saved_room_connection_control_requires_finished_current_account() {
         use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};

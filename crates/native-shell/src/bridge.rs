@@ -445,13 +445,13 @@ impl Bridge {
         )
     }
 
-    pub(crate) fn open_worker(
+    pub(crate) fn open_worker<P: Into<Arc<OfflinePreview>>>(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
         demo_voice: bool,
         output: AuditionOutput,
         account: bool,
-        open: impl FnOnce() -> Result<OfflinePreview, String> + Send + 'static,
+        open: impl FnOnce() -> Result<P, String> + Send + 'static,
     ) -> Self {
         #[cfg(not(feature = "qa-fixtures"))]
         debug_assert!(!demo_voice);
@@ -481,7 +481,7 @@ impl Bridge {
                 }
             };
             let controller = match open() {
-                Ok(v) => v,
+                Ok(v) => v.into(),
                 Err(e) => {
                     send(Reply::View(Err(e)));
                     return;
@@ -507,7 +507,6 @@ impl Bridge {
                     return;
                 }
             }
-            let controller = Arc::new(controller);
             let login_task = login_worker.map(|worker| {
                 let wake = ctx.clone();
                 let notify = ctx.clone();
