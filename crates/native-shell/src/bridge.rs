@@ -1255,7 +1255,9 @@ impl Bridge {
             return false;
         }
         let was_open = self.console_pane.is_open();
-        let (open, action) = self.console_pane.show(ui, &view.console, !self.pending);
+        let (open, action) = self
+            .console_pane
+            .show(ui, &view.console, !self.pending, view.english);
         if was_open && !self.console_pane.is_open() {
             self.forget_console = Some(view.console.scope).filter(|s| s.room.is_some());
             self.flush_console_close();
