@@ -8,7 +8,8 @@ not to individual working-set/commit reads earlier in each tree scan.
 Example: python compare_tree_memory.py app.json obs.json --phase minimized --same-host
 For an input sampled with -JsonLines, set --app-format jsonl or --obs-format jsonl.
 JSONL allows line-by-line decode but requires complete LF-terminated observations.
-Pairing retains the selected phase in memory; it does not claim constant space.
+JSONL pairing keeps only adjacent process trees and the complete scalar metric
+values needed for exact medians. JSON array inputs are still decoded in full.
 Output separates the two trees. Not a causal measurement of overlay cost: use
 matched isolated scenes with/without a source for that. Working set sums can
 double-count shared pages; private bytes are commit, not resident RAM. Medians
@@ -17,7 +18,6 @@ elapsed time. Missing/overlapping rows are excluded. No GPU/CPU inference.
 """
 import argparse
 from collections.abc import Iterator
-from bisect import bisect_left
 from datetime import date, datetime, timezone
 import io
 import json
@@ -62,21 +62,22 @@ def read_json_lines(path):
         yield from json_lines(stream)
 
 
-def series(rows, phase):
+def observations(rows, phase):
     # PowerShell ConvertTo-Json may serialize a single piped row as an object.
     if isinstance(rows, dict):
         rows = [rows]
     if not isinstance(rows, (list, Iterator)):
         raise ValueError("expected collector rows")
-    chosen, root = [], None
+    previous_at, root = None, None
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid collector row")
         if row.get("phase") != phase:
             continue
         at = ticks(row.get("privateWorkingSetSampleUtc"))
-        if chosen and at <= chosen[-1][0]:
+        if previous_at is not None and at <= previous_at:
             raise ValueError("collector UTC did not increase strictly; split the run")
+        previous_at = at
         processes = row.get("processes")
         if not isinstance(processes, list) or not processes:
             raise ValueError("empty process tree")
@@ -112,20 +113,16 @@ def series(rows, phase):
             if field == "privateWorkingSetBytes" and sum(v is not None for v in vals) != observed:
                 raise ValueError("private resident coverage does not match rows")
             totals[field] = sum(vals) if expected == len(processes) and complete else None
-        chosen.append((at, pids, totals))
-    if not chosen:
+        yield at, pids, totals, root
+    if root is None:
         raise ValueError("no observations for this phase")
-    return chosen, root
 
 
-def nearest(times, t):
-    i = bisect_left(times, t)
-    if i == 0:
-        return 0
-    if i == len(times):
-        return i - 1
-    left, right = t - times[i-1], times[i] - t
-    return None if left == right else i - 1 if left < right else i
+def nearest_between(left, right, at):
+    if left is None or right is None:
+        return right if left is None else left
+    before, after = at - left[0], right[0] - at
+    return None if before == after else left if before < after else right
 
 
 def compare(app_rows, obs_rows, phase, skew_ms):
@@ -133,38 +130,57 @@ def compare(app_rows, obs_rows, phase, skew_ms):
         raise ValueError("select a stable named phase")
     if type(skew_ms) is not int or not 0 <= skew_ms <= 1000:
         raise ValueError("max-skew-ms must be an integer from 0 to 1000")
-    app, app_root = series(app_rows, phase)
-    obs, obs_root = series(obs_rows, phase)
-    if app_root == obs_root:
+    apps, obs = observations(app_rows, phase), observations(obs_rows, phase)
+    current, right = next(apps), next(obs)
+    if current[3] == right[3]:
         raise ValueError("app and OBS resolve to the same root")
-    a_times, o_times = [r[0] for r in app], [r[0] for r in obs]
-    matched, overlap, skews = [], 0, []
-    for i, (at, pids, a) in enumerate(app):
-        j = nearest(o_times, at)
-        if j is None or nearest(a_times, o_times[j]) != i:
-            continue
-        ot, opids, o = obs[j]
-        skew = abs(at - ot)
-        if skew > skew_ms * 10000:
-            continue
-        # Discard even same PID/different birth across the observation gap:
-        # never count a shared renderer or PID reuse as independent attribution.
-        if pids & opids:
-            overlap += 1
-            continue
-        matched.append((a, o))
-        skews.append(skew / 10000)
+    prev_at, left = None, None
+    n_app, n_obs, matched, overlap = 0, 1, 0, 0
+    max_skew = None
+    values = {field: ([], []) for field in FIELDS}
+    while current is not None:
+        at, pids, a, _ = current
+        following = next(apps, None)
+        n_app += 1
+        # Strictly ordered inputs: the closest OBS row must bracket this app
+        # timestamp, and that bracket can only move forward.
+        while right is not None and right[0] < at:
+            left, right = right, next(obs, None)
+            if right is not None:
+                n_obs += 1
+        other = nearest_between(left, right, at)
+        if other is not None:
+            ot, opids, o, _ = other
+            skew = abs(at - ot)
+            # Reject one-way nearests and ties in the reverse direction. If
+            # either side has a closer app row, its immediate neighbor is closer.
+            if (skew <= skew_ms * 10000
+                and (prev_at is None or skew < abs(prev_at - ot))
+                and (following is None or skew < abs(following[0] - ot))):
+                # A shared PID (even reused across timestamps) is ambiguous.
+                if not pids.isdisjoint(opids):
+                    overlap += 1
+                else:
+                    matched += 1
+                    max_skew = skew if max_skew is None else max(skew, max_skew)
+                    for field, (aa, oo) in values.items():
+                        if a[field] is not None and o[field] is not None:
+                            aa.append(a[field])
+                            oo.append(o[field])
+        prev_at, current = at, following
+    # Trailing observations cannot match but must still be counted and
+    # validated (including malformed/truncated JSONL beyond the last app row).
+    n_obs += sum(1 for _ in obs)
     metrics = {}
-    for field in FIELDS:
-        valid = [(a[field], o[field]) for a, o in matched if None not in (a[field], o[field])]
+    for field, (aa, oo) in values.items():
         metrics[field] = {
-            "completePairs": len(valid),
-            "appMedianBytes": median(a for a, _ in valid) if valid else None,
-            "obsMedianBytes": median(o for _, o in valid) if valid else None,
+            "completePairs": len(aa),
+            "appMedianBytes": median(aa) if aa else None,
+            "obsMedianBytes": median(oo) if oo else None,
         }
-    return {"phase": phase, "maxAllowedSkewMs": skew_ms, "appRows": len(app),
-            "obsRows": len(obs), "matchedDisjointPairs": len(matched), "overlappingPairsRejected": overlap,
-            "maxMatchedSkewMs": max(skews, default=None), "metrics": metrics}
+    return {"phase": phase, "maxAllowedSkewMs": skew_ms, "appRows": n_app,
+            "obsRows": n_obs, "matchedDisjointPairs": matched, "overlappingPairsRejected": overlap,
+            "maxMatchedSkewMs": max_skew / 10000 if max_skew is not None else None, "metrics": metrics}
 
 
 def self_test():
