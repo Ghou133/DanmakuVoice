@@ -94,6 +94,12 @@ try {
     } elseif ($NativeReceiveTrial) {
         $stamp['nativeReceiveTrialRun'] = 'DanmakuVoice-native-preview.exe --native-receive-trial'
         $stamp['nativeReceiveTrialBoundary'] = 'Fresh temporary profile. Explicit sign-in contacts Bilibili for QR sign-in and own-room verification. A separate Start Receive action enables read-only reception only in that verified room. No existing profile, TTS, audio output, OBS, chat sending, moderation, or broadcast controls. Local cleanup is not service logout.'
+    } else {
+        $launcher = '使用独立配置.cmd'
+        @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --local-profile') |
+            Set-Content -LiteralPath (Join-Path $output $launcher) -Encoding ascii
+        $stamp['localProfileLauncher'] = $launcher
+        $stamp['localProfileSetupRun'] = 'DanmakuVoice-native-preview.exe --local-profile --setup'
     }
     $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
     [PSCustomObject]$stamp
