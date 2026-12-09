@@ -27,6 +27,7 @@ pub use app::native_bili_qr::{
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch,
 };
 pub use app::preview_presets;
+pub use app::preview_sounds;
 pub use danmakuvoice_engine::live_history::{HistoryItem, HistoryPage, HistoryStats};
 pub use danmakuvoice_engine::model::{EventKind, LiveEvent};
 pub use danmakuvoice_engine::storage::{AppearancePreference, LanguagePreference};

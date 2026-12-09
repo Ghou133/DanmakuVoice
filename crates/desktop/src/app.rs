@@ -12,6 +12,8 @@ mod moderation;
 pub mod native_bili_qr;
 #[path = "preview_presets.rs"]
 pub mod preview_presets;
+#[path = "preview_sounds.rs"]
+pub mod preview_sounds;
 
 use crate::embedded_ffmpeg;
 use crate::local_service::{self, Endpoint, Health, Kind, LocalServices};
