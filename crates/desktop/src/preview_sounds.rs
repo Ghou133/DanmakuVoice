@@ -48,6 +48,7 @@ pub enum AuditionOutput {
 }
 
 pub enum LakeAudition {
+    FishDraft { connection: String, model: String },
     Tone,
     Preset(String),
 }
@@ -144,6 +145,46 @@ impl OfflinePreview {
                 let (preview, plan) = match target {
                     Target::Asset(id) => state.prepare_asset_audition(&id)?,
                     Target::Lake(LakeAudition::Tone) => PreparedPlayback::output_test(),
+                    Target::Lake(LakeAudition::FishDraft { connection, model }) => {
+                        super::native_fish::check(&state, revision)?;
+                        let model = super::fish::normalize_voice_id(&model).map_err(display)?;
+                        if !state.store.connections().map_err(display)?.iter().any(|c| {
+                            c.id == connection
+                                && c.has_credential
+                                && c.settings.provider() == Provider::FishAudio
+                        }) {
+                            return Err("请先验证 Fish Audio API Key".into());
+                        }
+                        let preset = danmakuvoice_engine::model::VoicePreset {
+                            id: "fish-draft".into(),
+                            name: "Fish Audio".into(),
+                            connection_id: connection,
+                            provider: Provider::FishAudio,
+                            voice_id: model,
+                            speed: 1.,
+                            volume: 1.,
+                            sovits: None,
+                        };
+                        let preview = danmakuvoice_engine::rules::RulePreview::voice_audition(
+                            preset,
+                            "你好，欢迎来到直播间。",
+                        )
+                        .map_err(display)?;
+                        let plan = PreparedPlayback::from_store(&state.store, &preview, None)
+                            .map_err(display)?;
+                        #[cfg(feature = "qa-audio-output")]
+                        let plan = if let Some(port) = self.fish_fixture {
+                            std::sync::Arc::new(
+                                std::sync::Arc::try_unwrap(plan)
+                                    .map_err(|_| "共享的试听计划")?
+                                    .fish_fixture(port)
+                                    .map_err(display)?,
+                            )
+                        } else {
+                            plan
+                        };
+                        (preview, plan)
+                    }
                     Target::Lake(LakeAudition::Preset(id)) => {
                         if !state.saved_account_qr {
                             return Err("离线档案无法连接语音服务 / This offline profile cannot contact a voice service".into());

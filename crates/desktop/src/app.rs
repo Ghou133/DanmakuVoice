@@ -4413,10 +4413,19 @@ impl Application {
 
     async fn lookup_fish_voice(&self, payload: &Value) -> Result<Value, String> {
         self.require_network()?;
-        self.read_fish_model(payload).await
+        self.read_fish_model(
+            payload,
+            #[cfg(feature = "qa-audio-output")]
+            None,
+        )
+        .await
     }
 
-    async fn read_fish_model(&self, payload: &Value) -> Result<Value, String> {
+    async fn read_fish_model(
+        &self,
+        payload: &Value,
+        #[cfg(feature = "qa-audio-output")] fixture: Option<u16>,
+    ) -> Result<Value, String> {
         let connection_id = required_str(payload, "connection_id")?;
         let voice_id =
             fish::normalize_voice_id(required_str(payload, "id_or_url")?).map_err(display)?;
@@ -4442,6 +4451,14 @@ impl Application {
         let mut config = FishConfig::new(secret.as_str(), voice_id.clone());
         config.timeout_secs = 10;
         let client = FishClient::new(config).map_err(display)?;
+        #[cfg(feature = "qa-audio-output")]
+        let client = if let Some(port) = fixture {
+            let mut c = client;
+            c.use_fixture(port).map_err(display)?;
+            c
+        } else {
+            client
+        };
         let name = client
             .voice_name(&CancellationToken::new())
             .await
