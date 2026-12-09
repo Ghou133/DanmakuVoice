@@ -252,7 +252,13 @@ impl ReadingsPane {
         egui::ScrollArea::vertical()
             .id_salt("reading-rows")
             .show(ui, |ui| {
-                if v.groups.iter().all(Vec::is_empty) && v.viewer_voices.unmatched.is_empty() {
+                if v.groups.iter().all(Vec::is_empty)
+                    && v.viewer_voices.unmatched.is_empty()
+                    && !self
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.original.is_some())
+                {
                     ui.add_space(55.);
                     let serif = egui::FontFamily::Name(crate::fonts::DISPLAY.into());
                     ui.label(
