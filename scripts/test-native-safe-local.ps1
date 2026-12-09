@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg')
+    [ValidateSet('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg','engine-history','desktop-rules')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg','engine-history','desktop-rules')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +23,8 @@ $matrix = @{
     'engine-live' = @('-p', 'danmakuvoice-engine', '--features', 'qa-fixtures', '--lib', 'live::')
     'engine-audio' = @('-p', 'danmakuvoice-engine', '--lib', 'audio::')
     'engine-ffmpeg' = @('-p', 'danmakuvoice-engine', '--lib', 'ffmpeg::')
+    'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
+    'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
 }
 function Get-CleanRevision {
     $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
