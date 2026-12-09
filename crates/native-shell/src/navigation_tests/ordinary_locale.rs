@@ -412,7 +412,8 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
         assert_eq!(app.drawer_page, page);
         assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
-        click_at(&mut app, 683., 89.);
+        // The CSS Back button extends 8 points into the drawer padding.
+        click_at(&mut app, 667., 89.);
         scene_frame(&mut app, &ctx, vec![]);
         assert!(app.drawer && !app.voice_open);
         assert_eq!(app.drawer_page, drawer::Page::Home);
