@@ -1,0 +1,383 @@
+use danmakuvoice::preview_rule_toggles::{
+    MAX_TEMPLATE_BYTES, check_danmaku_template, default_danmaku_template,
+};
+use eframe::egui::{
+    self, Response, Ui,
+    text::{CCursor, CCursorRange},
+};
+use std::ops::Range;
+
+const MAX_DRAFT_CHARS: usize = MAX_TEMPLATE_BYTES + 1;
+
+#[derive(Clone)]
+struct Draft {
+    text: String,
+    base: String,
+    revision: u64,
+    selection: Option<Range<usize>>,
+    composing: bool,
+    error: Option<String>,
+}
+impl Draft {
+    fn new(source: &str, revision: u64) -> Self {
+        Self {
+            text: source.into(),
+            base: source.into(),
+            revision,
+            selection: None,
+            composing: false,
+            error: None,
+        }
+    }
+    fn insert_token(&mut self, token: &str) -> Option<usize> {
+        let chars = self.text.chars().count();
+        let range = self.selection.clone().unwrap_or(chars..chars);
+        let start = range.start.min(chars);
+        let end = range.end.max(start).min(chars);
+        if chars - (end - start) + token.len() > MAX_DRAFT_CHARS {
+            return None;
+        }
+        // egui's cursor is in Unicode scalar values, not UTF-8 bytes.
+        let at = |n: usize| {
+            self.text
+                .char_indices()
+                .nth(n)
+                .map_or(self.text.len(), |(offset, _)| offset)
+        };
+        self.text.replace_range(at(start)..at(end), token);
+        let cursor = start + token.chars().count();
+        self.selection = Some(cursor..cursor);
+        Some(cursor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Control {
+    Text,
+    Token(&'static str),
+    Save,
+    Reset,
+    Reload,
+}
+
+pub(super) fn editor(
+    ui: &mut Ui,
+    source: &str,
+    revision: u64,
+    english: bool,
+    enabled: bool,
+    mut witness: impl FnMut(Control, &Response),
+) -> Option<String> {
+    let tr = |zh, en| if english { en } else { zh };
+    let id = ui.make_persistent_id("danmaku-template-draft");
+    let mut draft = ui
+        .data(|d| d.get_temp::<Draft>(id))
+        .unwrap_or_else(|| Draft::new(source, revision));
+    if draft.revision != revision
+        && !draft.composing
+        && (draft.text == draft.base || draft.text == source)
+    {
+        draft = Draft::new(source, revision);
+    }
+    let stale = draft.revision != revision;
+    let label = ui.label(tr("弹幕播报文案", "Chat announcement text"));
+    let field = egui::TextEdit::multiline(&mut draft.text)
+        .id(id.with("text"))
+        // Retain one over-limit character so an oversized paste is refused
+        // rather than silently saved as an acceptable, truncated template.
+        .char_limit(MAX_DRAFT_CHARS)
+        .desired_rows(2)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    let r = field.response.response.labelled_by(label.id);
+    witness(Control::Text, &r);
+    let ime_frame = super::ime_state(ui, &r, &mut draft.composing);
+    if (r.has_focus() || r.lost_focus())
+        && let Some(range) = field.cursor_range
+    {
+        let range = range.as_sorted_char_range();
+        draft.selection = Some(range.start.0..range.end.0);
+    }
+    if r.changed() && !draft.composing {
+        draft.error = check_danmaku_template(&draft.text).err();
+    }
+    let writable = enabled && ui.input(|i| i.focused) && !stale && !draft.composing && !ime_frame;
+    let mut insert = None;
+    let mut hovering_tool = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(tr("插入", "Insert"));
+        for (token, zh, en) in [
+            ("{user_name}", "名字", "Name"),
+            ("{message}", "内容", "Message"),
+            ("{gift_name}", "礼物", "Gift"),
+            ("{gift_num}", "数量", "Quantity"),
+            ("{price}", "金额", "Price"),
+            ("{guard_name}", "舰长", "Member tier"),
+        ] {
+            let b = ui.add_enabled(writable, egui::Button::new(tr(zh, en)));
+            hovering_tool |= b.contains_pointer();
+            witness(Control::Token(token), &b);
+            if b.clicked() {
+                insert = Some(token);
+            }
+        }
+    });
+    let mut commit = false;
+    if let Some(token) = insert
+        && let Some(cursor) = draft.insert_token(token)
+    {
+        let mut state = field.state;
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(cursor))));
+        state.store(ui.ctx(), r.id);
+        r.request_focus();
+        draft.error = check_danmaku_template(&draft.text).err();
+        commit = true;
+    }
+    let dirty = draft.text != draft.base;
+    let mut reload = false;
+    ui.horizontal_wrapped(|ui| {
+        let save = ui.add_enabled(
+            writable && dirty && draft.error.is_none(),
+            egui::Button::new(tr("保存文案", "Save text")),
+        );
+        hovering_tool |= save.contains_pointer();
+        witness(Control::Save, &save);
+        commit |= save.clicked();
+        let reset = ui.add_enabled(
+            writable,
+            egui::Button::new(tr("恢复这句", "Reset this template")),
+        );
+        hovering_tool |= reset.contains_pointer();
+        witness(Control::Reset, &reset);
+        if reset.clicked() {
+            draft.text = default_danmaku_template();
+            draft.error = None;
+            draft.selection = None;
+            commit = true;
+        }
+        let b = ui.add_enabled(
+            enabled && (dirty || stale || draft.composing),
+            egui::Button::new(tr("弃改并重读", "Discard and reload")),
+        );
+        hovering_tool |= b.contains_pointer();
+        witness(Control::Reload, &b);
+        reload = b.clicked();
+    });
+    let escape =
+        (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let pointer_used_tool =
+        hovering_tool && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    let mut out = None;
+    if reload || escape {
+        draft = Draft::new(source, revision);
+    } else if writable
+        && (commit || (r.lost_focus() && !pointer_used_tool))
+        && draft.text != source
+        && draft.error.is_none()
+    {
+        out = Some(draft.text.clone());
+    }
+    if stale {
+        ui.weak(tr(
+            "配置已更新；弃改并重读后可继续编辑。",
+            "Settings changed; discard and reload to continue.",
+        ));
+    } else if let Some(error) = &draft.error {
+        ui.label(tr("文案未保存：", "Template not saved: "));
+        ui.small(error);
+    }
+    ui.data_mut(|d| d.insert_temp(id, draft));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use danmakuvoice::{OfflinePreview, preview_rule_toggles::RulePanelEdit};
+    use egui::{
+        Context, Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
+    };
+    struct Form {
+        ctx: Context,
+        field: Option<egui::Id>,
+        target: Control,
+        point: Pos2,
+        draft: Option<Draft>,
+    }
+    impl Form {
+        fn new() -> Self {
+            Self {
+                ctx: Context::default(),
+                field: None,
+                target: Control::Save,
+                point: Pos2::ZERO,
+                draft: None,
+            }
+        }
+        fn frame(
+            &mut self,
+            source: &str,
+            revision: u64,
+            enabled: bool,
+            events: Vec<Event>,
+        ) -> Option<String> {
+            let mut answer = None;
+            let mut frame = self.ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(680., 520.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let edit = editor(ui, source, revision, true, enabled, |w, r| {
+                        if w == Control::Text {
+                            self.field = Some(r.id);
+                        }
+                        if w == self.target {
+                            self.point = r.rect.center();
+                        }
+                    });
+                    self.draft = ui.data(|d| {
+                        d.get_temp::<Draft>(ui.make_persistent_id("danmaku-template-draft"))
+                    });
+                    if edit.is_some() {
+                        assert!(answer.is_none());
+                        answer = edit;
+                    }
+                },
+            );
+            frame.textures_delta.clear();
+            answer
+        }
+        fn type_text(&mut self, source: &str, rev: u64, text: &str) {
+            assert!(self.frame(source, rev, true, vec![]).is_none());
+            self.ctx
+                .memory_mut(|m| m.request_focus(self.field.unwrap()));
+            let events = vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Event::Text(text.into()),
+            ];
+            assert!(self.frame(source, rev, true, events).is_none());
+            assert_eq!(self.draft.as_ref().unwrap().text, text);
+        }
+        fn click(&mut self, source: &str, rev: u64, enabled: bool, target: Control) -> Vec<String> {
+            self.target = target;
+            assert!(self.frame(source, rev, enabled, vec![]).is_none());
+            let pos = self.point;
+            [true, false]
+                .into_iter()
+                .filter_map(|pressed| {
+                    self.frame(
+                        source,
+                        rev,
+                        enabled,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    )
+                })
+                .collect()
+        }
+    }
+    #[tokio::test]
+    async fn edit_save_and_reset_chat_template_in_real_isolated_controller() {
+        let core = OfflinePreview::open().unwrap();
+        let before = core.snapshot_since(None).unwrap();
+        let rev = before["config_revision"].as_u64().unwrap();
+        let original = before["rules"]["templates"]["danmaku"].as_str().unwrap();
+        let mut form = Form::new();
+        let template = "弹幕：{user_name}\n<{message}>";
+        form.type_text(original, rev, template);
+        let edited = form.click(original, rev, true, Control::Save);
+        assert_eq!(edited, [template]);
+        let after = core
+            .edit_event_rules(RulePanelEdit {
+                revision: rev,
+                danmaku_template: Some(edited[0].clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let rev2 = after["config_revision"].as_u64().unwrap();
+        assert_eq!(after["rules"]["templates"]["danmaku"], template);
+        let restored = form.click(template, rev2, true, Control::Reset);
+        assert_eq!(restored, [original]);
+        let reset = core
+            .edit_event_rules(RulePanelEdit {
+                revision: rev2,
+                danmaku_template: Some(restored[0].clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(reset["rules"], before["rules"]);
+    }
+    #[test]
+    fn invalid_stale_busy_and_composing_templates_never_commit() {
+        let source = "{message}";
+        for (input, rev, enabled) in [
+            ("{bad}", 3, true),
+            ("新{message}", 4, true),
+            ("新{message}", 3, false),
+        ] {
+            let mut form = Form::new();
+            form.type_text(source, 3, input);
+            assert!(form.click(source, rev, enabled, Control::Save).is_empty());
+            assert_eq!(form.draft.as_ref().unwrap().text, input);
+            if enabled {
+                assert!(form.click(source, rev, true, Control::Reload).is_empty());
+                assert_eq!(form.draft.as_ref().unwrap().text, source);
+            }
+        }
+        for newline in ["\n", "\r"] {
+            let mut form = Form::new();
+            form.type_text(source, 3, "草稿");
+            for event in [
+                ImeEvent::Preedit {
+                    text: "候".into(),
+                    active_range_chars: None,
+                },
+                ImeEvent::Commit(newline.into()),
+            ] {
+                assert!(
+                    form.frame(source, 3, true, vec![Event::Ime(event)])
+                        .is_none()
+                );
+            }
+            assert!(form.draft.as_ref().unwrap().composing);
+            assert!(form.click(source, 3, true, Control::Save).is_empty());
+            assert!(form.click(source, 3, true, Control::Reload).is_empty());
+            assert_eq!(form.draft.as_ref().unwrap().text, source);
+        }
+    }
+    #[test]
+    fn insert_tokens_use_character_selection_and_restore_the_cursor() {
+        let mut form = Form::new();
+        let source = "未设置";
+        form.type_text(source, 3, "晨🌊");
+        let out = form.click(source, 3, true, Control::Token("{message}"));
+        assert_eq!(out, ["晨🌊{message}"]);
+        let mut draft = Draft::new("甲🌊旧乙", 3);
+        draft.selection = Some(1..3);
+        assert_eq!(draft.insert_token("{user_name}"), Some(12));
+        assert_eq!(draft.text, "甲{user_name}乙");
+        assert_eq!(draft.insert_token("{message}"), Some(21));
+        assert_eq!(draft.text, "甲{user_name}{message}乙");
+        let mut full = Draft::new(&"a".repeat(MAX_DRAFT_CHARS), 3);
+        assert_eq!(full.insert_token("{message}"), None);
+    }
+}

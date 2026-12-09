@@ -1,6 +1,7 @@
 //! The native event switches and monetary thresholds reuse the ordinary rules save path. Callers
 //! can neither supply a full rule set nor select a profile or device.
 use super::OfflinePreview;
+pub use danmakuvoice_engine::rules::MAX_TEMPLATE_BYTES;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,12 +45,24 @@ pub struct RuleToggleEdit {
 
 /// A single native frame can blur a threshold editor while toggling an event.
 /// Commit both under one revision; neither command may overwrite the other.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RulePanelEdit {
     pub revision: u64,
     pub toggle: Option<(RuleToggle, bool)>,
     pub gift_minimum: Option<f64>,
     pub super_chat_minimum: Option<f64>,
+    pub danmaku_template: Option<String>,
+}
+
+/// The reset button must use the production engine's default, including punctuation.
+pub fn default_danmaku_template() -> String {
+    danmakuvoice_engine::rules::EventTemplates::default().danmaku
+}
+
+/// Validate the live template grammar without constructing a service, opening a device,
+/// or accessing the profile. The authoritative write validates the complete rule set again.
+pub fn check_danmaku_template(text: &str) -> Result<(), String> {
+    danmakuvoice_engine::rules::validate_template(text).map_err(|e| e.to_string())
 }
 
 impl OfflinePreview {
@@ -97,6 +110,19 @@ impl OfflinePreview {
                     events[key] = json!(amount);
                     changed = true;
                 }
+            }
+        }
+        if let Some(text) = edit.danmaku_template {
+            let current = snapshot["rules"]["templates"]["danmaku"]
+                .as_str()
+                .ok_or("弹幕播报模板未就绪")?;
+            if text != current {
+                // Keep invalid, possibly provisional drafts outside the dispatch
+                // diagnostic stream as well as the database. rules.save still
+                // validates the complete accepted candidate on the write path.
+                check_danmaku_template(&text)?;
+                snapshot["rules"]["templates"]["danmaku"] = Value::String(text);
+                changed = true;
             }
         }
         if !changed {
@@ -195,7 +221,7 @@ mod tests {
             gift_minimum: Some(12.3),
             ..Default::default()
         };
-        let after = preview.edit_event_rules(change).await.unwrap();
+        let after = preview.edit_event_rules(change.clone()).await.unwrap();
         let mut expected = before["rules"].clone();
         expected["events"]["danmaku_on"] = json!(false);
         expected["events"]["gift_threshold_yuan"] = json!(12.3);
@@ -205,7 +231,7 @@ mod tests {
         assert_eq!(after["preferences"], before["preferences"]);
         assert_eq!(after["live"]["running"], false);
         assert!(
-            preview.edit_event_rules(change).await.is_err(),
+            preview.edit_event_rules(change.clone()).await.is_err(),
             "stale threshold command must fail"
         );
         assert_eq!(
@@ -233,6 +259,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn template_updates_only_chat_text_and_invalid_templates_leave_sqlite_untouched() {
+        let preview = OfflinePreview::open().unwrap();
+        let before = preview.snapshot_since(None).unwrap();
+        let text = "欢迎 {user_name}：\n{message}，{{原样}}";
+        let edit = |revision, template: &str| RulePanelEdit {
+            revision,
+            danmaku_template: Some(template.to_owned()),
+            ..Default::default()
+        };
+        let after = preview
+            .edit_event_rules(edit(revision(&before), text))
+            .await
+            .unwrap();
+        let mut expected = before["rules"].clone();
+        expected["templates"]["danmaku"] = json!(text);
+        assert_eq!(persisted_rules(&preview), expected);
+        assert_eq!(after["rules"], expected);
+        // Prove the persisted rule is interpreted by the same offline engine, not just echoed by the form.
+        let stored: danmakuvoice_engine::rules::RuleSet =
+            serde_json::from_value(persisted_rules(&preview)).unwrap();
+        let event = danmakuvoice_engine::model::LiveEvent::danmaku(1, None, "小青", "你好");
+        assert_eq!(
+            stored.preview(&event, &[], &[]).unwrap().final_text,
+            "欢迎 小青：\n你好，{原样}"
+        );
+        assert_eq!(after["network_disabled"], true);
+        assert_eq!(after["live"]["running"], false);
+        assert!(
+            preview
+                .edit_event_rules(edit(revision(&before), "旧草稿"))
+                .await
+                .is_err()
+        );
+        for invalid in [
+            "{unsupported}".to_string(),
+            "{missing".to_string(),
+            "x}".to_string(),
+            "字".repeat(2731),
+        ] {
+            let mut change = edit(revision(&after), &invalid);
+            change.gift_minimum = Some(99.0);
+            assert!(preview.edit_event_rules(change).await.is_err());
+            assert_eq!(preview.snapshot_since(None).unwrap(), after);
+            assert_eq!(persisted_rules(&preview), expected);
+        }
+        // The existing renderer permits empty text; adding a stricter UI rule would change behavior.
+        let silent = preview
+            .edit_event_rules(edit(revision(&after), ""))
+            .await
+            .unwrap();
+        assert_eq!(silent["rules"]["templates"]["danmaku"], "");
+        let restored = preview
+            .edit_event_rules(edit(revision(&silent), &default_danmaku_template()))
+            .await
+            .unwrap();
+        assert_eq!(restored["rules"], before["rules"]);
+    }
+    #[tokio::test]
     async fn invalid_threshold_cannot_partially_apply_other_fields() {
         let preview = OfflinePreview::open().unwrap();
         let before = preview.snapshot_since(None).unwrap();
@@ -244,6 +328,7 @@ mod tests {
                         toggle: Some((RuleToggle::Entry, true)),
                         gift_minimum: Some(42.0),
                         super_chat_minimum: Some(value),
+                        ..Default::default()
                     })
                     .await
                     .is_err()

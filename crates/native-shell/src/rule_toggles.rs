@@ -1,11 +1,13 @@
 //! Typed, revision-bound controls for the isolated preview only.
+mod template;
 use danmakuvoice::preview_rule_toggles::{RulePanelEdit, RuleToggle};
-use eframe::egui::{Response, Ui};
+use eframe::egui::{self, Response, Ui};
 
 #[derive(Clone, Debug, Default)]
 pub struct RuleToggles {
     flags: [bool; RuleToggle::ALL.len()],
     minimum: [f64; 2],
+    danmaku_template: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,10 @@ impl RuleToggles {
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .ok_or("播报金额未就绪")?;
         }
+        flags.danmaku_template = snapshot["rules"]["templates"]["danmaku"]
+            .as_str()
+            .ok_or("弹幕播报模板未就绪")?
+            .to_owned();
         Ok(flags)
     }
 
@@ -135,13 +141,48 @@ impl RuleToggles {
                     }
                 }
             }
+            egui::CollapsingHeader::new(tr("弹幕播报文案", "Chat announcement template"))
+                .id_salt("chat-template")
+                .show(ui, |ui| {
+                    edit.danmaku_template = template::editor(
+                        ui,
+                        &self.danmaku_template,
+                        revision,
+                        english,
+                        enabled,
+                        |_, _| {},
+                    );
+                });
         });
         (enabled
             && (edit.toggle.is_some()
                 || edit.gift_minimum.is_some()
-                || edit.super_chat_minimum.is_some()))
+                || edit.super_chat_minimum.is_some()
+                || edit.danmaku_template.is_some()))
         .then_some(edit)
     }
+}
+
+fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
+    let mut ime_frame = false;
+    if r.has_focus() || r.lost_focus() {
+        ui.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_frame = true;
+                    match event {
+                        // egui ignores standalone CR/LF without removing the preedit.
+                        egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)
+                            if matches!(text.as_str(), "\r" | "\n") => {}
+                        egui::ImeEvent::Preedit { text, .. } => *composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) => *composing = false,
+                        _ => {}
+                    }
+                }
+            }
+        });
+    }
+    ime_frame
 }
 
 fn amount_control(
@@ -183,26 +224,7 @@ fn amount_control(
             .labelled_by(label.id);
         witness(Widget::Amount(idx), &r);
         let focused = ui.input(|i| i.focused);
-        let mut ime_frame = false;
-        if r.has_focus() || r.lost_focus() {
-            ui.input(|i| {
-                for event in &i.events {
-                    if let egui::Event::Ime(event) = event {
-                        ime_frame = true;
-                        match event {
-                            // egui ignores standalone CR/LF without removing the preedit.
-                            egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)
-                                if matches!(text.as_str(), "\r" | "\n") => {}
-                            egui::ImeEvent::Preedit { text, .. } => {
-                                draft.composing = !text.is_empty()
-                            }
-                            egui::ImeEvent::Commit(_) => draft.composing = false,
-                            _ => {}
-                        }
-                    }
-                }
-            });
-        }
+        let ime_frame = ime_state(ui, &r, &mut draft.composing);
         if r.changed() {
             draft.sent = None;
         }
@@ -434,6 +456,7 @@ mod tests {
         let model = RuleToggles {
             flags: [false; 6],
             minimum: [5., 30.],
+            ..Default::default()
         };
         let mut form = Form::new();
         form.type_amount(&model, 3, "12.3");
@@ -473,6 +496,7 @@ mod tests {
         let model = RuleToggles {
             flags: [false; 6],
             minimum: [5., 30.],
+            ..Default::default()
         };
         for newline in ["\r", "\n"] {
             for click_apply in [true, false] {
@@ -527,6 +551,7 @@ mod tests {
         let model = RuleToggles {
             flags: [true; 6],
             minimum: [5., 30.],
+            ..Default::default()
         };
         for invalid in ["", "-1", "nan", "infinity", "0.05", "1e999"] {
             assert!(parse_amount(invalid).is_none());

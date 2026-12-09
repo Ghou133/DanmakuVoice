@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
 use thiserror::Error;
 
-const MAX_TEMPLATE_BYTES: usize = 8 * 1024;
+/// UTF-8 byte limit enforced by the shared template parser and storage validation.
+pub const MAX_TEMPLATE_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_KEYWORD_BYTES: usize = 512;
 pub(crate) const MAX_REPLACEMENT_BYTES: usize = 2 * 1024;
 const MAX_PLAN_BYTES: usize = 64 * 1024;
@@ -426,7 +427,7 @@ fn render_template(
 
 /// Check a legacy/user template before persisting it. A parser error at this
 /// stage must not become a silent per-event failure during live playback.
-pub(crate) fn validate_template(template: &str) -> Result<(), RuleError> {
+pub fn validate_template(template: &str) -> Result<(), RuleError> {
     if template.len() > MAX_TEMPLATE_BYTES {
         return Err(RuleError::TooLarge("播报模板"));
     }
