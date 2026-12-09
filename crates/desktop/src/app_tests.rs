@@ -3348,6 +3348,91 @@ async fn n71c_native_bili_room_timeout_and_missing_room_keep_only_confirmed_acco
 }
 
 #[tokio::test]
+async fn n71c_native_bili_failed_sql_writes_do_not_publish_half_an_account_or_room() {
+    use crate::NativeBiliQrStatus as Status;
+    for fail_room in [false, true] {
+        let directory = TempDir::new().unwrap();
+        let app = n71c_open(&directory);
+        n71c_seed_offline_profile(&app).await;
+        let sql =
+            rusqlite::Connection::open(directory.path().join("danmakuvoice.sqlite3")).unwrap();
+        let condition = if fail_room {
+            format!("json_extract(NEW.json,'$.broadcaster_uid')={N71C_ACCOUNT}")
+        } else {
+            "1".into()
+        };
+        sql.execute_batch(&format!("CREATE TRIGGER reject_qr_write BEFORE INSERT ON settings WHEN NEW.key='desktop' AND ({condition}) BEGIN SELECT RAISE(ABORT,'injected QR write failure'); END;")).unwrap();
+        let attempt = app.start_native_bili_qr_for_test().unwrap();
+        app.issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+            .unwrap();
+        let result = app
+            .poll_native_bili_qr_for_test(
+                &attempt,
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async |_| {
+                    assert!(fail_room);
+                    Ok(N71C_FRESH_ROOM)
+                },
+            )
+            .await;
+        if fail_room {
+            result.unwrap();
+            assert!(matches!(
+                app.native_bili_qr_status(&attempt),
+                Some(Status::AccountSavedWithoutRoom {
+                    uid: N71C_ACCOUNT,
+                    ..
+                })
+            ));
+        } else {
+            assert!(result.is_err());
+            assert!(matches!(
+                app.native_bili_qr_status(&attempt),
+                Some(Status::Failed)
+            ));
+        }
+        let verify = |app: &Application| {
+            let state = app.lock().unwrap();
+            let expected = fail_room.then_some(N71C_ACCOUNT);
+            assert_eq!(state.bili_user_id, expected);
+            assert_eq!(
+                state
+                    .store
+                    .load_bili_session()
+                    .unwrap()
+                    .map(|s| s.user_id()),
+                expected
+            );
+            assert_eq!(
+                state.store.load_live_settings().unwrap().room_id,
+                Some(N71C_OLD_ROOM)
+            );
+            assert_eq!(state.prefs.broadcaster_uid, Some(N71C_OLD_BROADCASTER));
+            assert_eq!(state.prefs.broadcast_console, fail_room);
+            assert_eq!(state.prefs, state.store.load_desktop_preferences().unwrap());
+        };
+        verify(&app);
+        drop(app);
+        let retry = n71c_open(&directory);
+        verify(&retry);
+        sql.execute_batch("DROP TRIGGER reject_qr_write").unwrap();
+        let attempt = retry.start_native_bili_qr_for_test().unwrap();
+        retry
+            .issue_native_bili_qr_for_test(&attempt, Instant::now() + N71C_QR_LIFETIME)
+            .unwrap();
+        retry
+            .poll_native_bili_qr_for_test(
+                &attempt,
+                async || Ok(QrPoll::Complete(n71c_synthetic_session(N71C_ACCOUNT))),
+                async |_| Ok(N71C_FRESH_ROOM),
+            )
+            .await
+            .unwrap();
+        n71c_assert_persisted(&retry, N71C_ACCOUNT, N71C_FRESH_ROOM, N71C_ACCOUNT);
+    }
+}
+
+#[tokio::test]
 async fn n71c_native_bili_current_lookup_cannot_overwrite_a_later_room_setting() {
     use crate::{NativeBiliQrStatus as Status, NativeBiliRoomFailure as Failure};
     use tokio::{sync::oneshot, time::timeout};

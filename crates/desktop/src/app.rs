@@ -2588,9 +2588,18 @@ impl Application {
         settings.room_id = Some(room);
         state.moderation.invalidate();
         state.chat_send.invalidate();
-        state.store.save_live_settings(&settings).map_err(display)?;
-        state.prefs.broadcaster_uid = Some(uid);
-        state.save_preferences()?;
+        let mut prefs = state.prefs.clone();
+        prefs.authenticated = true;
+        prefs.broadcaster_uid = Some(uid);
+        state
+            .store
+            .with_savepoint(|store| {
+                store.save_live_settings(&settings)?;
+                store.save_desktop_preferences(&prefs)
+            })
+            .map_err(display)?;
+        state.prefs = prefs;
+        state.config_snapshot = None;
         if native_deadline.is_some() {
             state.native_qr_room_ready(generation, uid, room);
         }
@@ -2792,7 +2801,18 @@ impl Application {
                     None
                 };
                 state.suspend_broadcast_observation(broadcast_sessions::observed_now())?;
-                state.store.save_bili_session(&session).map_err(display)?;
+                let mut prefs = state.prefs.clone();
+                prefs.authenticated = true;
+                prefs.broadcast_console = true;
+                state
+                    .store
+                    .with_savepoint(|store| {
+                        store.save_bili_session(&session)?;
+                        store.save_desktop_preferences(&prefs)
+                    })
+                    .map_err(display)?;
+                state.prefs = prefs;
+                state.config_snapshot = None;
                 state.broadcast.invalidate();
                 state.moderation.invalidate();
                 state.chat_send.invalidate();
@@ -2800,8 +2820,6 @@ impl Application {
                 if let Some(room_origin) = room_origin {
                     state.native_qr_account_saved(generation, uid, room_origin);
                 }
-                state.prefs.broadcast_console = true;
-                state.save_preferences()?;
                 state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
                 state.overlay_broadcast_observation = None;
                 state.bili_profile = None;
