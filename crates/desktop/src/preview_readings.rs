@@ -1,7 +1,11 @@
 //! Narrow, compare-and-set reading edits for OfflinePreview. No API accepts a
 //! data directory, full rule payload, untrusted command name, or credentials.
-use super::OfflinePreview;
-use serde_json::{Value, json};
+use crate::OfflinePreview;
+use crate::preview_bindings::{DictionaryTarget, viewer_record};
+use danmakuvoice_engine::{model::VoiceBinding, rules::Replacement};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadingGroup {
@@ -27,6 +31,7 @@ pub struct ReadingPair {
 pub struct ReadingEdit {
     pub revision: u64,
     pub group: ReadingGroup,
+    pub voice: Option<(DictionaryTarget, Option<String>)>,
     /// None inserts. A Some original must still have this exact reading.
     pub original: Option<ReadingPair>,
     /// None removes the named original. Blank entries are never new reads.
@@ -35,64 +40,135 @@ pub struct ReadingEdit {
 
 impl OfflinePreview {
     pub async fn edit_reading(&self, edit: ReadingEdit) -> Result<Value, String> {
+        self.save_reading_row(edit, false).await
+    }
+
+    pub(super) async fn save_reading_row(
+        &self,
+        edit: ReadingEdit,
+        require_saved_name: bool,
+    ) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
-        let mut snapshot = self.app.snapshot()?;
-        if snapshot["config_revision"].as_u64() != Some(edit.revision) {
-            return Err("读法已更新，请核对当前内容后重试".into());
-        }
-        let mut rules = snapshot["rules"].take();
-        let rows = rules[edit.group.key()]
-            .as_array_mut()
-            .ok_or("读法列表未就绪")?;
-        let at = if let Some(old) = edit.original.as_ref() {
-            Some(
-                rows.iter()
-                    .position(|r| {
-                        r["from"].as_str() == Some(&old.from) && r["to"].as_str() == Some(&old.to)
-                    })
-                    .ok_or("这条读法已更改，请核对后重试")?,
-            )
-        } else {
-            None
-        };
-        let replacement = match edit.replacement {
-            None if at.is_none() => return Err("没有可删除的读法".into()),
-            None => None,
-            Some(pair) => {
-                let from = pair.from.trim();
-                let to = pair.to.trim();
-                if from.is_empty() || to.is_empty() {
-                    return Err("请填入原文和读法".into());
-                }
-                if edit.group != ReadingGroup::Word
-                    && edit.original.as_ref().is_some_and(|old| old.from != from)
-                {
-                    return Err("已有观众或表情的原文不能改名".into());
-                }
-                Some((from.to_owned(), to.to_owned()))
+        {
+            let mut state = self.app.lock()?;
+            if !state.isolated_preview
+                || !state.network_disabled
+                || state.shutdown.is_cancelled()
+                || state.config_snapshot.is_none()
+                || state.config_revision != edit.revision
+            {
+                return Err("读法已更新，请核对当前内容后重试".into());
             }
-        };
-        // Match the legacy drawer: a new row goes first, an edited row keeps
-        // its position, and a collision replaces exactly the same source key.
-        rows.retain(|row| {
-            let key = row["from"].as_str();
-            !edit
+            let mut rules = state.store.load_rules().map_err(super::display)?;
+            let rows = match edit.group {
+                ReadingGroup::Viewer => &mut rules.user_words,
+                ReadingGroup::Word => &mut rules.message_words,
+                ReadingGroup::Emote => &mut rules.emote_words,
+            };
+            let at = edit
                 .original
                 .as_ref()
-                .is_some_and(|old| key == Some(old.from.as_str()))
-                && !replacement
-                    .as_ref()
-                    .is_some_and(|(from, _)| key == Some(from.as_str()))
-        });
-        if let Some((from, to)) = replacement {
-            rows.insert(
-                at.unwrap_or(0).min(rows.len()),
-                json!({"from":from,"to":to}),
-            );
+                .map(|old| {
+                    rows.iter()
+                        .position(|row| row.from == old.from && row.to == old.to)
+                        .ok_or("这条读法已更改，请核对后重试")
+                })
+                .transpose()?;
+            let reading_changed = edit.original != edit.replacement;
+            let replacement = match edit.replacement {
+                None if at.is_none() && edit.voice.is_none() => {
+                    return Err("没有可删除的读法".into());
+                }
+                None => None,
+                Some(pair) => {
+                    let from = pair.from.trim();
+                    let to = pair.to.trim();
+                    if from.is_empty() || to.is_empty() {
+                        return Err("请填入原文和读法".into());
+                    }
+                    if edit.group != ReadingGroup::Word
+                        && edit.original.as_ref().is_some_and(|old| old.from != from)
+                    {
+                        return Err("已有观众或表情的原文不能改名".into());
+                    }
+                    Some((from.to_owned(), to.to_owned()))
+                }
+            };
+            // Match the legacy drawer: a new row goes first, an edited row keeps
+            // its position, and a collision replaces exactly the same source key.
+            rows.retain(|row| {
+                let key = &row.from;
+                !edit.original.as_ref().is_some_and(|old| key == &old.from)
+                    && !replacement.as_ref().is_some_and(|(from, _)| key == from)
+            });
+            if let Some((from, to)) = replacement {
+                rows.insert(at.unwrap_or(0).min(rows.len()), Replacement { from, to });
+            }
+            let binding = if let Some((target, preset)) = edit.voice {
+                if edit.group != ReadingGroup::Viewer {
+                    return Err("只有观众可以指定声音".into());
+                }
+                let records = state.store.binding_records().map_err(super::display)?;
+                Some(match target {
+                    DictionaryTarget::Binding(id) => {
+                        let mut binding = records
+                            .into_iter()
+                            .find(|r| r.id == id)
+                            .ok_or("原绑定已移除")?
+                            .binding;
+                        (
+                            id,
+                            preset.map(|preset| {
+                                binding.preset_id = preset;
+                                binding.enabled = true;
+                                binding
+                            }),
+                        )
+                    }
+                    DictionaryTarget::UnboundName(name) => {
+                        if name.trim().is_empty()
+                            || viewer_record(&records, None, &name).is_some()
+                            || (require_saved_name
+                                && !rules.user_words.iter().any(|row| row.from == name))
+                        {
+                            return Err("观众名称为空或绑定已变动".into());
+                        }
+                        let preset_id = preset.ok_or("尚未选择声音")?;
+                        (
+                            super::Uuid::new_v4().to_string(),
+                            Some(VoiceBinding {
+                                platform: "bilibili".into(),
+                                user_id: None,
+                                legacy_user_name: None,
+                                user_name: Some(name),
+                                preset_id,
+                                enabled: true,
+                            }),
+                        )
+                    }
+                })
+            } else {
+                None
+            };
+            state
+                .store
+                .with_savepoint(|store| {
+                    if reading_changed {
+                        store.save_rules(&rules)?;
+                    }
+                    if let Some((id, value)) = binding {
+                        if let Some(value) = value {
+                            store.save_binding(&id, &value)?;
+                        } else {
+                            store.delete_binding(&id)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(super::display)?;
+            state.config_snapshot = None;
         }
-        self.app
-            .dispatch("rules.save", json!({"rules":rules}))
-            .await
+        self.app.snapshot()
     }
 }
 
@@ -112,12 +188,67 @@ mod tests {
         replacement: Option<ReadingPair>,
     ) -> ReadingEdit {
         ReadingEdit {
+            voice: None,
             revision: s["config_revision"].as_u64().unwrap(),
             group,
             original,
             replacement,
         }
     }
+    #[tokio::test]
+    async fn combined_edit_rolls_back_on_invalid_voice_and_reopens_voice_only_rows() {
+        use crate::preview_presets::DEMO_PRESET_ID;
+        use danmakuvoice_engine::storage::DataStore;
+        let preview = OfflinePreview::open().unwrap();
+        let before = preview.ensure_demo_preset().await.unwrap();
+        let mut create = edit(
+            &before,
+            ReadingGroup::Viewer,
+            None,
+            Some(pair("C16", "Sixteen")),
+        );
+        let target = DictionaryTarget::UnboundName("C16".into());
+        create.voice = Some((target.clone(), Some("missing-preset".into())));
+        assert!(preview.edit_reading(create.clone()).await.is_err());
+        let same = preview.snapshot_since(None).unwrap();
+        assert_eq!(same["config_revision"], before["config_revision"]);
+        assert_eq!(same["rules"], before["rules"]);
+        assert_eq!(same["bindings"], before["bindings"]);
+        create.voice = Some((target, Some(DEMO_PRESET_ID.into())));
+        let saved = preview.edit_reading(create).await.unwrap();
+        assert_eq!(saved["rules"]["user_words"][0]["to"], "Sixteen");
+        let id = saved["bindings"][0]["id"].as_str().unwrap().to_owned();
+        // Erasing the reading preserves the original named voice, while a new viewer
+        // can also choose a voice without entering any pronunciation.
+        let clear = edit(
+            &saved,
+            ReadingGroup::Viewer,
+            Some(pair("C16", "Sixteen")),
+            None,
+        );
+        let saved = preview.edit_reading(clear).await.unwrap();
+        let mut voice_only = edit(&saved, ReadingGroup::Viewer, None, None);
+        voice_only.voice = Some((
+            DictionaryTarget::UnboundName("Second".into()),
+            Some(DEMO_PRESET_ID.into()),
+        ));
+        preview.edit_reading(voice_only).await.unwrap();
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let store = DataStore::open(_profile.path()).unwrap();
+        assert!(store.load_rules().unwrap().user_words.is_empty());
+        let records = store.binding_records().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(viewer_record(&records, None, "C16").unwrap().id, id);
+        assert_eq!(
+            viewer_record(&records, None, "Second")
+                .unwrap()
+                .binding
+                .preset_id,
+            DEMO_PRESET_ID
+        );
+    }
+
     #[tokio::test]
     async fn edits_are_scoped_atomic_ordered_and_checked_by_existing_rules() {
         let c = OfflinePreview::open().unwrap();

@@ -111,6 +111,7 @@ mod tests {
             .unwrap();
         let start = a.snapshot_since(None).unwrap();
         a.edit_reading(ReadingEdit {
+            voice: None,
             revision: start["config_revision"].as_u64().unwrap(),
             group: ReadingGroup::Word,
             original: None,

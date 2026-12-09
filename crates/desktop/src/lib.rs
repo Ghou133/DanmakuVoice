@@ -11,7 +11,6 @@ mod native_qr_pixels;
 mod overlay;
 mod package;
 pub mod preview_backup;
-pub mod preview_readings;
 pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
@@ -40,6 +39,7 @@ pub use app::preview_bindings;
 pub use app::preview_models;
 pub use app::preview_obs;
 pub use app::preview_presets;
+pub use app::preview_readings;
 pub use app::preview_restore;
 pub use app::preview_sounds;
 pub use app::{NativeChatAction, NativeChatScope};
