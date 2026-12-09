@@ -830,23 +830,40 @@ pub struct BiliRoomClient {
     audience_requests: Mutex<Option<mpsc::Sender<bool>>>,
 }
 
+#[cfg(feature = "qa-fixtures")]
+pub struct FixtureDial {
+    pub events: mpsc::Sender<LiveEvent>,
+    pub disconnect: CancellationToken,
+}
+
 impl BiliRoomClient {
     #[cfg(feature = "qa-fixtures")]
     pub(crate) async fn start_fixture(
         &self,
         room_id: u64,
         events: mpsc::Sender<LiveEvent>,
-        dials: mpsc::UnboundedSender<mpsc::Sender<LiveEvent>>,
+        dials: mpsc::UnboundedSender<FixtureDial>,
     ) -> Result<(), BiliError> {
         self.start_task(room_id, move |cancel, state| {
             tokio::spawn(async move {
                 let result = retry_room(room_id, &events, &cancel, &state, false, || async {
                     let (feed, mut inbound) = mpsc::channel(32);
-                    if dials.send(feed).is_err() {
+                    let disconnect = CancellationToken::new();
+                    if dials
+                        .send(FixtureDial {
+                            events: feed,
+                            disconnect: disconnect.clone(),
+                        })
+                        .is_err()
+                    {
                         return ConnectionEnd::Cancelled;
                     }
                     state.send_replace(RoomState::Connected { room_id });
-                    while let Some(event) = inbound.recv().await {
+                    while let Some(event) = tokio::select! {
+                        biased;
+                        _ = disconnect.cancelled() => None,
+                        event = inbound.recv() => event,
+                    } {
                         if events.send(event).await.is_err() {
                             return ConnectionEnd::ReceiverClosed;
                         }

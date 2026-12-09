@@ -238,7 +238,7 @@ impl crate::OfflinePreview {
         entry: NativeRoomEntry,
         scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
         cancel: &CancellationToken,
-        dials: tokio::sync::mpsc::UnboundedSender<tokio::sync::mpsc::Sender<LiveEvent>>,
+        dials: tokio::sync::mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
     ) -> Result<NativeRoomUpdates, String> {
         self.app.lock()?.scheduler = Some(scheduler);
         self.enter_account_room_with(entry, cancel, |live, room, _| async move {

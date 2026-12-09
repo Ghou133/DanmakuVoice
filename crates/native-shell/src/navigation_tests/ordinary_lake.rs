@@ -45,6 +45,7 @@ fn prepare(db: &mut DataStore) {
     let mut prefs = db.load_desktop_preferences().unwrap();
     prefs.native_welcome_dismissed = true;
     prefs.onboarding_done = true;
+    prefs.tts_enabled = true;
     prefs.broadcaster_uid = Some(42);
     db.save_desktop_preferences(&prefs).unwrap();
     db.save_connection(&ServiceConnection {
@@ -128,6 +129,9 @@ fn ordinary_lake_continuity() {
     let cleanup = bridge::Cleanup::default();
     let pcm = AudioWriter::memory_fixture(24_000, 512);
     let mut app = scene_harness(false);
+    app.drawer = true;
+    app.options.account_profile = true;
+    app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -159,7 +163,7 @@ fn ordinary_lake_continuity() {
                     .as_u64()
                     .unwrap(),
             };
-            app.bridge.as_mut().unwrap().enter_room(entry(77, true));
+            click_settings_control(&mut app, &ctx, "连接直播间 77");
             assert!(
                 app.bridge.as_ref().unwrap().room_cancel.is_some(),
                 "entry not queued"
@@ -167,7 +171,8 @@ fn ordinary_lake_continuity() {
             wait_room(&mut app, &ctx, |room| room.running).await;
             let feed = dials.recv().await.unwrap();
             println!("initial dial");
-            feed.send(LiveEvent::danmaku(77, Some(1), "viewer", "speaking"))
+            feed.events
+                .send(LiveEvent::danmaku(77, Some(1), "viewer", "speaking"))
                 .await
                 .unwrap();
             while pcm.queued_samples() == 0 {
@@ -177,14 +182,15 @@ fn ordinary_lake_continuity() {
             pcm.fill_fixture_output(&mut samples);
             assert!(samples.iter().all(|sample| *sample > 0.));
             for number in 2..=129 {
-                feed.send(LiveEvent::danmaku(
-                    77,
-                    Some(1),
-                    "viewer",
-                    &format!("old-{number}"),
-                ))
-                .await
-                .unwrap();
+                feed.events
+                    .send(LiveEvent::danmaku(
+                        77,
+                        Some(1),
+                        "viewer",
+                        &format!("old-{number}"),
+                    ))
+                    .await
+                    .unwrap();
                 if number == 2 {
                     wait_room(&mut app, &ctx, |room| room.history.messages >= 2).await;
                     assert!(
@@ -251,11 +257,20 @@ fn ordinary_lake_continuity() {
                 bottom && app.options.deep,
                 "oldest history page not reached"
             );
-            drop(feed);
+            let interrupted = Instant::now();
+            feed.disconnect.cancel();
             wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
+            assert!(
+                feed.events
+                    .send(LiveEvent::danmaku(77, None, "late", "retired"))
+                    .await
+                    .is_err()
+            );
             let next = dials.recv().await.unwrap();
+            assert!(interrupted.elapsed() >= Duration::from_secs(1));
             println!("redial");
-            next.send(LiveEvent::danmaku(77, Some(1), "viewer", "after reconnect"))
+            next.events
+                .send(LiveEvent::danmaku(77, Some(1), "viewer", "after reconnect"))
                 .await
                 .unwrap();
             let resumed = wait_room(&mut app, &ctx, |room| room.history.messages == 130).await;
@@ -268,7 +283,7 @@ fn ordinary_lake_continuity() {
                 "{labels:?}"
             );
             assert_eq!(pcm.queued_samples(), 0);
-            drop(next);
+            next.disconnect.cancel();
             wait_room(&mut app, &ctx, |room| room.status == "reconnecting").await;
             while app.bridge.as_ref().unwrap().pending {
                 scene_frame(&mut app, &ctx, vec![]);
@@ -288,6 +303,7 @@ fn ordinary_lake_continuity() {
             app.bridge.as_mut().unwrap().enter_room(entry(88, false));
             let current = dials.recv().await.unwrap();
             current
+                .events
                 .send(LiveEvent::danmaku(88, None, "viewer", "replacement"))
                 .await
                 .unwrap();

@@ -599,7 +599,7 @@ impl LiveController {
     pub async fn start_fixture(
         &self,
         room_id: u64,
-        dials: mpsc::UnboundedSender<mpsc::Sender<LiveEvent>>,
+        dials: mpsc::UnboundedSender<crate::bilibili::FixtureDial>,
     ) -> Result<(), LiveError> {
         let mut running = self.running.lock().await;
         self.check_can_start(&mut running, room_id).await?;

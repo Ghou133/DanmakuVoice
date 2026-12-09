@@ -473,7 +473,7 @@ impl Bridge {
         output: AuditionOutput,
         profile: Arc<OfflinePreview>,
         scheduler: danmakuvoice_engine::scheduler::SchedulerHandle,
-        dials: mpsc::UnboundedSender<mpsc::Sender<danmakuvoice::LiveEvent>>,
+        dials: mpsc::UnboundedSender<danmakuvoice_engine::bilibili::FixtureDial>,
     ) -> Self {
         let mut bridge = Self::worker_with_entry(
             ctx,
