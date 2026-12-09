@@ -560,6 +560,96 @@ async fn stopping_held_live_cue_renders_only_the_replacement() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn terminal_room_ingress_revokes_buffered_live_pcm_and_keeps_the_audition() {
+    use crate::{live::LiveController, playback::PreparedPlayback, rules::RulePreview};
+
+    timeout(TEST_LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        const TEXTS: [&str; 2] = ["live-held", "audition-kept"];
+        let audition_wave = marker(16_384);
+        let release = CancellationToken::new();
+        let server_release = release.clone();
+        let server = tokio::spawn(async move {
+            // Both plans are already frozen; no readiness or real service call.
+            let mut live = accept_speech(&listener, TEXTS[0], VOICES[1]).await;
+            test_http::chunked_start(&mut live, "audio/wav").await;
+            test_http::chunk(&mut live, &pcm_wave(marker(8_192))).await;
+            // Leave live open during the next request. This fixture exercises
+            // cancellation while the provider has not said it is finished.
+            let mut audition = accept_speech(&listener, TEXTS[1], VOICES[1]).await;
+            test_http::chunked_start(&mut audition, "audio/wav").await;
+            test_http::chunk(&mut audition, &pcm_wave(audition_wave)).await;
+            test_http::chunked_end(&mut audition).await;
+            server_release.cancelled().await;
+            drop(live);
+        });
+
+        let writer = test_writer(RATE, 1, FRAMES * 2);
+        let never_spawn = tempfile::NamedTempFile::new().unwrap();
+        let handle = scheduler::spawn(Arc::new(
+            PlaybackExecutor::new(writer.clone(), never_spawn.path()).unwrap(),
+        ));
+        handle.start().await.unwrap();
+        let controller = LiveController::with_playback(None, Some(handle.clone()), None).unwrap();
+        let (transport, ingress) = mpsc::channel(1);
+        *controller.running.lock().await = Some(controller.spawn_worker(42, ingress, true));
+        let mut state = controller.subscribe();
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = DataStore::open(dir.path()).unwrap();
+        settings(&mut store, endpoint).unwrap();
+        let preset = store
+            .presets()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == VOICES[1])
+            .unwrap();
+        let submit = |text, origin| {
+            let preview = RulePreview::voice_audition(preset.clone(), text).unwrap();
+            let plan = PreparedPlayback::from_store(&store, &preview, None).unwrap();
+            handle.submit_prepared(preview, origin, plan)
+        };
+        let held = submit(TEXTS[0], JobOrigin::Live).await.unwrap();
+        wait_for_queued(&writer, FRAMES).await;
+        assert_eq!(writer.progress().job_id, held);
+        let audition = submit(TEXTS[1], JobOrigin::Audition).await.unwrap();
+
+        // No explicit controller or scheduler Stop: ingress closure must run
+        // the origin-scoped cleanup before publishing the terminal snapshot.
+        drop(transport);
+        assert_eq!(
+            state.wait_for(|s| !s.running).await.unwrap().room_state,
+            RoomState::Stopped
+        );
+        {
+            let updates = handle.state();
+            let terminal = updates.borrow();
+            assert_eq!(
+                (terminal.history[0].id, terminal.history[0].state),
+                (held, JobState::Stopped)
+            );
+            assert_eq!(terminal.current.as_ref().map(|j| j.id), Some(audition));
+            assert!(terminal.accepting);
+        }
+        wait_for_queued(&writer, FRAMES).await;
+        assert_eq!(writer.progress().job_id, audition);
+        assert_memory_pcm(&writer, audition_wave);
+        let history = finish_records(&handle, 2).await;
+        assert_eq!(
+            (history[1].id, history[1].state),
+            (audition, JobState::Played)
+        );
+        release.cancel();
+        server.await.unwrap();
+        controller.stop().await.unwrap();
+        handle.stop_all().await.unwrap();
+    })
+    .await
+    .expect("terminal ingress must revoke live PCM without waiting for the provider");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn live_stop_preserves_playing_and_queued_auditions_frame_for_frame() {
     use crate::{playback::PreparedPlayback, rules::RulePreview};
 
