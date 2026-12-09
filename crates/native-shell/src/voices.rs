@@ -65,6 +65,7 @@ struct Row {
     service: Service,
     status: Status,
     selected: bool,
+    fields: Option<crate::voice_edit::Fields>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,11 +74,15 @@ pub struct VoicePanel {
 }
 
 pub enum VoiceAction {
+    Edit(String),
     Speech(bool),
     Default(DefaultPresetEdit),
 }
 
 impl VoicePanel {
+    pub fn fields(&self, id: &str) -> Option<&crate::voice_edit::Fields> {
+        self.rows.iter().find(|r| r.id == id)?.fields.as_ref()
+    }
     /// Requires a FULL snapshot, not a delta where absent presets mean unchanged.
     pub fn read(s: &Value) -> Result<Self, String> {
         let presets = s["presets"].as_array().ok_or("完整快照缺少声音列表")?;
@@ -163,6 +168,7 @@ impl VoicePanel {
                 _ => Status::Configured,
             };
             rows.push(Row {
+                fields: crate::voice_edit::Fields::from_row(preset),
                 id: id.to_owned(),
                 name: name.to_owned(),
                 service,
@@ -226,6 +232,23 @@ impl VoicePanel {
                 .show(ui, |ui| {
                     for row in &self.rows {
                         ui.horizontal_wrapped(|ui| {
+                            if row.fields.is_some()
+                                && ui
+                                    .push_id(("edit", &row.id), |ui| {
+                                        ui.add_enabled(
+                                            enabled,
+                                            egui::Button::new(if english {
+                                                "Edit"
+                                            } else {
+                                                "编辑"
+                                            }),
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                            {
+                                action = Some(VoiceAction::Edit(row.id.clone()));
+                            }
                             if row.selected {
                                 ui.strong(if english { "Default" } else { "默认" });
                                 ui.label(&row.name);

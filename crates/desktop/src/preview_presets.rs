@@ -1,4 +1,4 @@
-//! Fixed synthetic preset for exercising the actual SQLite editor offline.
+//! Revision-checked editing of saved presets in the temporary SQLite profile.
 //! No endpoint, provider, profile path or automation is accepted from the UI.
 use super::{
     ConnectionSettings, Provider, ServiceConnection, Value, VoicePreset, display,
@@ -100,9 +100,20 @@ impl OfflinePreview {
     /// Apply only the editable attributes. A stale revision never writes, even
     /// if another operation invalidated the snapshot but has not rebuilt it yet.
     pub async fn edit_demo_preset(&self, edit: PresetEdit) -> Result<Value, String> {
+        self.edit_preset(None, edit).await
+    }
+
+    pub async fn edit_saved_preset(&self, id: &str, edit: PresetEdit) -> Result<Value, String> {
+        self.edit_preset(Some(id), edit).await
+    }
+
+    async fn edit_preset(&self, id: Option<&str>, edit: PresetEdit) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         {
             let mut state = self.app.lock()?;
+            if !state.isolated_preview || !state.network_disabled || state.shutdown.is_cancelled() {
+                return Err("当前无法编辑隔离声音预设".into());
+            }
             if state.config_snapshot.is_none() || state.config_revision != edit.revision {
                 return Err("预设配置已更新，请核对当前内容后重试".into());
             }
@@ -111,13 +122,17 @@ impl OfflinePreview {
                 .presets()
                 .map_err(display)?
                 .into_iter()
-                .find(is_demo)
-                .ok_or("未找到离线测试预设")?;
+                .find(|preset| id.map_or_else(|| is_demo(preset), |id| preset.id == id))
+                .ok_or("未找到选定的声音预设")?;
             preset.name = edit.name.trim().to_owned();
             preset.speed = edit.speed;
             preset.volume = edit.volume;
-            validate_preset_fields(&preset)?;
-            state.store.save_preset(&preset).map_err(display)?;
+            if id.is_some() {
+                state.save_preset(&mut preset)?;
+            } else {
+                validate_preset_fields(&preset)?;
+                state.store.save_preset(&preset).map_err(display)?;
+            }
             state.config_snapshot = None;
         }
         self.app.snapshot()
@@ -178,6 +193,49 @@ mod tests {
             speed,
             volume,
         }
+    }
+
+    #[tokio::test]
+    async fn ordinary_edit_persists_only_selected_fields_after_sqlite_reopen() {
+        let preview = OfflinePreview::open().unwrap();
+        preview.ensure_demo_preset().await.unwrap();
+        let mut other = {
+            let mut state = preview.app.lock().unwrap();
+            let mut restored = state
+                .store
+                .presets()
+                .unwrap()
+                .into_iter()
+                .find(is_demo)
+                .unwrap();
+            restored.id = "ordinary-restored".into();
+            state.store.save_preset(&restored).unwrap();
+            state.config_snapshot = None;
+            restored
+        };
+        let before = preview.snapshot_since(None).unwrap();
+        let edit = edit(&before, " 本地编辑 ", 0.8, 0.0);
+        preview
+            .edit_saved_preset(&other.id, edit.clone())
+            .await
+            .unwrap();
+        assert!(
+            preview
+                .edit_saved_preset(DEMO_PRESET_ID, edit)
+                .await
+                .is_err()
+        );
+        other.name = "本地编辑".into();
+        other.speed = 0.8;
+        other.volume = 0.0;
+        let OfflinePreview { app, _profile, .. } = preview;
+        drop(app);
+        let stored = DataStore::open(_profile.path()).unwrap().presets().unwrap();
+        assert!(stored.iter().any(|p| p == &other));
+        assert_eq!(
+            stored.iter().find(|preset| is_demo(preset)).unwrap().speed,
+            1.0
+        );
     }
 
     #[tokio::test]

@@ -1659,18 +1659,7 @@ impl Application {
                 if preset.id.trim().is_empty() {
                     preset.id = Uuid::new_v4().to_string();
                 }
-                validate_preset_fields(&preset)?;
-                if preset.provider == Provider::Doubao {
-                    preset.voice_id =
-                        dobao::normalize_voice_id(&preset.voice_id).map_err(display)?;
-                }
-                state
-                    .store
-                    .with_savepoint(|store| {
-                        store.save_preset(&preset)?;
-                        Controller::ensure_first_default_in(store, Some(&preset.id))
-                    })
-                    .map_err(display)?;
+                state.save_preset(&mut preset)?;
                 return Ok(json!({"id":preset.id}));
             }
             "fish.voice.save" => {
@@ -1993,6 +1982,19 @@ impl Controller {
         self.overlay_broadcast_observation = None;
         self.config_snapshot = None;
         Ok(rollback)
+    }
+
+    fn save_preset(&mut self, preset: &mut VoicePreset) -> Result<(), String> {
+        validate_preset_fields(preset)?;
+        if preset.provider == Provider::Doubao {
+            preset.voice_id = dobao::normalize_voice_id(&preset.voice_id).map_err(display)?;
+        }
+        self.store
+            .with_savepoint(|store| {
+                store.save_preset(preset)?;
+                Self::ensure_first_default_in(store, Some(&preset.id))
+            })
+            .map_err(display)
     }
 
     fn set_default_preset(&mut self, id: Option<&str>) -> Result<(), String> {

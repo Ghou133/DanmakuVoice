@@ -1,5 +1,7 @@
-//! Editable fields of the opt-in, synthetic preset; no service controls or URLs.
-use danmakuvoice::preview_presets::{DEMO_PRESET_ID, PresetEdit};
+//! Revision-bound drafts for saved voice names, speed and gain.
+#[cfg(any(test, feature = "qa-fixtures"))]
+use danmakuvoice::preview_presets::DEMO_PRESET_ID;
+use danmakuvoice::preview_presets::PresetEdit;
 use eframe::egui;
 use serde_json::Value;
 
@@ -10,6 +12,7 @@ pub struct Fields {
     pub volume: f32,
 }
 impl Fields {
+    #[cfg(any(test, feature = "qa-fixtures"))]
     pub fn read(snapshot: &Value) -> Result<Option<Self>, String> {
         let Some(v) = snapshot["presets"]
             .as_array()
@@ -19,11 +22,17 @@ impl Fields {
         else {
             return Ok(None);
         };
-        Ok(Some(Self {
-            name: v["name"].as_str().ok_or("缺少预览音色名称")?.into(),
-            speed: v["speed"].as_f64().ok_or("缺少预览语速")? as f32,
-            volume: v["volume"].as_f64().ok_or("缺少预览音量")? as f32,
-        }))
+        Self::from_row(v)
+            .map(Some)
+            .ok_or_else(|| "预设字段无效".into())
+    }
+
+    pub fn from_row(v: &Value) -> Option<Self> {
+        Some(Self {
+            name: v["name"].as_str()?.into(),
+            speed: v["speed"].as_f64()? as f32,
+            volume: v["volume"].as_f64()? as f32,
+        })
     }
 
     fn same(&self, sent: &PresetEdit) -> bool {
@@ -88,11 +97,11 @@ impl Editor {
         self.saved = false;
     }
 
-    pub fn settle(&mut self, receipt: Result<(), String>, view: Option<&crate::bridge::View>) {
+    pub fn settle(&mut self, receipt: Result<(), String>, after: Option<(&Fields, u64)>) {
         let Some(sent) = self.submitted.take() else {
             return;
         };
-        let after = view.and_then(|v| v.demo_preset.as_ref().map(|preset| (preset, v.revision)));
+
         let verified = after.filter(|(preset, rev)| *rev > sent.revision && preset.same(&sent));
         match (receipt, verified) {
             (Ok(()), Some((source, revision))) => {
@@ -131,9 +140,7 @@ impl Editor {
         mut widget: impl FnMut(&'static str, &egui::Response),
     ) -> Option<PresetEdit> {
         let t = |zh, en| if english { en } else { zh };
-        ui.heading(t("声音预设 · 离线测试", "Voice preset · Offline test"));
-        ui.label(t("这是虚构预设。更改只保存在本次运行的临时配置中，不会启动或联系语音服务。",
-            "This synthetic preset is saved only in this run’s temporary profile. No voice service is started or contacted."));
+        ui.heading(t("编辑声音预设", "Edit voice preset"));
         ui.separator();
         let enabled = ready && self.submitted.is_none();
         let draft = self
@@ -339,6 +346,78 @@ mod tests {
             let saved = profile.edit_demo_preset(edit).await.unwrap();
             assert_eq!(Fields::read(&saved).unwrap().unwrap().name, "新的合成音色");
             assert_eq!(saved["preferences"]["appearance"], "dark");
+        });
+    }
+    #[test]
+    fn ordinary_restored_voice_edits_by_id_without_replacing_its_service_settings() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let profile = danmakuvoice::OfflinePreview::open().unwrap();
+            let backup = profile.export_configuration_preview().await.unwrap();
+            let mut fixture: Value = serde_json::from_slice(&std::fs::read(backup.path()).unwrap()).unwrap();
+            fixture["connections"] = serde_json::json!([{"id":"local","name":"Test local","has_credential":false,
+                "settings":{"provider":"dots","endpoint":"http://127.0.0.1:9881","timeout_secs":20}}]);
+            fixture["presets"] = serde_json::json!([
+                {"id":"voice-A","name":"同名","provider":"dots","connection_id":"local","voice_id":"alpha","speed":1.0,"volume":1.0},
+                {"id":"voice-B","name":"同名","provider":"dots","connection_id":"local","voice_id":"beta","speed":1.0,"volume":1.0}
+            ]);
+            std::fs::write(backup.path(), serde_json::to_vec(&fixture).unwrap()).unwrap();
+            let first = profile.snapshot_since(None).unwrap()["config_revision"].as_u64().unwrap();
+            let review = profile.prepare_restore(first, backup.path()).await.unwrap();
+            let restored = profile.restore_prepared(review).await.unwrap();
+            let model = crate::voices::VoicePanel::read(&restored).unwrap();
+            let revision = restored["config_revision"].as_u64().unwrap();
+            // Both labels are identical. Select the second row through its actual edit button.
+            let ctx = egui::Context::default();
+            let mut target = egui::Pos2::ZERO;
+            let mut selected = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let events = pressed.map_or_else(Vec::new, |pressed| vec![
+                    Event::PointerMoved(target),
+                    Event::PointerButton { pos:target, button:PointerButton::Primary, pressed, modifiers:Modifiers::NONE }
+                ]);
+                let mut frame = ctx.run_ui(RawInput {events, ..Default::default()}, |ui| {
+                    if let Some(crate::voices::VoiceAction::Edit(id)) = model.ui(ui, true, true, false, revision) {
+                        selected = Some(id);
+                    }
+                });
+                if pressed.is_none() {
+                    let positions:Vec<_> = frame.shapes.iter().filter_map(|s| match &s.shape {
+                        egui::Shape::Text(text) if text.galley.text() == "Edit" => Some(text.pos + text.galley.size()*0.5),
+                        _ => None,
+                    }).collect();
+                    assert_eq!(positions.len(),2);
+                    target = positions[1];
+                }
+                frame.textures_delta.clear();
+            }
+            let selected = selected.expect("clicked saved preset");
+            assert_eq!(selected, "voice-B");
+            let source = model.fields(&selected).unwrap();
+            let mut editor = Editor::default();
+            assert!(click(&mut editor, source, revision, true).is_none());
+            let working = &mut editor.draft.as_mut().unwrap().working;
+            working.name = "  新名称 ".into();
+            working.speed = 1.25;
+            working.volume = 0.5;
+            let action = click(&mut editor, source, revision, true).unwrap();
+            let after = profile.edit_saved_preset(&selected, action.clone()).await.unwrap();
+            assert!(profile.edit_saved_preset("voice-A", action).await.is_err());
+            assert_eq!(after["connections"], restored["connections"]);
+            assert_eq!(after["queue"], restored["queue"]);
+            let persisted = profile.export_configuration_preview().await.unwrap();
+            let read: Value = serde_json::from_slice(&std::fs::read(persisted.path()).unwrap()).unwrap();
+            let find = |id| read["presets"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+            assert_eq!(find("voice-A")["name"], "同名");
+            let b = find("voice-B");
+            assert_eq!(b["name"], "新名称");
+            assert_eq!(b["voice_id"], "beta");
+            assert_eq!(b["connection_id"], "local");
+            assert_eq!(b["speed"], 1.25);
+            assert_eq!(b["volume"], 0.5);
         });
     }
     #[test]

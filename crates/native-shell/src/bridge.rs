@@ -95,8 +95,7 @@ enum Command {
     Backup,
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
-    #[cfg(feature = "qa-fixtures")]
-    Preset(danmakuvoice::preview_presets::PresetEdit),
+    Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
     RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
@@ -112,7 +111,6 @@ enum Reply {
     Backup(Result<BackupReceipt, String>),
     RestorePrepared(Result<Box<PreparedRestore>, String>),
     Restored(Result<Box<View>, String>),
-    #[cfg(feature = "qa-fixtures")]
     Preset {
         receipt: Result<(), String>,
         view: Option<Box<View>>,
@@ -133,7 +131,6 @@ pub struct Bridge {
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     pub diagnostics: Option<Result<String, String>>,
     pub restore_reply: Option<RestoreReply>,
-    #[cfg(feature = "qa-fixtures")]
     pub preset_reply: Option<Result<(), String>>,
 }
 
@@ -295,10 +292,14 @@ impl Bridge {
                             .block_on(controller.restore_prepared(*prepared))
                             .and_then(View::read),
                     )),
-                    #[cfg(feature = "qa-fixtures")]
-                    Command::Preset(edit) => {
+                    Command::Preset(id, edit) => {
                         let (receipt, view) = match runtime
-                            .block_on(controller.edit_demo_preset(edit))
+                            .block_on(async {
+                                match id {
+                                    Some(id) => controller.edit_saved_preset(&id, edit).await,
+                                    None => controller.edit_demo_preset(edit).await,
+                                }
+                            })
                             .and_then(View::read)
                         {
                             Ok(view) => (Ok(()), Some(view)),
@@ -358,7 +359,6 @@ impl Bridge {
             backup_reply: None,
             diagnostics: None,
             restore_reply: None,
-            #[cfg(feature = "qa-fixtures")]
             preset_reply: None,
         }
     }
@@ -407,7 +407,6 @@ impl Bridge {
                 ));
                 view
             }
-            #[cfg(feature = "qa-fixtures")]
             Reply::Preset { receipt, view } => {
                 self.preset_reply = Some(receipt);
                 return view.map(|v| {
@@ -491,13 +490,40 @@ impl Bridge {
     }
     #[cfg(feature = "qa-fixtures")]
     pub fn submit_preset(&mut self, edit: danmakuvoice::preview_presets::PresetEdit) -> bool {
-        if self.pending || self.view.as_ref().is_none_or(|v| v.demo_preset.is_none()) {
+        if self.view.as_ref().is_none_or(|v| v.demo_preset.is_none()) {
+            return false;
+        }
+        self.queue_preset(None, edit)
+    }
+
+    pub fn edit_saved_preset(
+        &mut self,
+        id: &str,
+        edit: danmakuvoice::preview_presets::PresetEdit,
+    ) -> bool {
+        if self
+            .view
+            .as_ref()
+            .and_then(|v| v.voices.fields(id))
+            .is_none()
+        {
+            return false;
+        }
+        self.queue_preset(Some(id.to_owned()), edit)
+    }
+
+    fn queue_preset(
+        &mut self,
+        id: Option<String>,
+        edit: danmakuvoice::preview_presets::PresetEdit,
+    ) -> bool {
+        if self.pending {
             return false;
         }
         if self
             .tx
             .as_ref()
-            .is_some_and(|tx| tx.try_send(Command::Preset(edit)).is_ok())
+            .is_some_and(|tx| tx.try_send(Command::Preset(id, edit)).is_ok())
         {
             self.pending = true;
             true

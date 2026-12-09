@@ -44,7 +44,6 @@ mod settings;
 mod sound_file;
 #[cfg(windows)]
 mod tray;
-#[cfg(feature = "qa-fixtures")]
 mod voice_edit;
 mod voices;
 
@@ -286,7 +285,7 @@ struct App {
     history: history::HistoryPane,
     glass: danmaku_native_scene::GlassBackdrop,
     voice_open: bool,
-    #[cfg(feature = "qa-fixtures")]
+    editing_preset: Option<String>,
     voice_editor: crate::voice_edit::Editor,
     #[cfg(feature = "qa-fixtures")]
     overlay: Option<overlay_preview::OverlayPreview>,
@@ -577,17 +576,6 @@ fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), 
 }
 
 impl App {
-    fn saving_fixture_voice(&self) -> bool {
-        #[cfg(feature = "qa-fixtures")]
-        {
-            self.voice_editor.saving()
-        }
-        #[cfg(not(feature = "qa-fixtures"))]
-        {
-            false
-        }
-    }
-
     fn navigate(&mut self, ctx: &egui::Context) {
         let Some(dest) = self.leave.dest else {
             return;
@@ -595,7 +583,7 @@ impl App {
         let timed_out = self.leave.timed_out(Instant::now());
         if !timed_out
             && dest == Nav::Exit
-            && self.saving_fixture_voice()
+            && self.voice_editor.saving()
             && self.bridge.as_ref().is_some_and(|b| b.pending)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -672,7 +660,7 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.exit_authorized
-            && (self.readings.is_some() || self.saving_fixture_voice())
+            && (self.readings.is_some() || self.voice_editor.saving())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.leave.request(Nav::Exit, Instant::now());
@@ -762,9 +750,15 @@ impl eframe::App for App {
                 }
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
             }
-            #[cfg(feature = "qa-fixtures")]
             if let Some(receipt) = b.preset_reply.take() {
-                self.voice_editor.settle(receipt, b.view.as_ref());
+                let after = b.view.as_ref().and_then(|v| {
+                    let id = self
+                        .editing_preset
+                        .as_deref()
+                        .unwrap_or(danmakuvoice::preview_presets::DEMO_PRESET_ID);
+                    v.voices.fields(id).map(|fields| (fields, v.revision))
+                });
+                self.voice_editor.settle(receipt, after);
             }
             if let Some(reply) = b.restore_reply.take() {
                 self.backup_pane.finish_restore(reply);
@@ -1250,17 +1244,56 @@ impl eframe::App for App {
                         .max_rect(panel.shrink(16.)),
                 );
                 child.heading(tr("声音", "Voices"));
-                match v
-                    .voices
-                    .ui(&mut child, v.english, !b.pending, v.speech, v.revision)
-                {
-                    Some(voices::VoiceAction::Speech(value)) => {
-                        b.submit(danmakuvoice::PreviewAction::Speech(value))
+                if let Some(id) = self.editing_preset.as_deref() {
+                    if let Some(fields) = v.voices.fields(id) {
+                        if let Some(edit) = self
+                            .voice_editor
+                            .show(&mut child, fields, v.revision, english, !b.pending)
+                        {
+                            if b.edit_saved_preset(id, edit.clone()) {
+                                self.voice_editor.submitted(edit);
+                            } else {
+                                self.voice_editor.failed_queue();
+                            }
+                        }
+                    } else {
+                        child.label(tr("此声音预设已移除", "This voice preset was removed"));
                     }
-                    Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
-                    None => {}
+                    if child
+                        .add_enabled(
+                            !self.voice_editor.saving(),
+                            egui::Button::new(tr("返回声音列表", "Back to voices")),
+                        )
+                        .clicked()
+                    {
+                        self.editing_preset = None;
+                        self.voice_editor = Default::default();
+                    }
+                } else {
+                    match v
+                        .voices
+                        .ui(&mut child, v.english, !b.pending, v.speech, v.revision)
+                    {
+                        Some(voices::VoiceAction::Speech(value)) => {
+                            b.submit(danmakuvoice::PreviewAction::Speech(value))
+                        }
+                        Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
+                        Some(voices::VoiceAction::Edit(id)) => {
+                            self.editing_preset = Some(id);
+                            self.voice_editor = Default::default();
+                        }
+                        None => {}
+                    }
                 }
-                if child.button(tr("关闭", "Close")).clicked() {
+                if child
+                    .add_enabled(
+                        !self.voice_editor.saving(),
+                        egui::Button::new(tr("关闭", "Close")),
+                    )
+                    .clicked()
+                {
+                    self.editing_preset = None;
+                    self.voice_editor = Default::default();
                     self.voice_open = false;
                 }
             }
@@ -1993,7 +2026,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 history: Default::default(),
                 glass: Default::default(),
                 voice_open: false,
-                #[cfg(feature = "qa-fixtures")]
+                editing_preset: None,
                 voice_editor: Default::default(),
                 #[cfg(feature = "qa-fixtures")]
                 overlay: None,
@@ -2065,7 +2098,7 @@ mod navigation_tests {
             history: Default::default(),
             glass: Default::default(),
             voice_open: false,
-            #[cfg(feature = "qa-fixtures")]
+            editing_preset: None,
             voice_editor: Default::default(),
             #[cfg(feature = "qa-fixtures")]
             overlay: None,
