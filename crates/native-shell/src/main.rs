@@ -2607,10 +2607,12 @@ impl eframe::App for App {
                         let action = match page {
                             drawer::Page::Voices => v.voices.management(
                                 child,
-                                english,
-                                enabled,
-                                v.speech,
-                                v.revision,
+                                voices::VoiceListState {
+                                    english,
+                                    enabled,
+                                    speech: v.speech,
+                                    revision: v.revision,
+                                },
                                 &mut self.audition_text,
                                 self.editing_preset.as_deref(),
                                 &mut self.voice_editor,

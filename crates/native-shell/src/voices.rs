@@ -273,6 +273,14 @@ pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) 
         .inner
 }
 
+#[derive(Clone, Copy)]
+pub struct VoiceListState {
+    pub english: bool,
+    pub enabled: bool,
+    pub speech: bool,
+    pub revision: u64,
+}
+
 impl VoicePanel {
     pub fn count(&self) -> usize {
         self.rows.len()
@@ -626,10 +634,12 @@ impl VoicePanel {
     ) -> Option<VoiceAction> {
         self.draw(
             ui,
-            english,
-            enabled,
-            speech,
-            revision,
+            VoiceListState {
+                english,
+                enabled,
+                speech,
+                revision,
+            },
             |_, _| {},
             |_, _| None,
         )
@@ -638,14 +648,17 @@ impl VoicePanel {
     pub fn management(
         &self,
         child: &mut egui::Ui,
-        english: bool,
-        enabled: bool,
-        speech: bool,
-        revision: u64,
+        state: VoiceListState,
         audition_text: &mut Option<String>,
         expanded: Option<&str>,
         editor: &mut crate::voice_edit::Editor,
     ) -> Option<VoiceAction> {
+        let VoiceListState {
+            english,
+            enabled,
+            speech,
+            revision,
+        } = state;
         let tr = |zh, en| if english { en } else { zh };
         let mut preview = None;
         let mut sample = audition_text.clone().unwrap_or_else(|| {
@@ -738,10 +751,12 @@ impl VoicePanel {
         let row_enabled = enabled && !editor.unsaved();
         self.draw(
             child,
-            english,
-            row_enabled,
-            speech,
-            revision,
+            VoiceListState {
+                english,
+                enabled: row_enabled,
+                speech,
+                revision,
+            },
             |_, _| {},
             |ui, id| {
                 if expanded != Some(id) {
@@ -780,13 +795,16 @@ impl VoicePanel {
     fn draw(
         &self,
         ui: &mut egui::Ui,
-        english: bool,
-        enabled: bool,
-        speech: bool,
-        revision: u64,
+        state: VoiceListState,
         mut witness: impl FnMut(&str, &egui::Response),
         inline: impl FnMut(&mut egui::Ui, &str) -> Option<VoiceAction>,
     ) -> Option<VoiceAction> {
+        let VoiceListState {
+            english,
+            enabled,
+            speech,
+            revision,
+        } = state;
         let mut action = None;
         if ui
             .horizontal(|ui| {
@@ -815,7 +833,7 @@ impl VoicePanel {
             action = Some(VoiceAction::Add);
         }
         action = self
-            .rows_ui(ui, english, enabled, revision, true, &mut witness, inline)
+            .rows_ui(ui, english, enabled, revision, &mut witness, inline)
             .or(action);
         action = Self::speech_toggle(ui, english, enabled, speech).or(action);
         for SavedConnection {
@@ -913,7 +931,6 @@ impl VoicePanel {
         english: bool,
         enabled: bool,
         revision: u64,
-        manage: bool,
         mut witness: impl FnMut(&str, &egui::Response),
         mut inline: impl FnMut(&mut egui::Ui, &str) -> Option<VoiceAction>,
     ) -> Option<VoiceAction> {
@@ -942,7 +959,7 @@ impl VoicePanel {
         } else {
             for row in &self.rows {
                 ui.horizontal_wrapped(|ui| {
-                    if manage && row.fields.is_some() {
+                    if row.fields.is_some() {
                         ui.set_row_height(52.);
                         let (badge, _) =
                             ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
@@ -1023,8 +1040,7 @@ impl VoicePanel {
                             danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
                         ));
                     }
-                    if manage
-                        && (row.service == Service::Dots || row.model_reference)
+                    if (row.service == Service::Dots || row.model_reference)
                         && ui
                             .push_id(("dots-reference", &row.id), |ui| {
                                 ui.add_enabled(
@@ -1046,12 +1062,10 @@ impl VoicePanel {
                         });
                     }
                 });
-                if manage {
-                    action = ui
-                        .push_id(("inline", &row.id), |ui| inline(ui, &row.id))
-                        .inner
-                        .or(action);
-                }
+                action = ui
+                    .push_id(("inline", &row.id), |ui| inline(ui, &row.id))
+                    .inner
+                    .or(action);
                 ui.separator();
             }
         }
@@ -1454,10 +1468,12 @@ mod tests {
                 |ui| {
                     action = view.draw(
                         ui,
-                        true,
-                        enabled,
-                        true,
-                        revision,
+                        VoiceListState {
+                            english: true,
+                            enabled,
+                            speech: true,
+                            revision,
+                        },
                         |id, button| {
                             if id == target {
                                 point = button.rect.center();
@@ -1582,10 +1598,12 @@ mod tests {
                         sheet_body(ui, |ui| {
                             action = view.draw(
                                 ui,
-                                english,
-                                true,
-                                true,
-                                43,
+                                VoiceListState {
+                                    english,
+                                    enabled: true,
+                                    speech: true,
+                                    revision: 43,
+                                },
                                 |id, response| {
                                     if id == "fish" {
                                         let center = response.rect.center();
