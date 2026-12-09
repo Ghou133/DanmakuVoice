@@ -51,6 +51,20 @@ impl NativeLogout {
     }
 }
 
+impl NativeRoomSession {
+    #[cfg(feature = "qa-native-login")]
+    pub fn fixture(generation: u64) -> Self {
+        Self {
+            profile: uuid::Uuid::nil(),
+            generation,
+        }
+    }
+
+    pub(super) fn matches(self, profile: uuid::Uuid, generation: u64) -> bool {
+        self.profile == profile && self.generation == generation
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeRoomFrame {
     pub session: NativeRoomSession,

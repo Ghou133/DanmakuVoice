@@ -57,6 +57,7 @@ mod test_platform;
 #[cfg(windows)]
 mod tray;
 mod viewer_alias;
+mod viewer_moderation;
 mod voice_edit;
 mod voices;
 
@@ -1160,6 +1161,9 @@ impl eframe::App for App {
                 }
                 return;
             }
+            if !scene.deep || self.drawer || self.voice_open {
+                self.history.clear_moderation();
+            }
             if let Some((room, feed)) = self
                 .bridge
                 .as_ref()
@@ -1412,8 +1416,21 @@ impl eframe::App for App {
                     if let Some((seq, name)) = self.history.alias_target(&v.history) {
                         self.aliases.show(&mut child, v, seq, name);
                     }
+                    let moderation = if v.moderation_enabled && !self.drawer && !self.voice_open {
+                        self.history.moderation_controls(
+                            &mut child,
+                            b.room.as_ref(),
+                            english,
+                            !b.pending,
+                        )
+                    } else {
+                        self.history.clear_moderation();
+                        None
+                    };
                     let binding = self.history.binding_control(&mut child, v, !b.pending);
-                    if let Some(edit) = binding {
+                    if let Some(req) = moderation {
+                        b.moderate_viewer(req);
+                    } else if let Some(edit) = binding {
                         b.edit_viewer_voice(edit);
                     } else if let Some(req) =
                         self.history
