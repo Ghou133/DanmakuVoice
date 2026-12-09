@@ -1101,14 +1101,22 @@ impl eframe::App for App {
             };
             let serif = |s| FontId::new(s, FontFamily::Name(fonts::DISPLAY.into()));
             let body = |s| FontId::proportional(s);
-            if !self.drawer
-                && ui
+            let orb_clicked = !self.drawer && {
+                let response = ui
                     .interact(l.orb, ui.id().with("orb"), Sense::click())
-                    .on_hover_text("晨雾 / 夜幕")
-                    .clicked()
-            {
+                    .on_hover_text(tr("晨雾 / 夜幕", "Morning mist / Nightfall"));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        tr("切换深浅色", "Toggle light or dark theme"),
+                    )
+                });
+                response.clicked()
+            };
+            if orb_clicked {
+                self.click_origin = Some(l.orb.center());
                 if let Some(b) = &mut self.bridge {
-                    self.click_origin = ctx.pointer_hover_pos();
                     let theme = if self.options.day {
                         danmakuvoice::AppearancePreference::Dark
                     } else {
@@ -1116,7 +1124,6 @@ impl eframe::App for App {
                     };
                     b.submit(danmakuvoice::PreviewAction::Appearance(theme));
                 } else {
-                    self.click_origin = ctx.pointer_hover_pos();
                     self.options.day = !self.options.day;
                 }
                 self.anim_until = Some(now + Duration::from_millis(800));
@@ -3133,16 +3140,34 @@ mod navigation_tests {
     }
 
     #[test]
+    fn lake_orb_exposes_named_accessible_button() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fonts::install(&ctx, true).unwrap();
+        let mut app = scene_harness(false);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            eframe::App::ui(&mut app, ui, &mut frame);
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("切换深浅色")
+        }));
+    }
+
+    #[test]
     fn orb_click_keeps_the_daypart_title_on_the_presented_palette_until_repaint() {
         let ctx = egui::Context::default();
         fonts::install(&ctx, true).unwrap();
         let mut app = scene_harness(false);
         let (_, orb) = scene_frame(&mut app, &ctx, vec![]);
+        let hit = orb + vec2(4., 3.);
         let click = |pressed| {
             vec![
-                egui::Event::PointerMoved(orb),
+                egui::Event::PointerMoved(hit),
                 egui::Event::PointerButton {
-                    pos: orb,
+                    pos: hit,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
@@ -3152,6 +3177,7 @@ mod navigation_tests {
         scene_frame(&mut app, &ctx, click(true));
         let (released, _) = scene_frame(&mut app, &ctx, click(false));
         assert!(app.options.day, "orb did not change next frame");
+        assert_eq!(app.click_origin, Some(orb));
         assert!(released.iter().any(|text| text.contains("evening")));
         assert!(!released.iter().any(|text| text.contains("afternoon")));
         let (applied, _) = scene_frame(&mut app, &ctx, vec![]);
