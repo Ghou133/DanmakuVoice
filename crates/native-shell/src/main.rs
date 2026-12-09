@@ -1978,17 +1978,23 @@ impl eframe::App for App {
                                     self.backup_pane.submitted();
                                 }
                                 match self.backup_pane.show_restore(ui, english, !b.pending) {
-                                    Some(backup::RestoreAction::Choose) => {
-                                        match sound_file::choose_backup(frame) {
-                                            Ok(Some(path))
-                                                if b.prepare_restore(revision, path.clone()) =>
-                                            {
-                                                self.backup_pane.checking_restore()
-                                            }
-                                            Ok(None) => {}
-                                            _ => self.backup_pane.restore_failed(),
+                                    Some(
+                                        action @ (backup::RestoreAction::Choose
+                                        | backup::RestoreAction::ChooseLegacy),
+                                    ) => match sound_file::choose_backup(frame) {
+                                        Ok(Some(path))
+                                            if match action {
+                                                backup::RestoreAction::ChooseLegacy => {
+                                                    b.prepare_legacy(revision, path.clone())
+                                                }
+                                                _ => b.prepare_restore(revision, path.clone()),
+                                            } =>
+                                        {
+                                            self.backup_pane.checking_restore()
                                         }
-                                    }
+                                        Ok(None) => {}
+                                        _ => self.backup_pane.restore_failed(),
+                                    },
                                     Some(backup::RestoreAction::Confirm(prepared)) => {
                                         if !b.apply_restore(prepared) {
                                             self.backup_pane.restore_failed();
