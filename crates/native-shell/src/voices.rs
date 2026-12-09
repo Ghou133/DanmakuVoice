@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Service {
+pub(crate) enum Service {
     Doubao,
     Fish,
     Dots,
@@ -104,6 +104,8 @@ pub enum VoiceAction {
     WebDoubao(u64),
     Audition(danmakuvoice::preview_sounds::LakeAudition),
     Edit(String),
+    SavePreset(String, danmakuvoice::preview_presets::PresetEdit),
+    RemovePreset(String),
     NewDots(String),
     ScanModels(String),
     Reference(String),
@@ -197,6 +199,95 @@ pub(crate) fn audition_status(ui: &mut egui::Ui, bridge: &crate::bridge::Bridge,
         });
     }
 }
+pub(crate) fn reference_file(
+    ui: &mut egui::Ui,
+    path: Option<&std::path::Path>,
+    english: bool,
+) -> egui::Response {
+    let tr = |zh, en| if english { en } else { zh };
+    let label = path
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or(tr("选择参考录音", "Choose reference audio"));
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 53.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let ink = ui.visuals().text_color();
+    let start = rect.left() + 46.;
+    let end = rect.right() - 50.;
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        "┄┄",
+        egui::FontId::proportional(13.),
+        ink,
+    );
+    painter.text(
+        egui::pos2(start, rect.top() + 7.),
+        egui::Align2::LEFT_TOP,
+        tr("参考音频", "Reference audio"),
+        egui::FontId::proportional(11.),
+        ui.visuals().weak_text_color(),
+    );
+    painter
+        .with_clip_rect(
+            egui::Rect::from_min_max(rect.min, egui::pos2(end.max(start), rect.bottom()))
+                .intersect(ui.clip_rect()),
+        )
+        .text(
+            egui::pos2(start, rect.bottom() - 7.),
+            egui::Align2::LEFT_BOTTOM,
+            label,
+            egui::FontId::proportional(14.),
+            ink,
+        );
+    painter.text(
+        rect.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        if path.is_some() {
+            tr("更换", "Replace")
+        } else {
+            tr("选择", "Select")
+        },
+        egui::FontId::proportional(13.),
+        ink,
+    );
+    painter.hline(
+        rect.x_range(),
+        rect.bottom(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            2.,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(path) = path {
+        response.on_hover_text(path.display().to_string())
+    } else {
+        response
+    }
+}
+
+pub(crate) fn line_field(ui: &mut egui::Ui, field: egui::TextEdit<'_>) -> egui::Response {
+    let response = ui.add(
+        field
+            .frame(egui::Frame::NONE)
+            .desired_width(ui.available_width()),
+    );
+    ui.painter().line_segment(
+        [response.rect.left_bottom(), response.rect.right_bottom()],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    response
+}
+
 pub(crate) fn style_form(ui: &mut egui::Ui) {
     let ink = ui.visuals().text_color();
     let width = ui.available_width();
@@ -557,6 +648,7 @@ impl VoicePanel {
             .find(|r| r.selected)
             .map(|r| r.name.as_str())
     }
+    #[cfg(test)]
     pub fn ui(
         &self,
         ui: &mut egui::Ui,
@@ -565,7 +657,157 @@ impl VoicePanel {
         speech: bool,
         revision: u64,
     ) -> Option<VoiceAction> {
-        self.draw(ui, english, enabled, speech, revision, |_, _| {})
+        self.draw(
+            ui,
+            english,
+            enabled,
+            speech,
+            revision,
+            |_, _| {},
+            |_, _| None,
+        )
+    }
+
+    pub fn management(
+        &self,
+        child: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        speech: bool,
+        revision: u64,
+        audition_text: &mut Option<String>,
+        expanded: Option<&str>,
+        editor: &mut crate::voice_edit::Editor,
+    ) -> Option<VoiceAction> {
+        let tr = |zh, en| if english { en } else { zh };
+        let mut preview = None;
+        let mut sample = audition_text.clone().unwrap_or_else(|| {
+            tr("你好，欢迎来到直播间。", "Hello, welcome to the stream.").into()
+        });
+        if let Some(row) = self.rows.iter().find(|row| row.selected) {
+            child.weak(tr("弹幕默认用", "Default chat voice"));
+            child.add_space(5.);
+            child.horizontal(|ui| {
+                let width = (ui.available_width() - 64.).max(60.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 68.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&row.name).font(
+                                egui::FontId::new(
+                                    31.,
+                                    egui::FontFamily::Name(crate::fonts::BOLD.into()),
+                                ),
+                            ))
+                            .truncate(),
+                        )
+                        .on_hover_text(&row.name);
+                        let speed = row.fields.as_ref().map_or(1., |f| f.speed);
+                        ui.weak(format!(
+                            "{} · {speed:.1}× {}",
+                            row.service.label(english),
+                            tr("语速", "Speech speed")
+                        ));
+                    },
+                );
+                let play = ui.add_enabled(
+                    enabled && !editor.unsaved() && !sample.trim().is_empty(),
+                    egui::Button::new("▷")
+                        .min_size(egui::vec2(51., 51.))
+                        .corner_radius(26.)
+                        .fill(ui.visuals().selection.stroke.color.gamma_multiply(0.5)),
+                );
+                play.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        play.enabled(),
+                        tr("试听", "Preview"),
+                    )
+                });
+                if play.on_hover_text(tr("试听", "Preview")).clicked() {
+                    preview = Some(VoiceAction::Audition(
+                        danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
+                    ));
+                }
+            });
+            child.add_space(9.);
+            let (wave, _) = child.allocate_exact_size(
+                egui::vec2(child.available_width(), 36.),
+                egui::Sense::hover(),
+            );
+            for n in 0..54 {
+                let i = n as f32;
+                let x = wave.left() + (i + 0.5) * wave.width() / 54.;
+                let h = 2.5 + (i * 0.63).sin().abs() * (i * 0.31).cos().abs() * 14.5;
+                child.painter().vline(
+                    x,
+                    wave.center().y - h..=wave.center().y + h,
+                    egui::Stroke::new(1., child.visuals().weak_text_color()),
+                );
+            }
+            child.add_space(7.);
+            if child
+                .add(
+                    egui::TextEdit::multiline(&mut sample)
+                        .frame(egui::Frame::NONE)
+                        .font(egui::FontId::new(
+                            14.,
+                            egui::FontFamily::Name(crate::fonts::BOLD.into()),
+                        ))
+                        .desired_rows(2)
+                        .char_limit(2000)
+                        .desired_width(child.available_width())
+                        .hint_text(tr("试听文字", "Preview text")),
+                )
+                .changed()
+            {
+                *audition_text = Some(sample.clone());
+            }
+            child.add_space(9.);
+            child.separator();
+        }
+        child.add_space(8.);
+        let row_enabled = enabled && !editor.unsaved();
+        self.draw(
+            child,
+            english,
+            row_enabled,
+            speech,
+            revision,
+            |_, _| {},
+            |ui, id| {
+                if expanded != Some(id) {
+                    return None;
+                }
+                let fields = self.fields(id)?;
+                let opening = editor.opening();
+                let top = ui.cursor().min;
+                if !editor.reviewing_removal(id, revision)
+                    && let Some(edit) = editor.show(ui, fields, revision, english, enabled)
+                {
+                    return Some(VoiceAction::SavePreset(id.into(), edit));
+                }
+                ui.separator();
+                let selected = self.rows.iter().any(|row| row.id == id && row.selected);
+                let removed = ui
+                    .horizontal_wrapped(|ui| {
+                        if selected {
+                            ui.weak(tr("这是默认声音", "This is the default voice"));
+                        }
+                        editor.confirm_removal(ui, id, &fields.name, revision, english, row_enabled)
+                    })
+                    .inner;
+                if opening {
+                    ui.scroll_to_rect(egui::Rect::from_two_pos(top, ui.cursor().min), None);
+                }
+                if removed {
+                    return Some(VoiceAction::RemovePreset(id.into()));
+                }
+                None
+            },
+        )
+        .or(preview)
     }
 
     fn draw(
@@ -576,17 +818,39 @@ impl VoicePanel {
         speech: bool,
         revision: u64,
         mut witness: impl FnMut(&str, &egui::Response),
+        inline: impl FnMut(&mut egui::Ui, &str) -> Option<VoiceAction>,
     ) -> Option<VoiceAction> {
-        let mut action = Self::speech_toggle(ui, english, enabled, speech);
+        let mut action = None;
         if ui
-            .button(if english { "Add voice" } else { "添加声音" })
+            .horizontal(|ui| {
+                ui.set_min_height(34.);
+                ui.weak(format!(
+                    "{}  {}",
+                    if english {
+                        "All voices"
+                    } else {
+                        "全部声音"
+                    },
+                    self.rows.len()
+                ));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(if english { "Add voice" } else { "添加声音" })
+                            .frame(false),
+                    )
+                })
+                .inner
+            })
+            .inner
             .clicked()
         {
             action = Some(VoiceAction::Add);
         }
         action = self
-            .rows_ui(ui, english, enabled, revision, true, &mut witness)
+            .rows_ui(ui, english, enabled, revision, true, &mut witness, inline)
             .or(action);
+        action = Self::speech_toggle(ui, english, enabled, speech).or(action);
         for SavedConnection {
             id,
             provider,
@@ -690,7 +954,15 @@ impl VoicePanel {
             .id_salt("saved-picker")
             .max_height(height)
             .show(ui, |ui| {
-                self.rows_ui(ui, english, enabled, revision, false, |_, _| {})
+                self.rows_ui(
+                    ui,
+                    english,
+                    enabled,
+                    revision,
+                    false,
+                    |_, _| {},
+                    |_, _| None,
+                )
             })
             .inner;
         action = choice.or(action);
@@ -723,6 +995,7 @@ impl VoicePanel {
         revision: u64,
         manage: bool,
         mut witness: impl FnMut(&str, &egui::Response),
+        mut inline: impl FnMut(&mut egui::Ui, &str) -> Option<VoiceAction>,
     ) -> Option<VoiceAction> {
         let mut action = None;
         if self.rows.is_empty() {
@@ -749,7 +1022,51 @@ impl VoicePanel {
         } else {
             for row in &self.rows {
                 ui.horizontal_wrapped(|ui| {
-                    if row.selected {
+                    if manage && row.fields.is_some() {
+                        ui.set_row_height(52.);
+                        let (badge, _) =
+                            ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            badge.center(),
+                            14.,
+                            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
+                        );
+                        if let Some(initial) = row.name.chars().next() {
+                            ui.painter().text(
+                                badge.center(),
+                                egui::Align2::CENTER_CENTER,
+                                initial,
+                                egui::FontId::proportional(13.),
+                                ui.visuals().text_color(),
+                            );
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new(&row.name).frame(false))
+                            .on_hover_text(row.status.text(english))
+                            .clicked()
+                        {
+                            action = Some(VoiceAction::Edit(row.id.clone()));
+                        }
+                        if row.selected {
+                            ui.weak(if english { "Default" } else { "默认" });
+                        } else {
+                            let choice = ui.add_enabled(
+                                enabled,
+                                egui::Button::new(if english {
+                                    "Set as default"
+                                } else {
+                                    "设为默认"
+                                }),
+                            );
+                            witness(&row.id, &choice);
+                            if choice.clicked() {
+                                action = Some(VoiceAction::Default(DefaultPresetEdit {
+                                    revision,
+                                    id: row.id.clone(),
+                                }));
+                            }
+                        }
+                    } else if row.selected {
                         ui.strong(if english { "Default" } else { "默认" });
                         ui.label(&row.name);
                     } else {
@@ -787,20 +1104,6 @@ impl VoicePanel {
                         ));
                     }
                     if manage
-                        && row.fields.is_some()
-                        && ui
-                            .push_id(("edit", &row.id), |ui| {
-                                ui.add_enabled(
-                                    enabled,
-                                    egui::Button::new(if english { "Edit" } else { "编辑" }),
-                                )
-                            })
-                            .inner
-                            .clicked()
-                    {
-                        action = Some(VoiceAction::Edit(row.id.clone()));
-                    }
-                    if manage
                         && (row.service == Service::Dots || row.model_reference)
                         && ui
                             .push_id(("dots-reference", &row.id), |ui| {
@@ -824,7 +1127,10 @@ impl VoicePanel {
                     }
                 });
                 if manage {
-                    ui.weak(row.status.text(english));
+                    action = ui
+                        .push_id(("inline", &row.id), |ui| inline(ui, &row.id))
+                        .inner
+                        .or(action);
                 }
                 ui.separator();
             }
@@ -832,13 +1138,7 @@ impl VoicePanel {
         action
     }
 
-    pub fn add(
-        &self,
-        ui: &mut egui::Ui,
-        english: bool,
-        enabled: bool,
-        revision: u64,
-    ) -> Option<VoiceAction> {
+    pub fn tabs(&self, ui: &mut egui::Ui, english: bool, enabled: bool) -> (Service, bool) {
         let key = ui.id().with("voice-provider");
         let mut provider = ui
             .data(|data| data.get_temp::<Service>(key))
@@ -858,6 +1158,7 @@ impl VoicePanel {
                     .or_else(|| self.local_connections[1].as_ref().map(|_| Service::Sovits))
                     .unwrap_or(Service::Doubao)
             });
+        let prior = provider;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 4.;
             ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
@@ -867,8 +1168,11 @@ impl VoicePanel {
                 Service::Sovits,
                 Service::Dots,
             ] {
-                let tab = ui.selectable_label(provider == service, service.label(english));
-                if tab.clicked() {
+                let tab = ui.add_enabled(
+                    enabled || provider == service,
+                    egui::Button::selectable(provider == service, service.label(english)),
+                );
+                if tab.clicked() && enabled {
                     provider = service;
                 }
                 if provider == service {
@@ -881,6 +1185,18 @@ impl VoicePanel {
             }
         });
         ui.data_mut(|data| data.insert_temp(key, provider));
+        ui.separator();
+        (provider, prior != provider)
+    }
+
+    pub fn add(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        revision: u64,
+        provider: Service,
+    ) -> Option<VoiceAction> {
         let (zh, en) = match provider {
             Service::Doubao if self.connections.iter().any(|c| c.catalog_available) => {
                 ("挑一个声音", "Choose a voice")
@@ -1216,11 +1532,19 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = view.draw(ui, true, enabled, true, revision, |id, button| {
-                        if id == target {
-                            point = button.rect.center();
-                        }
-                    });
+                    action = view.draw(
+                        ui,
+                        true,
+                        enabled,
+                        true,
+                        revision,
+                        |id, button| {
+                            if id == target {
+                                point = button.rect.center();
+                            }
+                        },
+                        |_, _| None,
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1336,14 +1660,22 @@ mod tests {
                     },
                     |ui| {
                         sheet_body(ui, |ui| {
-                            action = view.draw(ui, english, true, true, 43, |id, response| {
-                                if id == "fish" {
-                                    let center = response.rect.center();
-                                    hit = (screen.contains(center)
-                                        && response.interact_rect.contains(center))
-                                    .then_some(center);
-                                }
-                            });
+                            action = view.draw(
+                                ui,
+                                english,
+                                true,
+                                true,
+                                43,
+                                |id, response| {
+                                    if id == "fish" {
+                                        let center = response.rect.center();
+                                        hit = (screen.contains(center)
+                                            && response.interact_rect.contains(center))
+                                        .then_some(center);
+                                    }
+                                },
+                                |_, _| None,
+                            );
                         });
                     },
                 );

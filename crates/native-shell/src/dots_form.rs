@@ -38,6 +38,10 @@ impl Form {
         }
     }
 
+    pub fn has_draft(&self) -> bool {
+        self.path.is_some() || !self.name.is_empty() || !self.text.is_empty()
+    }
+
     fn picked(&mut self, path: PathBuf) {
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             if self.name.trim().is_empty() {
@@ -61,6 +65,12 @@ impl Form {
     ) -> Option<NewDotsVoice> {
         let tr = |zh, en| if english { en } else { zh };
         let current = self.revision == revision;
+
+        ui.weak(tr(
+            "选一段几秒钟、只有一个人说话的录音。",
+            "Choose a few seconds of one person speaking.",
+        ));
+        ui.add_space(8.);
         let mut submit = false;
         let height =
             (ui.available_height() - ui.spacing().interact_size.y - ui.spacing().item_spacing.y)
@@ -70,33 +80,27 @@ impl Form {
             .max_height(height)
             .show(ui, |ui| {
                 ui.add_enabled_ui(enabled && current, |ui| {
-                    if ui
-                        .button(tr("选择参考录音", "Choose reference audio"))
-                        .clicked()
-                    {
+                    if crate::voices::reference_file(ui, self.path.as_deref(), english).clicked() {
                         match choose() {
                             Ok(Some(path)) => self.picked(path),
                             Ok(None) => {}
                             Err(error) => self.error = Some(error),
                         }
                     }
-                    if let Some(path) = &self.path {
-                        ui.add(
-                            egui::Label::new(
-                                path.file_name().unwrap_or_default().to_string_lossy(),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(path.display().to_string());
-                    }
+                    ui.label(tr("参考文本（可选）", "Reference transcript (optional)"));
+                    let text = crate::voices::line_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut self.text)
+                            .hint_text(tr("录音里说的话", "What the recording says"))
+                            .char_limit(8192),
+                    );
                     ui.label(tr("名字", "Name"));
-                    let name = ui.add(
+                    let name = crate::voices::line_field(
+                        ui,
                         egui::TextEdit::singleline(&mut self.name)
                             .id(egui::Id::new("new-dots-name"))
                             .char_limit(100),
                     );
-                    ui.label(tr("参考文本（可选）", "Reference text (optional)"));
-                    let text = ui.add(egui::TextEdit::singleline(&mut self.text).char_limit(8192));
                     let name_ime = crate::rule_toggles::ime_state(ui, &name, &mut self.composing);
                     let text_ime = crate::rule_toggles::ime_state(ui, &text, &mut self.composing);
                     let ready = ui.input(|i| i.focused)

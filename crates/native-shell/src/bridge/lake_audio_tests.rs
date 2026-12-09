@@ -126,6 +126,32 @@ impl Lake {
             .1;
         self.click(pos);
     }
+    fn scroll_to_button(&mut self, label: &str) {
+        let panel = danmaku_native_scene::panel_rect(
+            self.ctx.content_rect(),
+            danmaku_native_scene::Panel::Settings,
+        );
+        for _ in 0..40 {
+            if let Some((_, pos)) = self
+                .frame(vec![])
+                .into_iter()
+                .find(|(s, p)| s == label && p.y < panel.bottom() - 32.)
+            {
+                self.click(pos);
+                return;
+            }
+            self.frame(vec![
+                Event::PointerMoved(panel.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: vec2(0., -28.),
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        panic!("could not scroll to {label}");
+    }
     fn result(&mut self) -> Result<(), String> {
         self.until(|lake| lake.app.bridge.as_ref().unwrap().lake_result.is_some());
         self.app
@@ -179,6 +205,7 @@ fn setup(parent: &std::path::Path) -> PathBuf {
 }
 
 mod catalog_tests;
+mod inline_tests;
 
 #[test]
 fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
@@ -251,7 +278,7 @@ fn lake_dock_wheel_mute_and_empty_panel_tone_reach_sqlite_and_pcm() {
 
 // The only endpoint in this temporary profile belongs to this test. Consume
 // one bounded POST, verify the selected voice, and return known mono samples.
-fn provider(listener: TcpListener) -> std::thread::JoinHandle<()> {
+fn provider(listener: TcpListener, expected_text: &'static str) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -293,6 +320,7 @@ fn provider(listener: TcpListener) -> std::thread::JoinHandle<()> {
         reader.read_exact(&mut data).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&data).unwrap();
         assert_eq!(body["voice"], "second");
+        assert_eq!(body["text"], expected_text);
         let pcm = [1024i16; 480];
         let mut wav = b"RIFF".to_vec();
         wav.extend_from_slice(&(36 + 960u32).to_le_bytes());
@@ -347,7 +375,7 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     rules.default_preset_id = Some("first".into());
     db.save_rules(&rules).unwrap();
     drop(db);
-    let server = provider(listener.try_clone().unwrap());
+    let server = provider(listener.try_clone().unwrap(), "你好，欢迎来到直播间。");
     let mut lake = Lake::new(parent.path().into());
     lake.button("first", false);
     // Pick the Preview button on the same row as the nondefault voice.
@@ -364,10 +392,21 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     assert!(samples.iter().any(|s| s.abs() > 0.01), "silent PCM");
     server.join().unwrap();
     lake.button("管理声音", false);
-    lake.button("编辑", true);
+    lake.button("second", true);
     assert_eq!(lake.app.editing_preset.as_deref(), Some("second"));
-    let server = provider(listener);
-    lake.button("试听已保存的声音", false);
+    lake.button("你好，欢迎来到直播间。", false);
+    lake.frame(vec![
+        Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+        },
+        Event::Text("Selected voice sample".into()),
+    ]);
+    let server = provider(listener, "Selected voice sample");
+    lake.button("试听", true);
     assert!(lake.audio().iter().any(|s| s.abs() > 0.01));
     server.join().unwrap();
     lake.finish();
