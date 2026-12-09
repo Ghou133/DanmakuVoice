@@ -840,6 +840,12 @@ impl eframe::App for App {
             }
             let was_pending = b.pending;
             if let Some(v) = b.receive() {
+                if self.options.local_profile.is_some() {
+                    let title = profile_title(self.options.account_profile, v.english);
+                    if !ctx.input(|i| i.viewport().title.as_deref() == Some(title)) {
+                        ctx.send_viewport_cmd(ViewportCommand::Title(title.to_owned()));
+                    }
+                }
                 if self
                     .editing_preset
                     .as_ref()
@@ -2464,6 +2470,14 @@ fn run_native_login_trial() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn profile_title(account: bool, english: bool) -> &'static str {
+    match (account, english) {
+        (true, false) => "超绝可爱弹幕姬",
+        (true, true) => "DanmakuVoice",
+        (false, false) => "超绝可爱弹幕姬 · 离线测试",
+        (false, true) => "DanmakuVoice · Offline test",
+    }
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let options = Options::parse()?;
@@ -2517,8 +2531,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let receive_mode = false;
     let title = if receive_mode {
         "DanmakuVoice · 接收试用"
-    } else if options.account_profile {
-        "DanmakuVoice · 原生账号配置"
+    } else if options.local_profile.is_some() {
+        profile_title(options.account_profile, false)
     } else {
         "DanmakuVoice · 原生离线预览"
     };
