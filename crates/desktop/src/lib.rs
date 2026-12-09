@@ -30,6 +30,7 @@ pub use app::native_bili_qr::{
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
 pub use app::native_console;
+pub use app::native_fish;
 pub use app::native_room::{
     NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomSession, NativeRoomUpdates,
 };
@@ -69,6 +70,8 @@ pub struct OfflinePreview {
     // Drop SQLite/other profile-backed controller resources before the directory.
     _profile: native_profile::Profile,
     instance_id: uuid::Uuid,
+    #[cfg(feature = "qa-audio-output")]
+    fish_fixture: Option<u16>,
 }
 
 /// QR operations borrow the window's controller and cannot outlive its profile lock.
@@ -140,6 +143,8 @@ impl OfflinePreview {
             app,
             _profile: profile,
             instance_id: uuid::Uuid::new_v4(),
+            #[cfg(feature = "qa-audio-output")]
+            fish_fixture: None,
             changes: tokio::sync::Mutex::new(()),
         })
     }

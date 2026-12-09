@@ -27,6 +27,7 @@ mod dots_form;
 mod doubao_scan;
 mod doubao_web;
 mod exit;
+mod fish_form;
 #[cfg(feature = "qa-fixtures")]
 mod fixture;
 mod fonts;
@@ -1559,6 +1560,56 @@ impl eframe::App for App {
                 b.doubao_scan.show(&mut child, english);
                 if show_scan {
                     // The challenge and cancel action occupy the voice sheet.
+                } else if let Some(form) = &mut b.fish {
+                    let rev = v.revision;
+                    let action = form.show(
+                        &mut child,
+                        v.voices.fish_connection.as_deref(),
+                        rev,
+                        b.pending || b.lake_cancel.is_some(),
+                    );
+                    let preview = form.preview.take();
+                    if form.confirm_back && child.button(tr("继续编辑", "Keep editing")).clicked()
+                    {
+                        form.confirm_back = false;
+                    }
+                    if let Some(cancel) = &b.lake_cancel {
+                        if child.button(tr("取消试听", "Cancel preview")).clicked() {
+                            cancel.cancel();
+                        }
+                    } else if let Some(result) = &b.lake_result {
+                        child.label(
+                            result
+                                .as_ref()
+                                .err()
+                                .map_or(tr("试听完成", "Preview finished"), String::as_str),
+                        );
+                    }
+                    if child
+                        .add_enabled(
+                            !b.pending,
+                            egui::Button::new(if form.confirm_back {
+                                tr("放弃草稿并返回", "Discard draft and return")
+                            } else {
+                                tr("返回声音列表", "Back to voices")
+                            }),
+                        )
+                        .clicked()
+                    {
+                        if form.back() {
+                            b.fish = None;
+                        }
+                    } else if let Some(request) = action {
+                        b.fish_request(rev, request);
+                    } else if let Some((connection, model)) = preview {
+                        b.audition_lake(
+                            danmakuvoice::preview_sounds::LakeAudition::FishDraft {
+                                connection,
+                                model,
+                            },
+                            rev,
+                        );
+                    }
                 } else if let Some(form) = &mut self.model_form {
                     match form.show(&mut child, v.revision, english, !b.pending, || {
                         sound_file::choose_reference(frame)
@@ -1664,6 +1715,11 @@ impl eframe::App for App {
                     ) {
                         Some(voices::VoiceAction::BeginDoubao(revision)) => {
                             b.begin_doubao(revision, false)
+                        }
+                        Some(voices::VoiceAction::Fish) => {
+                            let mut form = fish_form::Form::default();
+                            form.revision = v.revision;
+                            b.fish = Some(form);
                         }
                         Some(voices::VoiceAction::WebDoubao(revision)) => {
                             b.begin_doubao(revision, true)

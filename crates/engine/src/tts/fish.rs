@@ -241,6 +241,17 @@ pub struct FishClient {
 }
 
 impl FishClient {
+    #[cfg(feature = "qa-fixtures")]
+    pub fn use_fixture(&mut self, port: u16) -> Result<(), TtsError> {
+        self.endpoint = Url::parse(&format!("http://127.0.0.1:{port}/v1/tts")).unwrap();
+        self.http = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| configuration("fixture HTTP"))?;
+        Ok(())
+    }
     pub fn new(config: FishConfig) -> Result<Self, TtsError> {
         let endpoint = Url::parse(TTS_URL).expect("fixed Fish Audio URL is valid");
         Self::with_endpoint(config, endpoint)
@@ -449,6 +460,16 @@ pub async fn verify_api_key(
     verify_api_key_at(api_key, cancellation, endpoint).await
 }
 
+#[cfg(feature = "qa-fixtures")]
+pub async fn verify_fixture(key: &str, port: u16) -> Result<(), TtsError> {
+    verify_api_key_at(
+        key,
+        &CancellationToken::new(),
+        Url::parse(&format!("http://127.0.0.1:{port}/wallet/self/api-credit")).unwrap(),
+    )
+    .await
+}
+
 async fn verify_api_key_at(
     api_key: &str,
     cancellation: &CancellationToken,
@@ -457,7 +478,12 @@ async fn verify_api_key_at(
     let api_key = api_key.trim();
     validate_api_key(api_key)?;
     let authorization = authorization_header(api_key)?;
-    let client = fish_http_builder()?
+    let builder = if endpoint.host_str() == Some("127.0.0.1") {
+        Client::builder().no_proxy()
+    } else {
+        fish_http_builder()?
+    };
+    let client = builder
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(10))

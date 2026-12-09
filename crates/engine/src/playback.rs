@@ -190,6 +190,13 @@ impl fmt::Debug for PreparedPlayback {
 }
 
 impl PreparedPlayback {
+    #[cfg(feature = "qa-fixtures")]
+    pub fn fish_fixture(mut self, port: u16) -> Result<Self, crate::tts::TtsError> {
+        if let Some(PreparedProvider::FishAudio(client)) = &mut self.provider {
+            client.use_fixture(port)?;
+        }
+        Ok(self)
+    }
     /// A local calibration tone, with no account, voice preset or network request.
     pub fn output_test() -> (RulePreview, Arc<Self>) {
         let preview = RulePreview {

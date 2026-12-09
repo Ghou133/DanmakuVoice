@@ -83,6 +83,7 @@ struct SavedConnection {
 pub struct VoicePanel {
     catalog: Vec<(String, String)>,
     connections: Vec<SavedConnection>,
+    pub fish_connection: Option<String>,
     rows: Vec<Row>,
     doubao_resume: bool,
     doubao_sign_in: bool,
@@ -95,6 +96,7 @@ pub struct VoicePanel {
 pub enum VoiceAction {
     AddCatalog(u64, String, String),
     EditConnection(u64, String, String, u64),
+    Fish,
     ResumeDoubao(u64),
     BeginDoubao(u64),
     WebDoubao(u64),
@@ -375,6 +377,11 @@ impl VoicePanel {
                 .collect(),
             bindings,
             doubao_sign_in: s["native_doubao_sign_in"].as_bool() == Some(true),
+            fish_connection: conns
+                .iter()
+                .find(|c| c["settings"]["provider"] == "fish_audio" && c["has_credential"] == true)
+                .and_then(|c| c["id"].as_str())
+                .map(str::to_owned),
             doubao_resume: matches!(
                 s["doubao_pause_reason"].as_str(),
                 Some("rate_limited" | "account_blocked")
@@ -576,6 +583,11 @@ impl VoicePanel {
                     }
                 });
             });
+        }
+        let fish = ui.add_enabled(enabled, egui::Button::new("Fish Audio · API Key"));
+        witness("fish", &fish);
+        if fish.clicked() {
+            action = Some(VoiceAction::Fish);
         }
         if self.doubao_sign_in {
             let button = ui.add_enabled(

@@ -107,6 +107,7 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    Fish(u64, danmakuvoice::native_fish::Request),
     Chat(
         danmakuvoice::NativeChatScope,
         danmakuvoice::NativeChatAction,
@@ -214,6 +215,7 @@ struct RoomSubscription {
 }
 
 enum Reply {
+    Fish(Result<(Box<View>, Option<String>), String>),
     Chat(
         danmakuvoice::NativeChatScope,
         Result<(), String>,
@@ -262,6 +264,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    pub fish: Option<crate::fish_form::Form>,
     pub chat: crate::chat::Composer,
     pub(super) logout_review: Option<danmakuvoice::NativeLogout>,
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
@@ -667,6 +670,11 @@ impl Bridge {
                             .block_on(controller.save_model_voice(*edit))
                             .and_then(View::read),
                     )),
+                    Command::Fish(revision, request) => send(Reply::Fish(
+                        runtime
+                            .block_on(controller.fish_request(revision, request))
+                            .and_then(|(view, title)| Ok((View::read(view)?, title))),
+                    )),
                     Command::ScanModels(revision, id) => send(Reply::Models(
                         revision,
                         controller.scan_models(revision, &id),
@@ -876,6 +884,7 @@ impl Bridge {
             model_reference: None,
             selected_model: None,
             saved_model: None,
+            fish: None,
             models: None,
             dots_reply: None,
             reference_reply: None,
@@ -982,6 +991,7 @@ impl Bridge {
         let failed = matches!(
             &reply,
             Reply::View(Err(_))
+                | Reply::Fish(Err(_))
                 | Reply::LoggedOut { view: Err(_), .. }
                 | Reply::SavedModel(Err(_))
                 | Reply::Restored(Err(_))
@@ -1004,6 +1014,20 @@ impl Bridge {
     fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
+            Reply::Fish(result) => match result {
+                Ok((view, title)) => {
+                    if let Some(form) = &mut self.fish {
+                        form.settle(view.revision, title);
+                    }
+                    Ok(view)
+                }
+                Err(err) => {
+                    if let Some(form) = &mut self.fish {
+                        form.notice = err.clone();
+                    }
+                    Err(err)
+                }
+            },
             Reply::Chat(scope, result, view) => {
                 let current = view
                     .as_ref()
@@ -1603,6 +1627,9 @@ impl Bridge {
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
     }
+    pub fn fish_request(&mut self, revision: u64, request: danmakuvoice::native_fish::Request) {
+        self.queue_change(Command::Fish(revision, request));
+    }
     fn queue_change(&mut self, a: Command) {
         if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
             return;
@@ -1634,6 +1661,178 @@ impl Drop for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    fn c12_fish() {
+        use danmakuvoice_engine::{audio::AudioWriter, storage::DataStore};
+        use std::io::{Read, Write};
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().to_owned();
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let model = "0123456789abcdef0123456789abcdef";
+        let samples = [-32768i16, -1024, 0, 8192, 32767];
+        let http = std::thread::spawn(move || {
+            for (index, expected) in [
+                "GET /wallet/self/api-credit",
+                "GET /wallet/self/api-credit",
+                "GET /model/",
+                "POST /v1/tts",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    header.push(byte[0]);
+                }
+                let header = String::from_utf8(header).unwrap();
+                assert!(header.starts_with(expected));
+                let len = header
+                    .lines()
+                    .find_map(|line| {
+                        line.to_lowercase()
+                            .strip_prefix("content-length: ")?
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; len];
+                socket.read_exact(&mut body).unwrap();
+                let (status, mime, data) = match index {
+                    0 => ("401 Unauthorized", "application/json", vec![]),
+                    1 => ("200 OK", "application/json", b"{}".to_vec()),
+                    2 => {
+                        assert!(header.starts_with(&format!("GET /model/{model} ")));
+                        (
+                            "200 OK",
+                            "application/json",
+                            br#"{"title":"Server title"}"#.to_vec(),
+                        )
+                    }
+                    _ => {
+                        assert_eq!(
+                            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reference_id"],
+                            model
+                        );
+                        (
+                            "200 OK",
+                            "audio/pcm",
+                            samples.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                        )
+                    }
+                };
+                write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",data.len()).unwrap();
+                socket.write_all(&data).unwrap();
+            }
+        });
+        let ctx = egui::Context::default();
+        let writer = AudioWriter::memory_fixture(44100, 256);
+        let mut bridge = Bridge::open_worker(
+            ctx.clone(),
+            Cleanup::default(),
+            false,
+            AuditionOutput::Memory(writer.clone()),
+            false,
+            move || OfflinePreview::open_fish_fixture(profile, port),
+        );
+        await_reply(&mut bridge);
+        let view = bridge.view.as_ref().unwrap();
+        assert!(matches!(
+            click(&ctx, "Fish Audio · API Key", |ui| view.voices.ui(
+                ui,
+                true,
+                true,
+                true,
+                view.revision
+            )),
+            Some(crate::voices::VoiceAction::Fish)
+        ));
+        let mut form = crate::fish_form::Form::default();
+        form.revision = view.revision;
+        form.model = model.into();
+        form.name = "My draft".into();
+        bridge.fish = Some(form);
+        let submit = |bridge: &mut Bridge, label: &str| {
+            let view = bridge.view.as_ref().unwrap();
+            let form = bridge.fish.as_mut().unwrap();
+            let req = click(&ctx, label, |ui| {
+                form.show(
+                    ui,
+                    view.voices.fish_connection.as_deref(),
+                    view.revision,
+                    false,
+                )
+            });
+            if let Some(req) = req {
+                bridge.fish_request(view.revision, req);
+                await_reply(bridge);
+            }
+        };
+        for valid in [false, true] {
+            bridge.fish.as_mut().unwrap().key = "synthetic-only-test-key-012345".into();
+            submit(&mut bridge, "验证并保存 Key / Verify key");
+            assert_eq!(bridge.error.is_none(), valid);
+            assert_eq!(
+                bridge
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .voices
+                    .fish_connection
+                    .is_some(),
+                valid
+            );
+        }
+        submit(&mut bridge, "查询模型 / Look up model");
+        assert_eq!(bridge.fish.as_ref().unwrap().notice, "Server title");
+        assert_eq!(bridge.fish.as_ref().unwrap().name, "My draft");
+        submit(&mut bridge, "试听草稿 / Preview draft");
+        let (connection, model) = bridge.fish.as_mut().unwrap().preview.take().unwrap();
+        let revision = bridge.view.as_ref().unwrap().revision;
+        bridge.audition_lake(
+            LakeAudition::FishDraft {
+                connection,
+                model: model.clone(),
+            },
+            revision,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        let mut actual = Vec::new();
+        while bridge.lake_cancel.is_some() {
+            let mut chunk = vec![0.; writer.queued_samples()];
+            if !chunk.is_empty() {
+                writer.fill_fixture_output(&mut chunk);
+                actual.extend(chunk);
+            }
+            bridge.poll_lake_audition();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(bridge.lake_result, Some(Ok(())));
+        assert_eq!(actual, samples.map(|sample| f32::from(sample) / 32768.));
+        let store = DataStore::open(path).unwrap();
+        assert!(!store.presets().unwrap().iter().any(|v| v.voice_id == model));
+        submit(&mut bridge, "保存声音 / Save voice");
+        assert!(
+            store
+                .presets()
+                .unwrap()
+                .iter()
+                .any(|v| v.name == "My draft" && v.voice_id == model)
+        );
+        bridge.fish_request(
+            revision,
+            danmakuvoice::native_fish::Request::Save("missing".into(), model, "stale".into()),
+        );
+        await_reply(&mut bridge);
+        assert!(bridge.error.as_ref().unwrap().contains("更新"));
+        http.join().unwrap();
+    }
 
     fn await_reply(bridge: &mut Bridge) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
