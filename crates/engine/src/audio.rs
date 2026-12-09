@@ -4,7 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_queue::ArrayQueue;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::time::Instant;
@@ -511,8 +511,7 @@ pub struct AudioOutput {
     _stream: cpal::Stream,
     pub writer: AudioWriter,
     pub device_name: String,
-    device_id: Option<cpal::DeviceId>,
-    follows_default: bool,
+    default_route: Option<DefaultRouteIdentity>,
 }
 
 pub fn enumerate_devices() -> Result<Vec<DeviceInfo>, AudioError> {
@@ -553,18 +552,13 @@ impl AudioOutput {
     /// cannot report an ID. A missing default needs a reopen, while failed
     /// metadata reads alone must not cause a repeated reconnect loop.
     pub fn default_device_changed(&self) -> bool {
-        if !self.follows_default {
+        let Some(route) = &self.default_route else {
             return false;
-        }
+        };
         let Some(current) = cpal::default_host().default_output_device() else {
             return true;
         };
-        let current_id = current.id().ok();
-        default_route_changed(self.device_id.as_ref(), current_id.as_ref(), || {
-            current
-                .description()
-                .is_ok_and(|d| d.name() != self.device_name)
-        })
+        route.changed(current.id().ok(), || current.description().ok())
     }
 
     pub fn open(selection: &OutputSelection, master_volume: f32) -> Result<Self, AudioError> {
@@ -589,11 +583,11 @@ impl AudioOutput {
                 first
             }
         };
-        let device_id = device.id().ok();
-        let device_name = device
-            .description()
-            .map(|description| description.name().to_owned())
-            .unwrap_or_else(|_| "未知设备".into());
+        let description = device.description().ok();
+        let opened_name = description.as_ref().map(|d| d.name());
+        let default_route = matches!(selection, OutputSelection::Default)
+            .then(|| DefaultRouteIdentity::new(device.id().ok(), opened_name));
+        let device_name = opened_name.unwrap_or("未知设备").to_owned();
         let supported = device.default_output_config()?;
         let sample_rate = supported.sample_rate();
         let channels = supported.channels();
@@ -670,22 +664,52 @@ impl AudioOutput {
             _stream: stream,
             writer,
             device_name,
-            device_id,
-            follows_default: matches!(selection, OutputSelection::Default),
+            default_route,
         })
     }
 }
 
-fn default_route_changed(
-    opened_id: Option<&cpal::DeviceId>,
-    current_id: Option<&cpal::DeviceId>,
-    names_differ: impl FnOnce() -> bool,
-) -> bool {
-    match (opened_id, current_id) {
-        (Some(opened), Some(current)) => opened != current,
-        // WASAPI opens a property store and reads multiple properties for a
-        // description. Only perform that work when identity cannot decide.
-        _ => names_differ(),
+struct DefaultRouteIdentity {
+    id: OnceLock<cpal::DeviceId>,
+    name: OnceLock<String>,
+}
+
+impl DefaultRouteIdentity {
+    fn new(id: Option<cpal::DeviceId>, name: Option<&str>) -> Self {
+        Self {
+            id: id.map(OnceLock::from).unwrap_or_default(),
+            name: name
+                .map(|n| OnceLock::from(n.to_owned()))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn changed(
+        &self,
+        current_id: Option<cpal::DeviceId>,
+        description: impl FnOnce() -> Option<cpal::DeviceDescription>,
+    ) -> bool {
+        if let (Some(opened), Some(current)) = (self.id.get(), current_id.as_ref()) {
+            return opened != current;
+        }
+        // IDs were inconclusive. Never compare a driver's actual name with the
+        // UI's "unknown device" label. Learn the first reliable name instead.
+        if let Some(d) = description() {
+            if self.name.get_or_init(|| d.name().to_owned()) != d.name() {
+                return true;
+            }
+        } else if self.name.get().is_some() {
+            // Don't attach an unverified ID to a known name: a later probe
+            // could identify this as a genuinely different default output.
+            return false;
+        }
+        // A recovered ID is stronger evidence than a shared friendly name.
+        // Save it only after the name check above; a previously set ID wins.
+        current_id.is_some_and(|current| {
+            self.id
+                .set(current)
+                .is_err_and(|current| self.id.get() != Some(&current))
+        })
     }
 }
 
@@ -1120,42 +1144,76 @@ mod tests {
 
     #[test]
     fn default_device_change_prefers_identity_and_degrades_to_name() {
-        let host = cpal::ALL_HOSTS[0]; // Static ID only; no host or hardware probe.
-        let opened = cpal::DeviceId::new(host, "first-output");
-        let same = cpal::DeviceId::new(host, "first-output");
-        let other = cpal::DeviceId::new(host, "second-output");
+        let route = DefaultRouteIdentity::new(Some(test_endpoint("first")), Some("Output"));
         let name_probes = std::cell::Cell::new(0);
-        let compare_names = |current: Option<&str>| {
+        let probe = |name: Option<&str>| {
             name_probes.set(name_probes.get() + 1);
-            current.is_some_and(|name| name != "Output")
+            name.map(test_description)
         };
         for _ in 0..720 {
-            // One software hour of five-second polls, not a wall-clock benchmark.
-            assert!(!default_route_changed(Some(&opened), Some(&same), || {
-                compare_names(Some("Renamed"))
-            }));
+            assert!(!route.changed(Some(test_endpoint("first")), || probe(Some("Renamed"))));
         }
-        assert!(default_route_changed(Some(&opened), Some(&other), || {
-            compare_names(Some("Output"))
-        }));
-        assert_eq!(
-            name_probes.get(),
-            0,
-            "known endpoint IDs must skip the property store"
-        );
-        assert!(!default_route_changed(None, Some(&same), || compare_names(
-            Some("Output")
-        )));
-        assert!(default_route_changed(
-            Some(&opened),
-            None,
-            || compare_names(Some("Another"))
-        ));
-        assert!(!default_route_changed(None, None, || compare_names(None)));
+        assert!(route.changed(Some(test_endpoint("second")), || probe(Some("Output"))));
+        assert_eq!(name_probes.get(), 0, "known IDs skip WASAPI property reads");
+        let no_id = DefaultRouteIdentity::new(None, Some("Output"));
+        assert!(!no_id.changed(Some(test_endpoint("first")), || probe(Some("Output"))));
+        assert!(route.changed(None, || probe(Some("Another"))));
+        assert!(!route.changed(None, || probe(None)));
         assert_eq!(
             name_probes.get(),
             3,
-            "fall back once when either identity is unavailable"
+            "each missing-ID poll probes the name once"
+        );
+    }
+
+    fn test_endpoint(id: &str) -> cpal::DeviceId {
+        cpal::DeviceId::new(cpal::ALL_HOSTS[0], id)
+    }
+
+    fn test_description(name: &str) -> cpal::DeviceDescription {
+        cpal::DeviceDescriptionBuilder::new(name).build()
+    }
+
+    #[test]
+    fn recovered_metadata_is_not_itself_a_device_switch() {
+        let route = DefaultRouteIdentity::new(None, None);
+        assert!(!route.changed(None, || None));
+        assert!(!route.changed(None, || Some(test_description("Speakers"))));
+        assert!(!route.changed(None, || None));
+        assert!(route.changed(None, || Some(test_description("Headset"))));
+    }
+
+    #[test]
+    fn id_alone_can_establish_a_completely_unknown_route() {
+        let route = DefaultRouteIdentity::new(None, None);
+        assert!(!route.changed(Some(test_endpoint("first")), || None));
+        assert!(!route.changed(Some(test_endpoint("first")), || panic!(
+            "ID is authoritative"
+        )));
+        assert!(route.changed(Some(test_endpoint("other")), || panic!(
+            "ID is authoritative"
+        )));
+    }
+
+    #[test]
+    fn recovered_id_detects_a_different_device_with_the_same_name() {
+        let route = DefaultRouteIdentity::new(None, Some("Speakers"));
+        // A new ID must not be associated with a known route without a name match.
+        assert!(!route.changed(Some(test_endpoint("other")), || None));
+        assert!(
+            route.changed(Some(test_endpoint("other")), || Some(test_description(
+                "Headset"
+            )))
+        );
+        assert!(
+            !route.changed(Some(test_endpoint("first")), || Some(test_description(
+                "Speakers"
+            )))
+        );
+        assert!(
+            route.changed(Some(test_endpoint("other")), || Some(test_description(
+                "Speakers"
+            )))
         );
     }
 
