@@ -265,6 +265,17 @@ fn ordinary_picker_interruptions_disable_the_exiting_menu() {
     for _ in 0..5 {
         lake.frame(vec![]);
     }
+    let speech = lake
+        .app
+        .bridge
+        .as_ref()
+        .unwrap()
+        .view
+        .as_ref()
+        .unwrap()
+        .speech;
+    lake.button("播报", false);
+    lake.until(|l| l.app.bridge.as_ref().unwrap().view.as_ref().unwrap().speech != speech);
     lake.click(switch);
     assert!(!lake.app.voice_open);
     assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "NOW READING"));

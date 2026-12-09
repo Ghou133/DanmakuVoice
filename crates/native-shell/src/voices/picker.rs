@@ -139,21 +139,37 @@ impl VoicePanel {
                     egui::vec2(36., 20.),
                 );
                 let paint = ui.painter();
-                paint.rect_filled(
-                    track,
-                    10,
-                    if speech {
-                        egui::Color32::from_rgb(147, 79, 135)
-                    } else {
-                        ui.visuals().weak_text_color()
-                    },
-                );
-                let x = if speech {
-                    track.right() - 10.
+                let dark = ui.visuals().dark_mode;
+                let on_color = if dark {
+                    egui::Color32::from_rgb(218, 175, 218)
                 } else {
-                    track.left() + 10.
+                    egui::Color32::from_rgb(146, 81, 149)
                 };
-                paint.circle_filled(egui::pos2(x, track.center().y), 7., egui::Color32::WHITE);
+                let off_color = if dark {
+                    egui::Color32::from_white_alpha(41)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(42, 35, 64, 46)
+                };
+                let level = if animate {
+                    ui.ctx()
+                        .animate_bool_with_time(response.id.with("speech"), speech, 0.3)
+                } else {
+                    u8::from(speech) as f32
+                };
+                paint.rect_filled(track, 10, off_color.lerp_to_gamma(on_color, level));
+                let x = track.left() + 10. + 16. * level;
+                let on_thumb = if dark {
+                    egui::Color32::from_rgb(22, 19, 29)
+                } else {
+                    egui::Color32::WHITE
+                };
+                paint.circle_filled(
+                    egui::pos2(x, track.center().y),
+                    7.,
+                    ui.visuals()
+                        .weak_text_color()
+                        .lerp_to_gamma(on_thumb, level),
+                );
                 paint.text(
                     track.left_center() - egui::vec2(8., 0.),
                     egui::Align2::RIGHT_CENTER,
@@ -335,34 +351,34 @@ impl VoicePanel {
             });
         ui.add_space(6.);
         ui.separator();
+        let link_ink = ui.visuals().weak_text_color();
+        let link = |label| {
+            egui::Button::new(egui::RichText::new(label).size(12.).color(link_ink)).frame(false)
+        };
         ui.horizontal(|ui| {
             if ui
-                .add(
-                    egui::Button::new(if english {
-                        "Manage voices"
-                    } else {
-                        "管理声音"
-                    })
-                    .frame(false),
-                )
+                .add(link(if english {
+                    "Manage voices"
+                } else {
+                    "管理声音"
+                }))
                 .clicked()
             {
                 action = Some(VoiceAction::Manage);
             }
+            ui.weak("›");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(
-                        egui::Button::new(if english {
-                            "Add a voice"
-                        } else {
-                            "添加声音"
-                        })
-                        .frame(false),
-                    )
+                    .add(link(if english {
+                        "Add a voice"
+                    } else {
+                        "添加声音"
+                    }))
                     .clicked()
                 {
                     action = Some(VoiceAction::Add);
                 }
+                ui.weak("+");
             });
         });
         action
