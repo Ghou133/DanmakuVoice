@@ -3,6 +3,12 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 普通预览 dcfa705
+
+在 `E:/AITTS/DanmakuVoice-next-evidence/local-connection-1796817321288` 查阅本次报告。普通 EXE SHA-256 为 `7ed26f3fc5a6b2ef3ff8d37e354c4aa46fed1c70aa39389a5d7dd14883157884`。PE 为 Windows x64 GUI，导入表核对通过；217 项普通依赖图与嵌入素材核验通过。248 包的许可扫描仍报告 15 项缺口。
+
+同提交源 ZIP 的 SHA-256 为 `7237934c6e57377be044f40dc43f3c00721b553494fb2ac824b83c22a2662ac9`，已核对 382 个 Git 文件、677 个锁定归档和 3 份 FFmpeg 材料。从空 Cargo 缓存离线重建的 EXE 哈希为 `3c9f8a4754e5bca8dd2d1ed59d8d989a07074e6c8ad9d676befb6c6de618e985`。两份 EXE 的隔离启动均读取配置修订 1，退出 0 且临时目录零残留。
+
 ## 内部构建 5377650
 
 证据在 `E:/AITTS/DanmakuVoice-next-evidence/sound-control-1796815468855/final-5377650`。普通与接收试用两份 x64 GUI 的 SHA-256 分别为 `5777b4208d8eca9bc465d14c5696caa8827c585fe8373f2d279674c3c14f2074`、`5ce96db18ef3836a4aaafed9bec8a2ca076c075dc52ef613f9ff75bfce9f305d`。PE 导入检查未发现 WebView2 或动态 MSVC 运行库。两份依赖图和嵌入资产检查通过。
