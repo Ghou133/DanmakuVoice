@@ -135,6 +135,7 @@ enum Command {
     ),
     Audition(AssetAudition, CancellationToken),
     Diagnostics,
+    ClearProfile(u64),
     Overlay(u64, danmakuvoice::preview_obs::OverlayAction),
     ObsControl(danmakuvoice::preview_obs::ObsControl),
     Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
@@ -287,6 +288,7 @@ pub struct Bridge {
     pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: crate::settings::Diagnostics,
+    pub clear_review: Option<u64>,
     pub restore_reply: Option<RestoreReply>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
@@ -554,6 +556,11 @@ impl Bridge {
                     Command::Diagnostics => {
                         send(Reply::Diagnostics(controller.diagnostics_report()))
                     }
+                    Command::ClearProfile(revision) => send(Reply::View(
+                        runtime
+                            .block_on(controller.clear_reviewed_profile(revision))
+                            .and_then(View::read),
+                    )),
                     Command::Backup => send(Reply::Backup(retain_backup(
                         &mut backup_lease,
                         runtime.block_on(controller.export_configuration_preview()),
@@ -815,6 +822,7 @@ impl Bridge {
             room_cancel: None,
             room_frames: None,
             logout_review: None,
+            clear_review: None,
             chat: Default::default(),
             audience: None,
             room: None,
@@ -1166,6 +1174,35 @@ impl Bridge {
             if self.pending {
                 self.diagnostics.requested();
             }
+        }
+    }
+
+    pub fn profile_clear_control(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
+        let tr = |zh, en| if english { en } else { zh };
+        let Some(view) = &self.view else { return };
+        if let Some(revision) = self.clear_review {
+            ui.label(tr("将删除当前原生档案的设置、凭据、历史、托管素材和备份。无法撤销。", "Settings, credentials, history, managed assets and backups in this native profile will be deleted. This cannot be undone."));
+            if ui.button(tr("取消", "Cancel")).clicked() || view.revision != revision {
+                self.clear_review = None;
+            } else if ui
+                .add_enabled(
+                    !self.pending,
+                    eframe::egui::Button::new(tr("确认永久清除", "Confirm permanent deletion")),
+                )
+                .clicked()
+            {
+                self.clear_review = None;
+                self.diagnostics.close();
+                self.queue_change(Command::ClearProfile(revision));
+            }
+        } else if ui
+            .add_enabled(
+                !self.pending,
+                eframe::egui::Button::new(tr("清除当前档案数据", "Clear current profile data")),
+            )
+            .clicked()
+        {
+            self.clear_review = Some(view.revision);
         }
     }
 
@@ -2664,6 +2701,37 @@ mod tests {
         assert!(report.contains("Account Signed In: false"));
         assert!(report.contains("Recent Playback: none"));
         assert!(!report.contains("existing notice"));
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn c22_buttons_require_separate_confirmation() {
+        let ctx = egui::Context::default();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        bridge.submit(PreviewAction::VolumePercent(33));
+        await_reply(&mut bridge);
+        for label in [
+            "Clear current profile data",
+            "Cancel",
+            "Clear current profile data",
+            "Confirm permanent deletion",
+        ] {
+            click(&ctx, label, |ui| {
+                bridge.profile_clear_control(ui, true);
+                None::<()>
+            });
+            if label != "Confirm permanent deletion" {
+                assert!(!bridge.pending);
+                assert_eq!(bridge.view.as_ref().unwrap().volume, 33);
+            }
+        }
+        assert!(bridge.pending);
+        await_reply(&mut bridge);
+        assert!(bridge.error.is_none());
+        assert_ne!(bridge.view.as_ref().unwrap().volume, 33);
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }

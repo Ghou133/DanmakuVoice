@@ -1741,6 +1741,10 @@ impl eframe::App for App {
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
                         if let Some(b) = &mut self.bridge {
+                            if b.clear_review.is_some() {
+                                b.profile_clear_control(ui, english);
+                                return;
+                            }
                             if b.logout_review.is_some() && b.show_logout(ui, english) {
                                 return;
                             }
@@ -2039,6 +2043,7 @@ impl eframe::App for App {
                             b.submit(a);
                         }
                         if let Some(b) = &mut self.bridge {
+                            b.profile_clear_control(ui, english);
                             settings::diagnostics(ui, b, english);
                         }
                         ui.checkbox(&mut self.reduced, "减少动态效果");
@@ -2065,6 +2070,7 @@ impl eframe::App for App {
         if !self.drawer {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics.close();
+                b.clear_review = None;
                 b.logout_review = None;
                 b.close_console();
                 b.overlay_pane = Default::default();
