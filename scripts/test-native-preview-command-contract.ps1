@@ -26,6 +26,7 @@ $kinds = @{
 }
 $commands = @{ offlineRun = "$exe --offline-engine" }
 switch ($ExpectedMode) {
+    Plain { $commands.Add('localProfileSetupRun', "$exe --local-profile --setup") }
     Receive {
         $commands.Add('qaCoreFlowRun', "$exe --qa-core-flow")
         $commands.Add('qaControllerLoginRun', "$exe --qa-controller-login")
