@@ -118,6 +118,45 @@ mod tests {
         assert!(!second_dir.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn closing_trial_removes_profile_after_synthetic_protected_session_is_persisted() {
+        use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};
+        use zeroize::Zeroizing;
+
+        const FIXTURE_UID: u64 = 39010;
+        let trial = NativeLoginTrial::open().unwrap();
+        let directory = trial.profile.path().to_path_buf();
+        // Seed the owned store directly. This proves teardown after a local
+        // account write, not a QR exchange or a provider login.
+        let synthetic = BiliSession::from_secret_payload(
+            br#"{"user_id":39010,"sessdata":"invented-native-trial-cleanup-only","bili_jct":"invented-fixture-csrf"}"#,
+        )
+        .unwrap();
+        {
+            let mut state = trial.app.lock().unwrap();
+            assert!(state.native_login_trial && state.network_disabled && state.isolated_preview);
+            assert_eq!(state.store.data_dir(), directory.as_path());
+            assert!(state.native_bili_qr.is_none());
+            assert!(state.store.load_bili_session().unwrap().is_none());
+            state.store.save_bili_session(&synthetic).unwrap();
+        }
+        {
+            // A fresh SQLite connection must recover the same synthetic
+            // session through the actual current-user Windows DPAPI path.
+            let reopened = DataStore::open(&directory).unwrap();
+            let retained = reopened.load_bili_session().unwrap().unwrap();
+            assert_eq!(retained.user_id(), FIXTURE_UID);
+            let expected = Zeroizing::new(synthetic.secret_payload().unwrap());
+            let found = Zeroizing::new(retained.secret_payload().unwrap());
+            assert!(expected.as_slice() == found.as_slice());
+        }
+
+        assert!(directory.try_exists().unwrap());
+        trial.close().unwrap();
+        assert!(!directory.try_exists().unwrap());
+    }
+
     #[tokio::test]
     async fn trial_dispatch_is_closed_and_ordinary_preview_remains_offline() {
         let trial = NativeLoginTrial::open().unwrap();

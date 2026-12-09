@@ -240,12 +240,15 @@ impl SyntheticAnnouncementPreview {
         self.current = None;
         self.deadline = None;
         let ended = self.feed.stop().await.is_ok();
-        // Release the dedicated scheduler/decoder sentinel even if the UI
-        // holds the stopped preview as a closed state.
-        let drained = match self.memory.take() {
-            Some(mut memory) => memory.stop().await.is_ok(),
+        // Keep the provider join and callback fence owned across a canceled
+        // wait. Release fixture resources only after shutdown is acknowledged.
+        let drained = match self.memory.as_mut() {
+            Some(memory) => memory.stop().await.is_ok(),
             None => true,
         };
+        if drained {
+            self.memory = None;
+        }
         if ended && drained {
             Ok(())
         } else {
@@ -474,6 +477,44 @@ mod tests {
             request_in_flight.await.is_err(),
             "unexpected provider request"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropped_stop_waiter_does_not_detach_the_loopback_provider() {
+        let (memory, mut provider_probe) = MemoryAnnouncement::start_held().await.unwrap();
+        let mut preview = SyntheticAnnouncementPreview::from_memory(memory)
+            .await
+            .unwrap();
+        // Remove the first asynchronous step so the first stop reaches the
+        // scheduler's StopAll acknowledgment before it yields.
+        timeout(Duration::from_secs(5), preview.feed.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut first = Box::pin(preview.stop());
+        assert!(futures_util::poll!(&mut first).is_pending());
+        drop(first);
+        // Neither scheduler nor provider can run between these polls on the
+        // current-thread runtime. A canceled token is not a provider join.
+        assert_eq!(
+            provider_probe.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        let mut second = Box::pin(preview.stop());
+        assert!(
+            futures_util::poll!(&mut second).is_pending(),
+            "cleanup acknowledged while the provider was still alive"
+        );
+        timeout(Duration::from_secs(5), second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            provider_probe.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        assert!(preview.memory.is_none());
+        preview.stop().await.unwrap();
     }
 
     #[tokio::test]

@@ -748,6 +748,114 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_activation_is_explicit_and_does_not_follow_replaced_actions() {
+        fn key(key: egui::Key, pressed: bool, repeat: bool) -> egui::Event {
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+
+        fn with_key(
+            ctx: &egui::Context,
+            event: egui::Event,
+            mut draw: impl FnMut(&mut egui::Ui) -> Option<LoginTrialAction>,
+        ) -> (HeadlessOutput, Option<LoginTrialAction>) {
+            let mut action = None;
+            let out = frame(ctx, egui::vec2(470.0, 420.0), 1.0, vec![event], |ui| {
+                action = draw(ui);
+            });
+            (out, action)
+        }
+
+        let ctx = egui::Context::default();
+        let mut view = NativeLoginTrialView::default();
+        let idle = Snapshot {
+            owner: None,
+            phase: Phase::Idle,
+        };
+        let out = normal_frame(&ctx, |ui| assert!(view.show(ui, &idle, true).is_none()));
+        assert!(label(&out, "Start Bilibili sign-in").is_some());
+        assert!(ctx.memory(|m| m.focused()).is_none());
+        let mut idle_frame = |event| with_key(&ctx, event, |ui| view.show(ui, &idle, true));
+
+        for activation in [egui::Key::Enter, egui::Key::Space] {
+            for pressed in [true, false] {
+                assert!(idle_frame(key(activation, pressed, false)).1.is_none());
+            }
+        }
+        assert!(idle_frame(key(egui::Key::Tab, true, false)).1.is_none());
+        assert!(idle_frame(key(egui::Key::Tab, false, false)).1.is_none());
+        let start_focus = ctx.memory(|m| m.focused()).expect("Tab can reach Start");
+        assert!(matches!(
+            idle_frame(key(egui::Key::Enter, true, false)).1,
+            Some(LoginTrialAction::Begin)
+        ));
+
+        let owner = AttemptId::new();
+        let now = Instant::now();
+        let fixture = Fixture::new(1, now + Duration::from_secs(3));
+        let mut scanning_frame = |event| {
+            with_key(&ctx, event, |ui| {
+                scan_frame(&mut view, ui, &owner, &fixture, now)
+            })
+        };
+        let (first_scan, action) = scanning_frame(key(egui::Key::Enter, true, true));
+        assert!(action.is_none(), "a Start key repeat reached Cancel");
+        assert!(label(&first_scan, "Cancel sign-in").is_some());
+        assert!(
+            scanning_frame(key(egui::Key::Enter, false, false))
+                .1
+                .is_none()
+        );
+        assert!(scanning_frame(key(egui::Key::Tab, true, false)).1.is_none());
+        assert!(
+            scanning_frame(key(egui::Key::Tab, false, false))
+                .1
+                .is_none()
+        );
+        let cancel_focus = ctx.memory(|m| m.focused()).expect("Tab can reach Cancel");
+        assert_ne!(start_focus, cancel_focus);
+        let (canceled, action) = scanning_frame(key(egui::Key::Enter, true, false));
+        assert!(matches!(action, Some(LoginTrialAction::Cancel(id)) if id == owner));
+        let (late, action) = scanning_frame(key(egui::Key::Enter, true, true));
+        assert!(
+            action.is_none(),
+            "a Cancel repeat escaped the retired attempt"
+        );
+
+        let id = first_scan
+            .textures_delta
+            .set
+            .keys()
+            .copied()
+            .find(|id| image_rect(&first_scan, *id).is_some())
+            .expect("mock QR mesh was never visible");
+        assert!(canceled.textures_delta.free.contains(&id));
+        assert!(image_rect(&canceled, id).is_none());
+        assert!(image_rect(&late, id).is_none());
+        assert!(view.texture.is_none());
+
+        let terminal = Snapshot {
+            owner: Some(owner),
+            phase: Phase::Active(Stage::Canceled),
+        };
+        let (out, action) = with_key(&ctx, key(egui::Key::Enter, true, true), |ui| {
+            view.show(ui, &terminal, true)
+        });
+        assert!(label(&out, "Start Bilibili sign-in").is_some());
+        assert!(action.is_none(), "a Cancel key repeat restarted the trial");
+        assert!(image_rect(&out, id).is_none());
+        let (_, action) = with_key(&ctx, key(egui::Key::Enter, false, false), |ui| {
+            view.show(ui, &terminal, true)
+        });
+        assert!(action.is_none());
+    }
+
+    #[test]
     fn suspend_discards_pixels_but_does_not_cancel_the_current_attempt() {
         let now = Instant::now();
         let deadline = now + Duration::from_secs(3);
