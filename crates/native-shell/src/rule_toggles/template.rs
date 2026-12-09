@@ -81,14 +81,20 @@ pub(super) fn editor(
     }
     let stale = draft.revision != revision;
     let label = ui.label(tr("弹幕播报文案", "Chat announcement text"));
-    let field = egui::TextEdit::multiline(&mut draft.text)
-        .id(id.with("text"))
-        // Retain one over-limit character so an oversized paste is refused
-        // rather than silently saved as an acceptable, truncated template.
-        .char_limit(MAX_DRAFT_CHARS)
-        .desired_rows(2)
-        .desired_width(f32::INFINITY)
-        .show(ui);
+    let field = egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 8.0)
+        .show(ui, |ui| {
+            egui::TextEdit::multiline(&mut draft.text)
+                .id(id.with("text"))
+                // Retain one over-limit character so an oversized paste is refused
+                // rather than silently saved as an acceptable, truncated template.
+                .char_limit(MAX_DRAFT_CHARS)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .show(ui)
+        })
+        .inner;
     let r = field.response.response.labelled_by(label.id);
     witness(Control::Text, &r);
     let ime_frame = super::ime_state(ui, &r, &mut draft.composing);
@@ -204,6 +210,7 @@ mod tests {
         field: Option<egui::Id>,
         target: Control,
         point: Pos2,
+        bounds: Rect,
         draft: Option<Draft>,
     }
     impl Form {
@@ -213,6 +220,7 @@ mod tests {
                 field: None,
                 target: Control::Save,
                 point: Pos2::ZERO,
+                bounds: Rect::NOTHING,
                 draft: None,
             }
         }
@@ -231,12 +239,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    ui.set_max_width(300.0);
                     let edit = editor(ui, source, revision, true, enabled, |w, r| {
                         if w == Control::Text {
                             self.field = Some(r.id);
                         }
                         if w == self.target {
                             self.point = r.rect.center();
+                            self.bounds = r.rect;
                         }
                     });
                     self.draft = ui.data(|d| {
@@ -325,6 +335,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reset["rules"], before["rules"]);
+    }
+    #[test]
+    fn long_multiline_template_keeps_actions_in_the_viewport() {
+        let source = "custom {message}";
+        let long = "a\n".repeat(80) + source;
+        for action in [Control::Save, Control::Reset, Control::Reload] {
+            let mut form = Form::new();
+            form.type_text(source, 1, &long);
+            form.target = action;
+            form.frame(source, 1, true, vec![]);
+            assert!(
+                form.ctx.content_rect().contains_rect(form.bounds),
+                "{action:?} at {:?}",
+                form.bounds
+            );
+            let edits = form.click(source, 1, true, action);
+            match action {
+                Control::Save => assert_eq!(edits, [long.as_str()]),
+                Control::Reset => assert_eq!(edits, [default_danmaku_template()]),
+                Control::Reload => {
+                    assert!(edits.is_empty());
+                    assert_eq!(form.draft.unwrap().text, source);
+                }
+                _ => unreachable!(),
+            }
+        }
     }
     #[test]
     fn invalid_stale_busy_and_composing_templates_never_commit() {

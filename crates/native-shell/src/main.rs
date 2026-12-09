@@ -1254,16 +1254,23 @@ impl eframe::App for App {
                                 self.rule_toggles_open = true;
                             }
                             if self.rule_toggles_open {
-                                if let Some(edit) =
-                                    v.rule_toggles.show(ui, v.revision, english, !b.pending)
-                                {
+                                let edit = egui::ScrollArea::vertical()
+                                    .id_salt("preview-announcement-rules")
+                                    .show(ui, |ui| {
+                                        let edit = v
+                                            .rule_toggles
+                                            .show(ui, v.revision, english, !b.pending);
+                                        if ui
+                                            .button(tr("返回预览设置", "Back to preview settings"))
+                                            .clicked()
+                                        {
+                                            self.rule_toggles_open = false;
+                                        }
+                                        edit
+                                    })
+                                    .inner;
+                                if let Some(edit) = edit {
                                     b.edit_rule_toggle(edit);
-                                }
-                                if ui
-                                    .button(tr("返回预览设置", "Back to preview settings"))
-                                    .clicked()
-                                {
-                                    self.rule_toggles_open = false;
                                 }
                                 return;
                             }
