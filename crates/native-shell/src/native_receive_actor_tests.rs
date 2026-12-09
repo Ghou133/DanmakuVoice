@@ -517,6 +517,7 @@ impl ReceiveUpdates for CoalescedUpdates {
 }
 
 struct SettlingWork {
+    cap_during_read: std::cell::Cell<Option<watch::Sender<NativeReceivePhase>>>,
     phase: watch::Receiver<NativeReceivePhase>,
     stop_entered: Option<oneshot::Sender<()>>,
     allow_stop: Option<oneshot::Receiver<()>>,
@@ -535,6 +536,9 @@ impl ReceiveWork for SettlingWork {
 
     fn view_before(&self, _before: Option<u64>) -> NativeReceiveView {
         let phase = *self.phase.borrow();
+        if let Some(last) = self.cap_during_read.take() {
+            last.send_replace(NativeReceivePhase::LimitReached);
+        }
         NativeReceiveView {
             phase,
             page: match phase {
@@ -606,6 +610,7 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                 let (stop_entered, stopping) = oneshot::channel();
                 let (release_stop, allow_stop) = oneshot::channel();
                 let mut work = SettlingWork {
+                    cap_during_read: Default::default(),
                     phase,
                     stop_entered: Some(stop_entered),
                     allow_stop: Some(allow_stop),
@@ -703,4 +708,32 @@ fn terminal_transport_masks_active_rows_before_join_and_user_stop_beats_cap_page
                 assert!(!host.begin_receive(&owner));
             }
         });
+}
+
+#[tokio::test]
+async fn last_cap_notification_during_page_read_keeps_the_final_archive() {
+    let (host, mut rx, owner) = verified_host();
+    let epoch = explicit_begin(&host, &mut rx, &owner);
+    let (publisher, phase) = watch::channel(NativeReceivePhase::Connected);
+    let (stop_entered, _stopping) = oneshot::channel();
+    let (release, allow_stop) = oneshot::channel();
+    release.send(()).unwrap();
+    let mut work = SettlingWork {
+        phase,
+        cap_during_read: std::cell::Cell::new(Some(publisher)),
+        stop_entered: Some(stop_entered),
+        allow_stop: Some(allow_stop),
+    };
+    tokio::time::timeout(
+        WAIT,
+        drive_receive_with(&mut work, &owner, &epoch, &host.shared, &|| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let ReceivePhase::Terminal(view) = host.receive_snapshot().unwrap().phase else {
+        panic!("the final cap was lost when the last publisher closed");
+    };
+    assert_eq!(view.phase, NativeReceivePhase::LimitReached);
+    assert_eq!(view.page.as_ref().unwrap().rows[0].sequence, 4096);
 }

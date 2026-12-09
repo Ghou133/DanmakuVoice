@@ -838,6 +838,9 @@ async fn drive_receive_with(
             // between these operations is either read now or seen on wake.
             let mut watch = work.watch();
             loop {
+                // Sample closure first. A terminal update published while a page is
+                // being shaped must be read on the next watch wake, not discarded.
+                let closed = watch.as_ref().is_some_and(ReceiveUpdates::is_closed);
                 let before = shared.lock().receive.before;
                 let view = Arc::new(work.view_before(before));
                 if receive_is_terminal(view.phase) {
@@ -851,7 +854,7 @@ async fn drive_receive_with(
                         };
                     break ReceivePhase::Terminal(final_view);
                 }
-                if watch.as_ref().is_some_and(ReceiveUpdates::is_closed) {
+                if closed {
                     break ReceivePhase::Failed;
                 }
                 if !shared.owns_receive(owner, epoch) {
