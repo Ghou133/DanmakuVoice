@@ -878,6 +878,60 @@ mod receive_authority_tests {
     }
 
     #[tokio::test]
+    async fn a_late_stop_from_a_previous_connection_cannot_stop_the_same_room_again() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let ticket = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        let mut prior = None;
+        for _ in 0..2 {
+            let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+                .as_u64()
+                .unwrap();
+            let entry = crate::NativeRoomEntry {
+                uid: FAKE_UID,
+                room: FAKE_ROOM,
+                revision,
+                speech: false,
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut current = profile
+                .enter_account_room_with(
+                    entry,
+                    &tokio_util::sync::CancellationToken::new(),
+                    |live, room, _| async move {
+                        tx.send(live.start_offline(room).await.unwrap()).unwrap();
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            let feed = rx.await.unwrap();
+            if let Some((old_session, previous)) = prior.take() {
+                // Reconnecting to the same room intentionally keeps the transcript.
+                assert_eq!(current.frame().history.session_id, previous);
+                assert!(
+                    profile.stop_account_session(old_session).await.is_err(),
+                    "old stop accepted by the replacement room"
+                );
+                let event = crate::LiveEvent::danmaku(FAKE_ROOM, None, "本地", "后续消息");
+                feed.send(event.clone()).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while current.frame().latest.as_ref() != Some(&event) {
+                        assert!(current.changed().await);
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            let frame = current.frame();
+            prior = Some((frame.session, frame.history.session_id));
+            profile.stop_account_session(frame.session).await.unwrap();
+            assert!(feed.is_closed());
+        }
+    }
+
+    #[tokio::test]
     async fn retired_account_room_updates_cannot_read_the_next_archive() {
         let parent = tempfile::tempdir().unwrap();
         let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();

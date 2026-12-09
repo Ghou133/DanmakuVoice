@@ -14,8 +14,16 @@ pub struct NativeRoomEntry {
     pub speech: bool,
 }
 
+/// Identifies the connection, even when a same-room reconnect retains the archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeRoomSession {
+    profile: uuid::Uuid,
+    generation: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeRoomFrame {
+    pub session: NativeRoomSession,
     pub account_uid: u64,
     pub running: bool,
     pub status: &'static str,
@@ -31,6 +39,7 @@ impl NativeRoomFrame {
 }
 
 pub struct NativeRoomUpdates {
+    session: NativeRoomSession,
     uid: u64,
     rx: watch::Receiver<LiveSnapshot>,
     history: LiveHistory,
@@ -69,6 +78,7 @@ impl NativeRoomUpdates {
                 .then(|| event.clone())
         });
         NativeRoomFrame {
+            session: self.session,
             account_uid: self.uid,
             speaking,
             running: live.running,
@@ -168,6 +178,10 @@ impl crate::OfflinePreview {
             }
             state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
             Ok(NativeRoomUpdates {
+                session: NativeRoomSession {
+                    profile: self.instance_id,
+                    generation: state.live_generation,
+                },
                 uid: entry.uid,
                 rx,
                 history: state.live_history.clone(),
@@ -183,12 +197,23 @@ impl crate::OfflinePreview {
         result
     }
 
+    pub async fn stop_account_session(&self, session: NativeRoomSession) -> Result<(), String> {
+        if session.profile != self.instance_id {
+            return Err("接收会话已变化，请重新确认".into());
+        }
+        self.stop_profile_room(Some(session.generation)).await
+    }
+
     pub async fn stop_account_room(&self) -> Result<(), String> {
+        self.stop_profile_room(None).await
+    }
+
+    async fn stop_profile_room(&self, generation: Option<u64>) -> Result<(), String> {
         let _changes = self.changes.lock().await;
         let _transition = self.app.begin_reconfiguration()?;
         if !self.app.lock()?.saved_account_qr {
             return Err("当前窗口没有账号接收会话".into());
         }
-        self.app.stop(false).await
+        self.app.stop_if_generation(false, generation).await
     }
 }

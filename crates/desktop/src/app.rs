@@ -3539,8 +3539,17 @@ impl Application {
     }
 
     async fn stop(&self, all: bool) -> Result<(), String> {
+        self.stop_if_generation(all, None).await
+    }
+
+    async fn stop_if_generation(&self, all: bool, expected: Option<u64>) -> Result<(), String> {
         let (scheduler, gate) = {
             let mut state = self.lock()?;
+            if expected.is_some_and(|generation| {
+                state.live.is_none() || state.live_generation != generation
+            }) {
+                return Err("接收会话已变化，请重新确认".into());
+            }
             state.resume_live_after_default_device_change = false;
             state.start_cancel.cancel();
             state.live_generation = state.live_generation.wrapping_add(1);

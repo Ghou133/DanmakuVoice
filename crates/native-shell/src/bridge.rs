@@ -95,7 +95,7 @@ fn retain_backup(
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
-    StopRoom,
+    StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
@@ -173,7 +173,7 @@ struct RoomSubscription {
 
 enum Reply {
     RoomStarted(Result<RoomSubscription, String>),
-    RoomStopped(Result<Box<View>, String>),
+    RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
@@ -621,14 +621,15 @@ impl Bridge {
                             });
                         send(Reply::RoomStarted(result));
                     }
-                    Command::StopRoom => {
-                        let result = runtime.block_on(controller.stop_account_room());
+                    Command::StopRoom(session) => {
+                        let result = runtime.block_on(controller.stop_account_session(session));
                         if result.is_ok()
                             && let Some(task) = room_task.take()
                         {
                             task.abort();
                         }
                         send(Reply::RoomStopped(
+                            session,
                             result
                                 .and_then(|_| controller.snapshot_since(None))
                                 .and_then(View::read),
@@ -692,7 +693,9 @@ impl Bridge {
         }
     }
     pub(crate) fn stop_room(&mut self) {
-        self.queue_change(Command::StopRoom);
+        if let Some(room) = &self.room {
+            self.queue_change(Command::StopRoom(room.session));
+        }
     }
     pub(crate) fn refresh_room(&mut self) {
         if let Some(rx) = &mut self.room_frames
@@ -823,7 +826,14 @@ impl Bridge {
                     .store(true, std::sync::atomic::Ordering::Release);
                 return None;
             }
-            Reply::RoomStopped(result) => {
+            Reply::RoomStopped(session, result) => {
+                if self
+                    .room
+                    .as_ref()
+                    .is_none_or(|room| room.session != session)
+                {
+                    return None;
+                }
                 if result.is_ok() {
                     self.room = None;
                     self.room_frames = None;

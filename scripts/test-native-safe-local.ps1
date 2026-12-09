@@ -52,6 +52,7 @@ $requiredFixtures = @{
     )
 }
 $requiredFixtures['desktop-receive'] = @(
+    'app::native_bili_qr::receive_authority_tests::a_late_stop_from_a_previous_connection_cannot_stop_the_same_room_again'
     'app::native_bili_qr::receive_authority_tests::viewing_room_tracks_playback_after_enabling_speech'
     'app::native_bili_qr::receive_authority_tests::saved_room_keeps_the_speaking_card_until_its_verified_pcm_finishes'
     'app::native_bili_qr::receive_authority_tests::native_receive_authority_checks_exact_current_ticket_and_saved_uid'
