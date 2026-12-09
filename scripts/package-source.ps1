@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'source-package-metadata.ps1')
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $distRoot = Join-Path $repoRoot 'dist'
 $repoTop = (& git -C $repoRoot rev-parse --show-toplevel).Trim()
@@ -112,9 +113,7 @@ foreach ($required in @('Cargo.lock', 'LICENSE', 'NOTICE.md', 'README.md', 'scri
 
 function Get-WindowsBuildPackages([string]$sourceRoot, [string]$cargoPath) {
     $manifestFile = Join-Path $sourceRoot 'Cargo.toml'
-    $json = & $cargoPath metadata --locked --format-version=1 --filter-platform x86_64-pc-windows-msvc --manifest-path $manifestFile
-    if ($LASTEXITCODE -ne 0) { throw "Cargo metadata for archived source failed: $LASTEXITCODE" }
-    $metadata = $json | ConvertFrom-Json
+    $metadata = Read-SourcePackageMetadata -CargoPath $cargoPath -ManifestPath $manifestFile -Target 'x86_64-pc-windows-msvc'
     $desktop = @($metadata.packages | Where-Object { $_.name -eq 'danmakuvoice' -and -not $_.source })
     if ($desktop.Count -ne 1) { throw 'Could not identify the archived desktop package' }
     $nodes = @{}
@@ -142,9 +141,7 @@ function Get-AllLockedRustPackages([string]$sourceRoot, [string]$cargoPath) {
     # dev-only and other-platform packages. Keep those sources in the source
     # ZIP too so the extracted project can build with an empty Cargo cache.
     $manifestFile = Join-Path $sourceRoot 'Cargo.toml'
-    $json = & $cargoPath metadata --locked --format-version=1 --manifest-path $manifestFile
-    if ($LASTEXITCODE -ne 0) { throw "Full Cargo metadata for archived source failed: $LASTEXITCODE" }
-    $metadata = $json | ConvertFrom-Json
+    $metadata = Read-SourcePackageMetadata -CargoPath $cargoPath -ManifestPath $manifestFile
     return @($metadata.packages | Where-Object { $_.source } | Sort-Object name, version)
 }
 
