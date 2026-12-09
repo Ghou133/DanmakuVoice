@@ -261,8 +261,8 @@ impl BackupPane {
                     return Some(RestoreAction::ChooseLegacy);
                 }
                 ui.label(tr(
-                    "离线预览不更改 Windows 开机启动设置。",
-                    "Offline preview does not change Windows startup settings.",
+                    "恢复备份不会更改 Windows 开机启动设置。",
+                    "Restoring a backup does not change Windows startup settings.",
                 ));
             }
         }

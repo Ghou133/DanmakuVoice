@@ -107,6 +107,8 @@ fn retain_backup(
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
 enum Command {
+    #[cfg(windows)]
+    Startup(u64, Option<danmakuvoice::NativeStartup>),
     Chat(
         danmakuvoice::NativeChatScope,
         danmakuvoice::NativeChatAction,
@@ -211,6 +213,8 @@ struct RoomSubscription {
 }
 
 enum Reply {
+    #[cfg(windows)]
+    Startup(Result<danmakuvoice::NativeStartup, String>),
     Chat(
         danmakuvoice::NativeChatScope,
         Result<(), String>,
@@ -289,6 +293,8 @@ pub struct Bridge {
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: crate::settings::Diagnostics,
     pub restore_reply: Option<RestoreReply>,
+    #[cfg(windows)]
+    startup: Option<Result<danmakuvoice::NativeStartup, String>>,
     pub alias_reply: Option<Result<(), String>>,
     pub reference_reply: Option<(String, Result<DotsReference, String>)>,
     pub model_reference: Option<(String, u64, Result<ModelVoice, String>)>,
@@ -505,6 +511,8 @@ impl Bridge {
             // The metadata sent to the GUI neither owns nor extends this lease.
             let output = Arc::new(output);
             let mut backup_lease = None;
+            #[cfg(all(test, windows))]
+            let run_value = std::cell::RefCell::new(None);
             let mut room_task: Option<tokio::task::JoinHandle<()>> = None;
             // Keep the controller runtime polling while the window awaits user input.
             while let Some(action) = runtime.block_on(rx.recv()) {
@@ -554,6 +562,23 @@ impl Bridge {
                     }
                     Command::Diagnostics => {
                         send(Reply::Diagnostics(controller.diagnostics_report()))
+                    }
+                    #[cfg(windows)]
+                    Command::Startup(revision, change) => {
+                        #[cfg(not(test))]
+                        let result = controller.native_startup(revision, change);
+                        #[cfg(test)]
+                        let result = controller.native_startup_with(
+                            revision,
+                            change,
+                            || Ok(PathBuf::from(r"C:\synthetic\native.exe")),
+                            || Ok(run_value.borrow().clone()),
+                            |line| {
+                                run_value.replace(line);
+                                Ok(())
+                            },
+                        );
+                        send(Reply::Startup(result))
                     }
                     Command::Backup => send(Reply::Backup(retain_backup(
                         &mut backup_lease,
@@ -846,6 +871,8 @@ impl Bridge {
             obs_reply: None,
             diagnostics: Default::default(),
             restore_reply: None,
+            #[cfg(windows)]
+            startup: None,
             preset_reply: None,
             model_reference: None,
             selected_model: None,
@@ -978,6 +1005,11 @@ impl Bridge {
     fn apply_reply(&mut self, v: Reply) -> Option<View> {
         self.pending = false;
         let v = match v {
+            #[cfg(windows)]
+            Reply::Startup(result) => {
+                self.startup = Some(result);
+                return None;
+            }
             Reply::Chat(scope, result, view) => {
                 let current = view
                     .as_ref()
@@ -1538,6 +1570,49 @@ impl Bridge {
     pub fn submit(&mut self, a: PreviewAction) {
         self.queue_change(Command::Setting(a));
     }
+    #[cfg(windows)]
+    pub fn startup_control(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
+        let tr = |zh, en| if english { en } else { zh };
+        if self.login.is_none() {
+            ui.weak(tr(
+                "离线预览不能修改开机启动",
+                "Startup is unavailable in offline preview",
+            ));
+            return;
+        }
+        let Some(view) = &self.view else { return };
+        let revision = view.revision;
+        ui.add_enabled_ui(!self.pending, |ui| {
+            if let Some(Err(reason)) = &self.startup {
+                ui.label(reason);
+            }
+            if let Some(Ok(receipt)) = &self.startup {
+                ui.weak(tr(
+                    "显示便携版 Run 登记；Windows 策略仍可能阻止启动。",
+                    "Shows the portable Run entry. Windows policy may still block startup.",
+                ));
+                let mut enabled = receipt.enabled();
+                if ui
+                    .checkbox(
+                        &mut enabled,
+                        tr("登录 Windows 时启动", "Start at Windows sign-in"),
+                    )
+                    .changed()
+                {
+                    let change = self.startup.take().and_then(Result::ok);
+                    self.queue_change(Command::Startup(revision, change));
+                    return;
+                }
+            }
+            if ui
+                .button(tr("读取 Windows 启动设置", "Read Windows startup setting"))
+                .clicked()
+            {
+                self.startup = None;
+                self.queue_change(Command::Startup(revision, None));
+            }
+        });
+    }
     fn queue_change(&mut self, a: Command) {
         if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
             return;
@@ -1632,6 +1707,44 @@ mod tests {
             }
         }
         action
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_startup_general_reads_and_toggles_injected_run_value() {
+        let ctx = egui::Context::default();
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().to_owned();
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open_worker(
+            ctx.clone(),
+            cleanup.clone(),
+            false,
+            AuditionOutput::SelectedDevice,
+            false,
+            move || OfflinePreview::open_account_profile(Some(&path)),
+        );
+        bridge.login = Some(crate::native_login_trial_host::NativeLoginTrialHost::saved().0);
+        await_reply(&mut bridge);
+        for (label, expected) in [
+            ("Read Windows startup setting", false),
+            ("Start at Windows sign-in", true),
+            ("Read Windows startup setting", true),
+            ("Start at Windows sign-in", false),
+        ] {
+            click::<()>(&ctx, label, |ui| {
+                bridge.startup_control(ui, true);
+                None
+            });
+            assert!(bridge.pending);
+            await_reply(&mut bridge);
+            assert_eq!(
+                bridge.startup.as_ref().unwrap().as_ref().unwrap().enabled(),
+                expected
+            );
+        }
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(3)).unwrap();
     }
 
     #[test]
