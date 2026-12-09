@@ -9,6 +9,7 @@ pub struct OverlayView {
     pub(crate) running: bool,
     pub(crate) url: String,
     status: String,
+    english_status: Option<&'static str>,
     canvas: [f32; 2],
 }
 
@@ -17,11 +18,18 @@ impl OverlayView {
         let overlay = &snapshot["overlay"];
         let obs = &snapshot["obs"]["status"];
         let sync = &obs["overlay_sync"];
-        let status = match sync["state"].as_str() {
-            Some("missing") => "OBS 中没有托管来源，请使用「添加到 OBS」",
-            Some("ready" | "updated") => "OBS 来源已同步",
-            Some("error" | "paused") => sync["message"].as_str().unwrap_or("请重新同步"),
-            _ => "",
+        let (status, english_status) = match sync["state"].as_str() {
+            Some("missing") => (
+                "OBS 中没有托管来源，请使用「添加到 OBS」",
+                Some("No managed source in OBS. Use Add to OBS."),
+            ),
+            Some("ready" | "updated") => ("OBS 来源已同步", Some("OBS source synchronized")),
+            Some("error" | "paused") => sync["message"]
+                .as_str()
+                .map_or(("请重新同步", Some("Please sync again")), |message| {
+                    (message, None)
+                }),
+            _ => ("", None),
         };
         Ok(Self {
             settings: serde_json::from_value(overlay["settings"].clone())
@@ -29,6 +37,7 @@ impl OverlayView {
             running: overlay["running"].as_bool().unwrap_or(false),
             url: overlay["url"].as_str().unwrap_or_default().into(),
             status: overlay["error"].as_str().unwrap_or(status).into(),
+            english_status: english_status.filter(|_| overlay["error"].as_str().is_none()),
             canvas: [
                 obs["canvas_width"].as_u64().unwrap_or(1920) as f32,
                 obs["canvas_height"].as_u64().unwrap_or(1080) as f32,
@@ -53,14 +62,15 @@ impl OverlayPane {
         view: &View,
         enabled: bool,
     ) -> (bool, Option<OverlayAction>) {
+        let tr = |zh, en| if view.english { en } else { zh };
         let saved = &view.overlay;
         let Some((rev, draft)) = &mut self.draft else {
-            if ui.button("网页叠加层").clicked() {
+            if ui.button(tr("网页叠加层", "Web overlay")).clicked() {
                 self.draft = Some((view.revision, saved.settings.clone()));
             }
             return (self.draft.is_some(), None);
         };
-        if ui.button("返回设置").clicked() {
+        if ui.button(tr("返回设置", "Back to settings")).clicked() {
             self.draft = None;
             return (true, None);
         }
@@ -73,19 +83,19 @@ impl OverlayPane {
             .id_salt("overlay controls")
             .show(ui, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.checkbox(&mut draft.enabled, "启用网页叠加层");
-                    ui.label("主标题");
+                    ui.checkbox(&mut draft.enabled, tr("启用网页叠加层", "Enable web overlay"));
+                    ui.label(tr("主标题", "Title"));
                     let heading = ui.text_edit_singleline(&mut draft.title);
-                    ui.label("副标题");
+                    ui.label(tr("副标题", "Subtitle"));
                     let subheading = ui.text_edit_singleline(&mut draft.tagline);
                     placement_editor(ui, draft, saved.canvas, heading.id, subheading.id);
-                    ui.label("拖动标题调整位置，拖动右下角缩放，双击标题或副标题编辑");
+                    ui.label(tr("拖动标题调整位置，拖动右下角缩放，双击标题或副标题编辑", "Drag the title to move it, drag the lower-right corner to resize, or double-click the title or subtitle to edit."));
                     ui.horizontal_wrapped(|ui| {
                         for (corner, name) in [
-                            (OverlayCorner::TopLeft, "左上"),
-                            (OverlayCorner::TopRight, "右上"),
-                            (OverlayCorner::BottomLeft, "左下"),
-                            (OverlayCorner::BottomRight, "右下"),
+                            (OverlayCorner::TopLeft, tr("左上", "Top left")),
+                            (OverlayCorner::TopRight, tr("右上", "Top right")),
+                            (OverlayCorner::BottomLeft, tr("左下", "Bottom left")),
+                            (OverlayCorner::BottomRight, tr("右下", "Bottom right")),
                         ] {
                             ui.selectable_value(&mut draft.corner, corner, name);
                         }
@@ -102,24 +112,24 @@ impl OverlayPane {
                                 .prefix("Y "),
                         );
                     });
-                    ui.add(egui::Slider::new(&mut draft.scale, 0.5..=2.).text("缩放"));
-                    ui.add(egui::Slider::new(&mut draft.vignette, 0.0..=1.).text("暗角"));
+                    ui.add(egui::Slider::new(&mut draft.scale, 0.5..=2.).text(tr("缩放", "Scale")));
+                    ui.add(egui::Slider::new(&mut draft.vignette, 0.0..=1.).text(tr("暗角", "Vignette")));
                     ui.add(
-                        egui::Slider::new(&mut draft.history_opacity, 0.3..=1.).text("历史清晰度"),
+                        egui::Slider::new(&mut draft.history_opacity, 0.3..=1.).text(tr("历史清晰度", "History clarity")),
                     );
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut draft.show_danmaku, "弹幕");
-                        ui.checkbox(&mut draft.show_gift, "礼物");
-                        ui.checkbox(&mut draft.show_super_chat, "醒目留言");
-                        ui.checkbox(&mut draft.show_guard, "大航海");
-                        ui.checkbox(&mut draft.merge_duplicates, "合并重复");
+                        ui.checkbox(&mut draft.show_danmaku, tr("弹幕", "Chat"));
+                        ui.checkbox(&mut draft.show_gift, tr("礼物", "Gifts"));
+                        ui.checkbox(&mut draft.show_super_chat, tr("醒目留言", "Super Chat"));
+                        ui.checkbox(&mut draft.show_guard, tr("大航海", "Memberships"));
+                        ui.checkbox(&mut draft.merge_duplicates, tr("合并重复", "Merge duplicates"));
                     });
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("昵称");
+                        ui.label(tr("昵称", "Nicknames"));
                         for (mode, label) in [
-                            (OverlayNames::None, "隐藏"),
-                            (OverlayNames::Special, "仅特殊消息"),
-                            (OverlayNames::All, "全部"),
+                            (OverlayNames::None, tr("隐藏", "Hide")),
+                            (OverlayNames::Special, tr("仅特殊消息", "Special messages only")),
+                            (OverlayNames::All, tr("全部", "All")),
                         ] {
                             ui.selectable_value(&mut draft.names, mode, label);
                         }
@@ -127,14 +137,14 @@ impl OverlayPane {
                     if ui
                         .add_enabled(
                             *draft != saved.settings || draft.enabled && !saved.running,
-                            egui::Button::new("保存叠加层设置"),
+                            egui::Button::new(tr("保存叠加层设置", "Save overlay settings")),
                         )
                         .clicked()
                     {
                         action = Some(OverlayAction::Save(draft.clone()));
                     }
                     if ui
-                        .add_enabled(*draft == saved.settings, egui::Button::new("添加到 OBS"))
+                        .add_enabled(*draft == saved.settings, egui::Button::new(tr("添加到 OBS", "Add to OBS")))
                         .clicked()
                     {
                         action = Some(OverlayAction::Add);
@@ -147,24 +157,24 @@ impl OverlayPane {
                                     copy.title = saved.settings.title.clone();
                                     copy == saved.settings
                                 },
-                                egui::Button::new("仅保存主标题"),
+                                egui::Button::new(tr("仅保存主标题", "Save title only")),
                             )
                             .clicked()
                         {
                             action = Some(OverlayAction::Title(draft.title.clone()));
                         }
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("打开网页预览").clicked() {
+                            if ui.button(tr("打开网页预览", "Open web preview")).clicked() {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(&saved.url));
                             }
-                            if ui.button("复制来源地址").clicked() {
+                            if ui.button(tr("复制来源地址", "Copy source URL")).clicked() {
                                 ui.ctx().copy_text(saved.url.clone());
                             }
                             for (label, op) in [
-                                ("预览弹幕", OverlayAction::Sample(false)),
-                                ("预览醒目留言", OverlayAction::Sample(true)),
-                                ("同步已有来源", OverlayAction::Sync),
-                                ("重置来源地址", OverlayAction::ResetToken),
+                                (tr("预览弹幕", "Preview chat"), OverlayAction::Sample(false)),
+                                (tr("预览醒目留言", "Preview Super Chat"), OverlayAction::Sample(true)),
+                                (tr("同步已有来源", "Sync existing source"), OverlayAction::Sync),
+                                (tr("重置来源地址", "Reset source URL"), OverlayAction::ResetToken),
                             ] {
                                 if ui
                                     .add_enabled(*draft == saved.settings, egui::Button::new(label))
@@ -175,7 +185,7 @@ impl OverlayPane {
                             }
                         });
                     });
-                    ui.label(&saved.status);
+                    ui.label(tr(saved.status.as_str(), saved.english_status.unwrap_or(&saved.status)));
                     if let Some(error) = &self.error {
                         ui.label(error);
                     }

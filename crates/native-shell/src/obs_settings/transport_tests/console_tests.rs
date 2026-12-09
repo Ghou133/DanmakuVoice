@@ -77,14 +77,14 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
     w.click("保存标题与分区");
     w.wait();
     assert!(w.locate("Edited").is_some());
-    assert!(!w.bridge.console_pane.message.is_empty());
+    assert!(!w.bridge.console_pane.message().is_empty());
     w.click("开播");
     w.wait();
     assert!(w.locate("本人直播间 123 · 直播中").is_some());
     assert!(
         w.bridge
             .console_pane
-            .message
+            .message()
             .contains("平台已开播，OBS 联动失败")
     );
     w.click("下播");
@@ -93,7 +93,7 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
     assert!(
         w.bridge
             .console_pane
-            .message
+            .message()
             .contains("平台已下播，OBS 联动失败")
     );
     disconnect.join().unwrap();
