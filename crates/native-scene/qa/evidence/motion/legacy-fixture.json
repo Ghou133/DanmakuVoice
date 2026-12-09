@@ -1,0 +1,42 @@
+{
+  "type": "isolated actual legacy application",
+  "browser": "158.0.4370.61",
+  "dpr": 2,
+  "progress": 0.55,
+  "fontFaces": [
+    {
+      "family": "DanmakuVoice Serif SC",
+      "weight": "500"
+    },
+    {
+      "family": "DanmakuVoice Serif SC",
+      "weight": "700"
+    },
+    {
+      "family": "Instrument Serif",
+      "weight": "400"
+    },
+    {
+      "family": "Instrument Serif",
+      "weight": "400"
+    }
+  ],
+  "upper": {
+    "text": "湖面映着一轮月亮。",
+    "x": 94,
+    "y": 329.46875,
+    "w": 620,
+    "h": 130.53125,
+    "letters": 9,
+    "unread": 4
+  },
+  "mirror": {
+    "text": "湖面映着一轮月亮。",
+    "x": 94,
+    "y": 476,
+    "w": 620,
+    "h": 114.29437255859375,
+    "letters": 9,
+    "unread": 4
+  }
+}

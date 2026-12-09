@@ -89,6 +89,7 @@ pub fn paint_caption(
         layout.horizon_y - 16. - galley.rows[used - 1].rect().bottom(),
     );
     let field_h = (layout.horizon_y - top_pos.y).max(1.);
+    let frequency = crate::caption_ripple::frequency(scene.elapsed_secs);
     for mirror in [false, true] {
         // Leave UVs in texels: egui resolves them at end-of-frame, after any
         // other window widgets grew the shared font atlas.
@@ -121,7 +122,13 @@ pub fn paint_caption(
                 }
                 let read = cluster < lit;
                 let ink = if mirror {
-                    if read { 0xf8f4fc } else { 0xffe6f0 }
+                    if !read {
+                        0xffe6f0
+                    } else if scene.night {
+                        0xf5f2f8
+                    } else {
+                        0xf8f4fc
+                    }
                 } else if scene.night {
                     0xf5f2f8
                 } else {
@@ -142,17 +149,12 @@ pub fn paint_caption(
                     if mirror {
                         let depth = field_h - vert.pos.y;
                         let fade = (1. - depth / (0.92 * field_h)).clamp(0., 1.) * 0.62;
-                        let tm = if scene.elapsed_secs.is_finite() {
-                            scene.elapsed_secs % 10.
+                        let offset = if scene.reduced_motion {
+                            egui::Vec2::ZERO
                         } else {
-                            0.
+                            crate::caption_ripple::offset(vert.pos.to_vec2(), frequency)
                         };
-                        let distortion = if scene.reduced_motion {
-                            0.
-                        } else {
-                            2.2 * ((depth * 0.46 + (tm * std::f64::consts::TAU / 10.) as f32).sin())
-                        };
-                        vert.pos = pos2(vert.pos.x + distortion, field_h + depth * 0.78);
+                        vert.pos = pos2(vert.pos.x + offset.x, field_h + (depth - offset.y) * 0.78);
                         vert.color = rgb(ink, color_alpha * fade * band);
                     } else {
                         vert.pos.y += 10. * (1. - entrance);
@@ -193,15 +195,38 @@ pub fn paint_caption(
                         y = next;
                     }
                 } else {
-                    glyph_quad(
-                        &mut mesh,
-                        [
-                            transform(v[0], 1.),
-                            transform(v[1], 1.),
-                            transform(v[2], 1.),
-                            transform(v[3], 1.),
-                        ],
-                    );
+                    let quad = [
+                        transform(v[0], 1.),
+                        transform(v[1], 1.),
+                        transform(v[2], 1.),
+                        transform(v[3], 1.),
+                    ];
+                    let sigma = 10. * (1. - entrance);
+                    if sigma < 0.5 / painter.pixels_per_point() {
+                        glyph_quad(&mut mesh, quad);
+                    } else {
+                        // The 5x5 binomial footprint approximates CSS blur without
+                        // a framebuffer. Only the entering letters need extra quads.
+                        const KERNEL: [f32; 5] = [1. / 16., 4. / 16., 6. / 16., 4. / 16., 1. / 16.];
+                        for (y, wy) in KERNEL.iter().enumerate() {
+                            for (x, wx) in KERNEL.iter().enumerate() {
+                                let offset = egui::vec2(x as f32 - 2., y as f32 - 2.) * sigma;
+                                let alpha = 1. - (1. - color_alpha).powf(wx * wy);
+                                let color = rgb(ink, alpha);
+                                if color.a() == 0 {
+                                    continue;
+                                }
+                                glyph_quad(
+                                    &mut mesh,
+                                    quad.map(|mut v| {
+                                        v.pos += offset;
+                                        v.color = color;
+                                        v
+                                    }),
+                                );
+                            }
+                        }
+                    }
                 }
             }
             shaped.num_vertices += mesh.vertices.len();

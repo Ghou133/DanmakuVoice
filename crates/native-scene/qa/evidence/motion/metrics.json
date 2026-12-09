@@ -1,0 +1,241 @@
+{
+  "css_pixels": {
+    "upper": [
+      90,
+      328,
+      350,
+      461
+    ],
+    "mirror": [
+      90,
+      476,
+      350,
+      592
+    ],
+    "near birds": [
+      115,
+      114,
+      154,
+      145
+    ],
+    "far bird": [
+      540,
+      196,
+      572,
+      220
+    ],
+    "orb": [
+      700,
+      125,
+      890,
+      355
+    ]
+  },
+  "device_scale": 2,
+  "frames": [
+    {
+      "file": "caption-100.png",
+      "mae_before_after": {
+        "upper": [
+          3.2133,
+          1.0791
+        ],
+        "mirror": [
+          0.9008,
+          0.8721
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "48bfcdb663701000bf9cbfa947fe1a1bef7f097d01cac7e4753b30c7061aa380",
+        "b7b32ed27e40fd9f4685608d64ed11edf05cb091f836685cde6718162fac6b1a",
+        "a8094ebc35721d1cd3b3c86c117eb32d9d58fb99c01e9bfeb964c525827ff5aa"
+      ]
+    },
+    {
+      "file": "caption-320.png",
+      "mae_before_after": {
+        "upper": [
+          7.3846,
+          4.1605
+        ],
+        "mirror": [
+          1.2945,
+          1.1863
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "4feed218643ed9e27a633d65656da0e2022228ce34eca4c6069ded4c577a018d",
+        "5b82fecfd0a2d4f135b5646f3209873b54af3eb5490f1825adeaa1ffccca8660",
+        "0efa4e60436e4a0057edf5f2925faac481710f8c546a115c100b1ebb22a27edf"
+      ]
+    },
+    {
+      "file": "caption-550.png",
+      "mae_before_after": {
+        "upper": [
+          11.8068,
+          8.2475
+        ],
+        "mirror": [
+          1.7866,
+          1.5631
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "a2a6b5b192b05c562680a305ac8ca5f944bcc46ba8007ba663165859c76535c9",
+        "c5495fa57329a581032940a73fd24ea8a789b69d6d7511b5b080998cd082f2ab",
+        "5b004b95814de07a233d2b599761d65a35610afde1974a723f8083011d40ea89"
+      ]
+    },
+    {
+      "file": "caption-2400.png",
+      "mae_before_after": {
+        "upper": [
+          20.6297,
+          20.6297
+        ],
+        "mirror": [
+          3.0695,
+          2.7689
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "8cbc408670da5d28af3c5ec14ee1052b4aeec3e1b59028c05972daf8cf0ddc89",
+        "271396d8d20f969ed7db06ba8a6a04f085c5e275ac6c1abc7d0246db501fab50",
+        "bf973829fa1ffa24bf8f5887d9c8f1a5bf32aa8a2a7aac925aed156026da3da4"
+      ]
+    },
+    {
+      "file": "reduced-100.png",
+      "mae_before_after": {
+        "upper": [
+          20.6641,
+          20.6641
+        ],
+        "mirror": [
+          3.0704,
+          3.0492
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "95051617b82a7b4d5deb8095fa368b11cd92635a359b802f8d869c343abbf026",
+        "81310b6d02adab3f7ba8b589986c89cacdb84318dd271bdd7602fbd744af5a28",
+        "eab39ec2959bd3c10bbf25ff8218ddd69b1235b25220c918488bcf1234ec38e4"
+      ]
+    },
+    {
+      "file": "reduced-2400.png",
+      "mae_before_after": {
+        "upper": [
+          20.6641,
+          20.6641
+        ],
+        "mirror": [
+          3.0704,
+          3.0492
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "baf8e853e206349667c412675c4e98502e533a2fc7d4be8c931c38f438d09157",
+        "81310b6d02adab3f7ba8b589986c89cacdb84318dd271bdd7602fbd744af5a28",
+        "eab39ec2959bd3c10bbf25ff8218ddd69b1235b25220c918488bcf1234ec38e4"
+      ]
+    },
+    {
+      "file": "bird-10000.png",
+      "mae_before_after": {
+        "near birds": [
+          5.1335,
+          3.511
+        ],
+        "far bird": [
+          1.8526,
+          0.5331
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "23fcdd5cd54e7a6b4a7ea46665beef3a5123031d419cb313b83230159c38becf",
+        "9abef5e81b57b2b7247b9cd60a27848f09793e47c5bb27107f3301fed6619a8c",
+        "e7fd02b05d27090194d39fd925dfe224185b6fa12383052b4c9d556883030550"
+      ]
+    },
+    {
+      "file": "bird-10325.png",
+      "mae_before_after": {
+        "near birds": [
+          5.8586,
+          3.5474
+        ],
+        "far bird": [
+          2.255,
+          0.6624
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "fb528d89b6dc720579e7683c909f433df37ab5c5404b5611fcd16e6574b7d5c0",
+        "87f6e03d1906012e3ac8fad5fd2a6729c26f6a7b58ed7af1291dbc0116157a2e",
+        "9cbb296a9b69a6072f2a69f77e92f4a7a6e6f0fed6989cd5f200a1066932bcd1"
+      ]
+    },
+    {
+      "file": "transition-100.png",
+      "mae_before_after": {
+        "orb": [
+          4.5494,
+          2.7374
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "5eddbf77c380284063c5d7eb866b03b0a98e3656aa4faafea696057cfb91d7a3",
+        "70060e44a8b429b5faa57cb83b1f5b65bafe6e35b43439cc11d704dbc639776a",
+        "215602f8541c62893979d58a659bf4f3f4250ba293be9f779263fb7fe5a2bf6d"
+      ]
+    },
+    {
+      "file": "transition-300.png",
+      "mae_before_after": {
+        "orb": [
+          13.0768,
+          2.435
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "31f43201370437b455afaabbdfa77ba29c7478f03dca1b1611e8ea135703e092",
+        "ebf378ff7711bb8169617c6cc408280fb491ddb01b16f85f0791a28e15ac2b22",
+        "bcccac80421c706f0406b9a49d975da595c76110f53dca6037224c4fa7967aa5"
+      ]
+    },
+    {
+      "file": "transition-475.png",
+      "mae_before_after": {
+        "orb": [
+          17.083,
+          1.8983
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "c1a1b6fcc25e0aa7db017f6729930efa1be71e7cb5f4fda65322e4e42643a153",
+        "76d0566aa8792d23db54ad8be56eab6f2736581b5c6e971e581b6a6159174580",
+        "17604014b2dbca0a30af2876a593459f175451595c1708c4aad84b4badb9a342"
+      ]
+    },
+    {
+      "file": "transition-800.png",
+      "mae_before_after": {
+        "orb": [
+          3.585,
+          1.3149
+        ]
+      },
+      "sha256_legacy_before_after": [
+        "08233e9c22551a15a3032239d56a1c3a55f8605d3c64d70f98de229f5d79af78",
+        "e67cd8c1b4a298d924f0fe1a8d6c0419e62a0571cbe43b8646d2ec99e884d040",
+        "885b3e26b0ff259204729f52c3f0c6dc589b2c808d9d59ebb322b4ef727558da"
+      ]
+    }
+  ],
+  "native_reduced_full_frame_identical_at_ms": [
+    100,
+    2400
+  ]
+}

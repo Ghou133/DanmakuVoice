@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "lake-motion-capture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+danmaku-native-scene = {path = "../.."}
+egui = {version = "=0.36.2",features = ["default_fonts"]}
+egui_glow = "=0.36.2"
+libloading = "=0.8.9"
+png = "0.18"
+windows = {version = "0.62",features = ["Win32_Graphics_DirectWrite"]}
