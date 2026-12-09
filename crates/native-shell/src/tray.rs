@@ -23,8 +23,11 @@ const LOCALE: u32 = WM_APP + 71;
 const STOP: u32 = WM_APP + 72;
 const SHOW: u8 = 1;
 const QUIT: u8 = 2;
+const HIDE: u8 = 3;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
+    Hide,
     Quit,
 }
 
@@ -34,9 +37,24 @@ struct Public {
     english: AtomicBool,
 }
 impl Public {
-    fn notify(&self, bit: u8) {
-        if self.pending.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+    fn notify(&self, intent: u8) {
+        // Keep the latest visibility intent. A pending quit takes precedence.
+        let changed = self
+            .pending
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |prev| {
+                (prev != QUIT && prev != intent).then_some(intent)
+            });
+        if changed.is_ok() {
             self.ctx.request_repaint();
+        }
+    }
+
+    fn take(&self) -> Option<TrayAction> {
+        match self.pending.swap(0, Ordering::AcqRel) {
+            SHOW => Some(TrayAction::Show),
+            HIDE => Some(TrayAction::Hide),
+            QUIT => Some(TrayAction::Quit),
+            _ => None,
         }
     }
 }
@@ -88,15 +106,7 @@ impl Tray {
         }
     }
     pub fn try_recv(&self) -> Option<TrayAction> {
-        // Never let a flood of repeated "show" messages drop an exit. This
-        // mailbox has constant size and is safe while the window is minimized.
-        if self.public.pending.fetch_and(!QUIT, Ordering::AcqRel) & QUIT != 0 {
-            Some(TrayAction::Quit)
-        } else if self.public.pending.fetch_and(!SHOW, Ordering::AcqRel) & SHOW != 0 {
-            Some(TrayAction::Show)
-        } else {
-            None
-        }
+        self.public.take()
     }
     pub fn set_english(&self, english: bool) {
         if self.public.english.swap(english, Ordering::AcqRel) != english {
@@ -123,14 +133,29 @@ impl Drop for Tray {
     }
 }
 
+impl TrayAction {
+    pub fn apply(self, ctx: &eframe::egui::Context) {
+        use eframe::egui::ViewportCommand as V;
+        match self {
+            Self::Show => {
+                ctx.send_viewport_cmd(V::Visible(true));
+                ctx.send_viewport_cmd(V::Minimized(false));
+                ctx.send_viewport_cmd(V::Focus);
+            }
+            Self::Hide => ctx.send_viewport_cmd(V::Visible(false)),
+            Self::Quit => ctx.send_viewport_cmd(V::Close),
+        }
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-fn labels(english: bool) -> (&'static str, &'static str, &'static str) {
+fn labels(english: bool) -> (&'static str, &'static str, &'static str, &'static str) {
     if english {
-        ("DanmakuVoice · Offline test", "Show window", "Exit")
+        ("DanmakuVoice", "Show window", "Exit", "Hide window")
     } else {
-        ("超绝可爱弹幕姬 · 离线测试", "显示窗口", "退出")
+        ("超绝可爱弹幕姬", "显示窗口", "退出", "隐藏窗口")
     }
 }
 
@@ -189,7 +214,7 @@ fn install(hwnd: HWND, ui: &Ui) -> bool {
     true
 }
 fn popup(hwnd: HWND, ui: &Ui, pos: Option<POINT>) {
-    let (_, show, exit) = labels(ui.public.english.load(Ordering::Acquire));
+    let (_, show, exit, hide) = labels(ui.public.english.load(Ordering::Acquire));
     if ui.menu_open.replace(true) {
         return;
     }
@@ -197,6 +222,7 @@ fn popup(hwnd: HWND, ui: &Ui, pos: Option<POINT>) {
         let menu = CreatePopupMenu();
         if !menu.is_null() {
             if AppendMenuW(menu, MF_STRING, SHOW as usize, wide(show).as_ptr()) != 0
+                && AppendMenuW(menu, MF_STRING, HIDE as usize, wide(hide).as_ptr()) != 0
                 && AppendMenuW(menu, MF_STRING, QUIT as usize, wide(exit).as_ptr()) != 0
             {
                 let point = pos.unwrap_or_else(|| {
@@ -250,6 +276,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_COMMAND if l == 0 => match w & 0xffff {
                 id if id == usize::from(SHOW) => ui.public.notify(SHOW),
+                id if id == usize::from(HIDE) => ui.public.notify(HIDE),
                 id if id == usize::from(QUIT) => ui.public.notify(QUIT),
                 _ => {}
             },
@@ -379,6 +406,46 @@ mod tests {
         assert_eq!(labels(true).2, "Exit");
     }
     #[test]
+    fn repeated_menu_intents_restore_visibility_and_focus_once() {
+        use eframe::egui::{ViewportCommand as V, ViewportId};
+        let public = Public {
+            ctx: Default::default(),
+            pending: AtomicU8::new(0),
+            english: AtomicBool::new(false),
+        };
+        public
+            .ctx
+            .run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        for (intents, commands) in [
+            (vec![SHOW, HIDE, HIDE], vec![V::Visible(false)]),
+            (
+                vec![HIDE, SHOW, SHOW],
+                vec![V::Visible(true), V::Minimized(false), V::Focus],
+            ),
+            (vec![SHOW, QUIT, HIDE, QUIT], vec![V::Close]),
+        ] {
+            let mut out = public.ctx.run_ui(Default::default(), |_| {
+                for &intent in &intents {
+                    public.notify(intent);
+                }
+                public.take().unwrap().apply(&public.ctx);
+                assert!(public.take().is_none());
+            });
+            out.textures_delta.clear();
+            assert_eq!(out.viewport_output[&ViewportId::ROOT].commands, commands);
+        }
+        assert_eq!(
+            labels(false),
+            ("超绝可爱弹幕姬", "显示窗口", "退出", "隐藏窗口")
+        );
+        assert_eq!(
+            labels(true),
+            ("DanmakuVoice", "Show window", "Exit", "Hide window")
+        );
+    }
+    #[test]
     #[ignore = "creates a temporary Explorer tray icon; requires an interactive Windows test desktop"]
     fn interactive_registration_commands_and_teardown() {
         for english in [false, true] {
@@ -390,7 +457,7 @@ mod tests {
                 unsafe { PostMessageW(tray.hwnd as HWND, WM_COMMAND, 0x102, 0) },
                 0
             );
-            for (id, expected) in [(SHOW, SHOW), (QUIT, QUIT)] {
+            for (id, expected) in [(SHOW, SHOW), (HIDE, HIDE), (QUIT, QUIT)] {
                 assert_ne!(
                     unsafe { PostMessageW(tray.hwnd as HWND, WM_COMMAND, id as usize, 0) },
                     0
@@ -400,6 +467,10 @@ mod tests {
                     match tray.try_recv() {
                         Some(TrayAction::Show) => {
                             assert_eq!(expected, SHOW);
+                            break;
+                        }
+                        Some(TrayAction::Hide) => {
+                            assert_eq!(expected, HIDE);
                             break;
                         }
                         Some(TrayAction::Quit) => {

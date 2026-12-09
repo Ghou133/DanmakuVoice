@@ -155,6 +155,72 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn click_titlebar(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        scale: f32,
+        offset: f32,
+        maximized: bool,
+        drawer: &mut bool,
+    ) -> Vec<V> {
+        let pt = pos2(size.x - offset, 20.);
+        let mut commands = Vec::new();
+        for pressed in [None, Some(true), Some(false)] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(scale);
+            viewport.maximized = Some(maximized);
+            if let Some(pressed) = pressed {
+                input.events = vec![
+                    egui::Event::PointerMoved(pt),
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ];
+            }
+            let mut out = ctx.run_ui(input, |ui| show(ui, ui.max_rect(), false, true, drawer));
+            out.textures_delta.clear();
+            commands.extend(
+                out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .clone(),
+            );
+        }
+        commands
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn titlebar_clicks_toggle_settings_and_request_window_commands() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, true).unwrap();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let mut drawer = false;
+        let size = vec2(1040., 740.);
+        for (offset, maximized, expected) in [
+            (115., false, V::Minimized(true)),
+            (69., false, V::Maximized(true)),
+            (69., true, V::Maximized(false)),
+            (23., false, V::Close),
+        ] {
+            assert_eq!(
+                click_titlebar(&ctx, size, 1., offset, maximized, &mut drawer),
+                [expected]
+            );
+        }
+        for opened in [true, false] {
+            assert!(click_titlebar(&ctx, size, 1., 159., false, &mut drawer).is_empty());
+            assert_eq!(drawer, opened);
+        }
+    }
     #[test]
     fn logical_resize_hits_edges_only() {
         let r = Rect::from_min_size(pos2(100., 80.), vec2(1040., 740.));
