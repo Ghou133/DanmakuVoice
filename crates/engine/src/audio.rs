@@ -271,9 +271,10 @@ impl AudioWriter {
         self.shared.samples.clear();
     }
 
-    /// Invalidate only this job. Its late samples are discarded by the CPAL
-    /// callback, while a newer job can safely keep playing after an old
-    /// task's cancellation guard drops.
+    /// Invalidate only this job. Do not render its late frames. Leave the
+    /// backlog for the next non-realtime activation or
+    /// cancel_active to clear, instead of draining it on the callback thread.
+    /// A late guard drop for a different job cannot stop the replacement.
     pub fn deactivate_if(&self, job_id: u64) {
         let _control = self
             .shared
@@ -684,6 +685,14 @@ fn default_route_changed(
 }
 
 fn fill<T: Copy>(data: &mut [T], shared: &Shared, convert: impl Fn(f32) -> T) {
+    if shared.active_job.load(Ordering::Acquire) == 0 {
+        // A revoked job can have seconds of stale frames. The next activation
+        // clears them before publishing its ID; no reason to pop them here.
+        if !data.is_empty() {
+            data.fill(convert(0.0));
+        }
+        return;
+    }
     match &shared.samples {
         FrameRing::Compact(q) => fill_from(data, shared, q, convert),
         FrameRing::Wide(q) => fill_from(data, shared, q, convert),
@@ -708,6 +717,9 @@ fn fill_from<T: Copy, const N: usize>(
                 Some(tagged) if tagged.generation == shared.generation.load(Ordering::Acquire) => {
                     break Some(tagged);
                 }
+                // Revocation can also occur while this callback is already
+                // filling the buffer. Stop scanning if no job can supply it.
+                Some(_) if shared.active_job.load(Ordering::Acquire) == 0 => break None,
                 Some(_) => continue,
                 None => {
                     if shared.active_job.load(Ordering::Acquire) != 0 {
@@ -871,6 +883,48 @@ mod tests {
                 shared.upgrade().is_none(),
                 "device queue outlived its only owner"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_backlog_is_not_drained_by_a_tiny_realtime_callback() {
+        // One second of queued two-channel PCM, then a one-frame device request.
+        // Non-realtime activation owns cleanup. The callback must not do O(backlog)
+        // pops merely to produce silence, including a revocation mid-callback.
+        const FRAMES: usize = 48_000;
+        for during_callback in [false, true] {
+            let writer = test_writer(48_000, 2, FRAMES * 2);
+            let token = CancellationToken::new();
+            writer.activate(11);
+            writer
+                .push_interleaved(11, &vec![0.5; FRAMES * 2], &token)
+                .await
+                .unwrap();
+            if during_callback {
+                let revoked = std::cell::Cell::new(false);
+                let mut data = [1.0; 4];
+                fill(&mut data, &writer.shared, |sample| {
+                    if !revoked.replace(true) {
+                        writer.deactivate_if(11);
+                    }
+                    sample
+                });
+                assert_eq!(data, [0.5, 0.5, 0.0, 0.0]);
+                assert!(writer.queued_samples() >= (FRAMES - 2) * 2);
+            } else {
+                writer.deactivate_if(11);
+                assert_eq!(writer.render_test_frames(2), [0.0, 0.0]);
+                assert_eq!(writer.queued_samples(), FRAMES * 2);
+            }
+            assert_eq!(writer.underruns(), 0);
+            assert_eq!(writer.progress(), OutputProgress::default());
+            writer.activate(12);
+            assert_eq!(writer.queued_samples(), 0);
+            writer
+                .push_interleaved(12, &[0.25, -0.625], &token)
+                .await
+                .unwrap();
+            assert_eq!(writer.render_test_frames(2), [0.25, -0.625]);
         }
     }
 
