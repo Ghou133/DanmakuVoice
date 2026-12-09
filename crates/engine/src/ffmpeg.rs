@@ -293,7 +293,7 @@ pub async fn play_tts(
         job_id,
         playback.voice_volume,
         cancel,
-        Some(playback.speech_progress),
+        playback.speech_progress,
     );
     let pipeline = async { tokio::try_join!(feeder, reader) };
     let result = tokio::select! {
@@ -404,6 +404,25 @@ pub async fn play_sound(
     job_id: u64,
     cancel: &CancellationToken,
 ) -> Result<(), DecodeError> {
+    play_sound_marked(
+        ffmpeg_path,
+        sound_path,
+        output,
+        job_id,
+        cancel,
+        &AtomicBool::new(false),
+    )
+    .await
+}
+
+pub(crate) async fn play_sound_marked(
+    ffmpeg_path: &Path,
+    sound_path: &Path,
+    output: &AudioWriter,
+    job_id: u64,
+    cancel: &CancellationToken,
+    pcm_progress: &AtomicBool,
+) -> Result<(), DecodeError> {
     if !sound_path.is_file() {
         return Err(DecodeError::MissingSound);
     }
@@ -416,9 +435,12 @@ pub async fn play_sound(
     let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(DecodeError::Cancelled),
-        result = read_pcm(stdout, output, job_id, 1.0, cancel, None) => result,
+        result = read_pcm(stdout, output, job_id, 1.0, cancel, pcm_progress) => result,
     };
     finish_child(&mut child, result, cancel).await?;
+    if !pcm_progress.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(DecodeError::InvalidAudio(None));
+    }
     output.wait_until_drained(job_id, cancel).await?;
     Ok(())
 }
@@ -463,7 +485,7 @@ async fn read_pcm<R: AsyncRead + Unpin>(
     job_id: u64,
     voice_volume: f32,
     cancel: &CancellationToken,
-    speech_progress: Option<&AtomicBool>,
+    pcm_progress: &AtomicBool,
 ) -> Result<(), DecodeError> {
     const BLOCK_BYTES: usize = 16 * 1024;
     let frame_bytes = usize::from(output.channels) * size_of::<f32>();
@@ -495,13 +517,9 @@ async fn read_pcm<R: AsyncRead + Unpin>(
             let sample = f32::from_le_bytes(*bytes);
             samples.push((sample * voice_volume).clamp(-1.0, 1.0));
         }
-        if let Some(progress) = speech_progress {
-            output
-                .push_interleaved_marked(job_id, &samples, cancel, progress)
-                .await?;
-        } else {
-            output.push_interleaved(job_id, &samples, cancel).await?;
-        }
+        output
+            .push_interleaved_marked(job_id, &samples, cancel, pcm_progress)
+            .await?;
         input.copy_within(complete..held, 0);
         held -= complete;
     }
@@ -661,7 +679,7 @@ mod tests {
                         limits,
                         reads: 0,
                     };
-                    let result = read_pcm(reader, &writer, 42, 1.25, &cancel, Some(&marker)).await;
+                    let result = read_pcm(reader, &writer, 42, 1.25, &cancel, &marker).await;
                     if rejected_tail {
                         assert!(matches!(result, Err(DecodeError::Misaligned)));
                     } else {

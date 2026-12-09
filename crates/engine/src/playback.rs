@@ -610,7 +610,7 @@ enum AttemptError {
 struct PlanFailure {
     error: AttemptError,
     part_index: usize,
-    speech_started: bool,
+    pcm_started: bool,
 }
 
 impl AttemptError {
@@ -630,28 +630,27 @@ impl PlaybackExecutor {
         start_at: usize,
         cancel: &CancellationToken,
     ) -> Result<(), PlanFailure> {
-        let mut speech_started = false;
+        let mut pcm_started = false;
         for (part_index, part) in plan.parts.iter().enumerate().skip(start_at) {
             if cancel.is_cancelled() {
                 return Err(PlanFailure {
                     error: AttemptError::Cancelled,
                     part_index,
-                    speech_started,
+                    pcm_started,
                 });
             }
-            let is_speech = matches!(part, PreparedPart::Text(text) if has_speakable_text(text));
-            let speech_progress = AtomicBool::new(false);
+            let part_progress = AtomicBool::new(false);
             let result = self
-                .play_part(plan, part, job_id, cancel, &speech_progress)
+                .play_part(plan, part, job_id, cancel, &part_progress)
                 .await;
-            if is_speech && speech_progress.load(Ordering::Acquire) {
-                speech_started = true;
+            if part_progress.load(Ordering::Acquire) {
+                pcm_started = true;
             }
             if let Err(error) = result {
                 return Err(PlanFailure {
                     error,
                     part_index,
-                    speech_started,
+                    pcm_started,
                 });
             }
         }
@@ -664,7 +663,7 @@ impl PlaybackExecutor {
         part: &PreparedPart,
         job_id: u64,
         cancel: &CancellationToken,
-        speech_progress: &AtomicBool,
+        part_progress: &AtomicBool,
     ) -> Result<(), AttemptError> {
         if self.writer.disconnected() {
             return Err(AttemptError::Playback(
@@ -681,7 +680,7 @@ impl PlaybackExecutor {
                     ffmpeg::TtsPlayback {
                         speed: 1.0,
                         voice_volume: 1.0,
-                        speech_progress,
+                        speech_progress: part_progress,
                     },
                     cancel,
                 )
@@ -710,7 +709,7 @@ impl PlaybackExecutor {
                     ffmpeg::TtsPlayback {
                         speed: plan.ffmpeg_speed,
                         voice_volume: plan.voice_volume,
-                        speech_progress,
+                        speech_progress: part_progress,
                     },
                     cancel,
                 )
@@ -723,14 +722,33 @@ impl PlaybackExecutor {
                     | DecodeError::Wav(_) => AttemptError::Synthesis(safe_decode_error(error)),
                     other => AttemptError::Playback(safe_decode_error(other)),
                 })?;
+                // A valid but very short stream may reach a clean resampler EOF
+                // without producing a frame. Marker means PCM, not audible energy:
+                // silence or zero gain still counts and must never trigger a replay.
+                if !part_progress.load(Ordering::Acquire) {
+                    if cancel.is_cancelled() {
+                        return Err(AttemptError::Cancelled);
+                    }
+                    return Err(AttemptError::Synthesis(crate::error_codes::tag(
+                        "语音响应已结束，但没有解码出可播放的音频帧",
+                        "DV-C05",
+                    )));
+                }
             }
             PreparedPart::Sound(path) => {
-                ffmpeg::play_sound(&self.ffmpeg_path, path, &self.writer, job_id, cancel)
-                    .await
-                    .map_err(|error| match error {
-                        DecodeError::Cancelled => AttemptError::Cancelled,
-                        other => AttemptError::Playback(safe_decode_error(other)),
-                    })?;
+                ffmpeg::play_sound_marked(
+                    &self.ffmpeg_path,
+                    path,
+                    &self.writer,
+                    job_id,
+                    cancel,
+                    part_progress,
+                )
+                .await
+                .map_err(|error| match error {
+                    DecodeError::Cancelled => AttemptError::Cancelled,
+                    other => AttemptError::Playback(safe_decode_error(other)),
+                })?;
             }
         }
         Ok(())
@@ -771,7 +789,7 @@ impl JobExecutor for PlaybackExecutor {
             Err(PlanFailure {
                 error: AttemptError::Synthesis(error),
                 part_index,
-                speech_started: false,
+                pcm_started: false,
             }) if plan.selected_from_binding
                 && std::ptr::eq(selected, plan.as_ref())
                 && !cancel.is_cancelled() =>
@@ -789,9 +807,6 @@ impl JobExecutor for PlaybackExecutor {
                             format!("指定声音合成失败：{error}；{reason}")
                         }
                     })?;
-                // Sound parts before the failed text have already drained;
-                // do not replay them. No speech PCM from the first route
-                // reached the output queue.
                 self.writer
                     .activate_for(job.id, &cancel)
                     .map_err(|error| error.to_string())?;
@@ -809,9 +824,9 @@ impl JobExecutor for PlaybackExecutor {
                 }
                 if plan.selected_from_binding
                     && std::ptr::eq(selected, plan.as_ref())
-                    && failure.speech_started
+                    && failure.pcm_started
                 {
-                    return Err(format!("{error}；已有语音进入输出队列，本条不重复播报"));
+                    return Err(format!("{error}；已有音频进入输出队列，本条不重复播报"));
                 }
                 return Err(with_route_notice(&fallback_notice, error));
             }
@@ -1338,7 +1353,10 @@ mod tests {
     }
 
     fn one_second_wav() -> Vec<u8> {
-        let frames = 24_000u32;
+        pcm_wav(24_000)
+    }
+
+    fn pcm_wav(frames: u32) -> Vec<u8> {
         let mut wav = Vec::with_capacity(44 + frames as usize * 2);
         wav.extend_from_slice(b"RIFF");
         wav.extend_from_slice(&(36 + frames * 2).to_le_bytes());
@@ -2191,7 +2209,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sound_before_failed_bound_voice_uses_default_without_replaying_sound() {
+    async fn sound_before_failed_bound_voice_prevents_default_request() {
         let Some(ffmpeg_path) = ffmpeg_for_test() else {
             return;
         };
@@ -2217,26 +2235,6 @@ mod tests {
         });
         let fallback = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let default_endpoint = format!("http://{}", fallback.local_addr().unwrap());
-        let default_server = tokio::spawn(async move {
-            for index in 0..2 {
-                let (mut socket, _) = fallback.accept().await.unwrap();
-                let request = test_http::read_request(&mut socket).await;
-                if index == 0 {
-                    assert!(request.starts_with(b"GET /health HTTP/1.1"));
-                    test_http::json_response(
-                        &mut socket,
-                        "200 OK",
-                        r#"{"status":"ok","ready":true,"needs_restart":false,"model_loaded":true,"stream_requests":0}"#,
-                    )
-                    .await;
-                } else {
-                    assert!(request.starts_with(b"POST /tts/stream HTTP/1.1"));
-                    test_http::chunked_start(&mut socket, "audio/wav").await;
-                    test_http::chunk(&mut socket, &one_second_wav()).await;
-                    test_http::chunked_end(&mut socket).await;
-                }
-            }
-        });
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("sound.wav");
         std::fs::write(&source, one_second_wav()).unwrap();
@@ -2261,11 +2259,8 @@ mod tests {
         let counter = played_frames.clone();
         let consumer = tokio::spawn(async move {
             while !consumer_stop.is_cancelled() {
-                let samples = writer.render_test_frames(480);
-                counter.fetch_add(
-                    samples.iter().filter(|sample| **sample != 0.0).count(),
-                    Ordering::Relaxed,
-                );
+                let samples = writer.take_test_samples();
+                counter.fetch_add(samples.len(), Ordering::Relaxed);
                 sleep(Duration::from_millis(5)).await;
             }
         });
@@ -2273,16 +2268,16 @@ mod tests {
             .submit_prepared(preview, JobOrigin::Live, plan)
             .await
             .unwrap();
-        wait_for_record(&handle, id, JobState::Played).await;
+        wait_for_record(&handle, id, JobState::Failed).await;
         stop.cancel();
         consumer.await.unwrap();
         target_server.await.unwrap();
-        default_server.await.unwrap();
-        let frames = played_frames.load(Ordering::Relaxed);
         assert!(
-            (80_000..120_000).contains(&frames),
-            "played {frames} frames"
+            timeout(Duration::from_millis(100), fallback.accept())
+                .await
+                .is_err()
         );
+        assert_eq!(played_frames.load(Ordering::Relaxed), 48_000);
         let detail = handle
             .state()
             .borrow()
@@ -2292,12 +2287,80 @@ mod tests {
             .unwrap()
             .detail
             .clone();
-        assert!(detail.contains("临时使用默认 dots.tts"));
+        assert!(detail.contains("已有音频进入输出队列"));
         handle.stop_all().await.unwrap();
     }
 
     #[tokio::test]
     async fn empty_source_audio_before_pcm_uses_default() {
+        assert_wav_before_pcm_uses_default(one_second_wav()[..44].to_vec()).await;
+    }
+
+    #[tokio::test]
+    async fn clean_resampler_eof_before_pcm_uses_default() {
+        // One genuine 24 kHz PCM16 frame, not a missing/partial frame or header.
+        // The pinned FFmpeg resampler exits 0 without emitting a frame at 48 kHz.
+        assert_wav_before_pcm_uses_default(pcm_wav(1)).await;
+    }
+
+    #[tokio::test]
+    async fn clean_resampler_eof_after_silent_pcm_cannot_replay_previous_speech() {
+        let Some(ffmpeg_path) = ffmpeg_for_test() else {
+            return;
+        };
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", source.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut silence = one_second_wav();
+            silence[44..].fill(0);
+            for wav in [silence, pcm_wav(1)] {
+                let (mut socket, _) = source.accept().await.unwrap();
+                let request = test_http::read_request(&mut socket).await;
+                assert!(request.starts_with(b"POST /tts/stream HTTP/1.1"));
+                test_http::chunked_start(&mut socket, "audio/wav").await;
+                test_http::chunk(&mut socket, &wav).await;
+                test_http::chunked_end(&mut socket).await;
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = DataStore::open(temp.path()).unwrap();
+        let (_, mut plan) = local_dots_plan(&mut store, endpoint);
+        Arc::get_mut(&mut plan).unwrap().parts = vec![
+            PreparedPart::Text("silent PCM".into()),
+            PreparedPart::Text("resampler EOF".into()),
+        ];
+        let writer = test_writer(48_000, 1, 96_000);
+        let cancel = CancellationToken::new();
+        writer.activate_for(12, &cancel).unwrap();
+        let executor = PlaybackExecutor::new(writer.clone(), ffmpeg_path).unwrap();
+        let attempt = executor.play_plan(&plan, 12, 0, &cancel);
+        tokio::pin!(attempt);
+        let mut silence_frames = 0;
+        let failure = timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    result = &mut attempt => break result.expect_err("second text has no output"),
+                    _ = sleep(Duration::from_millis(5)) => {
+                        let pcm = writer.take_test_samples();
+                        assert!(pcm.iter().all(|&s| s == 0.0));
+                        silence_frames += pcm.len();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(silence_frames, 48_000);
+        assert_eq!(failure.part_index, 1);
+        assert!(matches!(failure.error, AttemptError::Synthesis(ref s) if s.contains("DV-C05")));
+        assert!(
+            failure.pcm_started,
+            "silent first part blocks any voice replay"
+        );
+    }
+
+    async fn assert_wav_before_pcm_uses_default(wav: Vec<u8>) {
         let Some(ffmpeg_path) = ffmpeg_for_test() else {
             return;
         };
@@ -2318,7 +2381,7 @@ mod tests {
                 } else {
                     assert!(request.starts_with(b"POST /tts/stream HTTP/1.1"));
                     test_http::chunked_start(&mut socket, "audio/wav").await;
-                    test_http::chunk(&mut socket, &one_second_wav()[..44]).await;
+                    test_http::chunk(&mut socket, &wav).await;
                     test_http::chunked_end(&mut socket).await;
                 }
             }
@@ -2365,6 +2428,18 @@ mod tests {
             .await
             .unwrap();
         wait_for_record(&handle, id, JobState::Played).await;
+        let state = handle.state();
+        assert!(
+            state
+                .borrow()
+                .history
+                .iter()
+                .find(|record| record.id == id)
+                .unwrap()
+                .detail
+                .contains("临时使用默认 dots.tts"),
+            "a no-output target cannot complete the utterance; fallback must supply its audio"
+        );
         stop.cancel();
         consumer.await.unwrap();
         server.await.unwrap();
@@ -2441,7 +2516,7 @@ mod tests {
             .unwrap()
             .detail
             .clone();
-        assert!(detail.contains("已有语音进入输出队列"));
+        assert!(detail.contains("已有音频进入输出队列"));
         handle.stop_all().await.unwrap();
     }
 
