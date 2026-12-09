@@ -62,6 +62,7 @@ mod viewer_moderation;
 mod voice_edit;
 mod voices;
 
+mod emote_assets;
 use danmaku_native_scene::{Scene, paint};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Rect, Sense, ViewportCommand, vec2};
 use std::{
@@ -1317,6 +1318,8 @@ impl eframe::App for App {
                     muted,
                 );
             }
+            self.history.assets.scope(self.bridge.as_ref().and_then(|b| b.room.as_ref())
+                .filter(|room| room.running && self.options.account_profile && !self.options.controller_qa()).map(|room| room.session));
             if !scene.deep {
                 let incoming = self
                     .bridge

@@ -24,6 +24,51 @@ pub fn visit<'a, T>(
     }
 }
 
+pub struct Inline {
+    pub text: String,
+    slots: Vec<Option<egui::TextureId>>,
+}
+
+impl Inline {
+    pub fn new(body: &str, runs: &[(&str, Option<egui::TextureId>)]) -> Self {
+        let mut result = Self {
+            text: String::new(),
+            slots: Vec::new(),
+        };
+        visit(body, runs, |part, image| {
+            if let Some(id) = image.copied().flatten() {
+                result.text.push('　');
+                result.slots.push(Some(id));
+            } else {
+                result.text.push_str(part);
+                result.slots.extend(part.matches('　').map(|_| None));
+            }
+        });
+        result
+    }
+    pub fn paint(&self, p: &egui::Painter, origin: egui::Pos2, galley: &egui::Galley) {
+        let mut slots = self.slots.iter();
+        for row in &galley.rows {
+            for glyph in &row.glyphs {
+                if glyph.chr == '　'
+                    && let Some(Some(id)) = slots.next()
+                {
+                    let side = glyph.advance_width.min(row.size.y);
+                    let min = origin
+                        + row.pos.to_vec2()
+                        + egui::vec2(glyph.pos.x, (row.size.y - side) * 0.5);
+                    p.image(
+                        *id,
+                        egui::Rect::from_min_size(min, egui::Vec2::splat(side)),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

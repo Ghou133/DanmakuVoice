@@ -98,6 +98,7 @@ struct ViewerCard {
 
 #[derive(Default)]
 pub struct HistoryPane {
+    pub(crate) assets: crate::emote_assets::Assets,
     session: String,
     anchor: u64,
     revision: u64,
@@ -112,6 +113,7 @@ impl HistoryPane {
     fn observe(&mut self, head: &HistoryHead) {
         if self.session != head.session {
             *self = Self {
+                assets: std::mem::take(&mut self.assets),
                 session: head.session.clone(),
                 anchor: head.total,
                 revision: head.revision,
@@ -442,6 +444,7 @@ impl HistoryPane {
                                 .and_then(|(_, p)| p.items.get(index % PAGE));
                             if let Some(item) = item {
                                 let body = event_text(item, english);
+                                let runs = self.assets.runs(ui.ctx(), &item.event);
                                 let clock = observed_clock(ui, item);
                                 // This amount is the normalized event total, not the per-unit price.
                                 let price = archive_price(item.event.price_yuan);
@@ -476,6 +479,7 @@ impl HistoryPane {
                                                     ),
                                                 )
                                             }),
+                                            &runs,
                                         )
                                     })
                                     .inner;

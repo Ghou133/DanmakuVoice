@@ -81,7 +81,7 @@ pub fn history_entry(
     night: bool,
     display_font: FontFamily,
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, false, None)
+    paint_entry(ui, row, index, night, display_font, false, None, &[])
 }
 
 const BODY_LEFT: f32 = 42.;
@@ -100,8 +100,9 @@ pub fn compact_history_entry(
     display_font: FontFamily,
     // Already formatted total and the host's installed italic numeral face.
     price: Option<(&str, FontFamily)>,
+    runs: &[(&str, Option<TextureId>)],
 ) -> Response {
-    paint_entry(ui, row, index, night, display_font, true, price)
+    paint_entry(ui, row, index, night, display_font, true, price, runs)
 }
 
 fn paint_entry(
@@ -112,6 +113,7 @@ fn paint_entry(
     display_font: FontFamily,
     compact: bool,
     price: Option<(&str, FontFamily)>,
+    runs: &[(&str, Option<TextureId>)],
 ) -> Response {
     let width = ui.available_width().max(1.);
     let body_width = (width - BODY_LEFT - 12.).max(1.);
@@ -142,8 +144,9 @@ fn paint_entry(
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
     }
+    let inline=crate::emotes::Inline::new(row.body,runs);
     job.append(
-        row.body,
+        &inline.text,
         0.,
         egui::TextFormat {
             font_id: FontId::new(18., display_font),
@@ -232,6 +235,7 @@ fn paint_entry(
         opacity,
     );
     let body_y = r.top() + BODY_TOP;
+    inline.paint(&p,pos2(x,body_y),&galley);
     if let Some(price) = price_galley {
         let price_x = (x + galley.size().x + PRICE_GAP)
             .min(right - price.size().x)
