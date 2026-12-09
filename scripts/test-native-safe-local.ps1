@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg','engine-history','desktop-rules')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-audio','engine-ffmpeg','engine-history','desktop-rules')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-rules')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-rules')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,11 +21,18 @@ $matrix = @{
     'native-mixed' = @('-p', 'danmakuvoice-native', '--features', 'qa-fixtures,native-receive-trial')
     'scene' = @('-p', 'danmaku-native-scene')
     'engine-live' = @('-p', 'danmakuvoice-engine', '--features', 'qa-fixtures', '--lib', 'live::')
+    # Only the paused-clock, in-memory duplex fixtures, never a real endpoint.
+    'engine-transport' = @('-p', 'danmakuvoice-engine', '--lib', 'bilibili::tests::stalled_room_', '--', '--test-threads=1')
     'engine-audio' = @('-p', 'danmakuvoice-engine', '--lib', 'audio::')
     'engine-ffmpeg' = @('-p', 'danmakuvoice-engine', '--lib', 'ffmpeg::')
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
 }
+$transportFixtures = @(
+    'bilibili::tests::stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection'
+    'bilibili::tests::stalled_room_writes_fail_as_reconnectable_stream_errors'
+    'bilibili::tests::stalled_room_writes_yield_immediately_to_stop_and_receiver_close'
+)
 function Get-CleanRevision {
     $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
     if ($LASTEXITCODE -ne 0 -or $status.Count -gt 0) {
@@ -78,6 +85,9 @@ try {
         New-Item -ItemType Directory -Path $scratch | Out-Null
         $env:TEMP = $env:TMP = $scratch
         $log = Join-Path $outputPath "$name.log"
+        # An immediately blocked or silent child still gets an empty log and
+        # a recorded non-pass, rather than an error while parsing evidence.
+        New-Item -ItemType File -Path $log | Out-Null
         $argsForSuite = $matrix[$name]
         & $cargoExe test --locked --offline @argsForSuite 2>&1 | ForEach-Object { $_.ToString() } |
             Tee-Object -FilePath $log
@@ -91,11 +101,22 @@ try {
             $ignoreCount += [int]$groups[4].Value
         }
         $left = @(Get-ChildItem -Force -LiteralPath $scratch).Count
-        $report.suites += [ordered]@{
+        $suiteReport = [ordered]@{
             name = $name; args = $argsForSuite; exit = $testExit; confirmedPass = $passCount
             confirmedFail = $failCount; ignored = $ignoreCount; tempEntriesRemaining = $left
             passed = ($testExit -eq 0 -and $passCount -gt 0 -and $failCount -eq 0 -and $left -eq 0)
         }
+        if ($name -eq 'engine-transport') {
+            $passedFixtures = @(Select-String -LiteralPath $log -Pattern '^test (\S+) \.\.\. ok\s*$' | ForEach-Object {
+                $_.Matches[0].Groups[1].Value
+            })
+            $missing = @($transportFixtures | Where-Object { $passedFixtures -cnotcontains $_ })
+            $suiteReport['expectedFixtures'] = $transportFixtures
+            $suiteReport['missingFixtures'] = $missing
+            $suiteReport['passed'] = ($suiteReport.passed -and $passCount -eq $transportFixtures.Count -and
+                $ignoreCount -eq 0 -and $passedFixtures.Count -eq $transportFixtures.Count -and $missing.Count -eq 0)
+        }
+        $report.suites += $suiteReport
         Write-Report
     }
     if ((Get-CleanRevision) -ne $commit) { throw 'Source changed while tests ran.' }
