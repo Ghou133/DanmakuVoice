@@ -237,7 +237,7 @@ impl AudioWriter {
     pub fn progress(&self) -> OutputProgress {
         let generation = self.shared.generation.load(Ordering::Acquire);
         let job_id = self.shared.active_job.load(Ordering::Acquire);
-        if job_id == 0 {
+        if job_id == 0 || self.disconnected() {
             return OutputProgress::default();
         }
         let played = if self.shared.played_generation.load(Ordering::Acquire) == generation {
@@ -249,6 +249,7 @@ impl AudioWriter {
         // Don't combine an owner's identity with another activation's counts.
         if self.shared.generation.load(Ordering::Acquire) != generation
             || self.shared.active_job.load(Ordering::Acquire) != job_id
+            || self.disconnected()
         {
             return OutputProgress::default();
         }
@@ -306,10 +307,10 @@ impl AudioWriter {
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
-    /// Pending output for an active owner. Revoked frames can remain in the
-    /// physical ring until the next activation but are not queued for playback.
+    /// Pending output for an active owner on this usable stream. Revoked
+    /// frames can remain in the ring without being queued for playback.
     pub fn queued_samples(&self) -> usize {
-        if self.shared.active_job.load(Ordering::Acquire) == 0 {
+        if !can_render(&self.shared) {
             0
         } else {
             self.shared.samples.len() * self.shared.channels
@@ -713,10 +714,15 @@ impl DefaultRouteIdentity {
     }
 }
 
+fn can_render(shared: &Shared) -> bool {
+    shared.active_job.load(Ordering::Acquire) != 0 && !shared.disconnected.load(Ordering::Acquire)
+}
+
 fn fill<T: Copy>(data: &mut [T], shared: &Shared, convert: impl Fn(f32) -> T) {
-    if shared.active_job.load(Ordering::Acquire) == 0 {
-        // A revoked job can have seconds of stale frames. The next activation
-        // clears them before publishing its ID; no reason to pop them here.
+    if !can_render(shared) {
+        // A revoked job or failed stream can have seconds of stale frames.
+        // Don't drain them on the callback thread. The next activation or
+        // dropping the old stream owns cleanup.
         if !data.is_empty() {
             data.fill(convert(0.0));
         }
@@ -747,7 +753,7 @@ fn fill_from<T: Copy, const N: usize>(
                     // The owner is cleared *before* the generation rotates.
                     // Checking the tag alone could keep playing revoked frames
                     // if the control thread is paused between those stores.
-                    if shared.active_job.load(Ordering::Acquire) == 0 {
+                    if !can_render(shared) {
                         break None;
                     }
                     if tagged.generation == shared.generation.load(Ordering::Acquire) {
@@ -755,7 +761,7 @@ fn fill_from<T: Copy, const N: usize>(
                     }
                 }
                 None => {
-                    if shared.active_job.load(Ordering::Acquire) != 0 {
+                    if can_render(shared) {
                         shared.underruns.fetch_add(1, Ordering::Relaxed);
                     }
                     break None;
@@ -1140,6 +1146,76 @@ mod tests {
             Err(AudioError::Disconnected)
         ));
         assert_eq!(writer.shared.active_job.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn disconnected_output_cannot_render_queued_frames_on_a_late_callback() {
+        let writer = test_writer(48_000, 2, 96_000);
+        let token = CancellationToken::new();
+        writer.activate_for(71, &token).unwrap();
+        writer
+            .push_interleaved(71, &[0.25, -0.25, 0.625, -0.625], &token)
+            .await
+            .unwrap();
+        assert_eq!(writer.queued_samples(), 4);
+        writer.disconnect_test_device();
+        assert_eq!(writer.render_test_frames(4), [0.0; 4]);
+        let mut unsigned = [0u16; 4];
+        fill(&mut unsigned, &writer.shared, |sample| {
+            ((sample + 1.) * 32767.5).round() as u16
+        });
+        assert_eq!(
+            unsigned, [32_768; 4],
+            "silence uses the device's sample format"
+        );
+        assert_eq!(writer.queued_samples(), 0, "stale samples are not playable");
+        assert_eq!(
+            writer.shared.samples.len(),
+            2,
+            "callback must not drain stale audio"
+        );
+        assert_eq!(
+            writer.progress().job_id,
+            0,
+            "no progress on the abandoned route"
+        );
+        assert_eq!(writer.underruns(), 0);
+        assert!(matches!(
+            writer.wait_until_drained(71, &token).await,
+            Err(AudioError::Disconnected)
+        ));
+
+        // A replacement stream owns separate state; the old latch and queue
+        // must not mute an audition even if its scheduler reuses the job ID.
+        let replacement = test_writer(48_000, 2, 96_000);
+        replacement.activate_for(71, &token).unwrap();
+        replacement
+            .push_interleaved(71, &[-0.75, 0.75], &token)
+            .await
+            .unwrap();
+        assert_eq!(replacement.render_test_frames(2), [-0.75, 0.75]);
+        assert_eq!(writer.render_test_frames(2), [0.0; 2]);
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_callback_stops_before_the_next_frame() {
+        let writer = test_writer(48_000, 2, 96_000);
+        let token = CancellationToken::new();
+        writer.activate_for(71, &token).unwrap();
+        writer
+            .push_interleaved(71, &[0.25, -0.25, 0.625, -0.625], &token)
+            .await
+            .unwrap();
+        let mut output = [f32::NAN; 6];
+        fill(&mut output, &writer.shared, |sample| {
+            if sample == 0.25 {
+                writer.disconnect_test_device();
+            }
+            sample
+        });
+        assert_eq!(output, [0.25, -0.25, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(writer.shared.played_samples.load(Ordering::Acquire), 2);
+        assert_eq!(writer.underruns(), 0);
     }
 
     #[test]
