@@ -1347,6 +1347,9 @@ impl eframe::App for App {
                         {
                             b.submit(a);
                         }
+                        if let Some(b) = &mut self.bridge {
+                            settings::diagnostics(ui, b, english);
+                        }
                         ui.checkbox(&mut self.reduced, "减少动态效果");
                         if ui.button("播放水波动画（两秒）").clicked() {
                             self.anim_until = Some(now + Duration::from_secs(2));
@@ -1369,6 +1372,9 @@ impl eframe::App for App {
             self.navigate(&ctx);
         }
         if !self.drawer {
+            if let Some(b) = &mut self.bridge {
+                b.diagnostics = None;
+            }
             self.guide = None;
             self.readings = None;
             self.rule_toggles_open = false;

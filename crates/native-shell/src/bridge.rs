@@ -84,6 +84,7 @@ fn retain_backup(
 }
 
 enum Command {
+    Diagnostics,
     Backup,
     #[cfg(feature = "qa-fixtures")]
     Preset(danmakuvoice::preview_presets::PresetEdit),
@@ -96,6 +97,7 @@ enum Command {
     History(crate::history::HistoryRead),
 }
 enum Reply {
+    Diagnostics(Result<String, String>),
     RuleSample(Result<danmakuvoice::preview_rule_toggles::sample::RuleSampleResult, String>),
     Backup(Result<BackupReceipt, String>),
     #[cfg(feature = "qa-fixtures")]
@@ -115,6 +117,7 @@ pub struct Bridge {
     pub error: Option<String>,
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
+    pub diagnostics: Option<Result<String, String>>,
     #[cfg(feature = "qa-fixtures")]
     pub preset_reply: Option<Result<(), String>>,
 }
@@ -243,6 +246,9 @@ impl Bridge {
                     break;
                 }
                 match action {
+                    Command::Diagnostics => {
+                        send(Reply::Diagnostics(controller.diagnostics_report()))
+                    }
                     Command::Backup => send(Reply::Backup(retain_backup(
                         &mut backup_lease,
                         runtime.block_on(controller.export_configuration_preview()),
@@ -301,6 +307,7 @@ impl Bridge {
             error: None,
             history_reply: None,
             backup_reply: None,
+            diagnostics: None,
             #[cfg(feature = "qa-fixtures")]
             preset_reply: None,
         }
@@ -313,6 +320,10 @@ impl Bridge {
             .take()?;
         self.pending = false;
         let v = match v {
+            Reply::Diagnostics(report) => {
+                self.diagnostics = Some(report);
+                return None;
+            }
             Reply::RuleSample(outcome) => {
                 match outcome {
                     Ok(sample) => {
@@ -371,6 +382,11 @@ impl Bridge {
             true
         } else {
             false
+        }
+    }
+    pub fn submit_diagnostics(&mut self) {
+        if self.view.is_some() && !self.pending {
+            self.queue_change(Command::Diagnostics);
         }
     }
 
@@ -483,6 +499,26 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn diagnostics_returns_isolated_report_without_replacing_the_view() {
+        let cleanup = Cleanup::default();
+        let mut bridge = Bridge::open(eframe::egui::Context::default(), cleanup.clone(), false);
+        await_reply(&mut bridge);
+        let revision = bridge.view.as_ref().unwrap().revision;
+        bridge.error = Some("existing notice".into());
+        bridge.submit_diagnostics();
+        await_reply(&mut bridge);
+        assert_eq!(bridge.view.as_ref().unwrap().revision, revision);
+        assert_eq!(bridge.error.as_deref(), Some("existing notice"));
+        let report = bridge.diagnostics.take().unwrap().unwrap();
+        assert!(report.contains("Network Disabled: true"));
+        assert!(report.contains("Account Signed In: false"));
+        assert!(report.contains("Recent Playback: none"));
+        assert!(!report.contains("existing notice"));
+        drop(bridge);
+        cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[test]

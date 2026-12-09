@@ -4774,6 +4774,16 @@ fn extract_diagnostic_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
+impl crate::OfflinePreview {
+    pub fn diagnostics_report(&self) -> Result<String, String> {
+        let state = self.app.lock()?;
+        if !state.isolated_preview || !state.network_disabled {
+            return Err("诊断报告需要隔离离线档案".into());
+        }
+        Ok(build_diagnostics_report(&state))
+    }
+}
+
 fn build_diagnostics_report(state: &Controller) -> String {
     let install_mode = match crate::package::installed_root() {
         Ok(Some(_)) => "Microsoft Store (MSIX)",
@@ -4845,7 +4855,9 @@ fn build_diagnostics_report(state: &Controller) -> String {
         audio::OutputSelection::Default => "default",
         audio::OutputSelection::Named(_) => "custom",
     };
-    let pause_reason = dobao::DoubaoClient::process_pause_reason()
+    let pause_reason = (!state.isolated_preview)
+        .then(dobao::DoubaoClient::process_pause_reason)
+        .flatten()
         .map(dobao::DoubaoPauseReason::as_str)
         .unwrap_or("none");
     let mut lines = vec![
@@ -4878,7 +4890,7 @@ fn build_diagnostics_report(state: &Controller) -> String {
             "TTS: enabled={} default_provider={} doubao_expired={} doubao_pause={} doubao_web={}",
             state.prefs.tts_enabled,
             default_provider,
-            dobao::DoubaoClient::login_rejected(),
+            !state.isolated_preview && dobao::DoubaoClient::login_rejected(),
             pause_reason,
             state.doubao_web_login.status
         ),

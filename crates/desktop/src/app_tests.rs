@@ -5548,3 +5548,22 @@ async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
     assert!(!text.contains("sessionid"));
     assert!(!text.contains("SESSDATA"));
 }
+
+#[test]
+fn isolated_diagnostics_report_projects_only_status_codes() {
+    let preview = crate::OfflinePreview::open().unwrap();
+    {
+        let mut state = preview.app.lock().unwrap();
+        state.status =
+            "private-viewer-marker private-message-marker cookie=private-secret-marker [DV-TQ08]"
+                .into();
+        state.status_error = true;
+    }
+    let before = preview.snapshot_since(None).unwrap();
+    let report = preview.diagnostics_report().unwrap();
+    assert!(report.contains("Network Disabled: true"));
+    assert!(report.contains("Active Error Codes: [DV-TQ08]"));
+    assert!(!report.contains("private-"));
+    assert!(!report.contains("cookie="));
+    assert_eq!(preview.snapshot_since(None).unwrap(), before);
+}
