@@ -1026,6 +1026,7 @@ async fn perform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::{ApplicationTestProfiles, with_clean_application_profiles};
     use futures_util::{SinkExt, StreamExt};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1073,7 +1074,26 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .unwrap();
+        obs_fixture_listening(
+            listener,
+            source,
+            pause_first_version,
+            render_browser,
+            source_active,
+            None,
+        )
+    }
+
+    fn obs_fixture_listening(
+        listener: tokio::net::TcpListener,
+        source: Option<(&str, &str)>,
+        pause_first_version: bool,
+        render_browser: bool,
+        source_active: bool,
+        expected_render_address: Option<&str>,
+    ) -> ObsFixture {
         let port = listener.local_addr().unwrap().port();
+        let expected_render_address = expected_render_address.map(str::to_owned);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let source = Arc::new(Mutex::new(source.map(|(kind, url)|
             json!({"inputKind":kind,"inputSettings":{"url":url,"width":1280,"height":720}}))));
@@ -1098,6 +1118,7 @@ mod tests {
                             let first_version = first_version.clone();
                             let release_version = release_version.clone();
                             let browser_streams = browser_streams.clone();
+                            let expected_render_address = expected_render_address.clone();
                             peers.spawn(async move {
                                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                                 socket.send(Message::text(json!({"op":0,"d":{"obsWebSocketVersion":"5.5.2","rpcVersion":1}}).to_string())).await.unwrap();
@@ -1149,6 +1170,9 @@ mod tests {
                                     };
                                     if render_browser && ["SetInputSettings","PressInputPropertiesButton"].contains(&kind) {
                                         let address = source.lock().unwrap().as_ref().unwrap()["inputSettings"]["url"].as_str().unwrap().to_owned();
+                                        if let Some(expected) = expected_render_address.as_deref() {
+                                            assert!(address == expected, "mock browser URL must match the owned fixture");
+                                        }
                                         browser_streams.lock().unwrap().clear();
                                         let stream = connect_fixture_overlay(&address,true).await;
                                         browser_streams.lock().unwrap().push(stream);
@@ -1237,6 +1261,30 @@ mod tests {
         let app = Application::new(directory.path().to_path_buf(), network_disabled).unwrap();
         app.lock().unwrap().prefs.broadcast_console = true;
         (directory, app)
+    }
+
+    fn mock_obs_profile(profiles: &ApplicationTestProfiles) -> Application {
+        let directory = profiles.tempdir();
+        // Allow the explicit loopback fixtures but omit normal device and OBS
+        // discovery and the process-global diagnostics sink.
+        let app =
+            Application::open_profile(directory.path().to_owned(), false, true, false).unwrap();
+        app.lock().unwrap().prefs.broadcast_console = true;
+        app
+    }
+
+    fn set_mock_obs_port(app: &Application, port: u16) {
+        let mut state = app.lock().unwrap();
+        let settings = ObsSettings {
+            host: "127.0.0.1".into(),
+            port,
+            ..state.obs_settings.clone()
+        };
+        // The fixture tests recovery, not the settings command, which also
+        // looks for an installed OBS executable.
+        state.store.save_obs_settings(&settings).unwrap();
+        state.invalidate_obs_activity(true);
+        state.obs_settings = settings;
     }
 
     fn add_credentials(app: &Application) {
@@ -1785,22 +1833,28 @@ mod tests {
 
     /// Reproduces the real report: address and canvas already match, but no
     /// browser event stream exists and the streamer never opens Settings.
-    #[tokio::test]
-    async fn obs_lifetime_recovers_identical_source_without_opening_settings() {
-        let (_directory, app) = isolated(false);
+    #[test]
+    fn obs_lifetime_recovers_identical_source_without_opening_settings() {
+        with_clean_application_profiles(obs_lifetime_recovers_identical_source_in_profile);
+    }
+
+    async fn obs_lifetime_recovers_identical_source_in_profile(profiles: &ApplicationTestProfiles) {
+        let app = mock_obs_profile(profiles);
         install_test_overlay(&app).await;
         let address = app.snapshot().unwrap()["overlay"]["url"]
             .as_str()
             .unwrap()
             .to_owned();
-        let fixture =
-            obs_fixture_rendered(0, Some(("browser_source", &address)), false, true, true).await;
-        app.dispatch(
-            "obs.save",
-            json!({"settings":{"host":"127.0.0.1","port":fixture.port}}),
-        )
-        .await
-        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fixture = obs_fixture_listening(
+            listener,
+            Some(("browser_source", &address)),
+            false,
+            true,
+            true,
+            Some(&address),
+        );
+        set_mock_obs_port(&app, fixture.port);
         let feed = tokio::spawn({
             let app = app.clone();
             async move { app.run_overlay_feed().await }
@@ -1900,32 +1954,42 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn lifetime_recovers_obs_started_later_with_no_visible_settings() {
-        let (_directory, app) = isolated(false);
+    #[test]
+    fn lifetime_recovers_obs_started_later_with_no_visible_settings() {
+        with_clean_application_profiles(lifetime_recovers_obs_started_later_in_profile);
+    }
+
+    async fn lifetime_recovers_obs_started_later_in_profile(profiles: &ApplicationTestProfiles) {
+        let app = mock_obs_profile(profiles);
         install_test_overlay(&app).await;
-        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = unused.local_addr().unwrap().port();
-        drop(unused);
-        app.dispatch(
-            "obs.save",
-            json!({"settings":{"host":"127.0.0.1","port":port}}),
-        )
-        .await
-        .unwrap();
+        let overlay_address = app.snapshot().unwrap()["overlay"]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        set_mock_obs_port(&app, port);
         let feed = tokio::spawn({
             let app = app.clone();
             async move { app.run_overlay_feed().await }
         });
-        wait_for_overlay_sync(&app, "error").await;
-        let fixture = obs_fixture_rendered(
-            port,
+        // Own the port throughout. Until the mock starts speaking OBS,
+        // close the initial probe without a handshake.
+        tokio::join!(wait_for_overlay_sync(&app, "error"), async {
+            let (probe, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            drop(probe);
+        });
+        let fixture = obs_fixture_listening(
+            listener,
             Some(("browser_source", OLD_OVERLAY_URL)),
             false,
             true,
             true,
-        )
-        .await;
+            Some(&overlay_address),
+        );
         let restored = tokio::time::timeout(std::time::Duration::from_secs(18), async {
             loop {
                 if !fixture.browser_streams.lock().unwrap().is_empty() {

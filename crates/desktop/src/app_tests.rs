@@ -1,8 +1,16 @@
 use super::*;
 
-#[tokio::test]
-async fn lake_remove_default_voice_rolls_back_references_and_keeps_other_settings() {
-    let (directory, app) = isolated(true);
+#[test]
+fn lake_remove_default_voice_rolls_back_references_and_keeps_other_settings() {
+    with_clean_application_profiles(
+        lake_remove_default_voice_rolls_back_references_and_keeps_other_settings_in_profile,
+    );
+}
+
+async fn lake_remove_default_voice_rolls_back_references_and_keeps_other_settings_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("bindings.save", json!({"id":"bound","binding":{"platform":"bilibili","user_id":77,"legacy_user_name":null,"preset_id":"voice","enabled":true}})).await.unwrap();
     let before = app.snapshot().unwrap();
@@ -31,13 +39,17 @@ async fn lake_remove_default_voice_rolls_back_references_and_keeps_other_setting
     assert_eq!(removed["rules"]["default_preset_explicitly_cleared"], true);
     assert_eq!(removed["connections"], before["connections"]);
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     assert!(reopened.snapshot().unwrap()["rules"]["default_preset_id"].is_null());
 }
 
-#[tokio::test]
-async fn lake_catalog_preview_is_ephemeral_and_validates_the_voice() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn lake_catalog_preview_is_ephemeral_and_validates_the_voice() {
+    with_clean_application_profiles(lake_catalog_preview_in_profile);
+}
+
+async fn lake_catalog_preview_in_profile(profiles: &ApplicationTestProfiles) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     let state = app.lock().unwrap();
     let before = state.store.presets().unwrap();
@@ -1060,10 +1072,18 @@ async fn offline_profile_does_not_fetch_identity_or_register_startup() {
     );
 }
 
-#[tokio::test]
-async fn clear_data_requires_confirmation_and_preserves_unrelated_files() {
-    let (directory, app) = isolated(false);
-    save_test_voice(&app).await;
+#[test]
+fn clear_data_requires_confirmation_and_preserves_unrelated_files() {
+    with_clean_application_profiles(
+        clear_data_requires_confirmation_and_preserves_unrelated_files_in_profile,
+    );
+}
+
+async fn clear_data_requires_confirmation_and_preserves_unrelated_files_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(false);
+    save_test_voice_on_owned_port(&app).await;
     app.dispatch("live.save", json!({"room_id":123,"authenticated":true}))
         .await
         .unwrap();
@@ -1166,7 +1186,7 @@ async fn clear_data_requires_confirmation_and_preserves_unrelated_files() {
     }
     assert_eq!(std::fs::read(source).unwrap(), b"RIFF test-only fixture");
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true)
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true)
         .unwrap()
         .snapshot()
         .unwrap();
@@ -1199,9 +1219,17 @@ async fn clear_data_issues_new_overlay_token_and_revokes_previous_address() {
     assert_eq!(state.store.load_overlay_settings().unwrap().token, token);
 }
 
-#[tokio::test]
-async fn reset_rejects_unsafe_managed_entries_before_wiping_settings() {
-    let (directory, app) = isolated(true);
+#[test]
+fn reset_rejects_unsafe_managed_entries_before_wiping_settings() {
+    with_clean_application_profiles(
+        reset_rejects_unsafe_managed_entries_before_wiping_settings_in_profile,
+    );
+}
+
+async fn reset_rejects_unsafe_managed_entries_before_wiping_settings_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     // A directory under an application-owned filename must never be recursed.
     let path = directory.path().join("backups").join(format!(
@@ -1244,6 +1272,70 @@ fn isolated(disable_network: bool) -> (TempDir, Application) {
     let directory = tempfile::tempdir().expect("temporary data directory");
     let app = Application::new(directory.path().to_owned(), disable_network).unwrap();
     (directory, app)
+}
+
+#[derive(Default)]
+pub(super) struct ApplicationTestProfiles(std::cell::RefCell<Vec<Arc<TempDir>>>);
+
+impl ApplicationTestProfiles {
+    pub(super) fn tempdir(&self) -> Arc<TempDir> {
+        let directory = Arc::new(tempfile::tempdir().expect("temporary data directory"));
+        self.0.borrow_mut().push(Arc::clone(&directory));
+        directory
+    }
+
+    fn isolated(&self, disable_network: bool) -> (Arc<TempDir>, Application) {
+        let directory = self.tempdir();
+        let app = Self::open(directory.path().to_owned(), disable_network).unwrap();
+        (directory, app)
+    }
+
+    fn open(directory: PathBuf, disable_network: bool) -> Result<Application, String> {
+        // Omit device/OBS discovery and the process-global diagnostics sink.
+        Application::open_profile(directory, disable_network, true, false)
+    }
+}
+
+pub(super) fn with_clean_application_profiles<T>(
+    exercise: impl AsyncFnOnce(&ApplicationTestProfiles) -> T,
+) -> T {
+    let profiles = ApplicationTestProfiles::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("fixture runtime");
+    let result = runtime.block_on(exercise(&profiles));
+    // Tokio drops queued futures when the runtime shuts down. Those futures
+    // can still own a cloned Application and its SQLite handle after the test
+    // future returns. Close the fixtures only after releasing those owners.
+    drop(runtime);
+    for directory in profiles.0.into_inner() {
+        Arc::try_unwrap(directory)
+            .expect("the synthetic profile still has another owner")
+            .close()
+            .expect("remove the synthetic profile");
+    }
+    result
+}
+
+#[test]
+fn preferred_voice_fixture_releases_queued_app_before_removing_profile() {
+    let app_owner = with_clean_application_profiles(async |profiles| {
+        let profile = profiles.tempdir();
+        let app = Application::new_isolated_preview(profile.path().to_owned()).unwrap();
+        let app_owner = Arc::downgrade(&app.0);
+        // Selecting the preferred voice queues auto-start on this same
+        // current-thread runtime; none of these offline operations yields.
+        save_test_voice(&app).await;
+        drop(app);
+        assert!(
+            app_owner.upgrade().is_some(),
+            "queued task must still own the app"
+        );
+        app_owner
+    });
+    // No device, network service, or SQLite connection is opened after close.
+    assert!(app_owner.upgrade().is_none());
 }
 
 const GPT_STANDARD_SCHEMA: &str = r#"{"paths":{"/tts":{"post":{}},"/set_gpt_weights":{"get":{}},"/set_sovits_weights":{"get":{}}}}"#;
@@ -1566,16 +1658,41 @@ async fn automatic_local_observations_preserve_unrelated_diagnostics() {
 }
 
 async fn save_test_voice(app: &Application) {
-    app.dispatch("connections.save", json!({"connection":{"id":"local","name":"Local","settings":{"provider":"dots","endpoint":"http://127.0.0.1:9881","timeout_secs":180},"has_credential":false}})).await.unwrap();
+    save_test_voice_on(app, "http://127.0.0.1:9881").await;
+}
+
+async fn save_test_voice_on_owned_port(app: &Application) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    // Hold this exact port until the fixture runtime is dropped. Scheduled
+    // health checks and accidental connections never reach a real TTS service.
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    save_test_voice_on(app, &endpoint).await;
+}
+
+async fn save_test_voice_on(app: &Application, endpoint: &str) {
+    app.dispatch("connections.save", json!({"connection":{"id":"local","name":"Local","settings":{"provider":"dots","endpoint":endpoint,"timeout_secs":180},"has_credential":false}})).await.unwrap();
     app.dispatch("presets.save", json!({"preset":{"id":"voice","name":"Voice","connection_id":"local","provider":"dots","voice_id":"reference.wav","speed":1.0,"volume":1.0,"sovits":null}})).await.unwrap();
     app.dispatch("presets.default", json!({"id":"voice"}))
         .await
         .unwrap();
 }
 
-#[tokio::test]
-async fn desktop_commands_scan_and_remember_reference_original_path() {
-    let (directory, app) = isolated(true);
+#[test]
+fn desktop_commands_scan_and_remember_reference_original_path() {
+    with_clean_application_profiles(
+        desktop_commands_scan_and_remember_reference_original_path_in_profile,
+    );
+}
+
+async fn desktop_commands_scan_and_remember_reference_original_path_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     let installation = directory.path().join("GPT-SoVITS");
     std::fs::create_dir_all(installation.join("GPT_weights_v4")).unwrap();
@@ -1696,9 +1813,17 @@ async fn failed_first_connection_keeps_onboarding_pending_until_finish_succeeds(
     assert_eq!(reopened.snapshot().unwrap()["onboarding_done"], true);
 }
 
-#[tokio::test]
-async fn confirmed_uid_binding_can_supply_voice_without_a_default() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn confirmed_uid_binding_can_supply_voice_without_a_default() {
+    with_clean_application_profiles(
+        confirmed_uid_binding_can_supply_voice_without_a_default_in_profile,
+    );
+}
+
+async fn confirmed_uid_binding_can_supply_voice_without_a_default_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("presets.default", json!({"id":null}))
         .await
@@ -1710,9 +1835,17 @@ async fn confirmed_uid_binding_can_supply_voice_without_a_default() {
     assert!(app.lock().unwrap().validate_default_voice().is_ok());
 }
 
-#[tokio::test]
-async fn invalid_rule_or_duplicate_uid_command_keeps_saved_configuration() {
-    let (directory, app) = isolated(true);
+#[test]
+fn invalid_rule_or_duplicate_uid_command_keeps_saved_configuration() {
+    with_clean_application_profiles(
+        invalid_rule_or_duplicate_uid_command_keeps_saved_configuration_in_profile,
+    );
+}
+
+async fn invalid_rule_or_duplicate_uid_command_keeps_saved_configuration_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     let before = app.snapshot().unwrap()["rules"].clone();
     let mut invalid = before.clone();
@@ -1744,7 +1877,7 @@ async fn invalid_rule_or_duplicate_uid_command_keeps_saved_configuration() {
         1
     );
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     assert_eq!(reopened.snapshot().unwrap()["rules"], before);
     assert_eq!(
         reopened.snapshot().unwrap()["bindings"]
@@ -1755,9 +1888,17 @@ async fn invalid_rule_or_duplicate_uid_command_keeps_saved_configuration() {
     );
 }
 
-#[tokio::test]
-async fn manually_named_viewer_binding_is_live_and_legacy_name_stays_pending() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn manually_named_viewer_binding_is_live_and_legacy_name_stays_pending() {
+    with_clean_application_profiles(
+        manually_named_viewer_binding_is_live_and_legacy_name_stays_pending_in_profile,
+    );
+}
+
+async fn manually_named_viewer_binding_is_live_and_legacy_name_stays_pending_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("presets.default", json!({"id":null}))
         .await
@@ -1937,9 +2078,15 @@ async fn offline_gate_blocks_every_provider_entry_without_mutating_setup() {
     );
 }
 
-#[tokio::test]
-async fn settings_crud_and_onboarding_persist_across_reopen() {
-    let (directory, app) = isolated(true);
+#[test]
+fn settings_crud_and_onboarding_persist_across_reopen() {
+    with_clean_application_profiles(settings_crud_and_onboarding_persist_across_reopen_in_profile);
+}
+
+async fn settings_crud_and_onboarding_persist_across_reopen_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("live.save",json!({"room_id":123,"authenticated":true,"gift_merge":{"enabled":true,"initial_seconds":1.2,"increment_seconds":0.3,"maximum_seconds":4.0}})).await.unwrap();
     app.dispatch("bindings.save",json!({"id":"binding","binding":{"platform":"bilibili","user_id":77,"legacy_user_name":null,"preset_id":"voice","enabled":true}})).await.unwrap();
@@ -1956,7 +2103,7 @@ async fn settings_crud_and_onboarding_persist_across_reopen() {
     .await
     .unwrap();
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     let value = reopened.snapshot().unwrap();
     assert_eq!(value["setup"]["uid"], 42);
     assert_eq!(value["setup"]["room_id"], 123);
@@ -2312,10 +2459,18 @@ impl JobExecutor for WaitingExecutor {
     }
 }
 
-#[tokio::test]
-async fn stop_live_preserves_audition_and_explicit_audition_restarts_after_stop_all() {
-    let (_directory, app) = isolated(false);
-    save_test_voice(&app).await;
+#[test]
+fn stop_live_preserves_audition_and_explicit_audition_restarts_after_stop_all() {
+    with_clean_application_profiles(
+        stop_live_preserves_audition_and_explicit_audition_restarts_after_stop_all_in_profile,
+    );
+}
+
+async fn stop_live_preserves_audition_and_explicit_audition_restarts_after_stop_all_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(false);
+    save_test_voice_on_owned_port(&app).await;
     let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));
     app.lock().unwrap().scheduler = Some(scheduler.clone());
     let event = LiveEvent::danmaku(123, Some(77), "Tester", "试听");
@@ -2442,10 +2597,18 @@ async fn invalid_preferences_do_not_stop_the_running_queue() {
     app.stop(true).await.unwrap();
 }
 
-#[tokio::test]
-async fn stop_all_escalates_an_inflight_disconnect_and_silences_audition() {
-    let (_directory, app) = isolated(false);
-    save_test_voice(&app).await;
+#[test]
+fn stop_all_escalates_an_inflight_disconnect_and_silences_audition() {
+    with_clean_application_profiles(
+        stop_all_escalates_an_inflight_disconnect_and_silences_audition_in_profile,
+    );
+}
+
+async fn stop_all_escalates_an_inflight_disconnect_and_silences_audition_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(false);
+    save_test_voice_on_owned_port(&app).await;
     let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));
     app.lock().unwrap().scheduler = Some(scheduler.clone());
     let event = LiveEvent::danmaku(123, Some(77), "Tester", "试听");
@@ -3335,11 +3498,17 @@ fn abandoned_qr_request_expires_only_its_own_generation() {
     assert_eq!(state.qr.provider, Some("bilibili"));
 }
 
-#[tokio::test]
-async fn committed_room_change_preserves_audition_and_cancelled_resolution_cannot_overwrite() {
-    let (_directory, app) = isolated(false);
+#[test]
+fn committed_room_change_preserves_audition_and_cancelled_resolution_cannot_overwrite() {
+    with_clean_application_profiles(committed_room_change_preserves_audition_and_cancelled_resolution_cannot_overwrite_in_profile);
+}
+
+async fn committed_room_change_preserves_audition_and_cancelled_resolution_cannot_overwrite_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(false);
     install_profile_session(&app);
-    save_test_voice(&app).await;
+    save_test_voice_on_owned_port(&app).await;
     let scheduler = scheduler::spawn(Arc::new(WaitingExecutor));
     app.lock().unwrap().scheduler = Some(scheduler.clone());
     let event = LiveEvent::danmaku(123, Some(77), "Tester", "试听");
@@ -3368,9 +3537,17 @@ async fn committed_room_change_preserves_audition_and_cancelled_resolution_canno
     app.stop(true).await.unwrap();
 }
 
-#[tokio::test]
-async fn doubao_login_preserves_an_existing_primary_even_from_setup() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn doubao_login_preserves_an_existing_primary_even_from_setup() {
+    with_clean_application_profiles(
+        doubao_login_preserves_an_existing_primary_even_from_setup_in_profile,
+    );
+}
+
+async fn doubao_login_preserves_an_existing_primary_even_from_setup_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("connections.save",json!({"connection":{"id":"doubao","name":"豆包","settings":{"provider":"doubao","timeout_secs":120},"has_credential":false}})).await.unwrap();
     app.lock().unwrap().ensure_doubao_default("doubao").unwrap();
@@ -3401,9 +3578,17 @@ async fn doubao_login_preserves_an_existing_primary_even_from_setup() {
     assert_eq!(repeated["rules"]["default_preset_id"], "voice");
 }
 
-#[tokio::test]
-async fn switching_to_an_unconnected_cloud_voice_keeps_the_current_primary() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn switching_to_an_unconnected_cloud_voice_keeps_the_current_primary() {
+    with_clean_application_profiles(
+        switching_to_an_unconnected_cloud_voice_keeps_the_current_primary_in_profile,
+    );
+}
+
+async fn switching_to_an_unconnected_cloud_voice_keeps_the_current_primary_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("connections.save", json!({"connection":{"id":"doubao","name":"豆包","settings":{"provider":"doubao","timeout_secs":30},"has_credential":false}})).await.unwrap();
     app.lock().unwrap().ensure_doubao_default("doubao").unwrap();
@@ -3496,9 +3681,17 @@ async fn first_playable_voice_becomes_primary_without_an_extra_click() {
     );
 }
 
-#[tokio::test]
-async fn switching_tts_remembers_each_services_last_voice_after_restart() {
-    let (directory, app) = isolated(true);
+#[test]
+fn switching_tts_remembers_each_services_last_voice_after_restart() {
+    with_clean_application_profiles(
+        switching_tts_remembers_each_services_last_voice_after_restart_in_profile,
+    );
+}
+
+async fn switching_tts_remembers_each_services_last_voice_after_restart_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch(
         "presets.save",
@@ -3543,7 +3736,7 @@ async fn switching_tts_remembers_each_services_last_voice_after_restart() {
     );
 
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     let remembered = reopened.snapshot().unwrap();
     assert_eq!(
         remembered["rules"]["preferred_presets"]["dots"],
@@ -3678,9 +3871,17 @@ async fn invalid_stale_service_task_does_not_overwrite_manual_stop_or_new_select
     );
 }
 
-#[tokio::test]
-async fn switching_or_clearing_the_primary_keeps_started_local_services() {
-    let (_directory, app) = isolated(true);
+#[test]
+fn switching_or_clearing_the_primary_keeps_started_local_services() {
+    with_clean_application_profiles(
+        switching_or_clearing_the_primary_keeps_started_local_services_in_profile,
+    );
+}
+
+async fn switching_or_clearing_the_primary_keeps_started_local_services_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (_directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch(
         "connections.save",
@@ -3867,9 +4068,17 @@ async fn owned_local_services_are_reaped_outside_the_application_lock() {
     );
 }
 
-#[tokio::test]
-async fn reopening_an_older_profile_repairs_an_unset_primary_voice() {
-    let (directory, app) = isolated(true);
+#[test]
+fn reopening_an_older_profile_repairs_an_unset_primary_voice() {
+    with_clean_application_profiles(
+        reopening_an_older_profile_repairs_an_unset_primary_voice_in_profile,
+    );
+}
+
+async fn reopening_an_older_profile_repairs_an_unset_primary_voice_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     {
         let mut state = app.lock().unwrap();
@@ -3879,16 +4088,24 @@ async fn reopening_an_older_profile_repairs_an_unset_primary_voice() {
         state.store.save_rules(&rules).unwrap();
     }
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     assert_eq!(
         reopened.snapshot().unwrap()["rules"]["default_preset_id"],
         "voice"
     );
 }
 
-#[tokio::test]
-async fn manually_cleared_primary_stays_empty_when_more_voices_are_added() {
-    let (directory, app) = isolated(true);
+#[test]
+fn manually_cleared_primary_stays_empty_when_more_voices_are_added() {
+    with_clean_application_profiles(
+        manually_cleared_primary_stays_empty_when_more_voices_are_added_in_profile,
+    );
+}
+
+async fn manually_cleared_primary_stays_empty_when_more_voices_are_added_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let (directory, app) = profiles.isolated(true);
     save_test_voice(&app).await;
     app.dispatch("presets.default", json!({"id":null}))
         .await
@@ -3899,7 +4116,7 @@ async fn manually_cleared_primary_stays_empty_when_more_voices_are_added() {
     app.dispatch("presets.save", json!({"preset":{"id":"later","name":"另一个音色","connection_id":"local","provider":"dots","voice_id":"another.wav","speed":1.0,"volume":1.0,"sovits":null}})).await.unwrap();
     assert!(app.snapshot().unwrap()["rules"]["default_preset_id"].is_null());
     drop(app);
-    let reopened = Application::new(directory.path().to_owned(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(directory.path().to_owned(), true).unwrap();
     reopened.dispatch("presets.save", json!({"preset":{"id":"third","name":"又一个音色","connection_id":"local","provider":"dots","voice_id":"third.wav","speed":1.0,"volume":1.0,"sovits":null}})).await.unwrap();
     assert!(reopened.snapshot().unwrap()["rules"]["default_preset_id"].is_null());
 }
@@ -4082,9 +4299,17 @@ async fn saved_bili_account_can_resume_its_room_without_scanning_again() {
     assert_eq!(reopened["setup"]["room_id"], 789);
 }
 
-#[tokio::test]
-async fn local_tts_directory_persists_and_reset_keeps_original_references() {
-    let directory = tempfile::tempdir().unwrap();
+#[test]
+fn local_tts_directory_persists_and_reset_keeps_original_references() {
+    with_clean_application_profiles(
+        local_tts_directory_persists_and_reset_keeps_original_references_in_profile,
+    );
+}
+
+async fn local_tts_directory_persists_and_reset_keeps_original_references_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
+    let directory = profiles.tempdir();
     let data = directory.path().join("app-data");
     let dots = directory.path().join("dots.tts");
     let myvoice = directory.path().join("myvoice");
@@ -4098,7 +4323,7 @@ async fn local_tts_directory_persists_and_reset_keeps_original_references() {
     ] {
         std::fs::write(path, b"offline fixture").unwrap();
     }
-    let app = Application::new(data.clone(), true).unwrap();
+    let app = ApplicationTestProfiles::open(data.clone(), true).unwrap();
     let saved = app
         .dispatch(
             "local_services.save",
@@ -4120,7 +4345,7 @@ async fn local_tts_directory_persists_and_reset_keeps_original_references() {
     std::fs::write(&original, b"source fixture").unwrap();
     std::fs::write(&legacy_reference, b"older app reference fixture").unwrap();
     drop(app);
-    let reopened = Application::new(data.clone(), true).unwrap();
+    let reopened = ApplicationTestProfiles::open(data.clone(), true).unwrap();
     assert_eq!(
         PathBuf::from(
             reopened.snapshot().unwrap()["local_services"]["dots"]["directory"]
@@ -5025,10 +5250,18 @@ fn prepare_isolated_native_lifecycle_fixture() {
     assert!(!state.prefs.onboarding_done);
 }
 
-#[tokio::test]
-async fn failed_default_repair_rolls_back_save_and_import_before_safe_retry() {
+#[test]
+fn failed_default_repair_rolls_back_save_and_import_before_safe_retry() {
+    with_clean_application_profiles(
+        failed_default_repair_rolls_back_save_and_import_before_safe_retry_in_profile,
+    );
+}
+
+async fn failed_default_repair_rolls_back_save_and_import_before_safe_retry_in_profile(
+    profiles: &ApplicationTestProfiles,
+) {
     for action in ["presets.save", "dots.voice.save", "migration.apply"] {
-        let (directory, app) = isolated(true);
+        let (directory, app) = profiles.isolated(true);
         if action != "migration.apply" {
             app.dispatch("connections.save", json!({"connection":{"id":"dots","name":"Fixture","settings":{"provider":"dots","endpoint":"http://127.0.0.1:1","timeout_secs":30},"has_credential":false}})).await.unwrap();
         }
