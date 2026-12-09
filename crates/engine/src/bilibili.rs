@@ -851,15 +851,20 @@ impl BiliRoomClient {
         self.audience_tx.borrow().clone()
     }
 
+    pub async fn audience_feed(&self) -> Option<crate::audience::AudienceFeed> {
+        let requests = self.audience_requests.lock().await;
+        Some(crate::audience::AudienceFeed::new(
+            self.audience_tx.subscribe(),
+            requests.as_ref()?.clone(),
+        ))
+    }
+
     pub async fn request_audience(&self, more: bool) -> Result<(), BiliError> {
         let requests = self.audience_requests.lock().await;
         let sender = requests
             .as_ref()
             .ok_or(BiliError::Protocol("请先连接直播间"))?;
-        match sender.try_send(more) {
-            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(BiliError::Protocol("请先连接直播间")),
-        }
+        crate::audience::enqueue_audience_request(sender, more)
     }
 
     #[cfg(test)]

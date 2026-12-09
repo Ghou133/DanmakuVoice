@@ -202,6 +202,66 @@ fn parse_user(value: &Value) -> Option<AudienceUser> {
     })
 }
 
+/// A page request sender is specific to one running room task. A retained
+/// subscriber cannot request pages or read a successor after its task exits.
+#[derive(Clone)]
+pub struct AudienceFeed {
+    updates: watch::Receiver<AudienceSnapshot>,
+    requests: mpsc::Sender<bool>,
+}
+
+impl AudienceFeed {
+    pub(crate) fn new(
+        updates: watch::Receiver<AudienceSnapshot>,
+        requests: mpsc::Sender<bool>,
+    ) -> Self {
+        Self { updates, requests }
+    }
+
+    /// Isolated source for offscreen native tests; never opens an HTTP client.
+    #[cfg(feature = "qa-fixtures")]
+    #[doc(hidden)]
+    pub fn test_channel(
+        initial: AudienceSnapshot,
+    ) -> (Self, watch::Sender<AudienceSnapshot>, mpsc::Receiver<bool>) {
+        let (state, updates) = watch::channel(initial);
+        let (requests, incoming) = mpsc::channel(4);
+        (Self::new(updates, requests), state, incoming)
+    }
+
+    pub fn snapshot(&self) -> Option<watch::Ref<'_, AudienceSnapshot>> {
+        let current = self.updates.borrow();
+        (!self.requests.is_closed() && current.active).then_some(current)
+    }
+
+    pub async fn changed(&mut self) -> bool {
+        tokio::select! {
+            _ = self.requests.closed() => false,
+            update = self.updates.changed() => update.is_ok(),
+        }
+    }
+
+    pub fn request(&self, more: bool) -> Result<(), BiliError> {
+        let state = self
+            .snapshot()
+            .ok_or(BiliError::Protocol("请先连接直播间"))?;
+        if !state.loading && (!more || state.has_more) {
+            enqueue_audience_request(&self.requests, more)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn enqueue_audience_request(
+    sender: &mpsc::Sender<bool>,
+    more: bool,
+) -> Result<(), BiliError> {
+    match sender.try_send(more) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(BiliError::Protocol("请先连接直播间")),
+    }
+}
+
 struct AudiencePage {
     live_status: u8,
     rank: Option<Value>,
@@ -347,6 +407,35 @@ async fn run_audience_with<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn audience_feed_updates_and_page_requests_belong_to_the_same_room_task() {
+        let (state, updates) = watch::channel(AudienceSnapshot {
+            active: true,
+            has_more: true,
+            ..Default::default()
+        });
+        let (requests, mut first) = mpsc::channel(1);
+        let mut feed = AudienceFeed::new(updates, requests);
+        feed.request(true).unwrap();
+        assert_eq!(first.recv().await, Some(true));
+        state.send_modify(|v| v.loading = true);
+        assert!(feed.changed().await);
+        feed.request(true).unwrap();
+        assert!(first.try_recv().is_err());
+        state.send_modify(|v| {
+            v.loading = false;
+            v.has_more = false;
+        });
+        feed.request(true).unwrap();
+        assert!(first.try_recv().is_err());
+        feed.request(false).unwrap();
+        assert_eq!(first.recv().await, Some(false));
+        drop(first);
+        state.send_modify(|v| v.rank_count_text = Some("99".into()));
+        assert!(feed.snapshot().is_none());
+        assert!(feed.request(true).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 
