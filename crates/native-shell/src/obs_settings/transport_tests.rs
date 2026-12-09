@@ -93,6 +93,7 @@ fn serve(listener: TcpListener, exchanges: Vec<Exchange>) -> Vec<(String, Value)
 }
 
 struct Window {
+    console: bool,
     overlay: bool,
     pane: ObsPane,
     bridge: Bridge,
@@ -103,6 +104,9 @@ struct Window {
 
 impl Window {
     fn open(port: u16) -> Self {
+        Self::profile(port, None)
+    }
+    fn profile(port: u16, platform: Option<u16>) -> Self {
         let profile = tempfile::tempdir().unwrap();
         let cleanup = Cleanup::default();
         let context = Context::default();
@@ -118,10 +122,17 @@ impl Window {
                 move || {
                     let profile =
                         danmakuvoice::OfflinePreview::open_account_profile(Some(&parent))?;
-                    profile.inject_obs_process(|_| {
-                        LAUNCH_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        Ok(true)
-                    })?;
+                    if let Some(port) = platform {
+                        profile.seed_broadcast_fixture(port)?;
+                        profile.inject_obs_process(|_| {
+                            Err(danmakuvoice_engine::obs::ObsError::NotInstalled)
+                        })?;
+                    } else {
+                        profile.inject_obs_process(|_| {
+                            LAUNCH_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Ok(true)
+                        })?;
+                    }
                     Ok(profile)
                 },
             )
@@ -133,6 +144,7 @@ impl Window {
             Some(profile.path().into()),
         );
         let mut window = Self {
+            console: false,
             overlay: false,
             pane: ObsPane::default(),
             bridge,
@@ -146,6 +158,7 @@ impl Window {
             revision: view.revision,
             settings: ObsSettings {
                 port,
+                enabled: platform.is_some(),
                 ..view.obs_settings.clone()
             },
         });
@@ -166,7 +179,9 @@ impl Window {
                 ..Default::default()
             },
             |ui| {
-                if self.overlay {
+                if self.console {
+                    self.bridge.show_console(ui);
+                } else if self.overlay {
                     self.bridge.show_overlay(ui);
                 } else {
                     self.bridge.show_obs(&mut self.pane, ui, true);
@@ -561,3 +576,6 @@ fn explicit_local_launch_and_password_are_separate_from_read_only_probe() {
     );
     window.finish();
 }
+
+#[cfg(feature = "qa-fixtures")]
+mod console_tests;

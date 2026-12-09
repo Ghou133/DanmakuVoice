@@ -6,17 +6,19 @@
 //! OBS through obs-websocket and the stream starts; on end the OBS stream stops
 //! before the room closes. The WebSocket password is DPAPI-protected in the
 //! store; the stream key only travels in memory to the loopback connection.
+#[path = "native_console.rs"]
+pub mod native_console;
 use super::preview_obs::{ObsAction, ObsObservation, ObsPassword};
 use super::{Application, confirmed, display, qr_url_png};
 use danmakuvoice_engine::{
     bilibili::{BiliError, BiliSession},
     broadcast::{
-        BroadcastClient, BroadcastRoom, FaceChallenge, LiveArea, LivehimeDevice, PushCredentials,
-        StartBroadcast,
+        BroadcastClient, BroadcastRoom, FaceChallenge, LiveArea, PushCredentials, StartBroadcast,
     },
     obs::{self, ObsError, ObsPush, ObsSettings},
     obs_process,
 };
+use native_console::ConsoleScope;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -59,6 +61,8 @@ type ObsLink = (ObsSettings, Option<Zeroizing<String>>);
 #[derive(Default)]
 pub(super) struct ObsActivity {
     pub(super) process: ObsProcess,
+    #[cfg(feature = "qa-viewer-history")]
+    fixture_port: Option<u16>,
     epoch: u64,
     probe_request: u64,
     cancel: CancellationToken,
@@ -310,6 +314,18 @@ impl Application {
         action: &str,
         payload: &Value,
     ) -> Result<Value, String> {
+        self.broadcast_scoped(action, payload, None).await
+    }
+
+    async fn broadcast_scoped(
+        &self,
+        action: &str,
+        payload: &Value,
+        scope: Option<ConsoleScope>,
+    ) -> Result<Value, String> {
+        if let Some(scope) = scope {
+            scope.check(&*self.lock()?)?;
+        }
         if !matches!(
             action,
             "bili.broadcast.refresh"
@@ -355,7 +371,9 @@ impl Application {
                 .map(|credentials| json!(credentials))
                 .ok_or_else(|| "当前没有推流信息，请点击开播获取 [DV-B10]".into());
         }
-        self.require_network()?;
+        if scope.is_none() {
+            self.require_network()?;
+        }
         if !self.lock()?.prefs.broadcast_console {
             return Err("请先在设置中启用开播台 [DV-B10]".into());
         }
@@ -363,6 +381,9 @@ impl Application {
             let mut state = self.lock()?;
             if state.broadcast.busy {
                 return Err("开播管理正在处理请求，请稍候 [DV-B10]".into());
+            }
+            if let Some(scope) = scope {
+                scope.check(&state)?;
             }
             let session = state
                 .store
@@ -415,6 +436,17 @@ impl Application {
             )
         };
         let _guard = BroadcastGuard(self.clone(), epoch);
+        let expected = scope
+            .and_then(|s| s.room)
+            .filter(|_| action != "bili.broadcast.refresh");
+        #[cfg(feature = "qa-viewer-history")]
+        let client = match self.lock()?.obs_activity.fixture_port {
+            Some(port) => BroadcastClient::loopback_fixture(port, device),
+            None => BroadcastClient::new(device),
+        };
+        #[cfg(not(feature = "qa-viewer-history"))]
+        let client = BroadcastClient::new(device);
+        let client = client.map_err(display)?.for_room(expected);
         // End the OBS stream first so OBS does not keep pushing into a closed room.
         // A failure here is reported but never blocks closing the room.
         let obs_stop = if action == "bili.broadcast.stop" {
@@ -465,10 +497,13 @@ impl Application {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("账号已变更，开播管理请求已取消；请刷新房间状态 [DV-B10]".into()),
-            result = perform(action, payload, &session, device, face) => result,
+            result = perform(action, payload, &session, &client, face) => result,
         };
         let obs_push = {
             let mut state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             if state.broadcast.epoch != epoch || state.bili_user_id != Some(session.user_id()) {
                 return Err("账号已变更，请重新加载自己的直播间 [DV-B10]".into());
             }
@@ -494,6 +529,16 @@ impl Application {
             let authoritative_start = !matches!(&result, Operation::Started(..));
             match result {
                 Operation::Refreshed(room, areas) => {
+                    if state
+                        .broadcast
+                        .room
+                        .as_ref()
+                        .is_some_and(|old| old.room_id != room.room_id)
+                    {
+                        state.broadcast.credentials = None;
+                        state.broadcast.face_image = None;
+                        state.broadcast.face_challenge = None;
+                    }
                     if room.live_status != 1 {
                         state.broadcast.credentials = None;
                     }
@@ -1134,10 +1179,9 @@ async fn perform(
     action: &str,
     payload: &Value,
     session: &BiliSession,
-    device: LivehimeDevice,
+    client: &BroadcastClient,
     face: Option<(u64, FaceChallenge)>,
 ) -> Result<Operation, BiliError> {
-    let client = BroadcastClient::new(device)?;
     match action {
         "bili.broadcast.refresh" => {
             let room = client.own_room(session).await?;

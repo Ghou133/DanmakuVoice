@@ -44,6 +44,9 @@ pub struct OverlayPane {
 }
 
 impl OverlayPane {
+    pub fn is_open(&self) -> bool {
+        self.draft.is_some()
+    }
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
