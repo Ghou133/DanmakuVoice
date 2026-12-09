@@ -1618,6 +1618,9 @@ impl eframe::App for App {
                     .show(&ctx, |ui| {
                         ui.set_width(300.);
                         if let Some(b) = &mut self.bridge {
+                            if b.logout_review.is_some() && b.show_logout(ui, english) {
+                                return;
+                            }
                             if let Some(cancel) = &b.room_cancel {
                                 if ui.button(tr("取消连接", "Cancel connection")).clicked() {
                                     cancel.cancel();
@@ -1776,6 +1779,13 @@ impl eframe::App for App {
                                     return;
                                 }
                             }
+                            if !self.rule_toggles_open
+                                && !self.backup_open
+                                && self.readings.is_none()
+                                && b.show_logout(ui, english)
+                            {
+                                return;
+                            }
                             let Some(v) = &b.view else { return };
                             if !self.rule_toggles_open
                                 && !self.backup_open
@@ -1923,6 +1933,7 @@ impl eframe::App for App {
         if !self.drawer {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics.close();
+                b.logout_review = None;
             }
             self.about = Default::default();
             self.obs_pane = Default::default();
@@ -2638,6 +2649,26 @@ mod navigation_tests {
     }
 
     #[cfg(all(windows, feature = "qa-fixtures"))]
+    fn click_settings_control(app: &mut App, ctx: &egui::Context, label: &str) {
+        let (_, pos) = scene_frame_at(app, ctx, vec![], Some(label));
+        for pressed in [true, false] {
+            scene_frame(
+                app,
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[cfg(all(windows, feature = "qa-fixtures"))]
     #[test]
     fn saved_room_connection_control_requires_finished_current_account() {
         use danmakuvoice_engine::{bilibili::BiliSession, storage::DataStore};
@@ -2700,28 +2731,14 @@ mod navigation_tests {
             let b = app.bridge.as_ref().unwrap();
             assert!(b.room.is_none() && b.room_cancel.is_none());
             let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert_eq!(labels.iter().any(|s| s == "退出这个账号"), account);
             assert_eq!(
                 labels.iter().any(|s| s == "扫码更换或重新核验账号"),
                 account
             );
             if account {
                 for label in ["扫码更换或重新核验账号", "返回设置"] {
-                    let (_, pos) = scene_frame_at(&mut app, &ctx, vec![], Some(label));
-                    for pressed in [true, false] {
-                        scene_frame(
-                            &mut app,
-                            &ctx,
-                            vec![
-                                egui::Event::PointerMoved(pos),
-                                egui::Event::PointerButton {
-                                    pos,
-                                    button: egui::PointerButton::Primary,
-                                    pressed,
-                                    modifiers: egui::Modifiers::NONE,
-                                },
-                            ],
-                        );
-                    }
+                    click_settings_control(&mut app, &ctx, label);
                     let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
                     if label == "扫码更换或重新核验账号" {
                         assert!(labels.iter().any(|s| s == "开始哔哩哔哩登录"));
@@ -2740,22 +2757,7 @@ mod navigation_tests {
                 // Simulate clicking a frame rendered before a settings revision change.
                 // The controller must refuse this request before starting any transport.
                 app.bridge.as_mut().unwrap().view.as_mut().unwrap().revision += 1;
-                let (_, pos) = scene_frame_at(&mut app, &ctx, vec![], Some("连接直播间 77"));
-                for pressed in [true, false] {
-                    scene_frame(
-                        &mut app,
-                        &ctx,
-                        vec![
-                            egui::Event::PointerMoved(pos),
-                            egui::Event::PointerButton {
-                                pos,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                    );
-                }
+                click_settings_control(&mut app, &ctx, "连接直播间 77");
                 let bridge = app.bridge.as_mut().unwrap();
                 assert!(bridge.room_cancel.is_some());
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -2767,8 +2769,54 @@ mod navigation_tests {
                 assert!(bridge.error.as_deref().unwrap().contains("重新确认"));
                 assert!(!bridge.entered && bridge.room.is_none() && bridge.room_cancel.is_none());
             }
+            if account {
+                // A rejected reconnect schedules a fresh view. Drain it before opening the review.
+                let until = Instant::now() + Duration::from_secs(3);
+                loop {
+                    scene_frame(&mut app, &ctx, vec![]);
+                    if !app.bridge.as_ref().unwrap().pending {
+                        break;
+                    }
+                    assert!(Instant::now() < until);
+                }
+                for label in ["退出这个账号", "取消", "退出这个账号", "确认退出账号"]
+                {
+                    click_settings_control(&mut app, &ctx, label);
+                    if label == "退出这个账号" {
+                        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                        assert!(labels.iter().any(|s| s == "UID 11"));
+                        assert!(labels.iter().any(|s| s == "将清除本机保存的账号凭据。"));
+                        assert!(!app.bridge.as_ref().unwrap().pending);
+                    }
+                }
+                let until = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+                    if app
+                        .bridge
+                        .as_ref()
+                        .unwrap()
+                        .view
+                        .as_ref()
+                        .unwrap()
+                        .onboarding
+                        .account_uid()
+                        .is_none()
+                    {
+                        assert!(
+                            !labels
+                                .iter()
+                                .any(|s| s == "连接直播间 77" || s == "退出这个账号")
+                        );
+                        break;
+                    }
+                    assert!(Instant::now() < until, "{labels:?}");
+                }
+            }
             drop(app);
             cleanup.finish(Duration::from_secs(3)).unwrap();
+            let store = DataStore::open(&path).unwrap();
+            assert_eq!(store.load_bili_session().unwrap().is_none(), account);
         }
     }
 
