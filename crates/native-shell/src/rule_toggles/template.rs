@@ -481,4 +481,147 @@ mod tests {
         let mut full = Draft::new(&"a".repeat(MAX_DRAFT_CHARS), 3);
         assert_eq!(full.insert_token("{message}"), None);
     }
+
+    async fn persisted_rules(core: &OfflinePreview) -> serde_json::Value {
+        let backup = core.export_configuration_preview().await.unwrap();
+        let bytes = std::fs::read(backup.path()).unwrap();
+        let mut export: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        export["rules"].take()
+    }
+
+    async fn verify_legacy_template(kind: RuleTemplate, legacy_default: &str, text: &str) {
+        let core = OfflinePreview::open().unwrap();
+        let initial = core.snapshot_since(None).unwrap();
+        let key = kind.key();
+        assert_eq!(initial["rules"]["templates"][key], legacy_default);
+
+        // Seed every other field distinctly so a global reset cannot look correct.
+        let mut seed = RulePanelEdit {
+            revision: initial["config_revision"].as_u64().unwrap(),
+            gift_minimum: Some(12.0),
+            ..Default::default()
+        };
+        for other in RuleTemplate::ALL.into_iter().filter(|&other| other != kind) {
+            *seed.template_mut(other) = Some(format!("保留 {}：{{user_name}}", other.key()));
+        }
+        let before = core.edit_event_rules(seed).await.unwrap();
+        let revision = before["config_revision"].as_u64().unwrap();
+        let edit = |revision, text| {
+            let mut edit = RulePanelEdit {
+                revision,
+                ..Default::default()
+            };
+            *edit.template_mut(kind) = Some(text);
+            edit
+        };
+
+        for newline in ["\r", "\n"] {
+            let mut form = Form::new();
+            form.kind = kind;
+            form.type_text(legacy_default, revision, text);
+            let ime = [
+                ImeEvent::Preedit {
+                    text: "候选".into(),
+                    active_range_chars: None,
+                },
+                ImeEvent::Commit(newline.into()),
+            ];
+            for event in ime {
+                assert!(
+                    form.frame(legacy_default, revision, true, vec![Event::Ime(event)])
+                        .is_none()
+                );
+            }
+            assert!(form.draft.as_ref().unwrap().composing);
+            for action in [Control::Save, Control::Reset, Control::Reload] {
+                assert!(
+                    form.click(legacy_default, revision, true, action)
+                        .is_empty()
+                );
+            }
+            assert_eq!(form.draft.unwrap().text, legacy_default);
+        }
+        assert_eq!(persisted_rules(&core).await, before["rules"]);
+
+        let mut stale = Form::new();
+        stale.kind = kind;
+        stale.type_text(legacy_default, revision, "较早的草稿");
+
+        let mut current = Form::new();
+        current.kind = kind;
+        current.type_text(legacy_default, revision, text);
+        let mut saved = current.click(legacy_default, revision, true, Control::Save);
+        assert_eq!(saved, [text]);
+        let after = core
+            .edit_event_rules(edit(revision, saved.pop().unwrap()))
+            .await
+            .unwrap();
+        let mut expected = before["rules"].clone();
+        expected["templates"][key] = text.into();
+        assert_eq!(after["rules"], expected);
+        assert_eq!(persisted_rules(&core).await, expected);
+
+        let newer = after["config_revision"].as_u64().unwrap();
+        for action in [Control::Save, Control::Reset] {
+            assert!(stale.click(text, newer, true, action).is_empty());
+        }
+        assert_eq!(stale.draft.as_ref().unwrap().text, "较早的草稿");
+        assert!(
+            core.edit_event_rules(edit(revision, "旧写入".into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(persisted_rules(&core).await, expected);
+        assert!(stale.click(text, newer, true, Control::Reload).is_empty());
+        assert_eq!(stale.draft.as_ref().unwrap().text, text);
+
+        let mut reset = stale.click(text, newer, true, Control::Reset);
+        assert_eq!(reset, [legacy_default]);
+        let restored = core
+            .edit_event_rules(edit(newer, reset.pop().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(restored["rules"], before["rules"]);
+        assert_eq!(persisted_rules(&core).await, before["rules"]);
+    }
+
+    #[tokio::test]
+    async fn gift_template_preserves_legacy_contract() {
+        verify_legacy_template(
+            RuleTemplate::Gift,
+            "\"{user_name}\"赠送了{gift_num}个{gift_name}",
+            "{user_name}：\n{gift_name} × {gift_num}，{price} 元",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn super_chat_template_preserves_legacy_contract() {
+        verify_legacy_template(
+            RuleTemplate::SuperChat,
+            "\"{user_name}\"发送了一条醒目留言，他说\"{message}\"",
+            "{user_name}的醒目留言（{price} 元）：\n{message}",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn guard_template_preserves_legacy_contract() {
+        verify_legacy_template(
+            RuleTemplate::Guard,
+            "感谢\"{user_name}\"赠送的{guard_name}",
+            "欢迎{user_name}成为{guard_name}",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn entry_template_preserves_legacy_contract() {
+        verify_legacy_template(
+            RuleTemplate::Entry,
+            "{user_name}进入了直播间",
+            "欢迎回来，{{{user_name}}}",
+        )
+        .await;
+    }
 }
