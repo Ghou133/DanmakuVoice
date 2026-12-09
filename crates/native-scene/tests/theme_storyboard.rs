@@ -118,3 +118,32 @@ fn theme_reveal_storyboard_uses_the_click_origin_and_retires_both_directions() {
         }
     }
 }
+
+#[test]
+fn once_the_reveal_contains_the_window_use_the_target_mesh_verbatim() {
+    let origin = pos2(850., 123.);
+    for night in [false, true] {
+        let from = Scene {
+            night,
+            ..Default::default()
+        };
+        let to = Scene {
+            night: !night,
+            ..from
+        };
+        let partial = transition(from, to, origin, 237.5);
+        let full = transition(from, to, origin, 800.);
+        let target = scene(to);
+        eprintln!(
+            "night={night}: partial={} full={} target={}",
+            partial[1].vertices.len(),
+            full[1].vertices.len(),
+            target[0].vertices.len()
+        );
+        assert_eq!(full.len(), 2);
+        assert!(
+            full[1] == target[0],
+            "the fully revealed frame need not reclip or expand any geometry"
+        );
+    }
+}

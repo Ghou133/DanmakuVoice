@@ -32,6 +32,22 @@ fn append(out: &mut Mesh, polygon: &[Vertex]) {
         out.indices.extend([k, k + n, k + n + 1]);
     }
 }
+// Conservative interior of the actual polygon, not its larger bounding circle.
+fn inradius_squared(rad: f32) -> f32 {
+    (rad * (std::f32::consts::PI / circle().len() as f32).cos()).powi(2)
+}
+fn covers_window(r: Rect, center: Pos2, rad: f32) -> bool {
+    // The farthest rectangle corner has the farthest x AND y difference.
+    // A convex polygon containing all four corners contains the clipped window.
+    let dx = (center.x - r.left())
+        .abs()
+        .max((center.x - r.right()).abs());
+    let dy = (center.y - r.top())
+        .abs()
+        .max((center.y - r.bottom()).abs());
+    dx * dx + dy * dy <= inradius_squared(rad)
+}
+
 fn reveal_mesh(src: &Mesh, center: Pos2, rad: f32) -> Mesh {
     let mut out = Mesh::default();
     if rad <= 0. {
@@ -39,10 +55,13 @@ fn reveal_mesh(src: &Mesh, center: Pos2, rad: f32) -> Mesh {
     }
     let rim = Rect::from_center_size(center, egui::Vec2::splat(rad * 2.));
     let circle = circle();
-    let in2 = (rad * (std::f32::consts::PI / circle.len() as f32).cos()).powi(2);
+    let in2 = inradius_squared(rad);
     let inside = |p: Pos2| (p - center).length_sq() <= in2;
     let mut old = Vec::with_capacity(circle.len() + 3);
     let mut new = Vec::with_capacity(circle.len() + 3);
+    // Interior triangles keep the original index sharing. Avoid even allocating
+    // the index map while a tiny reveal contains no complete source triangles.
+    let mut remap = Vec::<u32>::new();
     for tri in src.triangles() {
         let a = src.vertices[tri[0] as usize];
         let b = src.vertices[tri[1] as usize];
@@ -50,7 +69,17 @@ fn reveal_mesh(src: &Mesh, center: Pos2, rad: f32) -> Mesh {
         // Whole triangles are frequent; only geometry crossing the moving rim
         // is actually polygon-clipped against its 48 bounding half-planes.
         if [a, b, c].iter().all(|v| inside(v.pos)) {
-            append(&mut out, &[a, b, c]);
+            if remap.is_empty() {
+                remap.resize(src.vertices.len(), u32::MAX);
+            }
+            for (i, vertex) in tri.into_iter().zip([a, b, c]) {
+                let slot = &mut remap[i as usize];
+                if *slot == u32::MAX {
+                    *slot = out.vertices.len() as u32;
+                    out.vertices.push(vertex);
+                }
+                out.indices.push(*slot);
+            }
             continue;
         }
         let mut bb = Rect::from_two_pos(a.pos, b.pos);
@@ -108,7 +137,14 @@ pub fn paint_theme_transition(
     if age_secs > 0. && r.is_finite() && r.is_positive() && origin.is_finite() {
         let radius = r.width().max(r.height()) * 1.6 * tween(age_secs / 0.95);
         let dst = build(r, Layout::new(r, to.deep), to);
-        let masked = reveal_mesh(&dst, origin, radius);
+        // We still paint over the same base and use the same scissor. Geometry
+        // beyond the window cannot affect the frame; no clipping is needed
+        // once the inscribed reveal entirely covers the window.
+        let masked = if covers_window(r, origin, radius) {
+            dst
+        } else {
+            reveal_mesh(&dst, origin, radius)
+        };
         if !masked.indices.is_empty() {
             p.with_clip_rect(r).add(Shape::mesh(masked));
         }
@@ -118,6 +154,45 @@ pub fn paint_theme_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_reveal_rejects_bounding_circle_false_positives_and_respects_offset() {
+        // Point the farthest corner between two polygon vertices. A test
+        // against the outer circle alone would reveal a sliver too soon.
+        let origin = egui::pos2(40., 20.);
+        let angle = std::f32::consts::PI / circle().len() as f32;
+        let r = Rect::from_min_size(origin, egui::vec2(100., 100. * angle.tan()));
+        let corner_radius = (r.max - origin).length();
+        assert!(!covers_window(r, origin, corner_radius));
+        assert!(covers_window(r, origin, corner_radius + 1.));
+        assert!(!covers_window(
+            r,
+            origin - egui::vec2(30., 0.),
+            corner_radius + 1.
+        ));
+    }
+
+    #[test]
+    fn inside_triangles_keep_shared_vertices_and_original_draw_order() {
+        let mut m = Mesh::default();
+        m.add_colored_rect(
+            Rect::from_min_max(egui::pos2(-3., -3.), egui::pos2(3., 3.)),
+            egui::Color32::WHITE,
+        );
+        let out = reveal_mesh(&m, egui::Pos2::ZERO, 6.);
+        assert_eq!(
+            out.vertices.len(),
+            m.vertices.len(),
+            "do not expand indexed quads"
+        );
+        for (a, b) in m.triangles().zip(out.triangles()) {
+            assert_eq!(
+                a.map(|i| m.vertices[i as usize]),
+                b.map(|i| out.vertices[i as usize])
+            );
+        }
+        assert_eq!(out.indices.len(), m.indices.len());
+    }
+
     #[test]
     fn clipped_triangles_never_escape_reveal() {
         let mut m = Mesh::default();
