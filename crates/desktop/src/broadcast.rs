@@ -137,7 +137,32 @@ struct ObsRequest {
     cancel: CancellationToken,
 }
 
+pub fn normalize_obs_settings(settings: ObsSettings) -> ObsSettings {
+    ObsSettings {
+        host: settings.host.trim().to_owned(),
+        executable: settings
+            .executable
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty()),
+        ..settings
+    }
+}
+
 impl super::Controller {
+    pub(super) fn persist_obs_settings(&mut self, settings: ObsSettings) -> Result<(), String> {
+        self.store.save_obs_settings(&settings).map_err(display)?;
+        // Only the address decides what the connection status describes. Turning
+        // broadcast sync on or off stops its pending work; choosing the program or
+        // auto-launch changes nothing that is running.
+        if self.obs_settings.host != settings.host || self.obs_settings.port != settings.port {
+            self.invalidate_obs_activity(true);
+        } else if self.obs_settings.enabled != settings.enabled {
+            self.cancel_obs_activity();
+        }
+        self.obs_settings = settings;
+        Ok(())
+    }
+
     fn owns_overlay_endpoint(&self) -> Result<bool, String> {
         let saved = self.store.load_overlay_settings().map_err(display)?;
         Ok(saved.enabled == self.overlay_settings.enabled
@@ -678,24 +703,7 @@ impl Application {
             merged[key] = value.clone();
         }
         let edited: ObsSettings = serde_json::from_value(merged).map_err(|_| invalid())?;
-        let settings = ObsSettings {
-            host: edited.host.trim().to_owned(),
-            executable: edited
-                .executable
-                .map(|path| path.trim().to_owned())
-                .filter(|path| !path.is_empty()),
-            ..edited
-        };
-        state.store.save_obs_settings(&settings).map_err(display)?;
-        // Only the address decides what the connection status describes. Turning
-        // broadcast sync on or off stops its pending work; choosing the program or
-        // auto-launch changes nothing that is running.
-        if state.obs_settings.host != settings.host || state.obs_settings.port != settings.port {
-            state.invalidate_obs_activity(true);
-        } else if state.obs_settings.enabled != settings.enabled {
-            state.cancel_obs_activity();
-        }
-        state.obs_settings = settings;
+        state.persist_obs_settings(normalize_obs_settings(edited))?;
         drop(state);
         // Re-detect after a choice changes, e.g. OBS was installed meanwhile.
         let detected = detect_obs();

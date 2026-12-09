@@ -17,6 +17,7 @@ pub struct View {
     pub muted: bool,
     pub speech: bool,
     pub revision: u64,
+    pub obs_settings: danmakuvoice::preview_obs::ObsSettings,
     pub voices: crate::voices::VoicePanel,
     #[cfg(feature = "qa-fixtures")]
     pub demo_preset: Option<crate::voice_edit::Fields>,
@@ -57,6 +58,8 @@ impl View {
             history: crate::history::HistoryHead::read(&v)?,
             readings: crate::readings::ReadingsView::read(&v)?,
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
+            obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
+                .map_err(|_| "无 OBS 设置字段")?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
         }))
     }
@@ -86,6 +89,7 @@ fn retain_backup(
 
 enum Command {
     Diagnostics,
+    Obs(danmakuvoice::preview_obs::ObsSettingsEdit),
     Backup,
     PrepareRestore(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
@@ -288,6 +292,11 @@ impl Bridge {
                         };
                         send(Reply::Preset { receipt, view });
                     }
+                    Command::Obs(edit) => send(Reply::View(
+                        runtime
+                            .block_on(controller.edit_obs_settings(edit))
+                            .and_then(View::read),
+                    )),
                     Command::DefaultPreset(edit) => send(Reply::View(
                         runtime
                             .block_on(controller.select_default_preset(edit))
@@ -475,6 +484,10 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
+    pub fn save_obs(&mut self, edit: danmakuvoice::preview_obs::ObsSettingsEdit) {
+        self.queue_change(Command::Obs(edit));
+    }
+
     pub fn select_default_preset(
         &mut self,
         edit: danmakuvoice::preview_presets::DefaultPresetEdit,

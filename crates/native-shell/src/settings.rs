@@ -293,6 +293,7 @@ mod tests {
             muted: false,
             speech: false,
             revision: 1,
+            obs_settings: Default::default(),
             voices: Default::default(),
             rule_toggles: Default::default(),
             readings: Default::default(),

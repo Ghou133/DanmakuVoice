@@ -33,6 +33,7 @@ mod native_login_trial_host;
 mod native_login_trial_view;
 #[cfg(feature = "native-receive-trial")]
 mod native_receive_trial_view;
+mod obs_settings;
 mod onboarding;
 #[cfg(feature = "qa-fixtures")]
 mod overlay_preview;
@@ -293,6 +294,7 @@ struct App {
     backup_open: bool,
     rule_toggles_open: bool,
     backup_pane: backup::BackupPane,
+    obs_pane: obs_settings::ObsPane,
     readings: Option<readings::ReadingsPane>,
     first_snapshot: bool,
     reduced: bool,
@@ -1258,6 +1260,26 @@ impl eframe::App for App {
                         {
                             if !self.rule_toggles_open
                                 && !self.backup_open
+                                && self.guide.is_none()
+                                && self.readings.is_none()
+                            {
+                                let was_open = self.obs_pane.is_open();
+                                if let Some(edit) = self.obs_pane.show(
+                                    ui,
+                                    &v.obs_settings,
+                                    v.revision,
+                                    english,
+                                    !b.pending,
+                                ) {
+                                    b.save_obs(edit);
+                                    return;
+                                }
+                                if was_open || self.obs_pane.is_open() {
+                                    return;
+                                }
+                            }
+                            if !self.rule_toggles_open
+                                && !self.backup_open
                                 && self.readings.is_none()
                                 && self.guide.is_none()
                                 && ui.button(tr("播报规则", "Announcement rules")).clicked()
@@ -1398,6 +1420,7 @@ impl eframe::App for App {
             if let Some(b) = &mut self.bridge {
                 b.diagnostics = None;
             }
+            self.obs_pane = Default::default();
             self.guide = None;
             self.readings = None;
             self.rule_toggles_open = false;
@@ -1866,6 +1889,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 backup_open: false,
                 rule_toggles_open: false,
                 backup_pane: Default::default(),
+                obs_pane: Default::default(),
                 readings: None,
                 first_snapshot: false,
                 reduced: false,
@@ -1935,6 +1959,7 @@ mod navigation_tests {
             backup_open: false,
             rule_toggles_open: false,
             backup_pane: Default::default(),
+            obs_pane: Default::default(),
             readings: None,
             first_snapshot: false,
             reduced: true,
