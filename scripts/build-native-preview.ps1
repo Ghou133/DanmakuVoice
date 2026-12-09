@@ -42,7 +42,7 @@ try {
     # handling of a null environment value to remove an override.
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
     $env:CARGO_ENCODED_RUSTFLAGS = if ($UseDynamicCrt) { '' } else { @('-C', 'target-feature=+crt-static') -join [char]0x1f }
-    $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '--target', $target)
+    $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '-p', 'danmakuvoice-doubao-auth-window', '--target', $target)
     if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
     elseif ($NativeLoginTrial) { $flags += @('--no-default-features', '--features', 'native-login-trial') }
     elseif ($NativeReceiveTrial) { $flags += @('--no-default-features', '--features', 'native-receive-trial') }
@@ -56,10 +56,20 @@ try {
     if ((Get-CleanCommit) -cne $commit) { throw 'The build source changed while Cargo ran.' }
     $exe = Join-Path (Join-Path (Join-Path $targetDir $target) 'release') 'danmakuvoice-native.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected Windows preview binary is missing.' }
+    $authName = 'danmakuvoice_doubao_auth_window.dll'
+    $authDll = Join-Path (Split-Path -Parent $exe) $authName
+    if (-not (Test-Path -LiteralPath $authDll -PathType Leaf)) { throw 'Expected official sign-in component is missing.' }
     New-Item -ItemType Directory -Path $output | Out-Null
     $deliveredExe = Join-Path $output 'DanmakuVoice-native-preview.exe'
     [IO.File]::Copy($exe, $deliveredExe, $false)
+    $deliveredAuth = Join-Path $output $authName
+    [IO.File]::Copy($authDll, $deliveredAuth, $false)
     $stamp = [ordered]@{
+        officialSignInWindow = [ordered]@{
+            file = $authName
+            sha256 = (Get-FileHash -LiteralPath $deliveredAuth -Algorithm SHA256).Hash.ToLowerInvariant()
+            bytes = (Get-Item -LiteralPath $deliveredAuth).Length
+        }
         kind = if ($QaFixtures) {
             'Internal synthetic QA build, not a Store release candidate or upgrade'
         } elseif ($NativeLoginTrial) {

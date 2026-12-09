@@ -193,8 +193,10 @@ try {
     Push-Location $sourceRoot
     try {
         $featureArgs = if ($NativeReceiveTrial) { @('--no-default-features', '--features', 'native-receive-trial') } else { @() }
+        $packages = @('-p', $packageName)
+        if ($native) { $packages += @('-p', 'danmakuvoice-doubao-auth-window') }
         & $cargoPath --config (Join-Path $scratch 'config.toml') build --offline --locked --release `
-            --target x86_64-pc-windows-msvc -p $packageName @featureArgs
+            --target x86_64-pc-windows-msvc @packages @featureArgs
         if ($LASTEXITCODE -ne 0) { throw "Locked Cargo build failed: $LASTEXITCODE" }
     } finally {
         Pop-Location
