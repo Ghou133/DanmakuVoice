@@ -21,6 +21,36 @@ pub struct NativeRoomSession {
     generation: u64,
 }
 
+/// The account and receiving session shown when the user requested sign-out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeLogout {
+    pub uid: u64,
+    pub revision: u64,
+    pub session: Option<NativeRoomSession>,
+}
+
+impl NativeLogout {
+    pub(super) fn check(&self, state: &Controller) -> Result<(), String> {
+        if !state.saved_account_qr
+            || state.shutdown.is_cancelled()
+            || state.stopping
+            || state.connecting
+            || state.bili_user_id != Some(self.uid)
+            || state.config_snapshot.is_none()
+            || state.config_revision != self.revision
+            || self.session.map(|s| s.generation)
+                != state.live.as_ref().map(|_| state.live_generation)
+            || state
+                .native_bili_qr
+                .as_ref()
+                .is_some_and(|slot| !slot.status.terminal())
+        {
+            return Err("账号、接收会话或设置已变化，请重新确认".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeRoomFrame {
     pub session: NativeRoomSession,
@@ -98,6 +128,26 @@ pub(super) async fn start_transport(
 }
 
 impl crate::OfflinePreview {
+    pub fn current_account_session(&self) -> Result<Option<NativeRoomSession>, String> {
+        let state = self.app.lock()?;
+        Ok(state.live.as_ref().map(|_| NativeRoomSession {
+            profile: self.instance_id,
+            generation: state.live_generation,
+        }))
+    }
+
+    pub async fn logout_account(&self, reviewed: NativeLogout) -> Result<(), String> {
+        if reviewed
+            .session
+            .is_some_and(|s| s.profile != self.instance_id)
+        {
+            return Err("接收会话已变化，请重新确认".into());
+        }
+        let _changes = self.changes.lock().await;
+        let _transition = self.app.begin_reconfiguration()?;
+        self.app.logout_bili(Some(reviewed)).await
+    }
+
     pub async fn enter_account_room(
         &self,
         entry: NativeRoomEntry,

@@ -1430,26 +1430,8 @@ impl Application {
             }
             "bili.logout" => {
                 confirmed(&payload)?;
-                {
-                    let mut state = self.lock()?;
-                    state.suspend_broadcast_observation(broadcast_sessions::observed_now())?;
-                    state.broadcast.invalidate();
-                    state.moderation.invalidate();
-                    state.chat_send.invalidate();
-                }
-                self.stop(false).await?;
-                let mut state = self.lock()?;
-                state.cancel_qr();
-                state.store.clear_bili_session().map_err(display)?;
-                state.broadcast.invalidate();
-                state.moderation.invalidate();
-                state.chat_send.invalidate();
-                state.bili_user_id = None;
-                state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
-                state.overlay_broadcast_observation = None;
-                state.bili_profile = None;
-                state.bili_profile_epoch = state.bili_profile_epoch.wrapping_add(1);
-                state.save_preferences()?;
+                let _transition = self.begin_reconfiguration()?;
+                self.logout_bili(None).await?;
             }
             "connections.clear_credential" => {
                 confirmed(&payload)?;
@@ -1941,6 +1923,46 @@ impl Application {
         state.status = String::new();
         state.status_error = false;
         Ok(Value::Null)
+    }
+}
+
+impl Application {
+    async fn logout_bili(&self, reviewed: Option<native_room::NativeLogout>) -> Result<(), String> {
+        {
+            let mut state = self.lock()?;
+            if let Some(reviewed) = reviewed {
+                reviewed.check(&state)?;
+            }
+            state.suspend_broadcast_observation(broadcast_sessions::observed_now())?;
+            state.cancel_qr();
+            state.broadcast.invalidate();
+            state.moderation.invalidate();
+            state.chat_send.invalidate();
+        }
+        self.stop(false).await?;
+        let mut state = self.lock()?;
+        let mut prefs = state.prefs.clone();
+        prefs.authenticated = true;
+        state
+            .store
+            .with_savepoint(|store| {
+                store.clear_bili_session()?;
+                store.save_desktop_preferences(&prefs)
+            })
+            .map_err(display)?;
+        state.prefs = prefs;
+        state.config_snapshot = None;
+        state.bili_user_id = None;
+        state.bili_profile = None;
+        state.bili_profile_epoch = state.bili_profile_epoch.wrapping_add(1);
+        state.last_live = LiveSnapshot::default();
+        state.carried_events.clear();
+        state.live_history = danmakuvoice_engine::live_history::LiveHistory::default();
+        state.overlay_broadcast_observation = None;
+        state.broadcast.invalidate();
+        state.moderation.invalidate();
+        state.chat_send.invalidate();
+        Ok(())
     }
 }
 

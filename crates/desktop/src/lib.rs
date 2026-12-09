@@ -30,7 +30,7 @@ pub use app::native_bili_qr::{
     NativeReceiveTrial, NativeReceiveView, NativeReceiveWatch, NativeSealedHistory,
 };
 pub use app::native_room::{
-    NativeRoomEntry, NativeRoomFrame, NativeRoomSession, NativeRoomUpdates,
+    NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomSession, NativeRoomUpdates,
 };
 pub use app::preview_bindings;
 pub use app::preview_models;
