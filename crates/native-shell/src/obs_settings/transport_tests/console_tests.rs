@@ -314,3 +314,40 @@ fn repeated_face_challenge_after_verified_resume_waits_for_manual_action() {
         1
     );
 }
+
+#[test]
+fn native_start_preserves_an_active_obs_output_and_its_destination() {
+    let platform = Platform::open(|path, _| match path {
+        "/room/v1/Room/startLive" => ready(),
+        p => common(p, false),
+    });
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let obs = listener.local_addr().unwrap().port();
+    let requests = thread::spawn(move || serve(listener, vec![Exchange::Simple, Exchange::Simple]));
+    let mut w = enter_console(platform.port, obs);
+    let view = w.bridge.view.as_ref().unwrap();
+    w.bridge.save_obs(ObsSettingsEdit {
+        revision: view.revision,
+        settings: ObsSettings {
+            auto_launch: false,
+            ..view.obs_settings.clone()
+        },
+    });
+    w.wait();
+    w.click("开播");
+    w.wait();
+    assert!(
+        w.locate("已开播。OBS 正在推流，已保留原推流设置。")
+            .is_some()
+    );
+    let calls = requests.join().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["GetStreamStatus", "GetStreamStatus"]
+    );
+    w.finish();
+    assert_eq!(platform.finish(), ["/room/v1/Room/startLive"]);
+}

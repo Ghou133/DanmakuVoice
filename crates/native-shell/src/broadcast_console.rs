@@ -116,7 +116,16 @@ impl ConsolePane {
                         if next.live { "开" } else { "下" }
                     )
                 } else if let Some(outcome) = value["obs"]["outcome"].as_str() {
-                    format!("OBS · {outcome}")
+                    match outcome {
+                        "already_streaming" => "已开播。OBS 正在推流，已保留原推流设置。",
+                        "started" => "已开播，OBS 已开始推流。",
+                        "starting" => "已开播，OBS 正在启动推流。",
+                        "stopped" => "已下播，OBS 已停止推流。",
+                        "stopping" => "已下播，OBS 正在停止推流。",
+                        "not_streaming" => "已下播，OBS 未在推流。",
+                        _ => "已更新开播台",
+                    }
+                    .into()
                 } else {
                     "已更新开播台".into()
                 }
