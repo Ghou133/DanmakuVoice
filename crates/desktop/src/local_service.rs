@@ -844,8 +844,12 @@ pub(crate) mod tests {
                 .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW);
             let mut grandchild = grandchild.spawn().unwrap();
-            let marker = std::env::var_os("DANMAKUVOICE_PROCESS_MARKER").unwrap();
-            std::fs::write(marker, grandchild.id().to_string()).unwrap();
+            let marker = PathBuf::from(std::env::var_os("DANMAKUVOICE_PROCESS_MARKER").unwrap());
+            // The observer opens the marker as soon as it exists. Publish it
+            // only after writing the complete PID.
+            let pending = marker.with_extension("pending");
+            std::fs::write(&pending, grandchild.id().to_string()).unwrap();
+            std::fs::rename(pending, marker).unwrap();
             grandchild.wait().unwrap();
             return;
         }
