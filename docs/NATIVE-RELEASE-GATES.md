@@ -3,6 +3,31 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 空配置 Windows x64 内部试用包 4ecd56c
+
+源码提交为 `4ecd56cfab8566a7670d0ed617cd1202ddfdca63`。以下文件均位于 `E:/AITTS/DanmakuVoice-next-evidence/roll-20261210-010922/trial-x64`。解压 Windows 包后运行 `启动弹幕语音.cmd`。普通主窗使用 Rust/GPU，豆包网页登录由用户主动打开时才加载独立组件。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| DanmakuVoice-native-4ecd56c-win-x64.zip | cde20de58c3026a173566328b2d682c190b8a0b282d4913a107fb58d822f3df3 |
+| preview/DanmakuVoice-native-preview.exe | f74b97210aeaacd618463f8e0b11cf108febef567489805b17e59bf2125ba2fb |
+| preview/danmakuvoice_doubao_auth_window.dll | 1ca37a92e5135337ca35843f3d6ef4071d5b3c099d3632baee0b6a9f68a885ef |
+| DanmakuVoice-4ecd56c-source.zip | f367d38d0c5b64fe5cc4ec11c0a68f343cf8c8c91ee9bcdb0fb41deacc0f810a |
+
+源码核查覆盖 429 个 Git 文件、680 份锁定依赖归档、3 份 FFmpeg 材料及 17 份固定许可补充件。空 Cargo 缓存离线重建得到的 EXE 和授权 DLL 均通过 x64 PE 检查。重建的二进制哈希与原构建有差异，完整摘要和导入、导出信息保存在 `pe.json`。两套程序分别通过素材核查及四次临时档案启动，见 `delivery.json`。
+
+| 实际运行范围 | 通过 | 失败 | 忽略 |
+| --- | ---: | ---: | ---: |
+| 17 组安全隔离回归 | 490 | 0 | 5 |
+| 全工作区统一 Cargo 回归 | 971 | 0 | 14 |
+| 逐包 Cargo 回归 | 962 | 0 | 14 |
+| Release TTS 解码和内存音频回归 | 30 | 0 | 0 |
+| 桌面 JavaScript 回归 | 208 | 0 | 0 |
+
+统一回归和逐包回归包含重复用例，分别计数。`fmt`、全工作区及混合功能严格 Clippy 均通过。主窗普通依赖图核对了 222 项。发行许可门槛仍有缺项：主窗材料清单的 253 个包中，15 个缺少已核实版本的上游许可原文；独立授权 DLL 清单的 191 个包中，WebView2 Loader SDK 缺少分发材料。原始结果见 `main-materials.json` 和 `auth-materials.json`。
+
+外部验收需要本人提供对应环境：真实账号与直播间用于平台权限、收发及重连；授权音源和声卡用于听感与设备切换；OBS 浏览器源用于合成画面与性能；Windows 中文输入法、混合 DPI 显示器和实际安装身份用于系统交互验收。
+
 ## 702d2a4 整合回归与发行材料
 
 证据根目录为 E:/AITTS/DanmakuVoice-next-evidence/roll-20261210-010922。union8/safe/result.json 验证干净源码、17 个离线套件、486 项通过、0 项失败和 5 项忽略；union8/mixed2.log 的严格 Clippy 通过。union7/workspace/manifest.json 和各包日志归属于 f75e686，955 项通过、0 项失败、14 项忽略。原先出现 Win32 1314 的用例仍保留原断言和旧日志。
