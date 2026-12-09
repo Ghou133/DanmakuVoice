@@ -1113,6 +1113,7 @@ impl Application {
         } else {
             state.status.clone()
         };
+        let show_doubao_status = !state.isolated_preview || state.saved_account_qr;
         let dynamic = json!({
             "live_history": state.live_history.stats(),
             "config_revision": state.config_revision,
@@ -1132,8 +1133,8 @@ impl Application {
             "network_disabled":state.network_disabled,
             // The saved Doubao login still exists but the service rejected or paused it;
             // settings offer a new QR login or manual resume until resolved.
-            "doubao_login_expired": !state.isolated_preview && dobao::DoubaoClient::login_rejected(),
-            "doubao_pause_reason": (!state.isolated_preview)
+            "doubao_login_expired": show_doubao_status && dobao::DoubaoClient::login_rejected(),
+            "doubao_pause_reason": show_doubao_status
                 .then(dobao::DoubaoClient::process_pause_reason)
                 .flatten()
                 .map(dobao::DoubaoPauseReason::as_str),

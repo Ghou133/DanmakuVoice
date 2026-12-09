@@ -99,6 +99,7 @@ enum Command {
     EnterRoom(danmakuvoice::NativeRoomEntry, CancellationToken),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
+    ResumeDoubao(u64),
     #[cfg(test)]
     RuntimeHandle(std::sync::mpsc::Sender<tokio::runtime::Handle>),
     LoadModelReference(u64, String),
@@ -659,6 +660,11 @@ impl Bridge {
                                 .and_then(View::read),
                         ));
                     }
+                    Command::ResumeDoubao(revision) => send(Reply::View(
+                        runtime
+                            .block_on(controller.resume_doubao(revision))
+                            .and_then(View::read),
+                    )),
                     Command::Refresh => send(Reply::View(
                         controller.snapshot_since(None).and_then(View::read),
                     )),
@@ -1184,6 +1190,10 @@ impl Bridge {
     ) {
         self.queue_change(Command::DictionaryVoice(edit));
     }
+    pub fn resume_doubao(&mut self, revision: u64) {
+        self.queue_change(Command::ResumeDoubao(revision));
+    }
+
     pub fn audition_lake(&mut self, target: LakeAudition, revision: u64) {
         if self.lake_cancel.is_some() || self.pending {
             return;
@@ -1212,6 +1222,11 @@ impl Bridge {
         };
         self.lake_reply = None;
         self.lake_cancel = None;
+        if result.is_err() {
+            // A provider rejection may have changed the runtime pause status.
+            self.account_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         self.lake_result = Some(result);
     }
     pub fn submit(&mut self, a: PreviewAction) {

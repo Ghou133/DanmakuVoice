@@ -1580,6 +1580,9 @@ impl eframe::App for App {
                         v.speech,
                         v.revision,
                     ) {
+                        Some(voices::VoiceAction::ResumeDoubao(revision)) => {
+                            b.resume_doubao(revision)
+                        }
                         Some(voices::VoiceAction::Audition(target)) => {
                             b.audition_lake(target, v.revision)
                         }
