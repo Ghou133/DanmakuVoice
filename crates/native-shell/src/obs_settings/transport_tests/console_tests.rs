@@ -278,3 +278,39 @@ fn manual_challenge_and_cancel_never_schedule_a_check_or_restart() {
     w.finish();
     assert_eq!(platform.finish(), ["/room/v1/Room/startLive"]);
 }
+
+#[test]
+fn repeated_face_challenge_after_verified_resume_waits_for_manual_action() {
+    let platform = Platform::open(|path, _| match path {
+        "/room/v1/Room/startLive" => face_response(60024, false),
+        "/xlive/app-blink/v1/preLive/IsUserIdentifiedByFaceAuth" => {
+            json!({"code":0,"data":{"is_identified":true}})
+        }
+        p => common(p, false),
+    });
+    let mut w = enter_console(platform.port, 1);
+    w.click("开播");
+    w.wait();
+    thread::sleep(Duration::from_millis(5050));
+    w.frame(vec![]);
+    w.wait();
+    w.frame(vec![]);
+    w.wait();
+    assert!(w.locate("已完成验证，手动重试开播").is_some());
+    thread::sleep(Duration::from_millis(5050));
+    w.frame(vec![]);
+    assert!(!w.bridge.pending);
+    w.finish();
+    let writes = platform.finish();
+    assert_eq!(
+        writes.iter().filter(|p| p.ends_with("startLive")).count(),
+        2
+    );
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|p| p.ends_with("IsUserIdentifiedByFaceAuth"))
+            .count(),
+        1
+    );
+}
