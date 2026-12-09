@@ -1262,18 +1262,21 @@ impl Bridge {
     pub fn profile_clear_control(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
         let tr = |zh, en| if english { en } else { zh };
         let Some(view) = &self.view else { return };
-        if let Some(revision) = self.clear_review {
+        if self.clear_review.is_some() {
             ui.label(tr("将删除当前原生档案的设置、凭据、历史、托管素材和备份。无法撤销。", "Settings, credentials, history, managed assets and backups in this native profile will be deleted. This cannot be undone."));
-            if ui.button(tr("取消", "Cancel")).clicked() || view.revision != revision {
-                self.clear_review = None;
-            } else if ui
-                .add_enabled(
-                    !self.pending,
-                    eframe::egui::Button::new(tr("确认永久清除", "Confirm permanent deletion")),
-                )
-                .clicked()
-            {
-                self.clear_review = None;
+            let cancelled = ui.button(tr("取消", "Cancel")).clicked();
+            if let Some(revision) = crate::clear_review::resolve(
+                &mut self.clear_review,
+                view.revision,
+                cancelled,
+                || {
+                    ui.add_enabled(
+                        !self.pending,
+                        eframe::egui::Button::new(tr("确认永久清除", "Confirm permanent deletion")),
+                    )
+                    .clicked()
+                },
+            ) {
                 self.diagnostics.close();
                 self.queue_change(Command::ClearProfile(revision));
             }

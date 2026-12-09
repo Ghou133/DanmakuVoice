@@ -83,12 +83,7 @@ impl crate::OfflinePreview {
         if !exe.is_absolute() {
             return Err("启动程序路径无效".into());
         }
-        let mut expected = quoted(exe.as_os_str()).map_err(|e| e.to_string())?;
-        expected.extend(" --account-profile".encode_utf16());
-        if let Some(parent) = parent {
-            expected.push(32);
-            expected.extend(quoted(parent.as_os_str()).map_err(|e| e.to_string())?);
-        }
+        let expected = native_command(&exe, parent.as_deref()).map_err(|e| e.to_string())?;
         if expected.len() >= 260 {
             return Err("启动命令超出 Windows Run 长度限制".into());
         }
@@ -121,6 +116,86 @@ impl crate::OfflinePreview {
 }
 
 struct OpenKey(HKEY);
+
+fn native_command(exe: &Path, parent: Option<&Path>) -> io::Result<Vec<u16>> {
+    let mut expected = quoted(exe.as_os_str())?;
+    expected.extend(" --account-profile".encode_utf16());
+    if let Some(parent) = parent {
+        expected.push(32);
+        expected.extend(quoted(parent.as_os_str())?);
+    }
+    Ok(expected)
+}
+
+pub(crate) fn clear_native_run(parent: Option<&Path>) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{CommitTransaction, CreateTransaction},
+        System::Registry::RegOpenKeyTransactedW,
+    };
+    if crate::package::installed_root()?.is_some() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    if !exe
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("danmakuvoice-native.exe"))
+    {
+        return Ok(());
+    }
+    let expected = native_command(&exe, parent).map_err(|error| error.to_string())?;
+    let _guard = NativeRunGuard::acquire()?;
+    let transaction =
+        unsafe { CreateTransaction(ptr::null_mut(), ptr::null_mut(), 0, 0, 0, 0, ptr::null()) };
+    if transaction == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let transaction = NativeRunGuard(transaction);
+    let mut key = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyTransactedW(
+            HKEY_CURRENT_USER,
+            wide_nul(RUN_KEY).as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut key,
+            transaction.0,
+            ptr::null(),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32).to_string());
+    }
+    let key = OpenKey(key);
+    let value = read_key(&key, NATIVE_VALUE, true).map_err(|error| error.to_string())?;
+    remove_exact(&expected, value, || {
+        let status = unsafe { RegDeleteValueW(key.0, wide_nul(NATIVE_VALUE).as_ptr()) };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32).to_string());
+        }
+        drop(key);
+        if unsafe { CommitTransaction(transaction.0) } == 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    })
+}
+
+fn remove_exact(
+    expected: &[u16],
+    value: Option<Vec<u16>>,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if value.as_deref() == Some(expected) {
+        commit()
+    } else {
+        Ok(())
+    }
+}
 
 struct NativeRunGuard(windows_sys::Win32::Foundation::HANDLE);
 
@@ -255,6 +330,10 @@ fn read_run(name: &str) -> io::Result<Option<Vec<u16>>> {
     let Some(key) = open_run_key(KEY_QUERY_VALUE)? else {
         return Ok(None);
     };
+    read_key(&key, name, false)
+}
+
+fn read_key(key: &OpenKey, name: &str, strict: bool) -> io::Result<Option<Vec<u16>>> {
     let name = wide_nul(name);
     let mut kind = 0;
     let mut byte_count = 0;
@@ -299,6 +378,8 @@ fn read_run(name: &str) -> io::Result<Option<Vec<u16>>> {
     value.truncate(byte_count as usize / 2);
     if value.last() == Some(&0) {
         value.pop();
+    } else if strict {
+        return Ok(Some(Vec::new()));
     }
     Ok(Some(value))
 }
@@ -412,6 +493,37 @@ fn store_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c22_fake_registry_preserves_every_unowned_value() {
+        use std::collections::HashMap;
+        let exe = Path::new(r"C:\fixture\danmakuvoice-native.exe");
+        let parent = Path::new(r"C:\profile A");
+        let expected = native_command(exe, Some(parent)).unwrap();
+        for entry in [
+            None,
+            Some(vec![]),
+            Some(native_command(exe, None).unwrap()),
+            Some(native_command(exe, Some(Path::new(r"C:\profile B"))).unwrap()),
+            Some(native_command(Path::new(r"D:\danmakuvoice-native.exe"), Some(parent)).unwrap()),
+            Some(expected.clone()),
+        ] {
+            let mut registry = HashMap::from([(VALUE_NAME, expected.clone())]);
+            if let Some(value) = &entry {
+                registry.insert(NATIVE_VALUE, value.clone());
+            }
+            remove_exact(&expected, registry.get(NATIVE_VALUE).cloned(), || {
+                registry.remove(NATIVE_VALUE);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(registry.get(VALUE_NAME), Some(&expected));
+            assert_eq!(
+                registry.get(NATIVE_VALUE),
+                entry.as_ref().filter(|value| **value != expected)
+            );
+        }
+    }
 
     #[test]
     fn native_startup_refuses_stale_foreign_unsupported_and_failed_writes() {
