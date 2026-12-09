@@ -5,7 +5,11 @@
 
 ## 当前开发队列
 
-**当前工单 Q01/D01 · 用组合 Release 复验普通窗口。** 下一项具体动作：在 release-window-b54a610 的冻结提交运行 17 组隔离回归；用同提交普通 Release 从空临时档案进入湖面、通用、关于并返回。比对版本行和语言保存、整理两种程序的静态与前后台证据。继续核对 preset-inline、preview-art 的提交及其测试，再整合待修差异。
+**当前工单 Q01/C15/C02 · 修复组合后试听与切房回归。** 下一项具体动作：核对 preset-integration 与 room-integration 对 ec6cf9e-tests.log 中三项失败的结果；合入后在固定源码目录重新执行 native-mixed、desktop-receive、desktop-sounds 和严格 Clippy，再冻结包含桌面设置的 Release。C26 普通预览直接启动/重连在 obs-header 工位核对。继续收取 general-finish、rank-entry、rules-visual-finish、voice-layout-finish 与 release-perf 的证据。
+
+**F01/Q01 Release 检查点 b54a610。** 旧版 ff2747b 与普通 Release 对照在 release-focus-b54a610-paired.jpg。空临时档案→跳过引导→设置→读法→添加观众，逐键确认 draftr123，再选择 r123。release-focus-observe-b54a610 记录主窗 4001078→辅助窗 6818860→主窗 4001078，后续快速交替的四次请求逐次命中，最小化 IsIconic 为真。所有返回阶段草稿和选区保留，关闭设置后湖面可见。52 张连续帧中一帧无前台；其它 51 帧均来自两个测试窗口。单次成功仍不能解释旧组合的快速删除。release-focus-keys、value、paced 等输入试验及早前前台竞争均保留。release-general-b54a610 另走通通用→关于→通用→English→首页。17 组隔离回归 563 通过、5 忽略；7 包分别测试 1011 通过、14 忽略，见 safe-b54a610/result.json 和 workspace-b54a610/manifest.json。普通 EXE 及启动器在 release-b54a610，SHA-256 见 preview.json。17 个页面及流程证据由 desktop-comparisons.html 索引。
+
+本轮继续整合 C15 43240e5、C26 c1e3174、C02/C03 7ed2868、C06/C07 9af61c2、C16 e28936b、D01 21f6c52、C08 75948d4、C04 afb9b14。drawer-finish/target/d01/index.html 有普通 HWND 遮罩、抽屉返回与快速反转；card-motion/target/proof 有 88 对面板帧；caption-finish/target/c04 有 68 对字幕与倒影；preset-inline/target/c15 有 48 对表单；preview-art/target/proof 有 12 对预览画布。64fbb16 通过主窗严格 Clippy。internal-b54a610 的源码打包遇到新增顶层 evidence/c23-c24 未入归档清单，原输出予以保留。已将该组已提交的录制文档移入 docs/native-evidence/c23-c24，下一份同提交普通程序及源码包使用现有归档规则验证。
 
 72bc0b1 的普通未启用 QA 功能的程序已在 ordinary-general-72bc0b1 走通账号主窗 → 设置 → 通用 → 关于 → 通用 → English → 首页。返回后 UIA 列出通用页的备份、关于控件与首页的 Live room、General 两组不同内容；程序退出后重新打开临时 SQLite 读得 en。旧版普通窗口关闭后回到湖面的对照为 general-return-paired.jpg。safe-9701f04 复跑四组通过。safe-72bc0b1 的六组共 409 项通过、2 忽略；b54a610 的严格主窗 Clippy 通过。组合编译失败以房间、版本行、声音表单与开播台为主，见 room-tray-integrated-1、combined-new-clippy.log、forms-clippy.log；保留原结果。当前独立工位为 drawer-finish、general-finish、caption-finish、dictionary-detail、room-reconnect、card-motion；结果写在各自 target 与证据根目录同名 next-report.txt。
 
