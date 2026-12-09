@@ -3,6 +3,18 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 账号退出和开播台内部构建 203b3d1
+
+证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-console-integration-1ef7f4f`。两次构建均使用干净提交 `203b3d141f018892de84a19da22b30544af5a859` 的源码。
+
+| 产物 | 证据根目录下的路径 | SHA-256 |
+| --- | --- | --- |
+| Windows x64 内部 Release | `preview/DanmakuVoice-native-preview.exe` | `254cbb23366cad61aa47fb36caff20040cda1a576e701c40184a1d5ae1a49380` |
+| 对应源码 | `DanmakuVoice-native-203b3d1-source.zip` | `517468084eb539ccdf6bfc394c1b839c2de55f30cae00b875ec831cdfc3e0db5` |
+| 空 Cargo 缓存离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `b939690f9424757bfef854d47c560e0b32f932c4d6b065362bdf7a97f0f7e680` |
+
+普通件 PE 检查通过。两份 EXE 均已核对嵌入素材、无参数首帧及引擎就绪，分别以 7 种账号档案和 5 种离线档案启动，均正常退出。Windows 普通依赖图 217 项，许可库存 248 项，15 项缺材料。fmt、全仓严格 Clippy 和组合特性严格 Clippy 通过。隔离脚本 409 通过、0 失败、5 忽略；模拟开播台控制器另测 3 通过。全仓 924 通过、4 失败、14 忽略，四项失败均为 Win32 1314。真实平台验证、OBS、推流、TTS 与声卡另行授权。
+
 ## 原生观众列表内部构建 6f7c553
 
 同一干净提交 `6f7c5537e7f241cfce393420746dd22e564c288c` 的证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-audience-gate`。
