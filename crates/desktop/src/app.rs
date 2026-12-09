@@ -10,6 +10,8 @@ mod chat_send;
 mod moderation;
 #[path = "native_bili_qr.rs"]
 pub mod native_bili_qr;
+#[path = "native_room.rs"]
+pub mod native_room;
 #[path = "preview_bindings.rs"]
 pub mod preview_bindings;
 #[path = "preview_models.rs"]
@@ -3271,6 +3273,27 @@ impl Application {
         expected_stop_epoch: Option<u64>,
         setup: Option<OnboardingRoom>,
     ) -> Result<(), String> {
+        self.connect_under_gate_with(
+            startup_epoch,
+            expected_stop_epoch,
+            setup,
+            None,
+            native_room::start_transport,
+        )
+        .await
+    }
+
+    async fn connect_under_gate_with<F>(
+        &self,
+        startup_epoch: Option<u64>,
+        expected_stop_epoch: Option<u64>,
+        setup: Option<OnboardingRoom>,
+        native_cancel: Option<&CancellationToken>,
+        start: impl FnOnce(Arc<LiveController>, u64, Option<BiliSession>) -> F,
+    ) -> Result<(), String>
+    where
+        F: std::future::Future<Output = Result<(), String>>,
+    {
         let (controller, scheduler, session, room, generation, cancel) = {
             let mut state = self.lock()?;
             if let Some(target) = setup {
@@ -3292,7 +3315,7 @@ impl Application {
             if state.shutdown.is_cancelled()
                 || state.connecting
                 || state.stopping
-                || state.reconfiguring
+                || (state.reconfiguring && native_cancel.is_none())
                 || state.audition_starting
             {
                 return Err("正在处理上一项操作，请稍候".into());
@@ -3333,7 +3356,7 @@ impl Application {
             if let Some(view) = state.chat_send.received_emoticons(session.user_id(), room) {
                 controller.set_received_emoticons(session.user_id(), room, &view.emoticons);
             }
-            state.start_cancel = CancellationToken::new();
+            state.start_cancel = native_cancel.cloned().unwrap_or_default();
             state.live_generation = state.live_generation.wrapping_add(1);
             state.connecting = true;
             state.live_receive_only = !state.prefs.tts_enabled;
@@ -3357,7 +3380,12 @@ impl Application {
             if cancel.is_cancelled() {
                 return Err("连接已取消".into());
             }
-            controller.start(room, session).await.map_err(display)
+            let starting = start(controller.clone(), room, session);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err("连接已取消".into()),
+                result = starting => result,
+            }
         }
         .await;
         let stale = {

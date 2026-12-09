@@ -1,0 +1,154 @@
+//! Enter a reviewed account room on the saved window's existing controller.
+use super::*;
+use danmakuvoice_engine::{
+    live::LiveSnapshot,
+    live_history::{HistoryStats, LiveHistory},
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeRoomEntry {
+    pub uid: u64,
+    pub room: u64,
+    pub revision: u64,
+    pub speech: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeRoomFrame {
+    pub running: bool,
+    pub status: &'static str,
+    pub history: HistoryStats,
+    pub latest: Option<LiveEvent>,
+}
+
+pub struct NativeRoomUpdates {
+    rx: watch::Receiver<LiveSnapshot>,
+    history: LiveHistory,
+}
+
+impl NativeRoomUpdates {
+    pub async fn changed(&mut self) -> bool {
+        self.rx.changed().await.is_ok()
+    }
+
+    pub fn frame(&mut self) -> NativeRoomFrame {
+        let live = self.rx.borrow_and_update();
+        NativeRoomFrame {
+            running: live.running,
+            status: room_state(&live.room_state).0,
+            history: self.history.stats(),
+            latest: live.recent_events.last().cloned(),
+        }
+    }
+}
+
+pub(super) async fn start_transport(
+    live: Arc<LiveController>,
+    room: u64,
+    session: Option<BiliSession>,
+) -> Result<(), String> {
+    live.start(room, session).await.map_err(display)
+}
+
+impl crate::OfflinePreview {
+    pub async fn enter_account_room(
+        &self,
+        entry: NativeRoomEntry,
+        cancel: &CancellationToken,
+    ) -> Result<NativeRoomUpdates, String> {
+        self.enter_account_room_with(entry, cancel, start_transport)
+            .await
+    }
+
+    pub(super) async fn enter_account_room_with<F>(
+        &self,
+        entry: NativeRoomEntry,
+        cancel: &CancellationToken,
+        start: impl FnOnce(Arc<LiveController>, u64, Option<BiliSession>) -> F,
+    ) -> Result<NativeRoomUpdates, String>
+    where
+        F: std::future::Future<Output = Result<(), String>>,
+    {
+        let _changes = self.changes.lock().await;
+        let app = &self.app;
+        let _transition = app.begin_reconfiguration()?;
+        let gate = app.lock()?.activity_gate.clone();
+        let activity = gate.lock().await;
+        let target = {
+            let mut state = app.lock()?;
+            if !state.saved_account_qr || state.shutdown.is_cancelled() || cancel.is_cancelled() {
+                return Err("本次接收未获授权或已取消".into());
+            }
+            if state.live.is_some()
+                || state.connecting
+                || state.stopping
+                || state.qr_busy
+                || state
+                    .native_bili_qr
+                    .as_ref()
+                    .is_some_and(|a| !a.status.terminal())
+            {
+                return Err("请先结束当前登录或接收操作".into());
+            }
+            if state.config_snapshot.is_none()
+                || state.config_revision != entry.revision
+                || state.bili_user_id != Some(entry.uid)
+                || state.prefs.broadcaster_uid != Some(entry.uid)
+                || state.store.load_live_settings().map_err(display)?.room_id != Some(entry.room)
+                || !state
+                    .store
+                    .load_bili_session()
+                    .map_err(display)?
+                    .is_some_and(|s| s.user_id() == entry.uid)
+            {
+                return Err("账号、房间或设置已变化，请重新确认".into());
+            }
+            if entry.speech {
+                state.validate_default_voice()?;
+            }
+            state.update_onboarding_preferences(|p| p.tts_enabled = entry.speech)?;
+            state.cancel_qr();
+            OnboardingRoom {
+                room_id: entry.room,
+                account_epoch: state.bili_profile_epoch,
+                stop_epoch: state.explicit_stop_epoch,
+                live_generation: state.live_generation,
+            }
+        };
+        let result = async {
+            app.connect_under_gate_with(None, None, Some(target), Some(cancel), start)
+                .await?;
+            let mut state = app.lock()?;
+            target.check(&state, target.live_generation.wrapping_add(1))?;
+            if cancel.is_cancelled() {
+                return Err("直播间连接已取消".into());
+            }
+            let live = state.live.as_ref().ok_or("直播间未开始接收")?;
+            let rx = live.subscribe();
+            if !rx.borrow().running {
+                return Err("直播间未开始接收".into());
+            }
+            state.update_onboarding_preferences(|p| p.onboarding_done = true)?;
+            Ok(NativeRoomUpdates {
+                rx,
+                history: state.live_history.clone(),
+            })
+        }
+        .await;
+        drop(activity);
+        if result.is_err() {
+            app.stop(false).await?;
+        }
+        result
+    }
+
+    pub async fn stop_account_room(&self) -> Result<(), String> {
+        let _changes = self.changes.lock().await;
+        let _transition = self.app.begin_reconfiguration()?;
+        if !self.app.lock()?.saved_account_qr {
+            return Err("当前窗口没有账号接收会话".into());
+        }
+        self.app.stop(false).await
+    }
+}

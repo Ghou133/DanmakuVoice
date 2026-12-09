@@ -85,7 +85,7 @@ pub enum NativeBiliQrStatus {
 }
 
 impl NativeBiliQrStatus {
-    fn terminal(&self) -> bool {
+    pub(super) fn terminal(&self) -> bool {
         matches!(
             self,
             Self::Expired
@@ -116,7 +116,7 @@ pub enum NativeBiliQrError {
 
 pub(super) struct NativeAttemptState {
     ticket: NativeBiliQrAttempt,
-    status: NativeBiliQrStatus,
+    pub(super) status: NativeBiliQrStatus,
     room_origin: Option<(Option<u64>, Option<u64>)>,
 }
 
@@ -327,6 +327,7 @@ impl Application {
     ) -> Result<NativeBiliQrAttempt, NativeBiliQrError> {
         let mut state = self.lock().map_err(|_| NativeBiliQrError::Failed)?;
         if state.shutdown.is_cancelled()
+            || (state.saved_account_qr && state.live.is_some())
             || state.reconfiguring
             || (fixture && (!state.network_disabled || state.native_qr_allowed()))
             || (!fixture && !state.native_qr_allowed())
@@ -675,6 +676,118 @@ mod receive_authority_tests {
             )
             .await;
         app.finish_native_advance(ticket, result).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saved_account_enters_only_the_reviewed_room() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let ticket = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        use crate::{LiveEvent, NativeRoomEntry};
+        use tokio_util::sync::CancellationToken;
+        let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let entry = NativeRoomEntry {
+            uid: FAKE_UID,
+            room: FAKE_ROOM,
+            revision,
+            speech: false,
+        };
+        let cancel = CancellationToken::new();
+        for wrong in [
+            NativeRoomEntry { room: 1, ..entry },
+            NativeRoomEntry { uid: 1, ..entry },
+            NativeRoomEntry {
+                revision: 0,
+                ..entry
+            },
+        ] {
+            let result = profile
+                .enter_account_room_with(wrong, &cancel, |_, _, _| async {
+                    panic!("stale entry opened transport")
+                })
+                .await;
+            assert!(result.is_err());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut updates = profile
+            .enter_account_room_with(entry, &cancel, |worker, room, session| async move {
+                assert_eq!(session.unwrap().user_id(), FAKE_UID);
+                let feed = worker.start_offline(room).await.unwrap();
+                tx.send(feed).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let feed = rx.await.unwrap();
+        let message = LiveEvent::danmaku(FAKE_ROOM, None, "测试", "湖面接收");
+        feed.send(message.clone()).await.unwrap();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let frame = updates.frame();
+                if frame.latest.is_some() {
+                    break frame;
+                }
+                assert!(updates.changed().await);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(frame.latest, Some(message.clone()));
+        let page = profile
+            .history_page(&frame.history.session_id, None, 64, None)
+            .unwrap();
+        assert_eq!(page.items[0].event, message);
+        assert_eq!(
+            profile.snapshot_since(None).unwrap()["onboarding_done"],
+            true
+        );
+        assert!(profile.account_qr().start().is_err());
+        assert!(profile.app.lock().unwrap().audio.is_none());
+        profile.stop_account_room().await.unwrap();
+        assert!(!updates.frame().running);
+        assert!(feed.send(message).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_account_room_start_releases_transport_and_allows_retry() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let ticket = profile.account_qr().start().unwrap();
+        finish_invented_qr(&profile.app, &ticket, Ok(FAKE_ROOM)).await;
+        let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let entry = crate::NativeRoomEntry {
+            uid: FAKE_UID,
+            room: FAKE_ROOM,
+            revision,
+            speech: false,
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let starting =
+            profile.enter_account_room_with(entry, &cancel, |live, room, _| async move {
+                let feed = live.start_offline(room).await.unwrap();
+                tx.send(feed).unwrap();
+                std::future::pending().await
+            });
+        let stop = async {
+            let feed = rx.await.unwrap();
+            cancel.cancel();
+            feed
+        };
+        let (result, feed) = tokio::join!(starting, stop);
+        assert!(result.is_err());
+        assert!(feed.is_closed());
+        assert!(profile.app.lock().unwrap().live.is_none());
+        assert_eq!(
+            profile.snapshot_since(None).unwrap()["onboarding_done"],
+            false
+        );
+        assert!(profile.account_qr().start().is_ok());
     }
 
     #[tokio::test]
