@@ -3,6 +3,20 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 普通主窗账号入口 7bfe392
+
+证据目录 `E:/AITTS/DanmakuVoice-next-evidence/saved-login-49f0a82`。构建、对应源码、离线重建来自干净提交 `7bfe392fe45363b16c17601438d2e8393d8e1571`。
+
+| 产物 | 相对路径 | SHA-256 |
+| --- | --- | --- |
+| x64 Release | `preview/DanmakuVoice-native-preview.exe` | `62ba6523a0d90cf1d5069e83c74c6a646c357988e6b51da7685505d3fa045bda` |
+| 对应源码 | `DanmakuVoice-native-7bfe392-source.zip` | `35843398892f14e7c821513131724eb941b3178a25c72d32d2eeda2ebe3e8d6c` |
+| 空 Cargo 缓存离线重建 | `rebuild/target/x86_64-pc-windows-msvc/release/danmakuvoice-native.exe` | `503698f6dee57a8b3f68647401532f7411f6f35612e33a48cd53413edfa1fdde` |
+
+- 同目录的“打开账号引导.cmd”使用持久档案；仅在点击登录后开始扫码。两份 EXE 各用两种模式、每种五次启动，核对空档案、异账号房间、只看、有声音和强制引导。账号模式中实际点击“开始”，确认页面等待单独的登录动作。20 次均正常退出且 TEMP 零残留。无参数启动另验两份 EXE 的首帧及引擎就绪。原 UIA 脚本串用同一个 PowerShell 时类型名冲突，最终按独立进程执行。真实账号和直播未连接。
+- 已核对普通件 PE、217 项 normal 依赖、两份 EXE 的嵌入素材。源码包包含 390 个 Git 文件、677 份 crate 归档和 3 份 FFmpeg 材料。许可库存 248 项、15 个材料缺口。隔离回归 371/0/5，全仓 903/4/14（通过/失败/忽略）。四项失败均为测试符号链接所需权限 Win32 1314。
+- 普通账号配置目前覆盖扫码到本人房间。摘要页启动普通接收、主窗跟随该会话持续显示弹幕与分页、账号登出及完整播报仍在开发队列。
+
 ## 本人房间与引导恢复的内部构建 2c2ef30
 
 证据目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-room-gate-2c2ef30`。交付、源码及空缓存离线重建均来自干净提交 `2c2ef30c7b29b68defe84d82d597342238a4d80e`。
