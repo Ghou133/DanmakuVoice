@@ -1,6 +1,7 @@
 //! Shared desktop controller; the main-window host is selected by the binary.
 //! The separate controller package has no legacy WebView feature or build script.
 
+pub mod about;
 pub mod app;
 mod app_data;
 mod embedded_ffmpeg;
@@ -14,6 +15,7 @@ pub mod preview_readings;
 pub mod preview_rule_toggles;
 #[cfg(windows)]
 mod startup;
+mod system_page;
 
 #[cfg(feature = "native-login-trial")]
 pub use app::native_bili_qr::NativeLoginTrial;

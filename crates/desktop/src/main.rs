@@ -2,12 +2,15 @@
 
 mod doubao_web_login;
 mod resources;
+mod system_page;
 mod updates;
+
+use system_page::open_official_page;
 
 use danmakuvoice_desktop_core::{
     OverlayAssetLoader,
+    about::UpdateChannel,
     app::{Application, LaunchOptions},
-    installed_package_root,
 };
 use danmakuvoice_engine::tts::fish;
 use serde_json::Value;
@@ -260,8 +263,7 @@ async fn dispatch(
             "fish_discovery" => fish::DISCOVERY_URL,
             "project" => updates::REPOSITORY,
             "store_updates" => updates::STORE_UPDATES,
-            "releases" if installed_package_root()?.is_some() => updates::STORE_UPDATES,
-            "releases" => updates::RELEASES,
+            "releases" => UpdateChannel::installed()?.updates_page(),
             "update_download" => {
                 update = updates.check(state.network_disabled()?).await?;
                 update
@@ -330,33 +332,6 @@ async fn dispatch(
         }
     }
     Ok(result)
-}
-
-#[cfg(windows)]
-fn open_official_page(url: &str) -> Result<(), String> {
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    let operation: Vec<u16> = "open\0".encode_utf16().collect();
-    let target: Vec<u16> = format!("{url}\0").encode_utf16().collect();
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            target.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        Err("无法打开页面，请检查默认浏览器或 Microsoft Store 是否可用 [DV-X11]".into())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn open_official_page(_url: &str) -> Result<(), String> {
-    Err("此功能需要 Windows".into())
 }
 
 fn main() {
