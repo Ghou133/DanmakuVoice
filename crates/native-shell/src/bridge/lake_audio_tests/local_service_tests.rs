@@ -81,6 +81,7 @@ fn native_local_service_check_start_external_stop_and_timeout() {
     });
     let mut lake = Lake::new(parent.path().into());
     lake.button("还没有声音", false);
+    lake.button("管理声音", false);
     lake.button("检查", false);
     wait_label(&mut lake, "健康检查已就绪");
     lake.button("停止", false);
@@ -139,6 +140,7 @@ fn main() {
     let marker = root.join("owned.marker");
     let mut lake = Lake::new(parent.path().into());
     lake.button("还没有声音", false);
+    lake.button("管理声音", false);
     for stop in [true, false] {
         lake.button("启动", false);
         let end = Instant::now() + Duration::from_secs(10);

@@ -94,6 +94,8 @@ pub struct VoicePanel {
 }
 
 pub enum VoiceAction {
+    Manage,
+    Add,
     AddCatalog(u64, String, String),
     EditConnection(u64, String, String, u64),
     Fish,
@@ -160,6 +162,41 @@ pub(crate) fn choose_voice<'a>(
     change
 }
 
+pub(crate) fn picker_rect(window: egui::Rect, dock: egui::Rect, rows: usize) -> egui::Rect {
+    let mut panel = danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Voice);
+    panel.max.y = dock.top() - 8.;
+    panel.min.y = (panel.bottom() - (170. + 28. * rows.min(6) as f32)).max(window.top() + 48.);
+    panel
+}
+
+pub(crate) fn audition_status(ui: &mut egui::Ui, bridge: &crate::bridge::Bridge, english: bool) {
+    if let Some(error) = &bridge.error {
+        ui.label(error);
+    }
+    if let Some(cancel) = &bridge.lake_cancel {
+        if ui
+            .button(if english {
+                "Cancel preview"
+            } else {
+                "取消试听"
+            })
+            .clicked()
+        {
+            cancel.cancel();
+        }
+    } else if let Some(result) = &bridge.lake_result {
+        ui.label(match result {
+            Ok(()) => {
+                if english {
+                    "Preview finished"
+                } else {
+                    "试听完成"
+                }
+            }
+            Err(error) => error.as_str(),
+        });
+    }
+}
 pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::ScrollArea::vertical()
         .id_salt("voice-sheet-body")
@@ -517,6 +554,82 @@ impl VoicePanel {
         revision: u64,
         mut witness: impl FnMut(&str, &egui::Response),
     ) -> Option<VoiceAction> {
+        let mut action = Self::speech_toggle(ui, english, enabled, speech);
+        if ui
+            .button(if english { "Add voice" } else { "添加声音" })
+            .clicked()
+        {
+            action = Some(VoiceAction::Add);
+        }
+        action = self
+            .rows_ui(ui, english, enabled, revision, true, &mut witness)
+            .or(action);
+        for SavedConnection {
+            id,
+            provider,
+            name,
+            timeout,
+            ..
+        } in &self.connections
+        {
+            ui.push_id(("connection", id), |ui| {
+                ui.collapsing(format!("{provider} · {name}"), |ui| {
+                    let key = ui.id().with(("draft", revision));
+                    let mut draft = ui
+                        .data(|data| data.get_temp::<(String, u64)>(key))
+                        .unwrap_or_else(|| (name.clone(), *timeout));
+                    ui.label(if english {
+                        "Connection name"
+                    } else {
+                        "连接名称"
+                    });
+                    ui.text_edit_singleline(&mut draft.0);
+                    ui.label(if english {
+                        "Timeout (seconds)"
+                    } else {
+                        "超时（秒）"
+                    });
+                    ui.add(
+                        egui::DragValue::new(&mut draft.1).range(if provider == "doubao" {
+                            1..=120
+                        } else {
+                            5..=600
+                        }),
+                    );
+                    if ui
+                        .add_enabled(
+                            enabled
+                                && !draft.0.trim().is_empty()
+                                && (&draft.0 != name || draft.1 != *timeout),
+                            egui::Button::new(if english {
+                                "Save connection"
+                            } else {
+                                "保存连接"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        action = Some(VoiceAction::EditConnection(
+                            revision,
+                            id.clone(),
+                            draft.0.clone(),
+                            draft.1,
+                        ));
+                    }
+                    ui.data_mut(|data| data.insert_temp(key, draft));
+                });
+            });
+        }
+        self.services(ui, english, enabled, revision, None, witness)
+            .or(action)
+    }
+
+    fn speech_toggle(
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        speech: bool,
+    ) -> Option<VoiceAction> {
         let mut value = speech;
         let changed = ui
             .horizontal_wrapped(|ui| {
@@ -535,8 +648,60 @@ impl VoicePanel {
                 .changed()
             })
             .inner;
-        let mut action = changed.then_some(VoiceAction::Speech(value));
+
         ui.separator();
+        changed.then_some(VoiceAction::Speech(value))
+    }
+
+    pub fn picker(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        speech: bool,
+        revision: u64,
+    ) -> Option<VoiceAction> {
+        let mut action = Self::speech_toggle(ui, english, enabled, speech);
+        let height = (ui.clip_rect().bottom() - ui.cursor().top() - 56.).max(36.);
+        let choice = egui::ScrollArea::vertical()
+            .id_salt("saved-picker")
+            .max_height(height)
+            .show(ui, |ui| {
+                self.rows_ui(ui, english, enabled, revision, false, |_, _| {})
+            })
+            .inner;
+        action = choice.or(action);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(if english {
+                    "Manage voices"
+                } else {
+                    "管理声音"
+                })
+                .clicked()
+            {
+                action = Some(VoiceAction::Manage);
+            }
+            if ui
+                .button(if english { "Add voice" } else { "添加声音" })
+                .clicked()
+            {
+                action = Some(VoiceAction::Add);
+            }
+        });
+        action
+    }
+
+    fn rows_ui(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        revision: u64,
+        manage: bool,
+        mut witness: impl FnMut(&str, &egui::Response),
+    ) -> Option<VoiceAction> {
+        let mut action = None;
         if self.rows.is_empty() {
             if ui
                 .add_enabled(
@@ -598,7 +763,8 @@ impl VoicePanel {
                             danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
                         ));
                     }
-                    if row.fields.is_some()
+                    if manage
+                        && row.fields.is_some()
                         && ui
                             .push_id(("edit", &row.id), |ui| {
                                 ui.add_enabled(
@@ -611,7 +777,8 @@ impl VoicePanel {
                     {
                         action = Some(VoiceAction::Edit(row.id.clone()));
                     }
-                    if (row.service == Service::Dots || row.model_reference)
+                    if manage
+                        && (row.service == Service::Dots || row.model_reference)
                         && ui
                             .push_id(("dots-reference", &row.id), |ui| {
                                 ui.add_enabled(
@@ -633,150 +800,142 @@ impl VoicePanel {
                         });
                     }
                 });
-                ui.weak(row.status.text(english));
+                if manage {
+                    ui.weak(row.status.text(english));
+                }
                 ui.separator();
             }
         }
-        ui.add_space(6.);
-        ui.strong(if english {
-            "Manage voices"
-        } else {
-            "管理声音"
+        action
+    }
+
+    pub fn add(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        revision: u64,
+    ) -> Option<VoiceAction> {
+        let key = ui.id().with("voice-provider");
+        let mut provider = ui
+            .data(|data| data.get_temp::<Service>(key))
+            .unwrap_or_else(|| {
+                self.rows
+                    .iter()
+                    .find(|row| row.selected && row.service != Service::Other)
+                    .map(|row| row.service)
+                    .or_else(|| {
+                        self.connections
+                            .iter()
+                            .find(|c| c.catalog_available)
+                            .map(|_| Service::Doubao)
+                    })
+                    .or_else(|| self.fish_connection.as_ref().map(|_| Service::Fish))
+                    .or_else(|| self.local_connections[0].as_ref().map(|_| Service::Dots))
+                    .or_else(|| self.local_connections[1].as_ref().map(|_| Service::Sovits))
+                    .unwrap_or(Service::Doubao)
+            });
+        ui.horizontal_wrapped(|ui| {
+            for service in [
+                Service::Doubao,
+                Service::Fish,
+                Service::Sovits,
+                Service::Dots,
+            ] {
+                ui.selectable_value(&mut provider, service, service.label(english));
+            }
         });
-        for SavedConnection {
-            id,
-            provider,
-            name,
-            timeout,
-            catalog_available,
-            saved_voices,
-        } in &self.connections
-        {
-            ui.push_id(("connection", id), |ui| {
-                ui.collapsing(format!("{provider} · {name}"), |ui| {
-                    let key = ui.id().with(("draft", revision));
-                    let mut draft = ui
-                        .data(|data| data.get_temp::<(String, u64)>(key))
-                        .unwrap_or_else(|| (name.clone(), *timeout));
-                    ui.label(if english {
-                        "Connection name"
-                    } else {
-                        "连接名称"
-                    });
-                    ui.text_edit_singleline(&mut draft.0);
-                    ui.label(if english {
-                        "Timeout (seconds)"
-                    } else {
-                        "超时（秒）"
-                    });
-                    ui.add(
-                        egui::DragValue::new(&mut draft.1).range(if provider == "doubao" {
-                            1..=120
-                        } else {
-                            5..=600
-                        }),
-                    );
-                    if ui
-                        .add_enabled(
-                            enabled
-                                && !draft.0.trim().is_empty()
-                                && (&draft.0 != name || draft.1 != *timeout),
-                            egui::Button::new(if english {
-                                "Save connection"
+        ui.data_mut(|data| data.insert_temp(key, provider));
+        let mut action = self.services(ui, english, enabled, revision, Some(provider), |_, _| {});
+        if provider == Service::Doubao {
+            for connection in self.connections.iter().filter(|c| c.catalog_available) {
+                ui.push_id(&connection.id, |ui| {
+                    ui.strong(&connection.name);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let search_key = ui.id().with("catalog-search");
+                        let mut search = ui
+                            .data(|data| data.get_temp::<String>(search_key))
+                            .unwrap_or_default();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut search).hint_text(if english {
+                                "Search voices"
                             } else {
-                                "保存连接"
+                                "搜索声音"
                             }),
-                        )
-                        .clicked()
-                    {
-                        action = Some(VoiceAction::EditConnection(
-                            revision,
-                            id.clone(),
-                            draft.0.clone(),
-                            draft.1,
-                        ));
-                    }
-                    ui.data_mut(|data| data.insert_temp(key, draft));
-                    if *catalog_available {
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.collapsing(
-                                if english {
-                                    "Add catalog voice"
-                                } else {
-                                    "添加目录音色"
-                                },
-                                |ui| {
-                                    let search_key = ui.id().with("catalog-search");
-                                    let mut search = ui
-                                        .data(|data| data.get_temp::<String>(search_key))
-                                        .unwrap_or_default();
-                                    ui.add(egui::TextEdit::singleline(&mut search).hint_text(
-                                        if english {
-                                            "Search voices"
-                                        } else {
-                                            "搜索声音"
+                        );
+                        let query = search.trim().to_lowercase();
+                        ui.data_mut(|data| data.insert_temp(search_key, search));
+                        for (voice, label) in &self.catalog {
+                            if !label.to_lowercase().contains(&query)
+                                && !voice.to_lowercase().contains(&query)
+                            {
+                                continue;
+                            }
+                            let added = connection.saved_voices.contains(voice);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button(format!(
+                                        "{} · {label}",
+                                        if english { "Preview" } else { "试听" }
+                                    ))
+                                    .clicked()
+                                {
+                                    action = Some(VoiceAction::Audition(
+                                        danmakuvoice::preview_sounds::LakeAudition::Catalog {
+                                            connection: connection.id.clone(),
+                                            voice: voice.clone(),
                                         },
                                     ));
-                                    let query = search.trim().to_lowercase();
-                                    ui.data_mut(|data| data.insert_temp(search_key, search));
-                                    egui::ScrollArea::vertical()
-                                        .max_height(240.0)
-                                        .show(ui, |ui| {
-                                            for (voice, label) in &self.catalog {
-                                                if !label.to_lowercase().contains(&query)
-                                                    && !voice.to_lowercase().contains(&query)
-                                                {
-                                                    continue;
-                                                }
-                                                let added = saved_voices.contains(voice);
-                                                if ui.button(format!("{} · {label}", if english { "Preview" } else { "试听" })).clicked() {
-                                                    action = Some(VoiceAction::Audition(
-                                                        danmakuvoice::preview_sounds::LakeAudition::Catalog {
-                                                            connection: id.clone(),
-                                                            voice: voice.clone(),
-                                                        },
-                                                    ));
-                                                }
-                                                let caption = if added {
-                                                    format!(
-                                                        "{label} · {}",
-                                                        if english { "Added" } else { "已添加" }
-                                                    )
-                                                } else {
-                                                    label.clone()
-                                                };
-                                                if ui
-                                                    .add_enabled(!added, egui::Button::new(caption))
-                                                    .clicked()
-                                                {
-                                                    action = Some(VoiceAction::AddCatalog(
-                                                        revision,
-                                                        id.clone(),
-                                                        voice.clone(),
-                                                    ));
-                                                }
-                                            }
-                                        });
-                                },
-                            );
-                        });
-                    }
+                                }
+                                let caption = match (added, english) {
+                                    (true, true) => "Added",
+                                    (true, false) => "已添加",
+                                    (false, true) => "Add",
+                                    (false, false) => "添加",
+                                };
+                                if ui.add_enabled(!added, egui::Button::new(caption)).clicked() {
+                                    action = Some(VoiceAction::AddCatalog(
+                                        revision,
+                                        connection.id.clone(),
+                                        voice.clone(),
+                                    ));
+                                }
+                            });
+                            ui.separator();
+                        }
+                    });
                 });
-            });
+            }
         }
-        let fish = ui.add_enabled(
-            enabled,
-            egui::Button::new(if english {
-                "Fish Audio · API Key"
-            } else {
-                "Fish Audio · API 密钥"
-            }),
-        );
-        witness("fish", &fish);
-        if fish.clicked() {
-            action = Some(VoiceAction::Fish);
+        action
+    }
+
+    fn services(
+        &self,
+        ui: &mut egui::Ui,
+        english: bool,
+        enabled: bool,
+        revision: u64,
+        provider: Option<Service>,
+        mut witness: impl FnMut(&str, &egui::Response),
+    ) -> Option<VoiceAction> {
+        let accepts = |service| provider.is_none_or(|p| p == service);
+        let mut action = None;
+        if accepts(Service::Fish) {
+            let fish = ui.add_enabled(
+                enabled,
+                egui::Button::new(if english {
+                    "Fish Audio · API Key"
+                } else {
+                    "Fish Audio · API 密钥"
+                }),
+            );
+            witness("fish", &fish);
+            if fish.clicked() {
+                action = Some(VoiceAction::Fish);
+            }
         }
-        if self.doubao_sign_in {
+        if accepts(Service::Doubao) && self.doubao_sign_in {
             let button = ui.add_enabled(
                 enabled,
                 egui::Button::new(if english {
@@ -803,7 +962,7 @@ impl VoicePanel {
                 action = Some(VoiceAction::WebDoubao(revision));
             }
         }
-        if self.doubao_resume {
+        if accepts(Service::Doubao) && self.doubao_resume {
             let resume = ui.add_enabled(
                 enabled,
                 egui::Button::new(if english {
@@ -825,6 +984,13 @@ impl VoicePanel {
             .into_iter()
             .zip(&self.local_connections)
             {
+                if !accepts(if kind == LocalServiceKind::Dots {
+                    Service::Dots
+                } else {
+                    Service::Sovits
+                }) {
+                    continue;
+                }
                 if let Some(id) = configured
                     && kind == LocalServiceKind::Dots
                 {
@@ -881,6 +1047,13 @@ impl VoicePanel {
         .into_iter()
         .zip(self.local_connections.iter().zip(&self.local_directories))
         {
+            if !accepts(if kind == LocalServiceKind::Dots {
+                Service::Dots
+            } else {
+                Service::Sovits
+            }) {
+                continue;
+            }
             let Some(id) = connection else {
                 continue;
             };

@@ -9,6 +9,7 @@ pub(super) enum Page {
     Home,
     Room,
     Voices,
+    AddVoice,
     Obs,
     Readings,
     General,
@@ -20,6 +21,7 @@ impl Page {
         let (zh, en, subtitle) = match self {
             Self::Home => ("设置", "Settings", "settings"),
             Self::Room => ("直播间", "Live room", "room"),
+            Self::AddVoice => ("添加声音", "Add voice", "new voice"),
             Self::Voices => ("声音", "Voices", "voices"),
             Self::Obs => ("OBS", "OBS", "overlay"),
             Self::Readings => ("记住的读法", "Saved readings", "readings"),
@@ -382,7 +384,7 @@ impl App {
                 b.profile_clear_control(ui, english);
                 settings::diagnostics(ui, b, english);
             }
-            Page::Voices => self.leave.request(Nav::Voice, now),
+            Page::Voices | Page::AddVoice => self.leave.request(Nav::Voice, now),
         }
     }
 }
@@ -606,7 +608,7 @@ fn home(ui: &mut Ui, v: &View, english: bool, ink: Color32, height: f32) -> Opti
                 };
                 p.text(c, Align2::CENTER_CENTER, initial, display(16.), color);
             }
-            Page::Voices => {
+            Page::Voices | Page::AddVoice => {
                 let mut last = c + vec2(-17., 0.);
                 for (x, y) in [
                     (-12., 0.),

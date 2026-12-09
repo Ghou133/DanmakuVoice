@@ -13,6 +13,7 @@ use std::{
 
 struct Lake {
     ctx: egui::Context,
+    viewport: egui::Vec2,
     app: crate::App,
     pcm: AudioWriter,
     cleanup: Cleanup,
@@ -51,6 +52,7 @@ impl Lake {
             },
         ));
         let mut lake = Self {
+            viewport: vec2(1040., 740.),
             ctx,
             app,
             pcm,
@@ -63,7 +65,7 @@ impl Lake {
     fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
         let mut out = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1040., 740.))),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.viewport)),
                 events,
                 ..Default::default()
             },
@@ -74,7 +76,10 @@ impl Lake {
             .iter()
             .filter_map(|s| {
                 if let Shape::Text(t) = &s.shape {
-                    Some((t.galley.text().to_string(), t.pos + t.galley.size() * 0.5))
+                    let center = t.pos + t.galley.size() * 0.5;
+                    s.clip_rect
+                        .contains(center)
+                        .then(|| (t.galley.text().to_string(), center))
                 } else {
                     None
                 }
@@ -431,6 +436,7 @@ fn ordinary_doubao_scan_click_reaches_confirmed_sqlite_after_retry() {
     let mut lake = Lake::new(parent.path().into());
     lake.app.bridge.as_mut().unwrap().doubao_scan.fixture_port = Some(port);
     lake.button("还没有声音", false);
+    lake.button("添加声音", false);
     for retry in [false, true] {
         lake.button("豆包扫码登录", false);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -483,6 +489,7 @@ fn ordinary_official_doubao_window_handles_refusal_close_and_confirmed_retry() {
     let path = setup(parent.path());
     let mut lake = Lake::new(parent.path().into());
     lake.button("还没有声音", false);
+    lake.button("添加声音", false);
     for (host, success) in [
         (
             (|_| Err("合成授权窗打开失败".into())) as crate::doubao_scan::WebHost,

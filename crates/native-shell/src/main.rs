@@ -1657,6 +1657,7 @@ impl eframe::App for App {
                         })
                         .flatten();
                     if action == Some(true) {
+                        self.drawer_page = drawer::Page::Voices;
                         self.voice_open = true;
                         ctx.request_repaint();
                     } else if action == Some(false)
@@ -1796,17 +1797,15 @@ impl eframe::App for App {
             if self.voice_open
                 && !self.drawer
                 && let Some(b) = &mut self.bridge
-                && b.view.is_some()
+                && let Some(view) = &b.view
             {
-                let from_settings = self.drawer_page == drawer::Page::Voices;
-                let panel = danmaku_native_scene::panel_rect(
-                    r,
-                    if from_settings {
-                        danmaku_native_scene::Panel::Settings
-                    } else {
-                        danmaku_native_scene::Panel::Voice
-                    },
-                );
+                let page = self.drawer_page;
+                let from_settings = matches!(page, drawer::Page::Voices | drawer::Page::AddVoice);
+                let panel = if from_settings {
+                    danmaku_native_scene::panel_rect(r, danmaku_native_scene::Panel::Settings)
+                } else {
+                    voices::picker_rect(r, voice_button, view.voices.count())
+                };
                 let content = if from_settings {
                     self.glass.paint(ui.painter(), r, panel, scene.night);
                     panel.shrink2(vec2(25., 21.))
@@ -1814,8 +1813,11 @@ impl eframe::App for App {
                     self.glass.paint_sheet(ui.painter(), panel, scene.night);
                     panel.shrink(16.)
                 };
-                let mut child =
-                    ui.new_child(egui::UiBuilder::new().id_salt("voices").max_rect(content));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("voices", page))
+                        .max_rect(content),
+                );
                 let header_action = if from_settings {
                     let ink = drawer::style(&mut child, scene.night);
                     let can_leave = !self.voice_editor.saving()
@@ -1825,13 +1827,33 @@ impl eframe::App for App {
                             && b.pending);
                     child
                         .add_enabled_ui(can_leave, |ui| {
-                            drawer::heading(ui, drawer::Page::Voices, true, english, ink)
+                            drawer::heading(ui, page, true, english, ink)
                         })
                         .inner
                 } else {
-                    child.heading(tr("声音", "Voices"));
-                    None
+                    drawer::style(&mut child, scene.night);
+                    child
+                        .horizontal(|ui| {
+                            ui.heading(tr("声音", "Voices"));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.button(tr("关闭", "Close"))
+                                    .clicked()
+                                    .then_some(Nav::CloseDrawer)
+                            })
+                            .inner
+                        })
+                        .inner
                 };
+                let inventory = !b.doubao_scan.active()
+                    && b.fish.is_none()
+                    && self.model_form.is_none()
+                    && self.model_connection.is_none()
+                    && self.reference.is_none()
+                    && self.dots_form.is_none()
+                    && self.editing_preset.is_none();
+                if inventory {
+                    voices::audition_status(&mut child, b, english);
+                }
                 voices::sheet_body(&mut child, |child| {
                     let Some(v) = &b.view else { return };
                     if b.fish
@@ -1990,23 +2012,25 @@ impl eframe::App for App {
                             self.voice_editor = Default::default();
                         }
                     } else {
-                        if let Some(cancel) = &b.lake_cancel {
-                            if child.button(tr("取消试听", "Cancel preview")).clicked() {
-                                cancel.cancel();
+                        let enabled = !b.pending && b.lake_cancel.is_none();
+                        let action = match page {
+                            drawer::Page::Voices => {
+                                v.voices.ui(child, english, enabled, v.speech, v.revision)
                             }
-                        } else if let Some(result) = &b.lake_result {
-                            child.label(match result {
-                                Ok(()) => tr("试听完成", "Preview finished"),
-                                Err(error) => error.as_str(),
-                            });
-                        }
-                        match v.voices.ui(
-                            child,
-                            v.english,
-                            !b.pending && b.lake_cancel.is_none(),
-                            v.speech,
-                            v.revision,
-                        ) {
+                            drawer::Page::AddVoice => {
+                                v.voices.add(child, english, enabled, v.revision)
+                            }
+                            _ => v
+                                .voices
+                                .picker(child, english, enabled, v.speech, v.revision),
+                        };
+                        match action {
+                            Some(voices::VoiceAction::Manage) => {
+                                self.drawer_page = drawer::Page::Voices
+                            }
+                            Some(voices::VoiceAction::Add) => {
+                                self.drawer_page = drawer::Page::AddVoice
+                            }
                             Some(voices::VoiceAction::BeginDoubao(revision)) => {
                                 b.begin_doubao(revision, false)
                             }
@@ -2080,25 +2104,24 @@ impl eframe::App for App {
                             None => {}
                         }
                     }
-                    if header_action.is_some()
-                        || (!from_settings
-                            && child
-                                .add_enabled(
-                                    !self.voice_editor.saving()
-                                        && !((self.model_form.is_some()
-                                            || self.dots_form.is_some()
-                                            || self.reference.is_some())
-                                            && b.pending),
-                                    egui::Button::new(tr("关闭", "Close")),
-                                )
-                                .clicked())
-                    {
+                    if header_action.is_some() {
                         self.editing_preset = None;
                         self.voice_editor = Default::default();
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
-                        if from_settings {
+                        if page == drawer::Page::AddVoice && header_action == Some(Nav::Back) {
+                            if inventory {
+                                self.drawer_page = drawer::Page::Voices;
+                            } else {
+                                self.model_form = None;
+                                self.model_connection = None;
+                                self.awaiting_reference = None;
+                                b.fish = None;
+                                b.doubao_scan.retire();
+                            }
+                            self.voice_open = true;
+                        } else if from_settings {
                             self.drawer_page = drawer::Page::Home;
                             self.drawer = header_action == Some(Nav::Back);
                         } else if let Some(id) = voice_switch {
@@ -2118,7 +2141,12 @@ impl eframe::App for App {
             self.navigate(&ctx);
         }
         if !self.drawer {
-            if !self.voice_open || self.drawer_page != drawer::Page::Voices {
+            if !self.voice_open
+                || !matches!(
+                    self.drawer_page,
+                    drawer::Page::Voices | drawer::Page::AddVoice
+                )
+            {
                 self.drawer_page = drawer::Page::Home;
             }
             if let Some(b) = &mut self.bridge {
