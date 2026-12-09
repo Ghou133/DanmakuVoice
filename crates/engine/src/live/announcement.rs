@@ -37,7 +37,10 @@ const CONNECTION: &str = "qa-announcement-loopback";
 const REQUEST_LIMIT: Duration = Duration::from_secs(2);
 const JOB_LIMIT: Duration = Duration::from_secs(4);
 
-type HoldSignal = Option<tokio::sync::oneshot::Sender<()>>;
+struct HoldSignal {
+    accepted: tokio::sync::oneshot::Sender<()>,
+    resume: Option<tokio::sync::oneshot::Receiver<()>>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnouncementOutcome {
@@ -64,14 +67,14 @@ pub struct AnnouncementSnapshot {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-pub(crate) enum FixtureError {
+pub enum FixtureError {
     #[error("cannot prepare the isolated memory announcement")]
     Setup,
     #[error("cannot close the isolated memory announcement")]
     Shutdown,
 }
 
-pub(crate) struct MemoryAnnouncement {
+pub struct MemoryAnnouncement {
     endpoint: SocketAddr,
     scheduler: SchedulerHandle,
     updates: watch::Receiver<AnnouncementSnapshot>,
@@ -89,10 +92,36 @@ impl MemoryAnnouncement {
     pub(crate) async fn start_held()
     -> Result<(Self, tokio::sync::oneshot::Receiver<()>), FixtureError> {
         let (accepted, wait) = tokio::sync::oneshot::channel();
-        Ok((Self::open(Some(accepted)).await?, wait))
+        Ok((
+            Self::open(Some(HoldSignal {
+                accepted,
+                resume: None,
+            }))
+            .await?,
+            wait,
+        ))
     }
 
-    async fn open(hold: HoldSignal) -> Result<Self, FixtureError> {
+    /// Pause the first synthetic response until the observer has inspected the live queue.
+    pub async fn start_paused() -> Result<
+        (
+            Self,
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        FixtureError,
+    > {
+        let (accepted, wait) = tokio::sync::oneshot::channel();
+        let (release, resume) = tokio::sync::oneshot::channel();
+        let fixture = Self::open(Some(HoldSignal {
+            accepted,
+            resume: Some(resume),
+        }))
+        .await?;
+        Ok((fixture, wait, release))
+    }
+
+    async fn open(hold: Option<HoldSignal>) -> Result<Self, FixtureError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| FixtureError::Setup)?;
@@ -129,11 +158,11 @@ impl MemoryAnnouncement {
         })
     }
 
-    pub(crate) fn scheduler(&self) -> SchedulerHandle {
+    pub fn scheduler(&self) -> SchedulerHandle {
         self.scheduler.clone()
     }
 
-    pub(crate) fn configure_store(&self, store: &mut DataStore) -> Result<(), StorageError> {
+    pub fn configure_store(&self, store: &mut DataStore) -> Result<(), StorageError> {
         // The caller owns a fresh random temporary profile. No endpoint or
         // account comes from a UI argument or the old profile.
         store.save_connection(&ServiceConnection {
@@ -168,11 +197,11 @@ impl MemoryAnnouncement {
         store.save_rules(&rules)
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<AnnouncementSnapshot> {
+    pub fn subscribe(&self) -> watch::Receiver<AnnouncementSnapshot> {
         self.updates.clone()
     }
 
-    pub(crate) async fn stop(&mut self) -> Result<(), FixtureError> {
+    pub async fn stop(&mut self) -> Result<(), FixtureError> {
         self.cancel.cancel();
         let stopped = self.scheduler.stop_all().await;
         let joined = match self.provider.as_mut() {
@@ -449,7 +478,7 @@ async fn read_sequence(socket: &mut TcpStream) -> Option<u64> {
     None
 }
 
-async fn serve(listener: TcpListener, cancel: CancellationToken, mut hold: HoldSignal) {
+async fn serve(listener: TcpListener, cancel: CancellationToken, mut hold: Option<HoldSignal>) {
     loop {
         let accepted = tokio::select! {
             biased;
@@ -468,10 +497,18 @@ async fn serve(listener: TcpListener, cancel: CancellationToken, mut hold: HoldS
             result = timeout(REQUEST_LIMIT, read_sequence(&mut socket)) => result.ok().flatten(),
         };
         let Some(sequence) = sequence else { continue };
-        if let Some(accepted) = hold.take() {
-            let _ = accepted.send(());
-            cancel.cancelled().await;
-            break;
+        if let Some(hold) = hold.take() {
+            let _ = hold.accepted.send(());
+            match hold.resume {
+                Some(resume) => tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    result = resume => if result.is_err() {break;},
+                },
+                None => {
+                    cancel.cancelled().await;
+                    break;
+                }
+            }
         }
         let wave = body_for(sequence);
         let header = format!(

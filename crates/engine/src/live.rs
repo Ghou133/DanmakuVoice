@@ -46,7 +46,8 @@ pub(crate) const MAX_LIVE_EVENT_BYTES: usize = 16 * 1024;
 const MAX_CACHED_INGRESS_RULES_BYTES: usize = 256 * 1024;
 
 #[cfg(feature = "qa-fixtures")]
-pub(crate) mod announcement;
+#[doc(hidden)]
+pub mod announcement;
 #[cfg(test)]
 #[path = "live/receive_lifecycle_tests.rs"]
 mod receive_lifecycle_tests;
@@ -280,6 +281,11 @@ impl LiveController {
 
     pub fn subscribe(&self) -> watch::Receiver<LiveSnapshot> {
         self.updates.subscribe()
+    }
+
+    /// Subscribe only to playback attached to this single-room controller.
+    pub fn playback_state(&self) -> Option<watch::Receiver<crate::scheduler::QueueSnapshot>> {
+        self.scheduler.get().map(SchedulerHandle::state)
     }
 
     pub fn with_history(mut self, history: LiveHistory) -> Self {

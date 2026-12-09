@@ -1261,7 +1261,7 @@ impl eframe::App for App {
                     .bridge
                     .as_ref()
                     .and_then(|b| b.room.as_ref())
-                    .and_then(|room| room.latest.as_ref())
+                    .and_then(|room| room.featured())
                     .map(|event| history::lake_event_text(event, english));
                 let (spoken, progress) = (
                     incoming.as_deref().unwrap_or("waiting for the first word…"),

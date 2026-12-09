@@ -20,21 +20,50 @@ pub struct NativeRoomFrame {
     pub status: &'static str,
     pub history: HistoryStats,
     pub latest: Option<LiveEvent>,
+    speaking: Option<LiveEvent>,
+}
+
+impl NativeRoomFrame {
+    pub fn featured(&self) -> Option<&LiveEvent> {
+        self.speaking.as_ref().or(self.latest.as_ref())
+    }
 }
 
 pub struct NativeRoomUpdates {
     rx: watch::Receiver<LiveSnapshot>,
     history: LiveHistory,
+    source: std::sync::Weak<LiveController>,
+    queue: Option<watch::Receiver<QueueSnapshot>>,
 }
 
 impl NativeRoomUpdates {
     pub async fn changed(&mut self) -> bool {
+        if let Some(queue) = self.queue.as_mut() {
+            tokio::select! {
+                result = self.rx.changed() => return result.is_ok(),
+                result = queue.changed() => {
+                    if result.is_ok() {return true;}
+                    self.queue = None;
+                }
+            }
+        }
         self.rx.changed().await.is_ok()
     }
 
     pub fn frame(&mut self) -> NativeRoomFrame {
+        if self.queue.is_none() {
+            self.queue = self.source.upgrade().and_then(|live| live.playback_state());
+        }
         let live = self.rx.borrow_and_update();
+        let speaking = self.queue.as_mut().and_then(|queue| {
+            let snapshot = queue.borrow_and_update();
+            let job = snapshot.current.as_ref()?;
+            let event = &job.preview.event;
+            (live.running && job.origin == JobOrigin::Live && live.room_id == Some(event.room_id))
+                .then(|| event.clone())
+        });
         NativeRoomFrame {
+            speaking,
             running: live.running,
             status: room_state(&live.room_state).0,
             history: self.history.stats(),
@@ -126,6 +155,7 @@ impl crate::OfflinePreview {
             }
             let live = state.live.as_ref().ok_or("直播间未开始接收")?;
             let rx = live.subscribe();
+            let source = Arc::downgrade(live);
             if !rx.borrow().running {
                 return Err("直播间未开始接收".into());
             }
@@ -133,6 +163,8 @@ impl crate::OfflinePreview {
             Ok(NativeRoomUpdates {
                 rx,
                 history: state.live_history.clone(),
+                source,
+                queue: None,
             })
         }
         .await;
