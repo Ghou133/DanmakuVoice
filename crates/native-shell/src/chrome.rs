@@ -34,7 +34,7 @@ fn resize_at(r: Rect, p: Pos2) -> Option<D> {
         _ => return None,
     })
 }
-pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool) {
+pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool, lake: bool) {
     let ctx = ui.ctx().clone();
     let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let ink = if night {
@@ -44,22 +44,44 @@ pub fn show(ui: &mut egui::Ui, r: Rect, night: bool, en: bool, drawer: &mut bool
     };
     let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 40.));
     let p = ui.painter().clone();
-    p.rect_filled(
-        bar,
-        0,
-        if night {
-            Color32::from_rgb(17, 14, 28)
-        } else {
-            Color32::from_rgb(237, 229, 236)
-        },
-    );
+    if !lake {
+        p.rect_filled(
+            bar,
+            0,
+            if night {
+                Color32::from_rgb(17, 14, 28)
+            } else {
+                Color32::from_rgb(237, 229, 236)
+            },
+        );
+    } else {
+        let key = egui::Id::new("lake-titlebar-logo");
+        let icon = ctx
+            .data_mut(|d| d.get_temp::<egui::TextureHandle>(key))
+            .unwrap_or_else(|| {
+                let rgba = include_bytes!("../../desktop/icons/tray.rgba");
+                let handle = ctx.load_texture(
+                    "DanmakuVoice",
+                    egui::ColorImage::from_rgba_unmultiplied([32, 32], rgba),
+                    Default::default(),
+                );
+                ctx.data_mut(|d| d.insert_temp(key, handle.clone()));
+                handle
+            });
+        p.image(
+            icon.id(),
+            Rect::from_min_size(bar.min + vec2(14., 11.), vec2(18., 18.)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+    }
     let text = if en {
         "DanmakuVoice"
     } else {
         "超绝可爱弹幕姬"
     };
     p.text(
-        bar.min + vec2(14., 20.),
+        bar.min + vec2(if lake { 42. } else { 14. }, 20.),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(12.5),
@@ -184,7 +206,9 @@ mod tests {
                     },
                 ];
             }
-            let mut out = ctx.run_ui(input, |ui| show(ui, ui.max_rect(), false, true, drawer));
+            let mut out = ctx.run_ui(input, |ui| {
+                show(ui, ui.max_rect(), false, true, drawer, false)
+            });
             out.textures_delta.clear();
             commands.extend(
                 out.viewport_output[&egui::ViewportId::ROOT]

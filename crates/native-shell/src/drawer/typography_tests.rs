@@ -20,7 +20,7 @@ fn ordinary_readings_typography() {
                 .unwrap()
                 .native_pixels_per_point = Some(dpi);
             let mut output = ctx.run_ui(input, |ui| {
-                chrome::show(ui, bounds, true, english, &mut false);
+                chrome::show(ui, bounds, true, english, &mut false, false);
                 ui.set_width(330.);
                 let ink = style(ui, true);
                 let pose = crate::drawer_motion::Motion::default().frame(

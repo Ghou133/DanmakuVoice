@@ -35,6 +35,7 @@ mod fish_form;
 mod fixture;
 mod fonts;
 mod history;
+mod lake_caption;
 mod lake_header;
 mod lake_peek;
 mod lake_volume;
@@ -349,6 +350,7 @@ impl LeaveQueue {
 }
 struct App {
     header: lake_header::Clock,
+    caption: lake_caption::Presentation,
     #[cfg(feature = "native-receive-trial")]
     receive_trial: Option<TrialWindow>,
     leave: LeaveQueue,
@@ -739,6 +741,9 @@ impl eframe::App for App {
         let active =
             ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
         self.reduced = self.motion.refresh(active, motion::read);
+        if !active || self.reduced {
+            self.caption.settle();
+        }
         if self.reduced {
             self.transition = None;
             self.click_origin = None;
@@ -1088,7 +1093,12 @@ impl eframe::App for App {
                     .as_ref()
                     .and_then(|b| b.view.as_ref())
                     .is_some_and(|v| !v.speech),
-            speaking: self.options.fixture,
+            speaking: self.options.fixture
+                || self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.room.as_ref())
+                    .is_some_and(|r| r.caption_speaking()),
             night: !self.options.day,
             deep: self.options.deep,
             elapsed_secs: sec,
@@ -1096,6 +1106,14 @@ impl eframe::App for App {
             reduced_motion: self.reduced,
             ..Default::default()
         };
+        let room = self.bridge.as_ref().and_then(|b| b.room.as_ref());
+        let identity =
+            room.and_then(|r| r.featured().map(|event| lake_caption::identity(r, event)));
+        let age = self.caption.observe(
+            identity,
+            active && !self.reduced && !scene.deep && !self.drawer && !self.voice_open,
+            ctx.input(|i| i.time),
+        );
         if self.last_day.is_some_and(|day| day != self.options.day) && !self.reduced {
             self.transition = Some((
                 now,
@@ -1105,7 +1123,7 @@ impl eframe::App for App {
                         .center(),
                 ),
             ));
-            self.anim_until = Some(now + Duration::from_millis(950));
+            self.anim_until = Some(now + danmaku_native_scene::ORB_TRANSITION);
             ctx.request_repaint();
         }
         self.last_day = Some(self.options.day);
@@ -1123,7 +1141,7 @@ impl eframe::App for App {
         } else if let Some((at, origin)) = self.transition
             && active
             && !self.reduced
-            && at.elapsed().as_millis() < 950
+            && at.elapsed() < danmaku_native_scene::ORB_TRANSITION
         {
             danmaku_native_scene::paint_theme_transition(
                 ui.painter(),
@@ -1173,14 +1191,33 @@ impl eframe::App for App {
                     && active
                     && self.drawer_motion.blocks_lake(ctx.input(|i| i.time)));
             let orb_clicked = !settings_modal && {
-                let response = ui
-                    .interact(l.orb, ui.id().with("orb"), Sense::click())
-                    .on_hover_text(tr("晨雾 / 夜幕", "Morning mist / Nightfall"));
+                let response = ui.interact(l.orb, ui.id().with("orb"), Sense::click());
+                if response.hovered() || response.has_focus() {
+                    let hint = if scene.night {
+                        tr("日间 · afternoon", "afternoon")
+                    } else {
+                        tr("夜间 · evening", "evening")
+                    };
+                    ui.painter().text(
+                        rect(790., 286., 0., 0.).min,
+                        Align2::CENTER_TOP,
+                        hint,
+                        FontId::new(
+                            if r.width() <= 780. { 12. } else { 14. },
+                            FontFamily::Name(fonts::ITALIC.into()),
+                        ),
+                        muted,
+                    );
+                }
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::WidgetType::Button,
                         true,
-                        tr("切换深浅色", "Toggle light or dark theme"),
+                        if scene.night {
+                            tr("切换到日间", "Switch to daytime")
+                        } else {
+                            tr("切换到夜间", "Switch to nighttime")
+                        },
                     )
                 });
                 response.clicked()
@@ -1546,7 +1583,40 @@ impl eframe::App for App {
                     painted = true;
                 }
                 if !painted {
-                    danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, None);
+                    if let Some(event) = featured {
+                        let bounds = lake_caption::byline(ui, &l, &galley, event, english, muted);
+                        if !settings_modal
+                            && !self.voice_open
+                            && let Some((room, view)) =
+                                room.zip(self.bridge.as_ref().and_then(|b| b.view.as_ref()))
+                            && room.history.session_id == view.history.session()
+                            && let Some(item) = room
+                                .recent_history
+                                .iter()
+                                .find(|i| lake_peek::same_event(&i.event, event))
+                        {
+                            let button = ui.interact(
+                                bounds,
+                                ui.id().with(("featured-viewer", identity)),
+                                Sense::click(),
+                            );
+                            button.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    &event.user_name,
+                                )
+                            });
+                            if button.clicked() && self.history.open_peek(&view.history, item) {
+                                self.options.deep = true;
+                            }
+                        }
+                    }
+                    if incoming.is_none() && !self.options.fixture {
+                        danmaku_native_scene::paint_waiting(&p, &l, scene, &galley);
+                    } else {
+                        danmaku_native_scene::paint_caption(&p, &l, scene, &galley, progress, age);
+                    }
                     if let Some(inline) = inline {
                         inline.paint_lake(&p, &l, &galley);
                     }
@@ -1770,7 +1840,14 @@ impl eframe::App for App {
                     .constrain(false)
                     .show(&ctx, |ui| {
                         ui.set_min_size(vec2(r.width(), 40.));
-                        chrome::show(ui, r, scene.night, english, &mut want_drawer);
+                        chrome::show(
+                            ui,
+                            r,
+                            scene.night,
+                            english,
+                            &mut want_drawer,
+                            !scene.deep && !settings_modal && !self.voice_open,
+                        );
                     });
             }
             if self.drawer && !want_drawer {
@@ -2312,7 +2389,15 @@ impl eframe::App for App {
         {
             self.aliases.settle(Err("保存请求未送达".into()), 0);
         }
-        if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
+        let surface_moving = !scene.deep
+            && !self.drawer
+            && !self.voice_open
+            && !self.options.setup
+            && self.options.capture.is_none()
+            && self.options.scene_time_ms.is_none();
+        if let Some(delay) =
+            pacing::next_frame(active, false, self.reduced, active_anim || surface_moving)
+        {
             ctx.request_repaint_after(delay);
         }
         if let Some(s) = self.options.seconds {
@@ -2808,6 +2893,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {
                 header: Default::default(),
+                caption: Default::default(),
                 #[cfg(feature = "native-receive-trial")]
                 receive_trial,
                 leave: Default::default(),
@@ -2893,6 +2979,7 @@ mod navigation_tests {
     pub(super) fn scene_harness(deep: bool) -> App {
         App {
             header: Default::default(),
+            caption: Default::default(),
             #[cfg(feature = "native-receive-trial")]
             receive_trial: None,
             leave: LeaveQueue::default(),
@@ -3422,6 +3509,45 @@ mod navigation_tests {
     }
 
     #[test]
+    fn focused_surface_resumes_decorative_frames_after_background() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, true).unwrap();
+        let mut app = scene_harness(false);
+        app.reduced = false;
+        let mut frame = eframe::Frame::_new_kittest();
+        for (focused, minimized, reduced, moving) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, false, true),
+            (true, false, true, false),
+        ] {
+            app.reduced = reduced;
+            // Drain repaint requests from the preceding state before sampling the timer.
+            let mut delay = Duration::ZERO;
+            for _ in 0..4 {
+                let mut input = egui::RawInput {
+                    focused,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .minimized = Some(minimized);
+                let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                out.textures_delta.clear();
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            assert_eq!(
+                delay <= Duration::from_millis(33),
+                moving,
+                "focused={focused} minimized={minimized} reduced={reduced} delay={delay:?}"
+            );
+        }
+    }
+
+    #[test]
     fn lake_orb_exposes_named_accessible_button() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -3434,7 +3560,7 @@ mod navigation_tests {
         out.textures_delta.clear();
         let tree = out.platform_output.accesskit_update.unwrap();
         assert!(tree.nodes.iter().any(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some("切换深浅色")
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("切换到日间")
         }));
     }
 
@@ -3457,14 +3583,14 @@ mod navigation_tests {
             ]
         };
         scene_frame(&mut app, &ctx, click(true));
+        let previous_title = app.header.title.clone();
         let (released, _) = scene_frame(&mut app, &ctx, click(false));
         assert!(app.options.day, "orb did not change next frame");
         assert_eq!(app.click_origin, Some(orb));
-        assert!(released.iter().any(|text| text.contains("evening")));
-        assert!(!released.iter().any(|text| text.contains("afternoon")));
+        assert!(released.contains(&previous_title));
         let (applied, _) = scene_frame(&mut app, &ctx, vec![]);
         assert!(applied.iter().any(|text| text.contains("afternoon")));
-        assert!(!applied.iter().any(|text| text.contains("evening")));
+        assert!(!applied.contains(&previous_title));
     }
 
     #[test]

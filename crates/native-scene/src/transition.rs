@@ -4,6 +4,8 @@ use crate::{Layout, Scene, append_orb, build, build_scenery, circle, paint};
 use egui::epaint::Vertex;
 use egui::{Mesh, Painter, Pos2, Rect, Shape};
 
+pub const ORB_TRANSITION: std::time::Duration = std::time::Duration::from_millis(1220);
+
 // Invert the CSS timing curve. Bisection also handles the flat endpoint
 // of the setting orb's (.5,0,.75,0) easing.
 fn bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
@@ -158,7 +160,11 @@ pub fn paint_theme_transition(
     let layout = Layout::new(r, to.deep);
     // Only the celestial button is a named snapshot in the legacy app.
     let named_orb = !to.deep && !from.deep && origin.distance(layout.orb.center()) < 0.01;
-    let end = if named_orb { 1.22 } else { 0.95 };
+    let end = if named_orb {
+        ORB_TRANSITION.as_secs_f32()
+    } else {
+        0.95
+    };
     if !age_secs.is_finite() || age_secs >= end || to.reduced_motion || from.night == to.night {
         return paint(p, r, to);
     }

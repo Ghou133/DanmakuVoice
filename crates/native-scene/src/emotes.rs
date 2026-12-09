@@ -53,7 +53,7 @@ impl Inline {
         if let Some(last) = galley.rows.iter().take(3).next_back() {
             let origin = egui::pos2(
                 layout.caption_left,
-                layout.horizon_y - 16. - last.rect().bottom(),
+                layout.horizon_y - 19. - last.rect().bottom(),
             );
             self.paint_runs(p, origin, galley, Some(layout.horizon_y));
         }

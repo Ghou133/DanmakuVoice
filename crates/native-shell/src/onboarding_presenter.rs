@@ -53,7 +53,7 @@ impl App {
         now: Instant,
     ) {
         let mut settings_open = false;
-        chrome::show(ui, window, night, english, &mut settings_open);
+        chrome::show(ui, window, night, english, &mut settings_open, false);
         if settings_open {
             self.leave.request(Nav::Back, now);
         }

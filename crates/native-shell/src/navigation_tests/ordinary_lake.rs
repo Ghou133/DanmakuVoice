@@ -127,7 +127,7 @@ fn ordinary_lake_continuity() {
     let ctx = egui::Context::default();
     fonts::install(&ctx, true).unwrap();
     let cleanup = bridge::Cleanup::default();
-    let pcm = AudioWriter::memory_fixture(24_000, 512);
+    let pcm = AudioWriter::memory_fixture(1_000, 512);
     let mut app = scene_harness(false);
     app.drawer = true;
     app.options.account_profile = true;
@@ -182,6 +182,8 @@ fn ordinary_lake_continuity() {
             let mut samples = [0.; 16];
             pcm.fill_fixture_output(&mut samples);
             assert!(samples.iter().all(|sample| *sample > 0.));
+            let speaking = wait_room(&mut app, &ctx, |room| room.caption_speaking()).await;
+            assert_eq!(speaking.caption_fraction(), Some(0.125));
             for number in 2..=129 {
                 feed.events
                     .send(LiveEvent::danmaku(
