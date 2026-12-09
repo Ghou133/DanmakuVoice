@@ -86,6 +86,16 @@ Windows Release，上一工作提交 `532e2f4`，同机同波形，使用进程�
 - 性能另用冻结的 Windows Release QA 测试件，记录 `preview.json` 的提交、PE 哈希、Windows 版本、是否最小化，以及每组实际样本数。分别记录启动后未授权、已扫未确认、无房间、单次样例结束后静置的 CPU、总工作集、私有驻留工作集、私有提交、GPU 和唤醒（三种内存口径分别记录）。还应记录实例退出后临时资料及监听释放是否成功。可见但失焦与最小化分开记录，不自动抢焦点；确认后立即最小化的场景必须区分在最小化期间真正完成与恢复窗口后才完成。CPU 以占一个逻辑核计，GPU 沿用同进程身份的最忙有效引擎；无有效计数标为缺测。
 - 另以单调钟分开记录「确认房间授权 → 归档可用」「授权 → 关联的内存播放回执」「撤销/退出 → 工作停止并释放」；不能用动画、可见窗口出现或点击发生时间替代这些标记。单次样例通常短于资源采样窗口，不得把整段静置平均值称为活跃直播消耗；真实首声、平台网络、OBS 和全天直播都不在本场景的结论中。
 
+### OBS 与桌面双进程树报告
+
+对同机、同一阶段文件得到的两份独立 Windows 采样 JSON，可离线运行：
+
+```powershell
+python -B scripts/native-perf/compare_tree_memory.py app.json obs.json --phase minimized --same-host
+```
+
+结果分开给出两个树的私有提交、私有驻留与工作集；只有双方样本都完整才纳入各指标中位数。时间窗口比较的是采样行的统一观测时间，不是每个计数器的实际测量时间。无法匹配、PID 重叠、指标缺测不能填零；两个进程树的差值也不是 OBS 弹幕源的净成本。脚本仅用合成数据验证，尚无真实 OBS 联测结果。
+
 ## 后续独立验收：WASAPI 隔离渲染端点（未运行）
 
 本机只读系统版本元数据为 Windows **26300.9974**，高于 [Microsoft Learn：Application loopback audio capture 官方示例](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) 的最低构建号 **20348**。这只核对系统版本门槛；本轮未枚举、探测、打开或切换任何音频端点，未采集音频、未运行示例或重跑内存夹具，也未更改 Windows 音频设置。

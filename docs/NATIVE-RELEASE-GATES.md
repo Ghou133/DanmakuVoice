@@ -78,6 +78,10 @@ python -B scripts/qa_native_graph.py --package danmakuvoice --bin danmakuvoice
   并验证目标目录无写入。运行 `cargo test --locked --offline -p danmakuvoice --lib ntfs_junction_`，
   Windows 实测 2/2。它们不取代原有的 directory/file symlink 测试；目录 junction 不是文件
   symlink，也没有用“创建失败就返回成功”掩盖 Windows 1314。
+- `python -B scripts/qa_windows_symlink_preflight.py` 在当前 Windows 进程权限和临时目录所处卷上
+  独立检查文件和目录两种符号链接。Yan-PC 的两类检查均在创建链接时报 Win32 1314，命令退出 1；
+  其他错误或不支持的系统退出 2。即使退出 0，也只说明当前环境能建测试夹具，仍要执行原始测试。
+  预检不提权、不改系统设置、不跳过测试，使用同一权限和临时目录配置才能与 Cargo 结果对读。
 - 实际锁定版本 `epaint_default_fonts 0.36.2` 声明
   `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`。其归档还含
   `fonts/Hack-Regular.txt`、`fonts/OFL.txt`、`fonts/UFL.txt`、
