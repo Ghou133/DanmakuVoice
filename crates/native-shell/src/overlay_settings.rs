@@ -8,6 +8,7 @@ pub struct OverlayView {
     pub(crate) settings: OverlaySettings,
     pub(crate) running: bool,
     pub(crate) obs_connected: bool,
+    needs_setup: bool,
     pub(crate) url: String,
     status: String,
     scene: Option<String>,
@@ -70,6 +71,10 @@ impl PreviewFeed {
 }
 
 impl OverlayView {
+    pub fn preview_on_entry(&self, obs_enabled: bool) -> bool {
+        self.obs_connected || (!self.needs_setup && (obs_enabled || self.settings.enabled))
+    }
+
     pub fn read(snapshot: &Value) -> Result<Self, String> {
         let overlay = &snapshot["overlay"];
         let obs = &snapshot["obs"]["status"];
@@ -95,6 +100,12 @@ impl OverlayView {
             settings: serde_json::from_value(overlay["settings"].clone())
                 .map_err(|e| e.to_string())?,
             obs_connected: obs["state"] == "ok" || obs["connected"] == true,
+            needs_setup: obs["state"] == "error"
+                && obs["message"].as_str().is_some_and(|message| {
+                    ["DV-OB02", "DV-OB03", "DV-OB04"]
+                        .iter()
+                        .any(|code| message.contains(code))
+                }),
             running: overlay["running"].as_bool().unwrap_or(false),
             url: overlay["url"].as_str().unwrap_or_default().into(),
             scene: sync["scene"]
@@ -162,6 +173,18 @@ impl OverlayPane {
         ctx.request_repaint();
     }
 
+    pub fn wide(&self) -> bool {
+        self.is_open() && !self.advanced
+    }
+
+    pub fn open(&mut self, view: &View) {
+        *self = Self {
+            draft: Some((view.revision, view.overlay.settings.clone())),
+            baseline: Some(view.overlay.settings.clone()),
+            ..Default::default()
+        };
+    }
+
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
@@ -181,15 +204,11 @@ impl OverlayPane {
                     && ui.ctx().cumulative_frame_nr().saturating_sub(frame) <= 1
             });
             if connected || ui.button(tr("网页叠加层", "Web overlay")).clicked() {
-                self.draft = Some((view.revision, saved.settings.clone()));
-                self.baseline = Some(saved.settings.clone());
-                self.canvas_edit = CanvasEdit::default();
-                self.advanced = false;
-                self.last_save = None;
-                self.error = None;
+                self.open(view);
             }
             return (self.draft.is_some(), None);
         };
+        let body_top = ui.next_widget_position().y;
         if ui
             .add_enabled(
                 enabled
@@ -243,9 +262,16 @@ impl OverlayPane {
             }
         }
         let mut action = None;
+        let heading_space = if ui.ctx().content_rect().height() <= 600. {
+            60.
+        } else {
+            68.
+        };
+        let binding_space = heading_space - (ui.next_widget_position().y - body_top);
         egui::ScrollArea::vertical()
             .id_salt("overlay controls")
             .show(ui, |ui| {
+                let binding_top = ui.next_widget_position().y;
                 if let Some(scene) = &saved.scene {
                     ui.label(if view.english {
                         format!("Added to scene “{scene}”")
@@ -270,6 +296,8 @@ impl OverlayPane {
                         action = Some(OverlayAction::Save(attempt.clone()));
                     }
                 }
+                // The binding row and its margins reserve 68 points above the canvas.
+                ui.add_space((binding_top + binding_space - ui.next_widget_position().y).max(0.));
                 placement_editor(ui, draft, saved.canvas, &saved.feed, &mut self.canvas_edit);
                 ui.weak(format!("OBS  ·  {} × {}", saved.canvas[0], saved.canvas[1]));
                 ui.small(tr(
@@ -522,8 +550,13 @@ fn placement_editor(
     edit: &mut CanvasEdit,
 ) {
     let canvas = egui::vec2(canvas[0].max(1.), canvas[1].max(1.));
-    let ratio =
-        (ui.available_width() / canvas.x).min((ui.ctx().content_rect().height() * 0.51) / canvas.y);
+    let window = ui.ctx().content_rect();
+    // Sheet insets, heading, binding row, footer and readability controls.
+    // The compact heading saves 8 points and the wrapped footer takes 24 more.
+    let reserved = 362. - if window.height() <= 600. { 8. } else { 0. }
+        + if window.width() <= 800. { 24. } else { 0. };
+    let frame_height = (window.height() - reserved).max(1.);
+    let ratio = (ui.available_width() / canvas.x).min(frame_height / canvas.y);
     if ratio <= 0. {
         return;
     }
@@ -967,6 +1000,32 @@ fn placement_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_offline_preview_stays_narrow_on_setup_errors() {
+        let view = |status| {
+            OverlayView::read(&serde_json::json!({
+                "overlay": {"settings": OverlaySettings::default()},
+                "obs": {"status": status},
+            }))
+            .unwrap()
+        };
+        let idle = view(serde_json::json!({"state":"idle"}));
+        assert!(!idle.preview_on_entry(false));
+        assert!(idle.preview_on_entry(true));
+        assert!(view(serde_json::json!({"state":"ok"})).preview_on_entry(false));
+        for (code, preview) in [
+            ("DV-OB01", true),
+            ("DV-OB02", false),
+            ("DV-OB03", false),
+            ("DV-OB04", false),
+        ] {
+            assert_eq!(
+                view(serde_json::json!({"state":"error","message":code})).preview_on_entry(true),
+                preview
+            );
+        }
+    }
 
     fn preview(vignette: f32, history_opacity: f32) -> String {
         let context = egui::Context::default();

@@ -17,6 +17,41 @@ pub(super) struct Motion {
     page: Option<(Page, u8)>,
     page_start: f64,
     direction: f32,
+    width: WidthTransition,
+}
+
+// CSS width .28s ease, including the shortening factor when reversed.
+// Animate the normalized width so resizing the window preserves its right inset.
+#[derive(Default)]
+struct WidthTransition {
+    wide: bool,
+    from: f32,
+    start: f64,
+}
+
+impl WidthTransition {
+    fn value(&self, now: f64) -> f32 {
+        let to = u8::from(self.wide) as f32;
+        let distance = (to - self.from).abs();
+        if distance == 0. {
+            return to;
+        }
+        let t = progress(now, self.start, 0.280 * f64::from(distance));
+        self.from + (to - self.from) * ease(t, (0.25, 0.1), (0.25, 1.))
+    }
+
+    fn update(&mut self, now: f64, wide: bool, snap: bool) -> f32 {
+        if snap || wide != self.wide {
+            self.from = if snap {
+                u8::from(wide) as f32
+            } else {
+                self.value(now)
+            };
+            self.start = now;
+            self.wide = wide;
+        }
+        self.value(now)
+    }
 }
 
 fn progress(now: f64, start: f64, duration: f64) -> f32 {
@@ -45,6 +80,25 @@ fn ease(x: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 impl Motion {
+    pub fn panel(
+        &mut self,
+        window: eframe::egui::Rect,
+        now: f64,
+        wide: Option<bool>,
+        reduced: bool,
+    ) -> (eframe::egui::Rect, bool) {
+        use danmaku_native_scene::{Panel, panel_rect};
+        // Keep the current editor width during its sheet exit.
+        let target = wide.unwrap_or(self.width.wide);
+        let fraction = self
+            .width
+            .update(now, target, reduced || !self.open && wide.is_some());
+        let mut panel = panel_rect(window, Panel::Settings);
+        let expanded = panel_rect(window, Panel::ConnectedObs);
+        panel.min.x += (expanded.min.x - panel.min.x) * fraction;
+        (panel, fraction != u8::from(target) as f32)
+    }
+
     pub fn blocks_lake(&self, now: f64) -> bool {
         self.open || self.sheet(now).sheet > 0.
     }
@@ -106,6 +160,31 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn obs_preview_width_matches_css_at_both_sizes_and_reverses_in_place() {
+        use eframe::egui::{Rect, pos2, vec2};
+        for (width, height, expanded) in [(1040., 740., 908.), (780., 580., 756.)] {
+            let window = Rect::from_min_size(pos2(7., 3.), vec2(width, height));
+            let mut m = Motion::default();
+            m.frame(0., Some((Page::Obs, 0)), false);
+            let mut sample = |now, wide, reduced| {
+                let (rect, moving) = m.panel(window, now, Some(wide), reduced);
+                assert_eq!(rect.right(), window.right() - 12.);
+                assert_eq!(rect.top(), window.top() + 48.);
+                assert_eq!(rect.height(), height - 60.);
+                (rect.width(), moving)
+            };
+            assert_eq!(sample(0., true, false), (380., true));
+            let (mid, moving) = sample(0.140, true, false);
+            assert!(moving && (mid - (380. + 0.802403 * (expanded - 380.))).abs() < 0.01);
+            assert_eq!(sample(0.140, false, false), (mid, true));
+            assert_eq!(sample(0.365, false, false), (380., false));
+            assert_eq!(sample(1., true, false), (380., true));
+            assert_eq!(sample(1.280, true, false), (expanded, false));
+            assert_eq!(sample(1.281, false, true), (380., false));
+        }
+    }
+
     #[test]
     fn css_midpoints_reversal_and_reduced_motion() {
         let mut m = Motion::default();
