@@ -106,6 +106,7 @@ foreach ($path in $tracked) {
 }
 foreach ($required in @('Cargo.lock', 'LICENSE', 'NOTICE.md', 'README.md', 'scripts/build-minimal-ffmpeg-wsl.sh',
     'scripts/package-portable.ps1', 'scripts/package-source.ps1', 'scripts/build-from-source.ps1',
+    'scripts/write-native-preview.ps1', 'scripts/source_inventory.py',
     'scripts/verify-rust-license-copies.py', 'docs/RELEASE-LICENSE-AUDIT.md',
     'crates/desktop/embedded/ffmpeg.exe', $manifestPath)) {
     if ($required -notin $tracked) { throw "Required committed source missing: $required" }

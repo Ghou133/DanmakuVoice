@@ -45,6 +45,7 @@ REQUIRED = {
     "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE.md", EMBEDDED, SUPPLEMENT_INDEX,
     "crates/native-shell/Cargo.toml", "crates/native-scene/Cargo.toml",
     "scripts/build-minimal-ffmpeg-wsl.sh",
+    "scripts/build-from-source.ps1", "scripts/write-native-preview.ps1", "scripts/source_inventory.py",
 }
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 SHA1 = re.compile("[0-9a-f]{40}")
