@@ -31,3 +31,4 @@ native-receive-trial = ["native-login-trial", "danmakuvoice/native-receive-trial
 
 [dev-dependencies]
 tempfile = "3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
