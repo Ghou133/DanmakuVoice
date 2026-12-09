@@ -1,6 +1,7 @@
 //! Bounded single-owner actor; the egui thread never opens the DB, joins an
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
+use crate::broadcast_console::{ConsoleHost, LakeEditor};
 #[cfg(test)]
 use danmakuvoice::preview_backup::PreviewBackup;
 use danmakuvoice::preview_presets::DotsReference;
@@ -127,6 +128,7 @@ enum Command {
         number: u64,
     },
     Console(
+        ConsoleHost,
         danmakuvoice::native_console::ConsoleScope,
         danmakuvoice::native_console::ConsoleAction,
     ),
@@ -247,6 +249,7 @@ enum Reply {
     RoomStarted(Result<RoomSubscription, String>),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     Console(
+        ConsoleHost,
         danmakuvoice::native_console::ConsoleScope,
         Result<danmakuvoice::native_console::ConsoleOutcome, String>,
         Result<Box<View>, String>,
@@ -311,6 +314,7 @@ pub struct Bridge {
     pub history_reply: Option<crate::history::HistoryReply>,
     pub backup_reply: Option<Result<BackupReceipt, String>>,
     forget_console: Option<danmakuvoice::native_console::ConsoleScope>,
+    pub lake_editor: Option<LakeEditor>,
     pub console_pane: crate::broadcast_console::ConsolePane,
     pub overlay_pane: crate::overlay_settings::OverlayPane,
     pub obs_reply: Option<crate::obs_settings::Receipt>,
@@ -636,9 +640,10 @@ impl Bridge {
                     Command::Audition(request, cancel) => send(Reply::Audition(
                         runtime.block_on(controller.audition_asset(request, &output, cancel)),
                     )),
-                    Command::Console(scope, action) => {
+                    Command::Console(host, scope, action) => {
                         let result = runtime.block_on(controller.console_action(scope, action));
                         send(Reply::Console(
+                            host,
                             scope,
                             result,
                             controller.snapshot_since(None).and_then(View::read),
@@ -966,6 +971,16 @@ impl Bridge {
             }
         });
         *cleanup.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
+        Self::connected(tx, login, account_changed, result, stop)
+    }
+
+    fn connected(
+        tx: mpsc::Sender<Command>,
+        login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
+        account_changed: Arc<std::sync::atomic::AtomicBool>,
+        result: Arc<Mutex<Option<Reply>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         Self {
             tx: Some(tx),
             login,
@@ -998,6 +1013,7 @@ impl Bridge {
             history_reply: None,
             backup_reply: None,
             forget_console: None,
+            lake_editor: None,
             console_pane: Default::default(),
             overlay_pane: Default::default(),
             obs_reply: None,
@@ -1082,12 +1098,20 @@ impl Bridge {
             && let Some(scope) = self.forget_console.take()
         {
             self.queue_change(Command::Console(
+                ConsoleHost::Settings,
                 scope,
                 danmakuvoice::native_console::ConsoleAction::Forget,
             ));
         }
     }
     pub(crate) fn refresh_account(&mut self) {
+        if self
+            .account_changed
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.lake_editor = None;
+            self.console_pane.close();
+        }
         self.flush_console_close();
         if !self.pending
             && self
@@ -1203,14 +1227,39 @@ impl Bridge {
                 self.audition_result = Some(result);
                 return None;
             }
-            Reply::Console(scope, result, view) => {
-                if self
+            Reply::Console(host, scope, result, view) => {
+                let account_changed = self
                     .account_changed
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
+                    .swap(false, std::sync::atomic::Ordering::AcqRel);
+                if account_changed {
                     self.console_pane.close();
-                } else if let Ok(v) = &view {
-                    self.console_pane.settle(scope, &v.console, result);
+                    self.lake_editor = None;
+                }
+                if account_changed || self.view.as_ref().is_none_or(|v| v.console.scope != scope) {
+                    // Never install the snapshot bundled with an obsolete receipt.
+                    self.queue_change(Command::Refresh);
+                    return None;
+                }
+                match host {
+                    ConsoleHost::Settings => {
+                        if let Ok(v) = &view {
+                            self.console_pane.settle(scope, &v.console, result);
+                        }
+                    }
+                    ConsoleHost::Lake => {
+                        let current = view
+                            .as_ref()
+                            .ok()
+                            .map(|v| &v.console)
+                            .or_else(|| self.view.as_ref().map(|v| &v.console));
+                        if let (Some(editor), Some(current)) = (&mut self.lake_editor, current) {
+                            let outcome = result
+                                .and_then(|_| view.as_ref().map(|_| ()).map_err(Clone::clone));
+                            if editor.settle(scope, current, outcome) {
+                                self.lake_editor = None;
+                            }
+                        }
+                    }
                 }
                 view
             }
@@ -1600,6 +1649,36 @@ impl Bridge {
     pub fn edit_reading(&mut self, edit: danmakuvoice::preview_readings::ReadingEdit) {
         self.queue_change(Command::Reading(edit));
     }
+    pub fn toggle_lake_editor(&mut self) {
+        if self.lake_editor.take().is_some() || self.pending {
+            return;
+        }
+        let Some(view) = &self.view else { return };
+        let scope = view.console.scope;
+        self.lake_editor = Some(LakeEditor::new(&view.console));
+        if scope.room.is_none() {
+            self.queue_change(Command::Console(
+                ConsoleHost::Lake,
+                scope,
+                danmakuvoice::native_console::ConsoleAction::Refresh,
+            ));
+        }
+    }
+    pub fn show_lake_editor(&mut self, ui: &mut eframe::egui::Ui) {
+        let (Some(editor), Some(view)) = (&mut self.lake_editor, &self.view) else {
+            return;
+        };
+        let (close, action) = editor.show(ui, &view.console, !self.pending, view.english);
+        if close {
+            self.lake_editor = None;
+        } else if let Some(action) = action {
+            self.queue_change(Command::Console(
+                ConsoleHost::Lake,
+                view.console.scope,
+                action,
+            ));
+        }
+    }
     pub fn show_console(&mut self, ui: &mut eframe::egui::Ui) -> bool {
         let Some(view) = &self.view else { return false };
         if self.login.is_none() {
@@ -1615,7 +1694,11 @@ impl Bridge {
             return true;
         }
         if let Some(action) = action {
-            self.queue_change(Command::Console(view.console.scope, action));
+            self.queue_change(Command::Console(
+                ConsoleHost::Settings,
+                view.console.scope,
+                action,
+            ));
         }
         open
     }
@@ -3899,3 +3982,6 @@ fn voice_fixture_is_opt_in_and_bridge_waits_for_validated_receipt() {
 
 #[cfg(all(test, windows, feature = "qa-fixtures"))]
 mod lake_audio_tests;
+
+#[cfg(test)]
+mod lake_title_tests;

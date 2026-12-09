@@ -1,0 +1,143 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+error[E0425]: cannot find type `ConsoleHost` in this scope
+   --> crates\native-shell\src\bridge.rs:127:9
+    |
+127 |         ConsoleHost,
+    |         ^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this enum through its public re-export
+    |
+  6 + use crate::broadcast_console::ConsoleHost;
+    |
+
+error[E0425]: cannot find type `ConsoleHost` in this scope
+   --> crates\native-shell\src\bridge.rs:248:9
+    |
+248 |         ConsoleHost,
+    |         ^^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this enum through its public re-export
+    |
+  6 + use crate::broadcast_console::ConsoleHost;
+    |
+
+error[E0425]: cannot find type `LakeEditor` in this scope
+   --> crates\native-shell\src\bridge.rs:310:29
+    |
+310 |     pub lake_editor: Option<LakeEditor>,
+    |                             ^^^^^^^^^^ not found in this scope
+    |
+help: consider importing this struct through its public re-export
+    |
+  6 + use crate::broadcast_console::LakeEditor;
+    |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1073:17
+     |
+1073 |                 ConsoleHost::Settings,
+     |                 ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1205:21
+     |
+1205 |                     ConsoleHost::Settings => {
+     |                     ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1210:21
+     |
+1210 |                     ConsoleHost::Lake => {
+     |                     ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+error[E0433]: cannot find type `LakeEditor` in this scope
+    --> crates\native-shell\src\bridge.rs:1541:33
+     |
+1541 |         self.lake_editor = Some(LakeEditor::new(&view.console));
+     |                                 ^^^^^^^^^^ use of undeclared type `LakeEditor`
+     |
+help: consider importing this struct through its public re-export
+     |
+   6 + use crate::broadcast_console::LakeEditor;
+     |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1544:17
+     |
+1544 |                 ConsoleHost::Lake,
+     |                 ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1559:17
+     |
+1559 |                 ConsoleHost::Lake,
+     |                 ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+error[E0433]: cannot find type `ConsoleHost` in this scope
+    --> crates\native-shell\src\bridge.rs:1581:17
+     |
+1581 |                 ConsoleHost::Settings,
+     |                 ^^^^^^^^^^^ use of undeclared type `ConsoleHost`
+     |
+help: consider importing this enum through its public re-export
+     |
+   6 + use crate::broadcast_console::ConsoleHost;
+     |
+
+warning: unused import: `danmakuvoice::preview_backup::PreviewBackup`
+ --> crates\native-shell\src\bridge.rs:6:5
+  |
+6 | use danmakuvoice::preview_backup::PreviewBackup;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `ConsoleHost` and `LakeEditor`
+ --> crates\native-shell\src\broadcast_console.rs:5:30
+  |
+5 | pub(crate) use lake_editor::{ConsoleHost, LakeEditor};
+  |                              ^^^^^^^^^^^  ^^^^^^^^^^
+
+error[E0308]: mismatched types
+   --> crates\native-shell\src\broadcast_console\lake_editor.rs:101:28
+    |
+101 |                     .frame(false).char_limit(40).desired_width(field_width)
+    |                      ----- ^^^^^ expected `Frame`, found `bool`
+    |                      |
+    |                      arguments to this method are incorrect
+    |
+note: method defined here
+   --> <user-profile>\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\egui-0.36.2\src\widgets\text_edit\builder.rs:306:12
+    |
+306 |     pub fn frame(mut self, frame: Frame) -> Self {
+    |            ^^^^^
+
+Some errors have detailed explanations: E0308, E0425, E0433.
+For more information about an error, try `rustc --explain E0308`.
+warning: `danmakuvoice-native` (bin "danmakuvoice-native") generated 2 warnings
+error: could not compile `danmakuvoice-native` (bin "danmakuvoice-native") due to 11 previous errors; 2 warnings emitted

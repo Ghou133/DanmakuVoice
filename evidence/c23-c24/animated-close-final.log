@@ -1,0 +1,13 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.34s
+     Running unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-b1a9316f3367bcc3.exe)
+
+running 1 test
+native_engine_ready_ms=68
+CPU capture omitted GPU paint callback at [[0.0 40.0] - [1040.0 740.0]]
+CPU capture omitted GPU paint callback at [[0.0 40.0] - [1040.0 740.0]]
+CPU capture omitted GPU paint callback at [[0.0 40.0] - [1040.0 740.0]]
+Synthetic platform writes: ["/room/v1/Room/update", "/room/v1/Room/update", "/room/v1/Room/startLive", "/xlive/app-blink/v1/preLive/IsUserIdentifiedByFaceAuth", "/room/v1/Room/startLive"]
+test bridge::lake_title_tests::loopback_owner_save_and_face_challenge_through_window_controls ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 295 filtered out; finished in 8.09s

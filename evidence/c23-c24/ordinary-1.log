@@ -1,0 +1,35 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+error[E0277]: a value of type `eframe::egui::Vec2` cannot be made by summing an iterator over elements of type `eframe::egui::Vec2`
+  --> crates\native-shell\src\bridge\lake_title_capture.rs:66:30
+   |
+66 | ...                   .sum();
+   |                        ^^^ value of type `eframe::egui::Vec2` cannot be made by summing a `std::iter::Iterator<Item=eframe::egui::Vec2>`
+   |
+   = help: the trait `Sum` is not implemented for `eframe::egui::Vec2`
+   = help: the following other types implement trait `Sum<A>`:
+             `AllocInfo` implements `Sum`
+             `Result<T, E>` implements `Sum<Result<U, E>>`
+             `Saturating<u128>` implements `Sum<&'a Saturating<u128>>`
+             `Saturating<u128>` implements `Sum`
+             `Saturating<u16>` implements `Sum<&'a Saturating<u16>>`
+             `Saturating<u16>` implements `Sum`
+             `Saturating<u32>` implements `Sum<&'a Saturating<u32>>`
+             `Saturating<u32>` implements `Sum`
+           and 104 others
+note: the method call chain might not have had the expected associated types
+  --> crates\native-shell\src\bridge\lake_title_capture.rs:65:30
+   |
+42 |                     [indices[0], indices[1], indices[2]].map(|i| mesh.vertices[i as usize]);
+   |                     ------------------------------------ this expression has type `[u32; 3]`
+...
+63 |                             .iter()
+   |                              ------ `Iterator::Item` is `&Vertex` here
+64 |                             .zip(weights)
+   |                              ------------ `Iterator::Item` changed to `(&Vertex, f32)` here
+65 |                             .map(|(v, w)| v.uv.to_vec2() * w)
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Iterator::Item` changed to `Vec2` here
+note: required by a bound in `std::iter::Iterator::sum`
+  --> /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library\core\src\iter\traits\iterator.rs:3669:4
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `danmakuvoice-native` (bin "danmakuvoice-native" test) due to 1 previous error

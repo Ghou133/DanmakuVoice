@@ -1,0 +1,9 @@
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.36s
+     Running unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-4902f0e21df615fe.exe)
+
+running 1 test
+native_engine_ready_ms=76
+test bridge::lake_title_tests::ordinary_header_edits_the_lake_and_rejects_obsolete_receipts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 195 filtered out; finished in 2.32s

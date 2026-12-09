@@ -1,0 +1,6 @@
+    Blocking waiting for file lock on package cache
+   Compiling danmakuvoice-engine v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\engine)
+   Compiling danmakuvoice-desktop-core v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\desktop-core)
+   Compiling danmakuvoice-native v0.3.8 (E:\AITTS\DanmakuVoice-next-evidence\parity-1796845961596\console-inline\crates\native-shell)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.17s
+  Executable unittests src\main.rs (target/inline\debug\deps\danmakuvoice_native-b1a9316f3367bcc3.exe)
