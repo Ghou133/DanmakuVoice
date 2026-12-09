@@ -1367,7 +1367,7 @@ impl Application {
             }
             "data.clear" => {
                 confirmed(&payload)?;
-                return self.clear_data(None).await;
+                return self.clear_data(None, || Ok(())).await;
             }
             "bili.qr.begin" => self.begin_bili().await?,
             "bili.qr.poll" => self.poll_bili().await?,
@@ -3553,7 +3553,11 @@ impl Application {
         Ok(())
     }
 
-    async fn clear_data(&self, native_revision: Option<u64>) -> Result<Value, String> {
+    async fn clear_data(
+        &self,
+        native_revision: Option<u64>,
+        clear_startup: impl FnOnce() -> Result<(), String> + Send,
+    ) -> Result<Value, String> {
         let _transition = self.begin_reconfiguration()?;
         let data_dir = self.data_dir()?;
         if let Some(revision) = native_revision {
@@ -3678,6 +3682,11 @@ impl Application {
                 },
                 Err(error) => cleanup_errors.push(format!("开机启动：{error}")),
             }
+        }
+        if native_revision.is_some()
+            && let Err(error) = clear_startup()
+        {
+            cleanup_errors.push(format!("开机启动：{error}"));
         }
         if let Err(error) = state.store.purge_deleted_application_data() {
             cleanup_errors.push(format!("数据库物理清理：{error}"));
@@ -5246,9 +5255,21 @@ fn extract_diagnostic_tokens(text: &str) -> Vec<String> {
 
 impl crate::OfflinePreview {
     pub async fn clear_reviewed_profile(&self, revision: u64) -> Result<Value, String> {
+        self.clear_reviewed_profile_with(revision, crate::startup::clear_native_run)
+            .await
+    }
+
+    async fn clear_reviewed_profile_with(
+        &self,
+        revision: u64,
+        cleanup: impl FnOnce(Option<&Path>) -> Result<(), String> + Send,
+    ) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         self.app
-            .clear_data(Some(revision))
+            .clear_data(Some(revision), || match &self.startup_home {
+                Some(parent) => cleanup(parent.as_deref()),
+                None => Ok(()),
+            })
             .await
             .map_err(|_| "未完成清除。请检查浏览数据或档案占用；部分数据可能已清除。".to_owned())?;
         self.app.snapshot()
