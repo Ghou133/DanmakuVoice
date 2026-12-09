@@ -191,3 +191,92 @@ fn ordinary_console_keeps_failed_draft_and_platform_results_on_obs_failure() {
         ]
     );
 }
+
+fn face_response(code: u64, voucher: bool) -> Value {
+    match (code, voucher) {
+        (60024, _) => json!({"code":60024,"data":{"qr":"https://live.bilibili.com/fixture-qr"}}),
+        (60043, true) => {
+            json!({"code":60043,"data":{"risk_extra":{"v_voucher":"prefix00ABCDEFGHIJKLMNOPQRSTUVWXYZ"}}})
+        }
+        _ => json!({"code":60043,"data":{}}),
+    }
+}
+
+#[test]
+fn native_face_poll_resumes_once_and_only_explicit_reveal_paints_the_key() {
+    for code in [60024, 60043] {
+        let mut starts = 0;
+        let platform = Platform::open(move |path, _| match path {
+            "/room/v1/Room/startLive" => {
+                starts += 1;
+                if starts == 1 {
+                    face_response(code, true)
+                } else {
+                    ready()
+                }
+            }
+            "/x/gaia-vgate/v2/register" => {
+                json!({"code":0,"data":{"content":"MTc5MzgwMDAwMHxmaXh0dXJlfDEwNTA2MzJ8dXRidFRCUlF3VUJidXo1NytkNk4xS1RXdFJjUVdvZ2ZGK3RoT1BQWmxNMjBodndZQzF1UEExdTA="}})
+            }
+            "/x/gaia-vgate/v2/validatePreCheck" => json!({"code":0,"data":{"status":1}}),
+            "/xlive/app-blink/v1/preLive/IsUserIdentifiedByFaceAuth" => {
+                json!({"code":0,"data":{"is_identified":true}})
+            }
+            p => common(p, false),
+        });
+        let mut w = enter_console(platform.port, 1);
+        w.click("开播");
+        w.wait();
+        assert!(w.locate("请使用哔哩哔哩完成本人验证").is_some());
+        thread::sleep(Duration::from_millis(5050));
+        w.frame(vec![]);
+        assert!(w.bridge.pending);
+        w.wait();
+        w.frame(vec![]);
+        assert!(w.bridge.pending);
+        w.wait();
+        let key = "?streamname=fixture-only&key=placeholder";
+        assert!(w.locate(key).is_none());
+        w.click("临时显示推流信息");
+        w.wait();
+        assert!(w.locate(key).is_some());
+        w.click("关闭开播台");
+        w.wait();
+        w.click("开播台");
+        assert!(w.locate(key).is_none() && w.locate("临时显示推流信息").is_none());
+        w.finish();
+        let writes = platform.finish();
+        assert_eq!(
+            writes.iter().filter(|p| p.ends_with("startLive")).count(),
+            2
+        );
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|p| p.ends_with("validatePreCheck")
+                    || p.ends_with("IsUserIdentifiedByFaceAuth"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn manual_challenge_and_cancel_never_schedule_a_check_or_restart() {
+    let platform = Platform::open(|path, _| match path {
+        "/room/v1/Room/startLive" => face_response(60043, false),
+        p => common(p, false),
+    });
+    let mut w = enter_console(platform.port, 1);
+    w.click("开播");
+    w.wait();
+    assert!(w.locate("已完成验证，手动重试开播").is_some());
+    thread::sleep(Duration::from_millis(5050));
+    w.frame(vec![]);
+    assert!(!w.bridge.pending);
+    w.click("取消验证");
+    w.wait();
+    assert!(w.locate("请使用哔哩哔哩完成本人验证").is_none());
+    w.finish();
+    assert_eq!(platform.finish(), ["/room/v1/Room/startLive"]);
+}

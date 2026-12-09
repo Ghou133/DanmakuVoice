@@ -19,7 +19,7 @@ pub enum OverlayAction {
 }
 
 impl OfflinePreview {
-    #[cfg(feature = "qa-native-login")]
+    #[cfg(feature = "qa-broadcast")]
     pub fn inject_obs_process(
         &self,
         operation: fn(&ObsSettings) -> Result<bool, danmakuvoice_engine::obs::ObsError>,

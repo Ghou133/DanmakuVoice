@@ -20,6 +20,10 @@ impl ConsoleScope {
             epoch: state.broadcast.epoch,
         }
     }
+    #[cfg(feature = "qa-broadcast")]
+    pub(super) fn fixture_owner(self, epoch: u64) -> bool {
+        self.account_epoch == epoch && self.uid == Some(42)
+    }
     pub fn same_account_room(self, other: Self) -> bool {
         self.uid == other.uid
             && self.account_epoch == other.account_epoch
@@ -42,8 +46,30 @@ impl ConsoleScope {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct FaceTicket {
+    pub id: uuid::Uuid,
+    pub scope: ConsoleScope,
+    pub area: u64,
+    pub pixels: std::sync::Arc<crate::NativeQrPixels>,
+    pub expires: std::time::Instant,
+    pub poll: bool,
+}
+pub type StreamField = Zeroizing<String>;
+pub enum ConsoleOutcome {
+    Updated(Value),
+    Face(FaceTicket),
+    Checked(bool),
+    Revealed(Zeroizing<String>, Zeroizing<String>),
+    Forgotten,
+}
+
 #[derive(Debug)]
 pub enum ConsoleAction {
+    Check(uuid::Uuid),
+    Resume(uuid::Uuid),
+    Reveal,
+    Forget,
     Refresh,
     Update { title: String, area: u64 },
     Start(u64),
@@ -54,11 +80,56 @@ impl OfflinePreview {
         &self,
         scope: ConsoleScope,
         action: ConsoleAction,
-    ) -> Result<Value, String> {
-        if !matches!(action, ConsoleAction::Refresh) && scope.room.is_none() {
+    ) -> Result<ConsoleOutcome, String> {
+        if !matches!(action, ConsoleAction::Refresh | ConsoleAction::Forget) && scope.room.is_none()
+        {
             return Err("请先读取本人直播间".into());
         }
+        let _serial = self.changes.lock().await;
+        let resume = matches!(action, ConsoleAction::Resume(_));
+        let checked_id = if let ConsoleAction::Check(id) = action {
+            Some(id)
+        } else {
+            None
+        };
+        let check = checked_id.is_some();
+        let starting = matches!(action, ConsoleAction::Start(_)) || resume;
         let (command, payload) = match action {
+            ConsoleAction::Check(id) | ConsoleAction::Resume(id) => {
+                let mut state = self.app.lock()?;
+                scope.check(&state)?;
+                let ticket = state
+                    .broadcast
+                    .native_face
+                    .as_ref()
+                    .filter(|t| {
+                        t.id == id
+                            && t.scope == scope
+                            && t.expires > std::time::Instant::now()
+                            && t.poll
+                            && state
+                                .broadcast
+                                .room
+                                .as_ref()
+                                .is_some_and(|r| r.area_id == t.area && r.live_status != 1)
+                    })
+                    .ok_or("验证已取消、过期或房间已变更，请重新开播")?;
+                let area = ticket.area;
+                if resume {
+                    if !std::mem::take(&mut state.broadcast.native_verified) {
+                        return Err("请先完成本人验证".into());
+                    }
+                    state.broadcast.native_face = None;
+                    (
+                        "bili.broadcast.start",
+                        json!({"confirmed":true,"area_id":area}),
+                    )
+                } else {
+                    ("bili.broadcast.face.check", json!({}))
+                }
+            }
+            ConsoleAction::Forget => ("bili.broadcast.forget", json!({})),
+            ConsoleAction::Reveal => ("bili.broadcast.credentials", json!({"confirmed":true})),
             ConsoleAction::Refresh => ("bili.broadcast.refresh", json!({})),
             ConsoleAction::Update { title, area } => (
                 "bili.broadcast.update",
@@ -70,12 +141,48 @@ impl OfflinePreview {
             ),
             ConsoleAction::Stop => ("bili.broadcast.stop", json!({"confirmed":true})),
         };
-        self.app
+        let mut value = self
+            .app
             .broadcast_scoped(command, &payload, Some(scope))
-            .await
+            .await?;
+        if command == "bili.broadcast.forget" {
+            return Ok(ConsoleOutcome::Forgotten);
+        }
+        if command == "bili.broadcast.credentials" {
+            let take = |v: &mut Value| match v.take() {
+                Value::String(s) => Ok(Zeroizing::new(s)),
+                _ => Err("推流信息不可用".to_string()),
+            };
+            return Ok(ConsoleOutcome::Revealed(
+                take(&mut value["address"])?,
+                take(&mut value["stream_key"])?,
+            ));
+        }
+        if check || starting {
+            let mut state = self.app.lock()?;
+            scope.check(&state)?;
+            if let Some(ticket) = state.broadcast.native_face.as_mut() {
+                if check {
+                    if Some(ticket.id) != checked_id || ticket.expires <= std::time::Instant::now()
+                    {
+                        return Err("验证等待已超时，请重新开播".into());
+                    }
+                    state.broadcast.native_verified = value["verified"] == true;
+                    return Ok(ConsoleOutcome::Checked(state.broadcast.native_verified));
+                }
+                if resume {
+                    ticket.poll = false;
+                }
+                return Ok(ConsoleOutcome::Face(ticket.clone()));
+            }
+            if check {
+                return Err("验证已取消".into());
+            }
+        }
+        Ok(ConsoleOutcome::Updated(value))
     }
 
-    #[cfg(feature = "qa-viewer-history")]
+    #[cfg(feature = "qa-broadcast")]
     pub fn seed_broadcast_fixture(&self, port: u16) -> Result<(), String> {
         let session = BiliSession::from_secret_payload(
             br#"{"user_id":42,"sessdata":"fictional-session","bili_jct":"fictional-csrf"}"#,
@@ -88,15 +195,177 @@ impl OfflinePreview {
         state.store.save_bili_session(&session).map_err(display)?;
         state.bili_user_id = Some(42);
         state.prefs.broadcast_console = true;
-        state.obs_activity.fixture_port = Some(port);
+        state.broadcast_fixture = Some((port, state.bili_profile_epoch));
         Ok(())
     }
 }
 
-#[cfg(all(test, feature = "qa-viewer-history"))]
+#[cfg(all(test, feature = "qa-broadcast"))]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[tokio::test]
+    async fn stopping_the_platform_keeps_the_existing_receive_worker_delivering() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
+        let server = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        preview
+            .seed_broadcast_fixture(server.local_addr().unwrap().port())
+            .unwrap();
+        let live = std::sync::Arc::new(
+            danmakuvoice_engine::live::LiveController::new_receive_only(dir.path()).unwrap(),
+        );
+        let sender = live.start_offline(123).await.unwrap();
+        let scope = {
+            let mut state = preview.app.lock().unwrap();
+            state.live = Some(live.clone());
+            state.broadcast.room = Some(BroadcastRoom {
+                room_id: 123,
+                title: "fixture".into(),
+                area_id: 86,
+                parent_area_id: 2,
+                live_status: 1,
+                live_since: None,
+            });
+            ConsoleScope::new(&state, None)
+        };
+        let peer = async {
+            for reply in [
+                json!({"code":0,"data":{"room_id":123}}),
+                json!({"code":0,"data":{"uid":42,"room_id":123,"title":"fixture","parent_area_id":2,"area_id":86,"live_status":1}}),
+                json!({"code":0}),
+            ] {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut bytes = [0u8; 8192];
+                assert!(stream.read(&mut bytes).await.unwrap() > 0);
+                let body = reply.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(preview.console_action(scope, ConsoleAction::Stop), peer)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_ok());
+        assert!(live.snapshot().running);
+        let mut updates = live.subscribe();
+        sender
+            .send(danmakuvoice_engine::model::LiveEvent::danmaku(
+                123,
+                Some(11),
+                "合成用户",
+                "下播后收到",
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            loop {
+                if updates
+                    .borrow_and_update()
+                    .recent_events
+                    .iter()
+                    .any(|e| e.message == "下播后收到")
+                {
+                    break;
+                }
+                updates.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            preview
+                .app
+                .lock()
+                .unwrap()
+                .broadcast
+                .room
+                .as_ref()
+                .unwrap()
+                .live_status,
+            0
+        );
+        live.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_replaced_and_wrong_owner_face_tickets_cannot_resume_or_reveal() {
+        for change in ["expired", "replaced", "account", "room"] {
+            let dir = tempfile::tempdir().unwrap();
+            let preview = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            preview
+                .seed_broadcast_fixture(listener.local_addr().unwrap().port())
+                .unwrap();
+            let (scope, id) = {
+                let mut s = preview.app.lock().unwrap();
+                s.broadcast.room = Some(BroadcastRoom {
+                    room_id: 123,
+                    title: "fixture".into(),
+                    area_id: 86,
+                    parent_area_id: 2,
+                    live_status: 0,
+                    live_since: None,
+                });
+                let scope = ConsoleScope::new(&s, None);
+                let id = uuid::Uuid::new_v4();
+                s.broadcast.native_face = Some(FaceTicket {
+                    id: if change == "replaced" {
+                        uuid::Uuid::new_v4()
+                    } else {
+                        id
+                    },
+                    scope,
+                    area: 86,
+                    poll: true,
+                    pixels: std::sync::Arc::new(
+                        crate::NativeQrPixels::from_url("synthetic-only://face").unwrap(),
+                    ),
+                    expires: std::time::Instant::now()
+                        + std::time::Duration::from_secs(if change == "expired" { 0 } else { 120 }),
+                });
+                s.broadcast.native_verified = true;
+                s.broadcast.native_private_scope = Some(scope);
+                s.broadcast.credentials = Some(PushCredentials {
+                    address: "fixture-address".into(),
+                    stream_key: "fixture-key".into(),
+                });
+                if change == "account" {
+                    s.bili_profile_epoch += 1;
+                }
+                if change == "room" {
+                    s.broadcast.room.as_mut().unwrap().room_id = 234;
+                }
+                (scope, id)
+            };
+            assert!(
+                preview
+                    .console_action(scope, ConsoleAction::Resume(id))
+                    .await
+                    .is_err()
+            );
+            if matches!(change, "account" | "room") {
+                assert!(
+                    preview
+                        .console_action(scope, ConsoleAction::Reveal)
+                        .await
+                        .is_err()
+                );
+                let view = preview.snapshot_since(None).unwrap();
+                assert_eq!(view["broadcast"]["has_stream_key"], false);
+                assert!(preview.app.lock().unwrap().broadcast.native_face.is_none());
+            }
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
     #[tokio::test]
     async fn stale_console_refresh_after_room_or_account_change_does_not_install_old_room() {
         for change_account in [false, true] {
@@ -130,7 +399,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert!(result.unwrap_err().contains("账号或房间已变化"));
+            assert!(result.err().unwrap().contains("账号或房间已变化"));
             assert!(preview.app.lock().unwrap().broadcast.room.is_none());
         }
     }

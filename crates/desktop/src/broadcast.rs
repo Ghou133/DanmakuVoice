@@ -29,6 +29,9 @@ pub(super) struct BroadcastState {
     areas: Vec<LiveArea>,
     credentials: Option<PushCredentials>,
     face_image: Option<Zeroizing<String>>,
+    native_face: Option<native_console::FaceTicket>,
+    native_verified: bool,
+    native_private_scope: Option<ConsoleScope>,
     face_challenge: Option<FaceChallenge>,
     busy: bool,
     epoch: u64,
@@ -42,6 +45,17 @@ impl BroadcastState {
             "face_image":self.face_image.as_deref().map(|s| s.as_str()),
             "face_kind": self.face_challenge.as_ref().map(FaceChallenge::code),
             "face_waits": self.face_challenge.as_ref().is_some_and(FaceChallenge::can_check)})
+    }
+
+    pub(in crate::app) fn discard_stale_private(&mut self, scope: ConsoleScope) {
+        if self.native_private_scope.is_some_and(|old| old != scope) {
+            self.credentials = None;
+            self.face_image = None;
+            self.face_challenge = None;
+            self.native_face = None;
+            self.native_verified = false;
+            self.native_private_scope = None;
+        }
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -61,8 +75,6 @@ type ObsLink = (ObsSettings, Option<Zeroizing<String>>);
 #[derive(Default)]
 pub(super) struct ObsActivity {
     pub(super) process: ObsProcess,
-    #[cfg(feature = "qa-viewer-history")]
-    fixture_port: Option<u16>,
     epoch: u64,
     probe_request: u64,
     cancel: CancellationToken,
@@ -340,6 +352,9 @@ impl Application {
         }
         if action == "bili.broadcast.forget" {
             let mut state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+            }
             let room = state.broadcast.room.take();
             let areas = std::mem::take(&mut state.broadcast.areas);
             state.broadcast.invalidate();
@@ -358,6 +373,12 @@ impl Application {
         }
         if action == "bili.broadcast.credentials" {
             let state = self.lock()?;
+            if let Some(scope) = scope {
+                scope.check(&state)?;
+                if state.broadcast.native_private_scope != Some(scope) {
+                    return Err("推流信息已清理".into());
+                }
+            }
             if !state.prefs.broadcast_console {
                 return Err("请先在设置中启用开播台 [DV-B10]".into());
             }
@@ -421,6 +442,9 @@ impl Application {
                 None
             };
             if action == "bili.broadcast.start" {
+                state.broadcast.native_face = None;
+                state.broadcast.native_verified = false;
+                state.broadcast.native_private_scope = None;
                 state.broadcast.credentials = None;
                 state.broadcast.face_image = None;
                 state.broadcast.face_challenge = None;
@@ -439,12 +463,17 @@ impl Application {
         let expected = scope
             .and_then(|s| s.room)
             .filter(|_| action != "bili.broadcast.refresh");
-        #[cfg(feature = "qa-viewer-history")]
-        let client = match self.lock()?.obs_activity.fixture_port {
-            Some(port) => BroadcastClient::loopback_fixture(port, device),
+        #[cfg(feature = "qa-broadcast")]
+        let client = match self.lock()?.broadcast_fixture {
+            Some((port, epoch))
+                if scope.is_some_and(|s| s.fixture_owner(epoch)) && session.user_id() == 42 =>
+            {
+                BroadcastClient::loopback_fixture(port, device)
+            }
+            Some(_) => return Err("合成开播会话已变更".into()),
             None => BroadcastClient::new(device),
         };
-        #[cfg(not(feature = "qa-viewer-history"))]
+        #[cfg(not(feature = "qa-broadcast"))]
         let client = BroadcastClient::new(device);
         let client = client.map_err(display)?.for_room(expected);
         // End the OBS stream first so OBS does not keep pushing into a closed room.
@@ -557,6 +586,8 @@ impl Application {
                     state.broadcast.room = Some(room);
                 }
                 Operation::Started(room, result) => {
+                    let area = room.area_id;
+                    state.broadcast.native_private_scope = scope;
                     state.broadcast.room = Some(room);
                     match result {
                         StartBroadcast::Started(credentials) => {
@@ -569,12 +600,28 @@ impl Application {
                             state.broadcast.face_challenge = None;
                         }
                         StartBroadcast::FaceVerification { url, challenge } => {
+                            if let Some(scope) = scope {
+                                state.broadcast.native_face = Some(native_console::FaceTicket {
+                                    id: uuid::Uuid::new_v4(),
+                                    scope,
+                                    area,
+                                    poll: challenge.can_check(),
+                                    pixels: std::sync::Arc::new(
+                                        crate::NativeQrPixels::from_url(&url).map_err(display)?,
+                                    ),
+                                    expires: std::time::Instant::now()
+                                        + std::time::Duration::from_secs(120),
+                                });
+                            }
                             state.broadcast.face_image = Some(Zeroizing::new(qr_url_png(&url)?));
                             state.broadcast.face_challenge = Some(challenge);
                         }
                     }
                 }
                 Operation::Stopped(room) => {
+                    state.broadcast.native_face = None;
+                    state.broadcast.native_verified = false;
+                    state.broadcast.native_private_scope = None;
                     state.broadcast.room = Some(room);
                     state.broadcast.credentials = None;
                     state.broadcast.face_image = None;
