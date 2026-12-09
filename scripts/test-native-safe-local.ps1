@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateNotNullOrEmpty()]
-    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-rules')]
-    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-rules')
+    [ValidateSet('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules')]
+    [string[]]$Suite = @('native-mixed','scene','engine-live','engine-transport','engine-audio','engine-ffmpeg','engine-history','desktop-history','desktop-rules')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,13 +26,21 @@ $matrix = @{
     'engine-audio' = @('-p', 'danmakuvoice-engine', '--lib', 'audio::')
     'engine-ffmpeg' = @('-p', 'danmakuvoice-engine', '--lib', 'ffmpeg::')
     'engine-history' = @('-p', 'danmakuvoice-engine', '--lib', 'live_history::')
+    # Desktop controller epoch checks use temporary isolated profiles only.
+    'desktop-history' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'app::history_epoch_tests::', '--', '--test-threads=1')
     'desktop-rules' = @('-p', 'danmakuvoice-desktop-core', '--lib', 'preview_rule_toggles::')
 }
-$transportFixtures = @(
-    'bilibili::tests::stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection'
-    'bilibili::tests::stalled_room_writes_fail_as_reconnectable_stream_errors'
-    'bilibili::tests::stalled_room_writes_yield_immediately_to_stop_and_receiver_close'
-)
+$requiredFixtures = @{
+    'engine-transport' = @(
+        'bilibili::tests::stalled_room_auth_write_is_a_transport_failure_not_a_credential_rejection'
+        'bilibili::tests::stalled_room_writes_fail_as_reconnectable_stream_errors'
+        'bilibili::tests::stalled_room_writes_yield_immediately_to_stop_and_receiver_close'
+    )
+    'desktop-history' = @(
+        'app::history_epoch_tests::retired_controller_archive_handle_survives_same_room_account_epoch_replacement'
+        'app::history_epoch_tests::same_archive_requires_current_session_but_same_room_restart_keeps_it'
+    )
+}
 function Get-CleanRevision {
     $status = @(git -C $root status --porcelain=v1 --untracked-files=normal)
     if ($LASTEXITCODE -ne 0 -or $status.Count -gt 0) {
@@ -106,15 +114,35 @@ try {
             confirmedFail = $failCount; ignored = $ignoreCount; tempEntriesRemaining = $left
             passed = ($testExit -eq 0 -and $passCount -gt 0 -and $failCount -eq 0 -and $left -eq 0)
         }
-        if ($name -eq 'engine-transport') {
+        if ($requiredFixtures.ContainsKey($name)) {
+            $expected = $requiredFixtures[$name]
             $passedFixtures = @(Select-String -LiteralPath $log -Pattern '^test (\S+) \.\.\. ok\s*$' | ForEach-Object {
                 $_.Matches[0].Groups[1].Value
             })
-            $missing = @($transportFixtures | Where-Object { $passedFixtures -cnotcontains $_ })
-            $suiteReport['expectedFixtures'] = $transportFixtures
+            $missing = @($expected | Where-Object { $passedFixtures -cnotcontains $_ })
+            if ($name -eq 'engine-transport') {
+                $unexpected = @($passedFixtures | Where-Object { $expected -cnotcontains $_ })
+            } else {
+                $unexpected = @($passedFixtures | Where-Object { $_ -cnotlike 'app::history_epoch_tests::*' })
+            }
+            $suiteReport['expectedFixtures'] = $expected
+            $suiteReport['passedFixtures'] = $passedFixtures
             $suiteReport['missingFixtures'] = $missing
-            $suiteReport['passed'] = ($suiteReport.passed -and $passCount -eq $transportFixtures.Count -and
-                $ignoreCount -eq 0 -and $passedFixtures.Count -eq $transportFixtures.Count -and $missing.Count -eq 0)
+            $suiteReport['unexpectedFixtures'] = $unexpected
+            if ($name -eq 'desktop-history') {
+                # The prospective witness and actual after-shaping fixture can
+                # have the same test names. Record the exact source bytes;
+                # a passing name alone never identifies which path ran.
+                $fixturePath = Join-Path $root 'crates/desktop/src/app_history_epoch_tests.rs'
+                $suiteReport['fixtureSourceSha256'] = if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
+                    (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash.ToLowerInvariant()
+                } else { $null }
+                $suiteReport['fixtureScope'] = 'Isolated temporary controller archive tests; inspect the pinned fixture source to identify capture versus after-shaping coverage.'
+            }
+            $suiteReport['passed'] = ($suiteReport.passed -and $ignoreCount -eq 0 -and
+                $passedFixtures.Count -eq $passCount -and @($passedFixtures | Select-Object -Unique).Count -eq $passCount -and
+                $missing.Count -eq 0 -and $unexpected.Count -eq 0 -and
+                ($name -ne 'desktop-history' -or $null -ne $suiteReport.fixtureSourceSha256))
         }
         $report.suites += $suiteReport
         Write-Report
