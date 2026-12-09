@@ -155,6 +155,11 @@ impl HistoryHead {
                 .color(ink),
         );
         let label = count_label(self.total, english, true);
+        let secondary = if ink.intensity() < secondary.intensity() {
+            egui::Color32::from_rgb(38, 30, 52)
+        } else {
+            secondary
+        };
         pane.label(egui::RichText::new(label).size(15.).color(secondary));
         pane.add_space(6.);
         if let Some(start) = self.platform_since_ms.or(self.since_ms)
