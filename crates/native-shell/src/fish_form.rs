@@ -54,6 +54,7 @@ impl Form {
         english: bool,
     ) -> Option<Request> {
         let tr = |zh, en| if english { en } else { zh };
+        ui.add_space(8.);
         ui.heading(if connection.is_some() {
             "Fish Audio"
         } else {
@@ -65,13 +66,29 @@ impl Form {
         if revision != self.revision {
             ui.label(tr("设置已变更，请返回后重开", "Settings changed"));
         }
+        if connection.is_none() {
+            ui.weak(tr(
+                "在 Fish Audio 新建一个 API 密钥，复制到这里。",
+                "Create an API key on Fish Audio and paste it here.",
+            ));
+            ui.hyperlink_to(
+                tr("打开密钥页面", "Open API keys"),
+                danmakuvoice::native_fish::API_KEYS_URL,
+            );
+            ui.add_space(8.);
+        }
         let mut action = None;
         ui.add_enabled_ui(!pending && revision == self.revision, |ui| {
-            ui.add(
+            crate::voices::line_field(
+                ui,
                 egui::TextEdit::singleline(&mut self.key)
                     .password(true)
                     .hint_text(tr("API 密钥", "API key")),
             );
+            ui.weak(tr(
+                "只存在这台电脑上，不会被导出。",
+                "Stays on this computer and is never exported.",
+            ));
             if ui
                 .add_enabled(
                     !self.key.is_empty(),

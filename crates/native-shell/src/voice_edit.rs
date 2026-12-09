@@ -73,6 +73,9 @@ impl Draft {
 
 #[derive(Default)]
 pub struct Editor {
+    inline: bool,
+    save_after: f64,
+    leave_after_save: Option<crate::Nav>,
     draft: Option<Draft>,
     submitted: Option<PresetEdit>,
     error: Option<String>,
@@ -81,6 +84,53 @@ pub struct Editor {
     removal: Option<(String, u64)>,
 }
 impl Editor {
+    pub fn inline() -> Self {
+        Self {
+            inline: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn opening(&self) -> bool {
+        self.inline && self.draft.is_none()
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.inline && self.draft.as_ref().is_some_and(|d| d.working != d.baseline)
+    }
+
+    pub fn flush(&self, revision: u64) -> Option<PresetEdit> {
+        if !self.inline || self.saving() || self.save_failed() || self.composing {
+            return None;
+        }
+        self.draft
+            .as_ref()
+            .filter(|d| d.revision == revision)?
+            .command()
+    }
+
+    pub fn leave_when_saved(&mut self, requested: Option<crate::Nav>) -> Option<crate::Nav> {
+        if !self.inline {
+            return requested.filter(|_| !self.saving());
+        }
+        if self.save_failed() || self.composing {
+            self.leave_after_save = None;
+            return None;
+        }
+        if self.saving() || self.unsaved() {
+            if self.saving() || self.draft.as_ref().and_then(Draft::command).is_some() {
+                if requested.is_some() {
+                    self.leave_after_save = requested;
+                    self.save_after = 0.;
+                }
+            } else {
+                self.leave_after_save = None;
+            }
+            return None;
+        }
+        requested.or(self.leave_after_save.take())
+    }
+
     pub fn reviewing_removal(&self, id: &str, revision: u64) -> bool {
         self.removal
             .as_ref()
@@ -113,7 +163,13 @@ impl Editor {
             if ui
                 .add_enabled(
                     enabled,
-                    egui::Button::new(if english {
+                    egui::Button::new(if self.inline {
+                        if english {
+                            "Delete this voice"
+                        } else {
+                            "删除这个声音"
+                        }
+                    } else if english {
                         "Remove voice"
                     } else {
                         "移除音色"
@@ -184,7 +240,21 @@ impl Editor {
         let verified = after.filter(|(preset, rev)| *rev > sent.revision && preset.same(&sent));
         match (receipt, verified) {
             (Ok(()), Some((source, revision))) => {
-                self.draft = Some(Draft::new(source, revision));
+                // Preserve keystrokes received while the worker was committing.
+                if self.inline
+                    && let Some(draft) = &mut self.draft
+                {
+                    if draft.working.name.trim() == sent.name
+                        && draft.working.speed == sent.speed
+                        && draft.working.volume == sent.volume
+                    {
+                        draft.working = source.clone();
+                    }
+                    draft.baseline = source.clone();
+                    draft.revision = revision;
+                } else {
+                    self.draft = Some(Draft::new(source, revision));
+                }
                 self.error = None;
                 self.saved = true;
             }
@@ -219,8 +289,10 @@ impl Editor {
         mut widget: impl FnMut(&'static str, &egui::Response),
     ) -> Option<PresetEdit> {
         let t = |zh, en| if english { en } else { zh };
-        ui.heading(t("编辑声音预设", "Edit voice preset"));
-        ui.separator();
+        if !self.inline {
+            ui.heading(t("编辑声音预设", "Edit voice preset"));
+            ui.separator();
+        }
         let enabled = ready && self.submitted.is_none();
         let draft = self
             .draft
@@ -255,10 +327,11 @@ impl Editor {
         // Backend validation remains authoritative. The visual slider bounds
         // match the existing editor (these are gain multipliers, not global volume).
         let mut changed = false;
-        ui.add_enabled_ui(enabled, |ui| {
+        ui.add_enabled_ui(enabled || (self.inline && self.submitted.is_some()), |ui| {
             ui.label(t("名称", "Name"));
             let name = ui.add(
                 egui::TextEdit::singleline(&mut draft.working.name)
+                    .char_limit(100)
                     .frame(egui::Frame::NONE)
                     .desired_width(ui.available_width()),
             );
@@ -271,6 +344,61 @@ impl Editor {
                 .line_segment([name.rect.left_bottom(), name.rect.right_bottom()], stroke);
             changed |= name.changed();
             widget("name", &name);
+            if self.inline {
+                for (label, value, min, speed) in [
+                    (
+                        t("语速", "Speech speed"),
+                        &mut draft.working.speed,
+                        0.5,
+                        true,
+                    ),
+                    (t("音量", "Volume"), &mut draft.working.volume, 0., false),
+                ] {
+                    ui.horizontal(|ui| {
+                        let caption = ui.label(label);
+                        let width = (ui.available_width() - 45.).max(60.);
+                        let response = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().slider_width = width;
+                                ui.set_opacity(0.);
+                                ui.add(
+                                    egui::Slider::new(value, min..=2.)
+                                        .step_by(0.05)
+                                        .show_value(false),
+                                )
+                            })
+                            .inner
+                            .labelled_by(caption.id);
+                        changed |= response.changed();
+                        let r = response.rect.shrink2(egui::vec2(5., 0.));
+                        let fill = egui::lerp(r.x_range(), (*value - min) / (2. - min));
+                        let y = r.center().y;
+                        ui.painter().hline(
+                            r.x_range(),
+                            y,
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                        );
+                        ui.painter().hline(
+                            r.left()..=fill,
+                            y,
+                            egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
+                        );
+                        if response.hovered() || response.has_focus() {
+                            ui.painter().circle_filled(
+                                egui::pos2(fill, y),
+                                3.5,
+                                ui.visuals().text_color(),
+                            );
+                        }
+                        ui.weak(if speed {
+                            format!("{value:.1}×")
+                        } else {
+                            format!("{:.0}", *value * 100.)
+                        });
+                    });
+                }
+                return;
+            }
             let speed = ui.add(
                 egui::Slider::new(&mut draft.working.speed, 0.5..=2.0)
                     .max_decimals(2)
@@ -288,6 +416,65 @@ impl Editor {
         });
         if changed {
             self.saved = false;
+        }
+        if self.inline {
+            let now = ui.input(|i| i.time);
+            if changed {
+                self.save_after = now + 0.6;
+            }
+            let dirty = draft.working != draft.baseline;
+            let candidate = draft.command();
+            if !dirty && enabled {
+                self.error = None;
+            }
+            if enabled && !ime_event && !self.composing {
+                if !stale && self.error.is_none() && candidate.is_some() {
+                    if now >= self.save_after {
+                        return candidate;
+                    }
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            self.save_after - now,
+                        ));
+                }
+                if dirty && (stale || self.error.is_some() || candidate.is_none()) {
+                    ui.label(if let Some(error) = &self.error {
+                        if english {
+                            "Could not save the preset. Review and retry."
+                        } else {
+                            error
+                        }
+                    } else if stale {
+                        t(
+                            "配置已更新，请核对后重试。",
+                            "Settings changed. Review and retry.",
+                        )
+                    } else {
+                        t("请输入声音名称。", "Enter a voice name.")
+                    });
+                    if candidate.is_some() && ui.button(t("重试", "Retry")).clicked() {
+                        // Rebase only the fields the user actually edited.
+                        if draft.working.name == draft.baseline.name {
+                            draft.working.name = source.name.clone();
+                        }
+                        if draft.working.speed == draft.baseline.speed {
+                            draft.working.speed = source.speed;
+                        }
+                        if draft.working.volume == draft.baseline.volume {
+                            draft.working.volume = source.volume;
+                        }
+                        draft.baseline = source.clone();
+                        draft.revision = revision;
+                        self.error = None;
+                        return draft.command();
+                    }
+                    if ui.button(t("丢弃草稿", "Discard draft")).clicked() {
+                        *draft = Draft::new(source, revision);
+                        self.error = None;
+                    }
+                }
+            }
+            return None;
         }
         if let Some(error) = &self.error {
             ui.label(error);
@@ -385,6 +572,26 @@ mod tests {
         chosen
     }
     #[test]
+    fn receipt_preserves_a_later_inline_edit() {
+        let source = original();
+        let mut draft = Draft::new(&source, 12);
+        draft.working.name = "First".into();
+        let first = draft.command().unwrap();
+        let confirmed = draft.working.clone();
+        draft.working.name = "Second".into();
+        let mut editor = Editor {
+            draft: Some(draft),
+            ..Editor::inline()
+        };
+        editor.submitted(first);
+        editor.settle(Ok(()), Some((&confirmed, 13)));
+        let next = editor.flush(13).unwrap();
+        assert_eq!(next.name, "Second");
+        assert_eq!(next.revision, 13);
+        assert!(editor.flush(12).is_none());
+    }
+
+    #[test]
     fn reload_discards_invalid_or_whitespace_only_edits_without_saving() {
         let source = original();
         for edited_name in ["", "  ", "  QA voice  "] {
@@ -476,7 +683,7 @@ mod tests {
                 });
                 if pressed.is_none() {
                     let positions:Vec<_> = frame.shapes.iter().filter_map(|s| match &s.shape {
-                        egui::Shape::Text(text) if text.galley.text() == "Edit" => Some(text.pos + text.galley.size()*0.5),
+                        egui::Shape::Text(text) if text.galley.text() == "同名" => Some(text.pos + text.galley.size()*0.5),
                         _ => None,
                     }).collect();
                     assert_eq!(positions.len(),2);

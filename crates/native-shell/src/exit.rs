@@ -8,6 +8,7 @@ impl App {
     pub(super) fn needs_exit_flush(&self) -> bool {
         self.bridge.as_ref().is_some_and(|b| b.pending)
             || self.readings.is_some()
+            || self.voice_editor.unsaved()
             || self.voice_editor.saving()
             || self.voice_editor.save_failed()
             || self.aliases.has_drafts()
@@ -59,7 +60,21 @@ impl App {
         {
             self.aliases.settle(result, v.revision);
         }
-        if receipt_failed || self.voice_editor.save_failed() {
+        if !receipt_failed
+            && let Some(id) = &self.editing_preset
+            && let Some(edit) = b
+                .view
+                .as_ref()
+                .and_then(|v| self.voice_editor.flush(v.revision))
+        {
+            if b.edit_saved_preset(id, edit.clone()) {
+                self.voice_editor.submitted(edit);
+                ctx.request_repaint();
+                return;
+            }
+            self.voice_editor.failed_queue();
+        }
+        if receipt_failed || self.voice_editor.save_failed() || self.voice_editor.unsaved() {
             if let (Some(p), Some(v)) = (&mut self.readings, &b.view) {
                 p.confirm_leave(&v.readings);
             }

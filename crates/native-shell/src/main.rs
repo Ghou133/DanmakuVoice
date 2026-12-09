@@ -378,6 +378,7 @@ struct App {
     picker_motion: voices::PickerMotion,
     audience: audience::Pane,
     editing_preset: Option<String>,
+    audition_text: Option<String>,
     awaiting_reference: Option<String>,
     model_form: Option<sovits_form::Form>,
     model_connection: Option<String>,
@@ -1048,9 +1049,11 @@ impl eframe::App for App {
                         self.model_form = Some(sovits_form::Form::new(*edit))
                     }
                     Ok(danmakuvoice::preview_models::ModelSelection::Existing(id)) => {
+                        self.model_form = None;
                         self.model_connection = None;
+                        self.drawer_page = drawer::Page::Voices;
                         self.editing_preset = Some(id);
-                        self.voice_editor = Default::default();
+                        self.voice_editor = voice_edit::Editor::inline();
                     }
                     Err(error) => b.error = Some(error),
                 }
@@ -2181,7 +2184,11 @@ impl eframe::App for App {
                 self.drawer = true;
                 self.voice_open = false;
             }
-            if !settings_modal && switch.is_some_and(|response| response.clicked()) {
+            if !self.voice_editor.unsaved()
+                && !self.voice_editor.saving()
+                && !settings_modal
+                && switch.is_some_and(|response| response.clicked())
+            {
                 self.voice_open = !self.voice_open;
             }
             if let Some(b) = &mut self.bridge
@@ -2386,11 +2393,10 @@ impl eframe::App for App {
                 );
                 let header_action = {
                     let ink = drawer::style(&mut child, scene.night);
-                    let can_leave = !self.voice_editor.saving()
-                        && !((self.model_form.is_some()
-                            || self.dots_form.is_some()
-                            || self.reference.is_some())
-                            && b.pending);
+                    let can_leave = !((self.model_form.is_some()
+                        || self.dots_form.is_some()
+                        || self.reference.is_some())
+                        && b.pending);
                     child
                         .add_enabled_ui(can_leave, |ui| {
                             drawer::heading(ui, page, true, english, ink, pose)
@@ -2407,9 +2413,7 @@ impl eframe::App for App {
                     && self.reference.is_none()
                     && self.dots_form.is_none()
                     && self.editing_preset.is_none();
-                if page == drawer::Page::AddVoice || !inventory {
-                    voices::style_form(child);
-                }
+                voices::style_form(child);
                 if inventory || self.editing_preset.is_some() {
                     voices::audition_status(child, b, english);
                 }
@@ -2424,6 +2428,39 @@ impl eframe::App for App {
                     {
                         b.fish = None;
                     }
+                    let provider = if page == drawer::Page::AddVoice {
+                        let can_switch = !b.pending
+                            && b.lake_cancel.is_none()
+                            && !self
+                                .dots_form
+                                .as_ref()
+                                .is_some_and(dots_form::Form::has_draft)
+                            && !self
+                                .model_form
+                                .as_ref()
+                                .is_some_and(sovits_form::Form::has_draft)
+                            && !b.doubao_scan.active()
+                            && b.fish.as_ref().is_none_or(|f| {
+                                f.key.is_empty() && f.model.is_empty() && f.name.is_empty()
+                            });
+                        let (provider, changed) = v.voices.tabs(child, english, can_switch);
+                        if changed {
+                            b.fish = None;
+                            self.dots_form = None;
+                            self.model_form = None;
+                            self.model_connection = None;
+                        }
+                        if provider == voices::Service::Fish && b.fish.is_none() {
+                            b.fish = Some(fish_form::Form {
+                                revision: v.revision,
+                                binding: Some((v.console.scope, v.voices.fish_connection.clone())),
+                                ..Default::default()
+                            });
+                        }
+                        Some(provider)
+                    } else {
+                        None
+                    };
                     let show_scan = b.doubao_scan.active();
                     b.doubao_scan.show(child, english);
                     if show_scan {
@@ -2472,6 +2509,7 @@ impl eframe::App for App {
                         {
                             if form.back() {
                                 b.fish = None;
+                                self.drawer_page = drawer::Page::Voices;
                             }
                         } else if let Some(request) = action {
                             b.fish_request(rev, request);
@@ -2485,9 +2523,25 @@ impl eframe::App for App {
                             );
                         }
                     } else if let Some(form) = &mut self.model_form {
-                        match form.show(child, v.revision, english, !b.pending, || {
-                            sound_file::choose_reference(frame)
-                        }) {
+                        let choose = || sound_file::choose_reference(frame);
+                        let action = match (&self.model_connection, &b.models) {
+                            (Some(_), Some((rev, Ok(scan)))) if *rev == v.revision => {
+                                form.catalog(child, scan, v.revision, english, !b.pending, choose)
+                            }
+                            _ => form.show(child, v.revision, english, !b.pending, choose),
+                        };
+                        match action {
+                            Some(sovits_form::Action::Pick(pair)) => {
+                                if let Some(connection) = &self.model_connection {
+                                    b.select_model(v.revision, connection, pair);
+                                }
+                            }
+                            Some(sovits_form::Action::Refresh) => {
+                                self.model_form = None;
+                                if let Some(connection) = &self.model_connection {
+                                    b.scan_models(v.revision, connection);
+                                }
+                            }
                             Some(sovits_form::Action::Save(edit)) => b.save_model(*edit),
                             Some(sovits_form::Action::Back) => self.model_form = None,
                             None => {}
@@ -2522,7 +2576,24 @@ impl eframe::App for App {
                             ));
                         }
                     } else if let Some(form) = &mut self.dots_form {
-                        if let Some(edit) =
+                        child.add_space(8.);
+                        let settings = child
+                            .horizontal_wrapped(|ui| {
+                                ui.heading(tr(
+                                    "用一段录音做一个声音",
+                                    "Make a voice from a recording",
+                                ));
+                                ui.add_enabled(
+                                    !b.pending,
+                                    egui::Button::new(tr("连接设置", "Connection settings"))
+                                        .frame(false),
+                                )
+                                .clicked()
+                            })
+                            .inner;
+                        if settings {
+                            self.dots_form = None;
+                        } else if let Some(edit) =
                             form.show(child, v.revision, english, !b.pending, || {
                                 sound_file::choose_reference(frame)
                             })
@@ -2531,73 +2602,22 @@ impl eframe::App for App {
                             form.error =
                                 Some(tr("保存请求未送达", "Save request could not be sent").into());
                         }
-                    } else if let Some(id) = self.editing_preset.as_deref() {
-                        if let Some(fields) = v.voices.fields(id) {
-                            let revision = v.revision;
-                            let ready = !b.pending && b.lake_cancel.is_none();
-                            let edit = if self.voice_editor.reviewing_removal(id, revision) {
-                                None
-                            } else {
-                                self.voice_editor
-                                    .show(child, fields, revision, english, ready)
-                            };
-                            let remove = self.voice_editor.confirm_removal(
-                                child,
-                                id,
-                                &fields.name,
-                                revision,
-                                english,
-                                ready && edit.is_none(),
-                            );
-                            if !self.voice_editor.reviewing_removal(id, revision)
-                                && !remove
-                                && edit.is_none()
-                                && child
-                                    .add_enabled(
-                                        ready,
-                                        egui::Button::new(tr(
-                                            "试听已保存的声音",
-                                            "Preview saved voice",
-                                        )),
-                                    )
-                                    .clicked()
-                            {
-                                b.audition_lake(
-                                    danmakuvoice::preview_sounds::LakeAudition::Preset(
-                                        id.to_owned(),
-                                    ),
-                                    revision,
-                                );
-                            } else if remove {
-                                b.remove_saved_preset(revision, id);
-                            } else if let Some(edit) = edit {
-                                if b.edit_saved_preset(id, edit.clone()) {
-                                    self.voice_editor.submitted(edit);
-                                } else {
-                                    self.voice_editor.failed_queue();
-                                }
-                            }
-                        } else {
-                            child.label(tr("此声音预设已移除", "This voice preset was removed"));
-                        }
-                        if child
-                            .add_enabled(
-                                !self.voice_editor.saving(),
-                                egui::Button::new(tr("返回声音列表", "Back to voices")),
-                            )
-                            .clicked()
-                        {
-                            self.editing_preset = None;
-                            self.voice_editor = Default::default();
-                        }
                     } else {
                         let enabled = !b.pending && b.lake_cancel.is_none();
                         let action = match page {
-                            drawer::Page::Voices => {
-                                v.voices.ui(child, english, enabled, v.speech, v.revision)
-                            }
+                            drawer::Page::Voices => v.voices.management(
+                                child,
+                                english,
+                                enabled,
+                                v.speech,
+                                v.revision,
+                                &mut self.audition_text,
+                                self.editing_preset.as_deref(),
+                                &mut self.voice_editor,
+                            ),
                             drawer::Page::AddVoice => {
-                                v.voices.add(child, english, enabled, v.revision)
+                                v.voices
+                                    .add(child, english, enabled, v.revision, provider.unwrap())
                             }
                             _ => None,
                         };
@@ -2606,6 +2626,8 @@ impl eframe::App for App {
                                 self.drawer_page = drawer::Page::Voices
                             }
                             Some(voices::VoiceAction::Add) => {
+                                self.editing_preset = None;
+                                self.voice_editor = Default::default();
                                 self.drawer_page = drawer::Page::AddVoice
                             }
                             Some(voices::VoiceAction::BeginDoubao(revision)) => {
@@ -2628,6 +2650,21 @@ impl eframe::App for App {
                                 b.resume_doubao(revision)
                             }
                             Some(voices::VoiceAction::Audition(target)) => {
+                                use danmakuvoice::preview_sounds::LakeAudition;
+                                let target = match (
+                                    target,
+                                    self.audition_text
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty()),
+                                ) {
+                                    (LakeAudition::Preset(id), Some(text)) => {
+                                        LakeAudition::PresetText {
+                                            id,
+                                            text: text.into(),
+                                        }
+                                    }
+                                    (target, _) => target,
+                                };
                                 b.audition_lake(target, v.revision)
                             }
                             Some(voices::VoiceAction::Speech(value)) => {
@@ -2675,12 +2712,24 @@ impl eframe::App for App {
                                 b.select_default_preset(edit)
                             }
                             Some(voices::VoiceAction::Edit(id)) => {
-                                self.editing_preset = Some(id);
-                                self.voice_editor = Default::default();
+                                self.editing_preset =
+                                    (self.editing_preset.as_ref() != Some(&id)).then_some(id);
+                                self.voice_editor = voice_edit::Editor::inline();
+                            }
+                            Some(voices::VoiceAction::SavePreset(id, edit)) => {
+                                if b.edit_saved_preset(&id, edit.clone()) {
+                                    self.voice_editor.submitted(edit);
+                                } else {
+                                    self.voice_editor.failed_queue();
+                                }
+                            }
+                            Some(voices::VoiceAction::RemovePreset(id)) => {
+                                b.remove_saved_preset(v.revision, &id);
                             }
                             None => {}
                         }
                     }
+                    let header_action = self.voice_editor.leave_when_saved(header_action);
                     if header_action == Some(Nav::Back)
                         && b.fish.as_mut().is_some_and(|form| !form.back())
                     {
@@ -2692,7 +2741,10 @@ impl eframe::App for App {
                         self.dots_form = None;
                         self.reference = None;
                         self.voice_open = false;
-                        if header_action == Some(Nav::Back) && !inventory {
+                        if header_action == Some(Nav::Back)
+                            && !inventory
+                            && !(page == drawer::Page::AddVoice && b.fish.is_some())
+                        {
                             // Return to the page that opened this form, or to the model list
                             // when the user was editing a selection from that list.
                             if self.model_form.take().is_none() {
@@ -2704,6 +2756,7 @@ impl eframe::App for App {
                             self.voice_open = true;
                         } else if page == drawer::Page::AddVoice && header_action == Some(Nav::Back)
                         {
+                            b.fish = None;
                             self.drawer_page = drawer::Page::Voices;
                             self.voice_open = true;
                         } else {
@@ -3322,6 +3375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 picker_motion: Default::default(),
                 audience: Default::default(),
                 editing_preset: None,
+                audition_text: None,
                 awaiting_reference: None,
                 model_form: None,
                 model_connection: None,
@@ -3413,6 +3467,7 @@ mod navigation_tests {
             picker_motion: Default::default(),
             audience: Default::default(),
             editing_preset: None,
+            audition_text: None,
             awaiting_reference: None,
             model_form: None,
             model_connection: None,

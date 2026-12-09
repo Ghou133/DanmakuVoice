@@ -47,7 +47,11 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
     let close = panel.right_top() + vec2(-39., 41.);
     lake.button("管理声音", false);
     assert_eq!(lake.app.drawer_page, crate::drawer::Page::Voices);
-    assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "编辑"));
+    lake.frame(vec![]);
+    lake.button("Saved", true);
+    assert_eq!(lake.app.editing_preset.as_deref(), Some("saved"));
+    lake.click(back);
+    assert!(lake.app.editing_preset.is_none());
     lake.click(back);
     assert!(lake.app.drawer && !lake.app.voice_open);
     // The settings home Area measures itself when it first opens.
@@ -166,7 +170,7 @@ fn catalog_workflow(viewport: egui::Vec2, day: bool) {
     );
 }
 
-fn seed_catalog(parent: &std::path::Path) -> PathBuf {
+pub(super) fn seed_catalog(parent: &std::path::Path) -> PathBuf {
     let path = setup(parent);
     let mut db = DataStore::open(&path).unwrap();
     db.save_connection(&ServiceConnection {
@@ -203,12 +207,24 @@ fn provider_tabs_and_saved_preset_back_to_management() {
     lake.button("Saved", false);
     lake.button("管理声音", false);
     lake.frame(vec![]);
-    lake.button("编辑", false);
+    lake.button("Saved", true);
     assert_eq!(lake.app.editing_preset.as_deref(), Some("saved"));
     lake.button("Saved", true);
     lake.frame(vec![Event::Text(" edition".into())]);
-    lake.button("保存此音色", false);
-    lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
+    // Wait for the autosave receipt before reopening the database.
+    lake.until(|l| {
+        l.app
+            .bridge
+            .as_ref()
+            .unwrap()
+            .view
+            .as_ref()
+            .unwrap()
+            .voices
+            .current_name()
+            .unwrap()
+            .contains(" edition")
+    });
     let saved = DataStore::open(&path).unwrap().presets().unwrap().remove(0);
     assert_eq!(saved.id, "saved");
     assert!(saved.name.contains(" edition"), "{}", saved.name);
@@ -236,7 +252,7 @@ fn provider_tabs_and_saved_preset_back_to_management() {
     assert!(connection.has_credential);
     lake.button("添加声音", false);
     for (tab, control) in [
-        ("Fish Audio", "Fish Audio · API 密钥"),
+        ("Fish Audio", "API 密钥"),
         ("GPT-SoVITS", "添加 GPT-SoVITS 连接"),
         ("dots.tts", "添加 dots.tts 连接"),
     ] {
@@ -254,7 +270,7 @@ fn provider_tabs_and_saved_preset_back_to_management() {
     assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "选择参考录音"));
     lake.click(back);
     lake.button("Fish Audio", false);
-    lake.button("Fish Audio · API 密钥", false);
+    assert!(lake.app.bridge.as_ref().unwrap().fish.is_some());
     assert!(lake.frame(vec![]).iter().any(|(s, _)| s == "API 密钥"));
     lake.button("API 密钥", false);
     lake.frame(vec![Event::Text("synthetic draft".into())]);

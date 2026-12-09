@@ -59,6 +59,7 @@ pub enum LakeAudition {
     FishDraft { connection: String, model: String },
     Tone,
     Preset(String),
+    PresetText { id: String, text: String },
     Viewer { session: String, sequence: u64 },
 }
 
@@ -161,10 +162,53 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
 }
 
 impl super::Controller {
+    fn preset_sample_text(&self, id: &str) -> Result<&'static str, String> {
+        const ZH: &str = "你好，欢迎来到直播间。";
+        const EN: &str = "Hello, welcome to the stream.";
+        if self.prefs.language != danmakuvoice_engine::storage::LanguagePreference::English {
+            return Ok(ZH);
+        }
+        let preset = self
+            .store
+            .presets()
+            .map_err(display)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or("Voice preset was removed")?;
+        if preset.provider != Provider::GptSovits {
+            return Ok(EN);
+        }
+        let Some(settings) = preset.sovits else {
+            return Ok(ZH);
+        };
+        let mut language = settings.text_language;
+        if let (Some(gpt_weights_path), Some(sovits_weights_path)) =
+            (settings.gpt_weights_path, settings.sovits_weights_path)
+        {
+            let role = danmakuvoice_engine::voice_library::ReferenceRole::GptSovits {
+                gpt_weights_path,
+                sovits_weights_path,
+            };
+            if let Some(reference) = self
+                .store
+                .reference_profile(&preset.connection_id, &role)
+                .map_err(display)?
+            {
+                language = reference.text_language;
+            }
+        }
+        Ok(if matches!(language.as_str(), "en" | "auto") {
+            EN
+        } else {
+            ZH
+        })
+    }
+
     fn prepare_preset_sample(
         &mut self,
         id: &str,
         text: &str,
+        _output: &AuditionOutput,
     ) -> Result<(super::RulePreview, std::sync::Arc<PreparedPlayback>), String> {
         if !self.saved_account_qr {
             return Err(
@@ -176,6 +220,11 @@ impl super::Controller {
             .store
             .voice_audition_preview(id, text)
             .map_err(display)?;
+        #[cfg(feature = "qa-audio-output")]
+        if let AuditionOutput::CatalogFixture(_, mock) = _output {
+            let plan = mock(&preview)?;
+            return Ok((preview, plan));
+        }
         let device = if preview
             .voice
             .as_ref()
@@ -378,7 +427,11 @@ impl OfflinePreview {
                         (preview, plan)
                     }
                     Target::Lake(LakeAudition::Preset(id)) => {
-                        state.prepare_preset_sample(&id, "你好，欢迎来到直播间。")?
+                        let text = state.preset_sample_text(&id)?;
+                        state.prepare_preset_sample(&id, text, output)?
+                    }
+                    Target::Lake(LakeAudition::PresetText { id, text }) => {
+                        state.prepare_preset_sample(&id, &text, output)?
                     }
                     Target::Lake(LakeAudition::Viewer { session, sequence }) => {
                         let rules = state.store.load_rules().map_err(display)?;
@@ -389,7 +442,7 @@ impl OfflinePreview {
                                 viewer_sample(event, &rules, &records)
                             })
                             .map_err(str::to_owned)??;
-                        state.prepare_preset_sample(&id, &text)?
+                        state.prepare_preset_sample(&id, &text, output)?
                     }
                 };
                 let scheduler = match output {

@@ -3332,7 +3332,7 @@ mod tests {
         assert_eq!((owner, ticket), (preset_id.clone(), revision));
         let mut saved = sovits_form::Form::new(source.unwrap());
         let replace = |form: &mut sovits_form::Form, path: Option<PathBuf>| {
-            click(&ctx, "Choose reference audio", |ui| {
+            click(&ctx, "Replace", |ui| {
                 form.show(ui, revision, true, true, || Ok(path.clone()))
             })
         };
@@ -3496,7 +3496,7 @@ mod tests {
             .is_none()
         );
         assert!(
-            click(&ctx, "Choose reference audio", |ui| form.show(
+            click(&ctx, "Replace", |ui| form.show(
                 ui,
                 revision,
                 true,

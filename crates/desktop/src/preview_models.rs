@@ -69,6 +69,13 @@ enum VoiceTarget {
 }
 
 impl ModelVoice {
+    pub fn model_pair(&self) -> Option<&ModelPair> {
+        match &self.target {
+            VoiceTarget::New(pair) => Some(pair),
+            VoiceTarget::Saved { .. } => None,
+        }
+    }
+
     pub fn saved_id(&self) -> Option<&str> {
         match &self.target {
             VoiceTarget::Saved { id, .. } => Some(id),
