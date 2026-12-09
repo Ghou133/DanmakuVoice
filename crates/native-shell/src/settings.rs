@@ -155,7 +155,6 @@ fn volume_control(
     (resp, action)
 }
 
-#[cfg(feature = "qa-fixtures")]
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
     let tr = |zh, en| if english { en } else { zh };
     if ui
@@ -186,6 +185,7 @@ pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, englis
     }
 }
 
+#[cfg(feature = "qa-fixtures")]
 pub fn overlay_controls(
     ui: &mut Ui,
     english: bool,
