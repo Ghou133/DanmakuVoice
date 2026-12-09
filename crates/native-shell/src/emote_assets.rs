@@ -323,7 +323,7 @@ impl Assets {
             .map(|em| (em.text.as_str(), self.texture(ctx, &em.url)))
             .collect()
     }
-    fn texture(&mut self, ctx: &Context, raw: &str) -> Option<TextureId> {
+    pub(crate) fn texture(&mut self, ctx: &Context, raw: &str) -> Option<TextureId> {
         // Synthetic account sessions exercise the same painter with injected images.
         let allow_download = self.session.is_some() && !cfg!(any(test, feature = "qa-fixtures"));
         self.texture_with(ctx, raw, allow_download, download)

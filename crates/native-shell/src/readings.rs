@@ -36,6 +36,7 @@ pub struct ReadingsView {
     revision: u64,
     groups: [Vec<Pair>; 3],
     viewer_voices: ReadingVoices,
+    emote_urls: std::collections::HashMap<String, String>,
 }
 impl ReadingsView {
     pub fn count(&self) -> usize {
@@ -55,6 +56,16 @@ impl ReadingsView {
                     from: row["from"].as_str().ok_or("读法缺少原文")?.into(),
                     to: row["to"].as_str().ok_or("读法缺少读音")?.into(),
                 });
+            }
+        }
+        for item in v["live"]["events"].as_array().into_iter().flatten() {
+            let event = item.get("event").unwrap_or(item);
+            for emote in event["emotes"].as_array().into_iter().flatten() {
+                if let (Some(text), Some(url)) = (emote["text"].as_str(), emote["url"].as_str()) {
+                    view.emote_urls
+                        .entry(text.into())
+                        .or_insert_with(|| url.into());
+                }
             }
         }
         view.viewer_voices = voices.reading_voices(&view.groups[index(Group::Viewer)]);
@@ -111,6 +122,7 @@ struct Draft {
     value: Pair,
     focus: bool,
     had_focus: bool,
+    show_reading_start: bool,
     composing: bool,
     discard_pressed: bool,
     revision: u64,
@@ -230,6 +242,7 @@ impl ReadingsPane {
             value,
             focus: true,
             had_focus: false,
+            show_reading_start: true,
             composing: false,
             discard_pressed: false,
             revision,
@@ -241,6 +254,7 @@ impl ReadingsPane {
         self.pending = Some(e.clone());
         Some(e)
     }
+    #[cfg(test)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -248,6 +262,24 @@ impl ReadingsPane {
         english: bool,
         enabled: bool,
     ) -> Option<ReadingEdit> {
+        self.show_with_artwork(ui, v, english, enabled, |_, _| None)
+    }
+
+    pub(super) fn show_with_artwork(
+        &mut self,
+        ui: &mut Ui,
+        v: &ReadingsView,
+        english: bool,
+        enabled: bool,
+        mut artwork: impl FnMut(&str, Option<&str>) -> Option<egui::TextureId>,
+    ) -> Option<ReadingEdit> {
+        let mut image_for = |group, name: &str| {
+            if group == Group::Emote && !name.is_empty() {
+                artwork(name, v.emote_urls.get(name).map(String::as_str))
+            } else {
+                None
+            }
+        };
         let t = |zh, en| if english { en } else { zh };
         if enabled {
             self.settle(v);
@@ -348,7 +380,7 @@ impl ReadingsPane {
                         Group::Word => (t("词", "Word"), t("添加词", "Add word")),
                         Group::Emote => (t("表情", "Emoticon"), t("添加表情", "Add emote")),
                     };
-                    ui.add_space(18.);
+                    ui.add_space(18. - ui.spacing().item_spacing.y);
                     ui.horizontal(|ui| {
                         let count = list.len()
                             + if group == Group::Viewer {
@@ -379,6 +411,7 @@ impl ReadingsPane {
                             }
                         });
                     });
+                    ui.add_space(6. - ui.spacing().item_spacing.y);
                     // New row lives at the top. Existing edits stay in place even
                     // when their draft no longer matches the filter.
                     let new = self
@@ -394,6 +427,7 @@ impl ReadingsPane {
                             self.failed,
                             v.revision,
                             &v.viewer_voices.choices,
+                            None,
                         );
                     }
                     let saved = list.iter().map(|p| {
@@ -439,6 +473,7 @@ impl ReadingsPane {
                                 self.failed,
                                 v.revision,
                                 &v.viewer_voices.choices,
+                                image_for(group, label),
                             );
                             if c.is_some() {
                                 command = c;
@@ -476,9 +511,11 @@ impl ReadingsPane {
                                 });
                                 response
                             };
-                            row.mark(ui, group, label);
+                            if ui.is_rect_visible(row.mark) {
+                                row.mark(ui, group, label, image_for(group, label));
+                            }
                             row.text(ui, row.from, label, 12.);
-                            row.text(ui, row.arrow, "→", 12.);
+                            row.arrow(ui);
                             if edit.clicked() {
                                 selected = Some((group, Some(p.clone()), bound.cloned()));
                             }
@@ -529,6 +566,7 @@ impl ReadingsPane {
                             "原行已变动，草稿仍在。",
                             "The original row changed. Your draft is retained.",
                         ));
+                        let image = image_for(group, &d.value.from);
                         let (c, x) = editor(
                             ui,
                             d,
@@ -537,6 +575,7 @@ impl ReadingsPane {
                             self.failed,
                             v.revision,
                             &v.viewer_voices.choices,
+                            image,
                         );
                         if c.is_some() {
                             command = c;
@@ -574,6 +613,14 @@ struct Row {
     tail: egui::Rect,
 }
 
+fn accent(ui: &Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(200, 182, 240)
+    } else {
+        egui::Color32::from_rgb(106, 88, 176)
+    }
+}
+
 impl Row {
     fn new(ui: &mut Ui, reading: &str, voice: &str) -> Self {
         let width = ui.available_width();
@@ -593,7 +640,7 @@ impl Row {
         let badge_width = if voice.is_empty() {
             0.
         } else {
-            16. + ui
+            17. + ui
                 .painter()
                 .layout_no_wrap(voice.into(), egui::FontId::proportional(11.), color)
                 .size()
@@ -641,7 +688,7 @@ impl Row {
     fn body(&self) -> egui::Rect {
         egui::Rect::from_min_max(self.rect.min, self.to.max)
     }
-    fn mark(&self, ui: &Ui, group: Group, name: &str) {
+    fn mark(&self, ui: &Ui, group: Group, name: &str, image: Option<egui::TextureId>) {
         if name.is_empty() {
             return;
         }
@@ -656,10 +703,24 @@ impl Row {
                         % 7
                     {
                         1 | 3 => egui::Color32::from_rgb(168, 191, 243),
-                        2 | 5 => egui::Color32::from_rgb(222, 188, 123),
-                        _ => egui::Color32::from_rgb(244, 180, 203),
+                        2 | 5 if ui.visuals().dark_mode => egui::Color32::from_rgb(235, 203, 147),
+                        2 | 5 => egui::Color32::from_rgb(138, 95, 28),
+                        _ if ui.visuals().dark_mode => egui::Color32::from_rgb(242, 167, 195),
+                        _ => egui::Color32::from_rgb(184, 74, 122),
                     },
                 );
+            }
+            Group::Emote if let Some(id) = image => {
+                if let Some(meta) = ui.ctx().tex_manager().read().meta(id) {
+                    let [w, h] = meta.size;
+                    let size = egui::vec2(w as f32, h as f32) * (16. / w.max(h).max(1) as f32);
+                    ui.painter().image(
+                        id,
+                        egui::Rect::from_center_size(self.mark.center(), size),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                }
             }
             Group::Emote => {
                 self.text(ui, self.mark, "☺", 14.);
@@ -668,8 +729,16 @@ impl Row {
         }
     }
     fn text(&self, ui: &Ui, rect: egui::Rect, text: &str, size: f32) {
+        let opacity = if ui.visuals().dark_mode { 0.66 } else { 0.72 };
+        self.paint_text(ui, rect, text, size, opacity);
+    }
+    fn arrow(&self, ui: &Ui) {
+        let opacity = if ui.visuals().dark_mode { 0.42 } else { 0.52 };
+        self.paint_text(ui, self.arrow, "→", 12., opacity);
+    }
+    fn paint_text(&self, ui: &Ui, rect: egui::Rect, text: &str, size: f32, opacity: f32) {
         let font = egui::FontId::proportional(size);
-        let color = ui.visuals().weak_text_color();
+        let color = ui.visuals().text_color().gamma_multiply(opacity);
         let job = egui::text::LayoutJob {
             wrap: egui::text::TextWrapping::truncate_at_width(rect.width()),
             ..egui::text::LayoutJob::simple_singleline(text.into(), font, color)
@@ -684,18 +753,28 @@ impl Row {
             );
     }
     fn voice(&self, ui: &Ui, mut rect: egui::Rect, name: &str) {
-        let color = ui.visuals().selection.stroke.color;
-        for (i, h) in [4., 8., 12., 6.].into_iter().enumerate() {
-            let center = rect.left_center() + egui::vec2(2. + 3. * i as f32, 0.);
-            ui.painter().line_segment(
-                [
-                    center - egui::vec2(0., h / 2.),
-                    center + egui::vec2(0., h / 2.),
-                ],
-                (1.5, color),
-            );
-        }
-        rect.min.x += 16.;
+        let color = accent(ui);
+        // The legacy 40 x 20 wave is contained in a 14 x 12 icon.
+        let at = |x: f32, y: f32| rect.left_center() + egui::vec2(x, y - 10.) * 0.35;
+        ui.painter()
+            .line_segment([at(1., 10.), at(6., 10.)], (0.49, color));
+        ui.painter().add(egui::Shape::line(
+            [
+                (8., 10.),
+                (11., 4.),
+                (15., 16.),
+                (19., 2.),
+                (23., 18.),
+                (27., 6.),
+                (31., 14.),
+                (34., 10.),
+                (39., 10.),
+            ]
+            .map(|(x, y)| at(x, y))
+            .to_vec(),
+            (0.49, color),
+        ));
+        rect.min.x += 17.;
         ui.painter()
             .with_clip_rect(rect.intersect(ui.clip_rect()))
             .text(
@@ -721,25 +800,46 @@ impl Row {
         value: &mut String,
         hint: &str,
         size: f32,
+        show_start: bool,
     ) -> egui::Response {
         let mut cell = self.cell(ui, rect, if size == 14. { "to" } else { "from" });
-        let input = cell.add(
-            egui::TextEdit::singleline(value)
-                .return_key(None)
-                .desired_width(rect.width())
-                .font(if size == 14. {
-                    egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::DISPLAY.into()))
-                } else {
-                    egui::FontId::proportional(size)
-                })
-                .margin(0)
-                .frame(egui::Frame::NONE)
-                .hint_text(hint),
-        );
+        cell.visuals_mut().text_cursor.stroke = egui::Stroke::new(1., accent(ui));
+        let font = if size == 14. {
+            egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::DISPLAY.into()))
+        } else {
+            egui::FontId::proportional(size)
+        };
+        // On entry the web field shows the beginning while its insertion point is
+        // at the end. Keep every glyph for selection and hit-testing, but do not
+        // give the editor a horizontal scroll extent until the first interaction.
+        let mut initial_layout = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+            let mut galley = ui.painter().layout_no_wrap(
+                text.as_str().into(),
+                font.clone(),
+                ui.visuals().text_color(),
+            );
+            if galley.rect.width() > width {
+                std::sync::Arc::make_mut(&mut galley).rect.set_width(width);
+            }
+            galley
+        };
+        let mut field = egui::TextEdit::singleline(value)
+            .return_key(None)
+            .desired_width(rect.width())
+            .font(font.clone())
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                bottom: 3,
+                ..Default::default()
+            }))
+            .hint_text(hint);
+        if show_start {
+            field = field.layouter(&mut initial_layout);
+        }
+        let input = cell.add(field);
         ui.ctx()
             .accesskit_node_builder(input.id, |node| node.set_label(hint));
         let stroke = if input.has_focus() {
-            ui.visuals().selection.stroke
+            egui::Stroke::new(1., accent(ui))
         } else {
             ui.visuals().widgets.noninteractive.bg_stroke
         };
@@ -759,10 +859,20 @@ fn editor(
     failed: bool,
     current_revision: u64,
     choices: &[(String, String)],
+    image: Option<egui::TextureId>,
 ) -> (Option<ReadingEdit>, bool) {
     ui.push_id((d.group.key(), "inline", d.generation), |ui| {
         ui.add_enabled_ui(enabled, |ui| {
-            editor_contents(ui, d, english, enabled, failed, current_revision, choices)
+            editor_contents(
+                ui,
+                d,
+                english,
+                enabled,
+                failed,
+                current_revision,
+                choices,
+                image,
+            )
         })
         .inner
     })
@@ -777,6 +887,7 @@ fn editor_contents(
     failed: bool,
     current_revision: u64,
     choices: &[(String, String)],
+    image: Option<egui::TextureId>,
 ) -> (Option<ReadingEdit>, bool) {
     let t = |zh, en| if english { en } else { zh };
     let mut command = None;
@@ -799,15 +910,15 @@ fn editor_contents(
     } else {
         &d.value.from
     };
-    row.mark(ui, d.group, from);
-    row.text(ui, row.arrow, "→", 12.);
+    row.mark(ui, d.group, from, image);
+    row.arrow(ui);
     if d.original.is_none() || d.group == Group::Word {
         let hint = match d.group {
             Group::Viewer => t("观众名字", "Viewer name"),
             Group::Emote => t("[表情名]", "[Emote name]"),
             Group::Word => t("原文", "Original"),
         };
-        let input = row.field(ui, row.from, &mut d.value.from, hint, 12.);
+        let input = row.field(ui, row.from, &mut d.value.from, hint, 12., false);
         from_id = Some(input.id);
         if d.focus && d.original.is_none() {
             input.request_focus();
@@ -841,16 +952,40 @@ fn editor_contents(
             )
             .size()
             .x
-            + 18.;
+            + 13.;
         picker.min.x = picker.right() - width.min(field.width() * 0.65);
         field.max.x = (picker.left() - 8.).max(field.left() + 1.);
     }
-    let to = row.field(ui, field, &mut d.value.to, t("读法", "Reading"), 14.);
+    if d.had_focus
+        && ui.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::Ime(_)
+                        | egui::Event::AccessKitActionRequest(_)
+                )
+            })
+        })
+    {
+        d.show_reading_start = false;
+    }
+    let to = row.field(
+        ui,
+        field,
+        &mut d.value.to,
+        t("读法", "Reading"),
+        14.,
+        d.group == Group::Viewer && d.original.is_some() && d.show_reading_start,
+    );
     let mut voice_changed = false;
     if d.group == Group::Viewer {
         let mut child = row.cell(ui, picker, "voice");
         child.spacing_mut().button_padding = egui::Vec2::ZERO;
-        child.spacing_mut().icon_width = 10.;
+        child.spacing_mut().icon_width = 9.;
         child.spacing_mut().icon_spacing = 4.;
         {
             let visuals = &mut child.visuals_mut().widgets.inactive;
@@ -858,13 +993,20 @@ fn editor_contents(
             visuals.bg_stroke = egui::Stroke::NONE;
         }
         let combo = egui::ComboBox::from_id_salt("preset")
+            .icon(|ui, rect, _, _| {
+                let p = rect.center() - egui::vec2(1., 0.);
+                ui.painter().add(egui::Shape::line(
+                    vec![
+                        p + egui::vec2(-4., -2.),
+                        p + egui::vec2(0., 2.),
+                        p + egui::vec2(4., -2.),
+                    ],
+                    (1.5, ui.visuals().weak_text_color()),
+                ));
+            })
             .width(picker.width())
             .truncate()
-            .selected_text(
-                egui::RichText::new(label)
-                    .size(11.)
-                    .color(ui.visuals().selection.stroke.color),
-            )
+            .selected_text(egui::RichText::new(label).size(11.).color(accent(ui)))
             .show_ui(&mut child, |ui| {
                 let options = std::iter::once((None, follow)).chain(
                     choices
@@ -1020,6 +1162,7 @@ mod tests {
             value: pair("观众", "新读法"),
             focus: true,
             had_focus: false,
+            show_reading_start: true,
             composing: false,
             discard_pressed: false,
             revision: 7,
@@ -1043,7 +1186,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let (e, b) = editor(ui, d, false, true, false, 7, &[]);
+                let (e, b) = editor(ui, d, false, true, false, 7, &[], None);
                 if e.is_some() {
                     out = e;
                 }
@@ -1373,6 +1516,49 @@ mod tests {
             if query == "rAiN" {
                 assert!(contains("Rain"));
             }
+        }
+    }
+
+    #[test]
+    fn received_artwork_fits_the_marker_in_both_shown_and_editable_rows() {
+        let url = "https://i0.hdslb.com/bfs/emote/test.png";
+        let snapshot = json!({
+            "config_revision": 5,
+            "rules": {"user_words": [], "message_words": [], "emote_words": [{"from":"[x]", "to":"smile"}]},
+            "live": {"events": [{"event":{"emotes":[{"text":"[x]", "url":url}]}}]}
+        });
+        let view = ReadingsView::read(&snapshot, &Default::default()).unwrap();
+        let ctx = dictionary_test_context();
+        let texture = ctx.load_texture(
+            "synthetic wide emote",
+            egui::ColorImage::filled([24, 12], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let id = texture.id();
+        let mut assets = crate::emote_assets::Assets::default();
+        assets.inject(url, texture);
+        let mut pane = ReadingsPane::default();
+        for editing in [false, true] {
+            if editing {
+                pane.open(Group::Emote, Some(pair("[x]", "smile")), view.revision);
+            }
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let context = ui.ctx().clone();
+                pane.show_with_artwork(ui, &view, true, true, |name, source| {
+                    assert_eq!(name, "[x]");
+                    assets.texture(&context, source.unwrap())
+                });
+            });
+            out.textures_delta.clear();
+            let mut meshes = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(m) if m.texture_id == id => Some(m),
+                _ => None,
+            });
+            assert_eq!(
+                meshes.next().expect("inline texture").calc_bounds().size(),
+                egui::vec2(16., 8.)
+            );
+            assert!(meshes.next().is_none());
         }
     }
 

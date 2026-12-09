@@ -292,10 +292,25 @@ impl App {
                 b.show_obs(&mut self.obs_pane, ui, english);
             }
             Page::Readings => {
-                if let Some(page) = &mut self.readings
-                    && let Some(edit) = page.show(ui, &v.readings, english, !b.pending)
-                {
-                    b.edit_reading(edit);
+                if let Some(page) = &mut self.readings {
+                    let ctx = ui.ctx().clone();
+                    let room = b.room.as_ref();
+                    if let Some(edit) = page.show_with_artwork(
+                        ui,
+                        &v.readings,
+                        english,
+                        !b.pending,
+                        |name, saved_url| {
+                            let url = room.and_then(|r| r.emote_url(name)).or_else(|| {
+                                room.is_none_or(|r| r.history.session_id == v.history.session())
+                                    .then_some(saved_url)
+                                    .flatten()
+                            })?;
+                            self.history.assets.texture(&ctx, url)
+                        },
+                    ) {
+                        b.edit_reading(edit);
+                    }
                 }
             }
             Page::General => {
@@ -432,7 +447,16 @@ pub(super) fn heading(
     ) {
         action = Some(Nav::CloseDrawer);
     }
-    ui.add_space(12. - ui.spacing().item_spacing.y);
+    let gap = if page == Page::Readings {
+        if ui.ctx().content_rect().height() <= 600. {
+            2.
+        } else {
+            10.
+        }
+    } else {
+        12.
+    };
+    ui.add_space(gap - ui.spacing().item_spacing.y);
     action
 }
 
