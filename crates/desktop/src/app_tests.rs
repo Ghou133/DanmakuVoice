@@ -5947,7 +5947,7 @@ fn isolated_diagnostics_report_projects_only_status_codes() {
 #[tokio::test]
 async fn c22_reviewed_profile_clear() {
     let parent = tempfile::tempdir().unwrap();
-    let profile = crate::OfflinePreview::open_saved(Some(parent.path())).unwrap();
+    let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
     let external = parent.path().join("external-original.wav");
     std::fs::write(&external, b"external").unwrap();
     let dir = profile.app.data_dir().unwrap();
@@ -5968,16 +5968,26 @@ async fn c22_reviewed_profile_clear() {
     };
     assert!(
         profile
-            .clear_reviewed_profile(rev.wrapping_add(1))
+            .clear_reviewed_profile_with(rev.wrapping_add(1), |_| panic!("stale"))
             .await
             .is_err()
     );
     std::fs::create_dir(dir.join("webview")).unwrap();
-    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert!(
+        profile
+            .clear_reviewed_profile_with(rev, |_| panic!("webview"))
+            .await
+            .is_err()
+    );
     assert_eq!(count(), 1);
     std::fs::remove_dir(dir.join("webview")).unwrap();
     db.execute_batch("CREATE TRIGGER c22_fault BEFORE DELETE ON protected_secrets BEGIN SELECT RAISE(ABORT,'fixture-only'); END;").unwrap();
-    assert!(profile.clear_reviewed_profile(rev).await.is_err());
+    assert!(
+        profile
+            .clear_reviewed_profile_with(rev, |_| panic!("rollback"))
+            .await
+            .is_err()
+    );
     assert_eq!(count(), 1);
     db.execute_batch("DROP TRIGGER c22_fault").unwrap();
     #[cfg(windows)]
@@ -5990,7 +6000,10 @@ async fn c22_reviewed_profile_clear() {
             .share_mode(1)
             .open(&managed)
             .unwrap();
-        let error = profile.clear_reviewed_profile(rev).await.unwrap_err();
+        let error = profile
+            .clear_reviewed_profile_with(rev, |_| Err("fake registry unavailable".into()))
+            .await
+            .unwrap_err();
         assert!(!error.contains(dir.to_str().unwrap()));
         assert_eq!(count(), 0);
         assert!(managed.exists());
@@ -5999,7 +6012,22 @@ async fn c22_reviewed_profile_clear() {
     let rev = profile.snapshot_since(None).unwrap()["config_revision"]
         .as_u64()
         .unwrap();
-    profile.clear_reviewed_profile(rev).await.unwrap();
+    assert!(
+        profile
+            .clear_reviewed_profile_with(rev, |_| Err("fake transaction conflict".into()))
+            .await
+            .is_err()
+    );
+    let cleared = std::sync::atomic::AtomicBool::new(false);
+    profile
+        .clear_reviewed_profile_with(rev, |home| {
+            assert_eq!(home, Some(parent.path()));
+            cleared.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(cleared.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(count(), 0);
     assert_eq!(std::fs::read(dir.join("unknown")).unwrap(), b"keep");
     assert_eq!(std::fs::read(external).unwrap(), b"external");
@@ -6011,4 +6039,16 @@ async fn c22_reviewed_profile_clear() {
         reopened.snapshot_since(None).unwrap()["onboarding_done"],
         false
     );
+}
+
+#[tokio::test]
+async fn c22_temporary_clear_never_probes_startup() {
+    let preview = crate::OfflinePreview::open().unwrap();
+    let revision = preview.snapshot_since(None).unwrap()["config_revision"]
+        .as_u64()
+        .unwrap();
+    preview
+        .clear_reviewed_profile_with(revision, |_| panic!("offline probe"))
+        .await
+        .unwrap();
 }

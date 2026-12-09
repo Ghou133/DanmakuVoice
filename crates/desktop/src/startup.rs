@@ -495,6 +495,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn c22_fake_registry_preserves_every_unowned_value() {
+        use std::collections::HashMap;
+        let exe = Path::new(r"C:\fixture\danmakuvoice-native.exe");
+        let parent = Path::new(r"C:\profile A");
+        let expected = native_command(exe, Some(parent)).unwrap();
+        for entry in [
+            None,
+            Some(vec![]),
+            Some(native_command(exe, None).unwrap()),
+            Some(native_command(exe, Some(Path::new(r"C:\profile B"))).unwrap()),
+            Some(native_command(Path::new(r"D:\danmakuvoice-native.exe"), Some(parent)).unwrap()),
+            Some(expected.clone()),
+        ] {
+            let mut registry = HashMap::from([(VALUE_NAME, expected.clone())]);
+            if let Some(value) = &entry {
+                registry.insert(NATIVE_VALUE, value.clone());
+            }
+            remove_exact(&expected, registry.get(NATIVE_VALUE).cloned(), || {
+                registry.remove(NATIVE_VALUE);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(registry.get(VALUE_NAME), Some(&expected));
+            assert_eq!(
+                registry.get(NATIVE_VALUE),
+                entry.as_ref().filter(|value| **value != expected)
+            );
+        }
+    }
+
+    #[test]
     fn native_startup_refuses_stale_foreign_unsupported_and_failed_writes() {
         use crate::OfflinePreview;
         let base = tempfile::tempdir().unwrap();
