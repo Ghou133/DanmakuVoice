@@ -3,6 +3,20 @@
 本页只适用于独立开发分支。旧程序仍可对照使用；未验证的候选不能替换已安装程序。
 这里的命令不推送、不发布、不需要账号。测试台使用新建的空目录和合成数据。
 
+## 豆包独立授权组件内部构建 c7228a7
+
+证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/roll-20261210-010922/package`。两次本地构建都来自干净提交 `c7228a701c03394ec9acb034622abb9267931ca7`。普通主窗只在用户主动选择网页登录时加载同目录的授权 DLL。此构建早于观众卡 @ 接线。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| preview/DanmakuVoice-native-preview.exe | 3521112b2838dba1a423d1e8ff045788c443fd69a184bac2ba5f98fafabe528a |
+| preview/danmakuvoice_doubao_auth_window.dll | 7a36dd7cb4c4e9e827020dfc1b570f03e6920c63368b48662cf46d4206fc3d8b |
+| DanmakuVoice-c7228a7-source.zip | 2898e20516c2707e93eb05274e10958a8f080e1a31c4409c67a6cb5d6a3f0a29 |
+| 空 Cargo 缓存重建 EXE | d1e31d7fddcd064776157663b8b30d5c0af88eefa6c4443056eec46ab9dbacb9 |
+| 空 Cargo 缓存重建授权 DLL | 6d3627bc7e69dcf6a9092d837a2558c0fa048726070643b9e61be3fe6d13dfe3 |
+
+源码核查覆盖 420 个 Git 文件、677 份锁定的依赖归档、3 份 FFmpeg 材料及 17 份固定许可补充件。两次构建退出码均为 0。可从源码重建，二进制哈希有所不同。PE、隔离启动和授权窗外部验收分别取证。
+
 ## 账号退出和开播台内部构建 203b3d1
 
 证据根目录为 `E:/AITTS/DanmakuVoice-next-evidence/native-console-integration-1ef7f4f`。两次构建均使用干净提交 `203b3d141f018892de84a19da22b30544af5a859` 的源码。
