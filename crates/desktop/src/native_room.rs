@@ -75,10 +75,19 @@ pub struct NativeRoomFrame {
     pub latest: Option<LiveEvent>,
     pub recent_history: Vec<HistoryItem>,
     speaking: Option<LiveEvent>,
+    reading_text: Option<String>,
     clock: Option<(u64, danmakuvoice_engine::audio::AudioProgressReader)>,
 }
 
 impl NativeRoomFrame {
+    /// The lake history header follows the live scheduler, including synthesis before PCM.
+    pub fn now_reading(&self) -> Option<(&str, &str)> {
+        Some((
+            &self.speaking.as_ref()?.user_name,
+            self.reading_text.as_deref()?,
+        ))
+    }
+
     pub fn caption_speaking(&self) -> bool {
         self.running && self.speaking.is_some() && self.clock.is_some()
     }
@@ -156,7 +165,17 @@ impl NativeRoomUpdates {
             let job = snapshot.current.as_ref()?;
             let event = &job.preview.event;
             (live.running && job.origin == JobOrigin::Live && live.room_id == Some(event.room_id))
-                .then(|| (job.id, event.clone()))
+                .then(|| {
+                    let text = live
+                        .recent_events
+                        .iter()
+                        .rev()
+                        .filter(|e| e.user_name == event.user_name)
+                        .map(|e| e.message.as_str())
+                        .find(|text| !text.is_empty() && job.preview.final_text.contains(text))
+                        .unwrap_or(&job.preview.final_text);
+                    (job.id, event.clone(), text.to_owned())
+                })
         });
         let running = live.running;
         let status = room_state(&live.room_state).0;
@@ -165,7 +184,7 @@ impl NativeRoomUpdates {
         drop(live);
         let clock = speaking
             .as_ref()
-            .and_then(|(job, _)| reader(self).map(|clock| (*job, clock)));
+            .and_then(|(job, _, _)| reader(self).map(|clock| (*job, clock)));
         let history = self.history.stats();
         let recent_history = if recent_count == 0 {
             Vec::new()
@@ -180,10 +199,12 @@ impl NativeRoomUpdates {
                 .map(|page| page.items)
                 .unwrap_or_default()
         };
+        let (speaking, reading_text) = speaking.map(|(_, event, text)| (event, text)).unzip();
         NativeRoomFrame {
             session: self.session,
             account_uid: self.uid,
-            speaking: speaking.map(|(_, event)| event),
+            speaking,
+            reading_text,
             clock,
             running,
             status,

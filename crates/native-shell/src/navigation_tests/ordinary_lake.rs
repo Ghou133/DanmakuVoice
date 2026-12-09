@@ -112,6 +112,15 @@ async fn wait_room(
 
 #[test]
 fn ordinary_lake_continuity() {
+    exercise_lake(false)
+}
+
+#[test]
+fn current_live_job_in_history_clears_on_cancel() {
+    exercise_lake(true)
+}
+
+fn exercise_lake(check_current_job: bool) {
     let parent = tempfile::tempdir().unwrap();
     drop(OfflinePreview::open_saved(Some(parent.path())).unwrap());
     let mut db = DataStore::open(parent.path().join("DanmakuVoice-native-internal")).unwrap();
@@ -200,10 +209,43 @@ fn ordinary_lake_continuity() {
                             .iter()
                             .any(|label| label == "speaking")
                     );
+                    if check_current_job {
+                        scene_frame(
+                            &mut app,
+                            &ctx,
+                            vec![
+                                egui::Event::PointerMoved(egui::pos2(300., 350.)),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    phase: egui::TouchPhase::Move,
+                                    delta: vec2(0., -70.),
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        );
+                        assert!(
+                            scene_frame(&mut app, &ctx, vec![])
+                                .0
+                                .iter()
+                                .any(|label| label == "正在读 · viewer：speaking")
+                        );
+                    }
                     profile
                         .apply(danmakuvoice::PreviewAction::Speech(false))
                         .await
                         .unwrap();
+                    if check_current_job {
+                        wait_room(&mut app, &ctx, |r| r.now_reading().is_none()).await;
+                        assert!(
+                            !scene_frame(&mut app, &ctx, vec![])
+                                .0
+                                .iter()
+                                .any(|label| label.starts_with("正在读 ·"))
+                        );
+                        assert_eq!(pcm.queued_samples(), 0);
+                        app.bridge.as_mut().unwrap().stop_room();
+                        return;
+                    }
                     assert_eq!(pcm.queued_samples(), 0);
                     pcm.fill_fixture_output(&mut samples);
                     assert_eq!(samples, [0.; 16]);

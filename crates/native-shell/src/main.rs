@@ -1739,6 +1739,29 @@ impl eframe::App for App {
                         muted,
                     );
                 }
+                if let Some((name, text)) = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.room.as_ref())
+                    .and_then(|room| room.now_reading())
+                {
+                    let colon = if english { ": " } else { "：" };
+                    let label = format!("{} · {name}{colon}{text}", tr("正在读", "Now reading"));
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        label,
+                        body(12.5),
+                        voices::water_ink(scene.night),
+                    );
+                    job.wrap.max_width = (r.width() - 192. * sx) * 0.43;
+                    job.wrap.max_rows = 1;
+                    let text = p.layout_job(job);
+                    let right = r.right() - if r.width() <= 820. { 24. } else { 96. * sx };
+                    let pos = egui::pos2(
+                        right - text.size().x,
+                        r.top() + 112. * sy + 9. - text.size().y / 2.,
+                    );
+                    p.galley(pos, text, muted);
+                }
                 if ui
                     .put(
                         rect(80., 105., 110., 32.),
