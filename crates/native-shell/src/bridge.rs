@@ -2,6 +2,7 @@
 //! async runtime or polls it. At most one command is in flight. Only the typed,
 //! explicitly offline facade can be invoked from this window.
 use crate::broadcast_console::{ConsoleHost, LakeEditor};
+use danmakuvoice::app::rule_history::{RuleArea, RuleChange, RuleUndo};
 #[cfg(test)]
 use danmakuvoice::preview_backup::PreviewBackup;
 use danmakuvoice::preview_presets::DotsReference;
@@ -185,10 +186,8 @@ enum Command {
     RemovePreset(u64, String),
     DefaultPreset(danmakuvoice::preview_presets::DefaultPresetEdit),
     Reading(danmakuvoice::preview_readings::ReadingEdit),
-    ResetAdvanced(u64),
-    RuleToggle(danmakuvoice::preview_rule_toggles::RulePanelAction),
+    Rules(RuleChange),
     RuleSample(danmakuvoice::preview_rule_toggles::sample::RuleSampleRequest),
-    Sound(danmakuvoice::preview_sounds::SoundEdit),
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
@@ -265,7 +264,7 @@ enum Reply {
     ObsControl(crate::obs_settings::Receipt),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
-    ResetAdvanced(Result<Box<View>, String>),
+    Rules(Result<(Box<View>, RuleReceipt), String>),
     SavedModel(Result<Box<View>, String>),
     Audition(Result<(), String>),
     Diagnostics(Result<String, String>),
@@ -291,6 +290,12 @@ enum Reply {
     View(Result<Box<View>, String>),
     History(crate::history::HistoryReply),
 }
+enum RuleReceipt {
+    Saved(Arc<RuleUndo>),
+    Undone(u64),
+    NoChange,
+}
+
 pub struct Bridge {
     output_source: Arc<std::sync::OnceLock<danmakuvoice::preview_obs::NativeOverlaySource>>,
     pub version_row: crate::version_row::VersionRow,
@@ -329,6 +334,9 @@ pub struct Bridge {
     pub obs_reply: Option<crate::obs_settings::Receipt>,
     pub diagnostics: crate::settings::Diagnostics,
     pub advanced_review: Option<u64>,
+    rule_receipt: RuleReceipt,
+    saving_rules: bool,
+    rejected_rule: Option<(String, bool)>,
     pub advanced_editor_generation: u64,
     pub clear_review: Option<u64>,
     pub restore_reply: Option<RestoreReply>,
@@ -884,21 +892,22 @@ impl Bridge {
                     Command::RuleSample(request) => send(Reply::RuleSample(
                         runtime.block_on(controller.preview_saved_rule_sample(request)),
                     )),
-                    Command::Sound(edit) => send(Reply::View(
-                        runtime
-                            .block_on(controller.edit_sounds(edit))
-                            .and_then(View::read),
-                    )),
-                    Command::ResetAdvanced(revision) => send(Reply::ResetAdvanced(
-                        runtime
-                            .block_on(controller.reset_advanced(revision))
-                            .and_then(View::read),
-                    )),
-                    Command::RuleToggle(edit) => send(Reply::View(
-                        runtime
-                            .block_on(controller.edit_rule_panel(edit))
-                            .and_then(View::read),
-                    )),
+                    Command::Rules(change) => {
+                        let undo = matches!(change, RuleChange::Undo(_));
+                        send(Reply::Rules(
+                            runtime.block_on(controller.change_rules(change)).and_then(
+                                |(s, receipt)| {
+                                    let view = View::read(s)?;
+                                    let result = match receipt {
+                                        Some(receipt) => RuleReceipt::Saved(receipt),
+                                        None if undo => RuleReceipt::Undone(view.revision),
+                                        None => RuleReceipt::NoChange,
+                                    };
+                                    Ok((view, result))
+                                },
+                            ),
+                        ));
+                    }
                     Command::Setting(a) => send(Reply::View(
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
@@ -1055,6 +1064,9 @@ impl Bridge {
             room_qr: None,
             logout_review: None,
             advanced_review: None,
+            rule_receipt: RuleReceipt::NoChange,
+            saving_rules: false,
+            rejected_rule: None,
             advanced_editor_generation: 0,
             clear_review: None,
             chat: Default::default(),
@@ -1224,7 +1236,7 @@ impl Bridge {
                 | Reply::Fish(Err(_))
                 | Reply::LoggedOut { view: Err(_), .. }
                 | Reply::SavedModel(Err(_))
-                | Reply::ResetAdvanced(Err(_))
+                | Reply::Rules(Err(_))
                 | Reply::Restored(Err(_))
                 | Reply::AddedDots(Err(_))
                 | Reply::Backup(Err(_))
@@ -1249,6 +1261,7 @@ impl Bridge {
             return None;
         }
         self.pending = false;
+        self.saving_rules = false;
         let v = match v {
             Reply::Fish(result) => {
                 let current = self
@@ -1505,13 +1518,18 @@ impl Bridge {
                 }
                 view
             }
-            Reply::ResetAdvanced(view) => {
-                if view.is_ok() {
-                    self.advanced_editor_generation =
-                        self.advanced_editor_generation.wrapping_add(1);
-                }
-                view
-            }
+            Reply::Rules(result) => result
+                .inspect_err(|err| self.rejected_rule = Some((err.clone(), false)))
+                .map(|(view, receipt)| {
+                    if matches!(&receipt, RuleReceipt::Saved(r) if r.area() == RuleArea::Reset) {
+                        self.advanced_editor_generation =
+                            self.advanced_editor_generation.wrapping_add(1);
+                    }
+                    if !matches!(receipt, RuleReceipt::NoChange) {
+                        self.rule_receipt = receipt;
+                    }
+                    view
+                }),
             Reply::View(v) => v,
             Reply::Backup(receipt) => {
                 self.backup_reply = Some(receipt);
@@ -1543,6 +1561,14 @@ impl Bridge {
         match v {
             Ok(v) => {
                 let v = *v;
+                self.rejected_rule = None;
+                if match &self.rule_receipt {
+                    RuleReceipt::Saved(receipt) => receipt.revision() != v.revision,
+                    RuleReceipt::Undone(revision) => *revision != v.revision,
+                    RuleReceipt::NoChange => false,
+                } {
+                    self.rule_receipt = RuleReceipt::NoChange;
+                }
                 #[cfg(windows)]
                 if self
                     .view
@@ -1594,11 +1620,112 @@ impl Bridge {
         }
     }
 
+    pub fn rule_failure(&self) -> bool {
+        self.rejected_rule
+            .as_ref()
+            .is_some_and(|(e, _)| self.error.as_ref() == Some(e))
+    }
+
+    /// Draw the receipt in the fixed header. Never move the row beneath a
+    /// pressed pointer or scroll the user away from the edited control.
+    pub fn rule_status(&mut self, ui: &mut eframe::egui::Ui, english: bool) -> bool {
+        use eframe::egui::{self, Align2, FontId, Rect, vec2};
+        let tr = |zh, en| if english { en } else { zh };
+        let ink = crate::settings_ui::Ink::new(ui);
+        let end = ui.available_rect_before_wrap().right_top() + vec2(-34., 20.);
+        let draft = crate::rule_toggles::first_draft(ui);
+        let mut undo = None;
+        if let Some((error, was_editing)) = &mut self.rejected_rule {
+            if draft.is_some() {
+                *was_editing = true;
+            } else if *was_editing {
+                if self.error.as_ref() == Some(error) {
+                    self.error = None;
+                }
+                self.rejected_rule = None;
+            }
+        }
+        let label = if self.saving_rules {
+            tr("正在保存…", "Saving…")
+        } else if draft.is_some() {
+            tr("返回草稿", "Review draft")
+        } else {
+            match &self.rule_receipt {
+                RuleReceipt::Undone(_) => tr("已撤销", "Undone"),
+                RuleReceipt::Saved(receipt) => {
+                    undo = Some(receipt.clone());
+                    tr("已保存", "Saved")
+                }
+                RuleReceipt::NoChange => return false,
+            }
+        };
+        let active = !self.pending && (draft.is_some() || undo.is_some());
+        let undo_label = tr("撤销", "Undo");
+        let width = if undo.is_some() { 56. } else { 102. };
+        let area = Rect::from_center_size(end - vec2(width * 0.5, 0.), vec2(width, 32.));
+        let mut color = ink.secondary;
+        if active {
+            let response = ui.interact(
+                area,
+                ui.make_persistent_id(("rules-action", draft.is_some())),
+                egui::Sense::click(),
+            );
+            let action = if undo.is_some() { undo_label } else { label };
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), action)
+            });
+            let hint = match undo.as_deref().map(RuleUndo::area) {
+                Some(RuleArea::Events) => tr("撤销上次消息筛选修改", "Undo the last filter edit"),
+                Some(RuleArea::Template) => tr("撤销上次文案修改", "Undo the last template edit"),
+                Some(RuleArea::Group) => tr("撤销上次连送修改", "Undo the last gift grouping edit"),
+                Some(RuleArea::Sounds) => tr("撤销上次关键词修改", "Undo the last keyword edit"),
+                Some(RuleArea::Reset) => tr("撤销恢复默认播报规则", "Undo resetting speech rules"),
+                None => tr(
+                    "先保存或取消未完成的修改",
+                    "Save or discard your draft first",
+                ),
+            };
+            let r = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(hint);
+            if r.hovered() || undo.is_some() {
+                ui.painter().rect_filled(area, 16., ink.wash);
+            }
+            ink.focus(ui, area, &r);
+            color = ink.accent;
+            if r.clicked() {
+                if let Some(field) = draft {
+                    field.show(ui);
+                } else if let Some(undo) = &undo {
+                    self.queue_change(Command::Rules(RuleChange::Undo(undo.clone())));
+                }
+            }
+        }
+        if undo.is_some() {
+            ui.painter().text(
+                area.left_center() - vec2(9., 0.),
+                Align2::RIGHT_CENTER,
+                label,
+                FontId::proportional(12.),
+                ink.live,
+            );
+        }
+        ui.painter().text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            if undo.is_some() { undo_label } else { label },
+            FontId::proportional(13.),
+            color,
+        );
+        true
+    }
+
     pub fn advanced_reset_footer(&mut self, ui: &mut eframe::egui::Ui, english: bool) {
         use eframe::egui;
         let tr = |zh, en| if english { en } else { zh };
         let Some(view) = &self.view else { return };
         let label = tr("恢复默认播报规则", "Reset speech rules");
+        let dirty = crate::rule_toggles::first_draft(ui).is_some();
         let footer = ui
             .horizontal_wrapped(|ui| {
                 ui.label(
@@ -1607,7 +1734,7 @@ impl Bridge {
                         .size(11.),
                 );
                 ui.add_enabled(
-                    !self.pending,
+                    !self.pending && !dirty,
                     egui::Button::new(egui::RichText::new(label).underline().size(12.))
                         .frame_when_inactive(false),
                 )
@@ -1619,7 +1746,7 @@ impl Bridge {
         let Some(revision) = self.advanced_review else {
             return;
         };
-        if revision != view.revision || self.pending {
+        if revision != view.revision || self.pending || dirty {
             self.advanced_review = None;
             return;
         }
@@ -1657,7 +1784,7 @@ impl Bridge {
         } else if modal.inner.1 {
             self.advanced_review = None;
             footer.request_focus();
-            self.queue_change(Command::ResetAdvanced(revision));
+            self.queue_change(Command::Rules(RuleChange::Reset(revision)));
         }
     }
 
@@ -2026,7 +2153,7 @@ impl Bridge {
             return;
         }
         self.queue_change(match edit.into() {
-            RulePaneAction::Edit(e) => Command::RuleToggle(e),
+            RulePaneAction::Edit(e) => Command::Rules(RuleChange::Panel(e)),
             RulePaneAction::Sample(r) => Command::RuleSample(r),
             RulePaneAction::Sound(SoundAction::Audition(request)) => {
                 let cancel = CancellationToken::new();
@@ -2037,7 +2164,7 @@ impl Bridge {
                 }
                 return;
             }
-            RulePaneAction::Sound(SoundAction::Edit(e)) => Command::Sound(e),
+            RulePaneAction::Sound(SoundAction::Edit(e)) => Command::Rules(RuleChange::Sound(e)),
             RulePaneAction::Sound(SoundAction::ChooseFile { revision, replace }) => {
                 let source = match choose() {
                     Ok(Some(source)) => source,
@@ -2051,7 +2178,7 @@ impl Bridge {
                     Some(id) => SoundChange::Replace { id, source },
                     None => SoundChange::Import(source),
                 };
-                Command::Sound(SoundEdit { revision, change })
+                Command::Rules(RuleChange::Sound(SoundEdit { revision, change }))
             }
         });
     }
@@ -2181,7 +2308,9 @@ impl Bridge {
         if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
             return;
         }
+        let rules = matches!(a, Command::Rules(_));
         if self.tx.as_ref().is_some_and(|tx| tx.try_send(a).is_ok()) {
+            self.saving_rules = rules;
             self.pending = true;
         } else {
             self.error = Some("离线控制器已关闭".into());

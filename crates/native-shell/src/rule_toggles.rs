@@ -30,6 +30,59 @@ enum Section {
     Sounds,
 }
 
+// Editors keep their text locally, including while their section isn't mounted.
+// Track only which fields have unsaved work so an unrelated undo or reset never
+// silently discards a hidden draft. Each egui context owns one native profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftField {
+    Amount(usize),
+    Template(RuleTemplate),
+    Group,
+    Sound,
+}
+
+impl DraftField {
+    fn section(self) -> Section {
+        match self {
+            Self::Amount(_) => Section::Events,
+            Self::Template(_) => Section::Templates,
+            Self::Group => Section::Group,
+            Self::Sound => Section::Sounds,
+        }
+    }
+    pub(crate) fn show(self, ui: &Ui) {
+        ui.data_mut(|d| d.insert_temp(current_section(), Some(self.section())));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn current_section() -> egui::Id {
+    egui::Id::new("native-rule-section")
+}
+fn draft_index() -> egui::Id {
+    egui::Id::new("native-rule-drafts")
+}
+
+pub(crate) fn first_draft(ui: &Ui) -> Option<DraftField> {
+    ui.data(|d| {
+        d.get_temp::<Vec<DraftField>>(draft_index())
+            .and_then(|v| v.first().copied())
+    })
+}
+
+fn mark_draft(ui: &Ui, field: DraftField, dirty: bool) {
+    ui.data_mut(|d| {
+        let fields = d.get_temp_mut_or_default::<Vec<DraftField>>(draft_index());
+        if dirty {
+            if !fields.contains(&field) {
+                fields.push(field);
+            }
+        } else {
+            fields.retain(|f| *f != field);
+        }
+    });
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RuleToggles {
     flags: [bool; RuleToggle::ALL.len()],
@@ -205,7 +258,7 @@ impl RuleToggles {
         mut sound_status: impl FnMut(&mut Ui),
         mut witness: impl FnMut(Widget, &Response),
     ) -> (Option<RulePaneAction>, bool) {
-        let id = ui.make_persistent_id("rules-section");
+        let id = current_section();
         // An absent value means first visit; Some(None) is an explicit collapse.
         let mut open = ui
             .data(|d| d.get_temp::<Option<Section>>(id))
@@ -225,7 +278,9 @@ impl RuleToggles {
             let title = if english { en } else { zh };
             let expanded = open == Some(section);
             let tr = |zh, en| if english { en } else { zh };
+            let draft = first_draft(ui).is_some_and(|field| field.section() == section);
             let detail = match section {
+                _ if draft => tr("未保存", "Unsaved").into(),
                 Section::Events if expanded => {
                     tr("开关即存 · 金额按回车", "Enter to save amounts").into()
                 }
@@ -564,7 +619,7 @@ fn amount_control(
         row.right_center() - egui::vec2(108., 0.),
         egui::vec2(64., 30.),
     );
-    let caption = tr("至少", "Min");
+    let caption = tr("每次至少", "Min");
     ui.painter().text(
         field_rect.left_center() - egui::vec2(8., 0.),
         egui::Align2::RIGHT_CENTER,
@@ -677,6 +732,11 @@ fn amount_control(
             }
         });
     }
+    mark_draft(
+        ui,
+        DraftField::Amount(idx),
+        draft.composing || draft.text != draft.source.to_string(),
+    );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out
 }

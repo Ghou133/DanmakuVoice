@@ -612,3 +612,117 @@ fn ordinary_receiving_room_edit() {
     cleanup.finish(Duration::from_secs(3)).unwrap();
     assert!(platform.finish().is_empty());
 }
+
+#[tokio::test]
+async fn threshold_reopened_profile_drives_live_ingress_scheduler_and_memory_pcm() {
+    use danmakuvoice::{
+        EventKind,
+        app::rule_history::RuleChange,
+        preview_rule_toggles::{RulePanelAction, RulePanelEdit},
+    };
+    use danmakuvoice_engine::scheduler::{JobOrigin, JobState};
+    struct Heard {
+        pcm: AudioWriter,
+        jobs: tokio::sync::mpsc::UnboundedSender<SpeechJob>,
+    }
+    #[async_trait::async_trait]
+    impl JobExecutor for Heard {
+        async fn execute(
+            &self,
+            job: SpeechJob,
+            cancel: CancellationToken,
+        ) -> Result<JobOutcome, String> {
+            self.pcm.activate(job.id);
+            self.pcm
+                .push_interleaved(job.id, &[0.25; 64], &cancel)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut rendered = [0.; 64];
+            self.pcm.fill_fixture_output(&mut rendered);
+            assert!(rendered.iter().all(|v| *v > 0.));
+            self.jobs.send(job).unwrap();
+            Ok(JobOutcome::default())
+        }
+    }
+    let parent = tempfile::tempdir().unwrap();
+    drop(OfflinePreview::open_saved(Some(parent.path())).unwrap());
+    {
+        let mut db = DataStore::open(parent.path().join("DanmakuVoice-native-internal")).unwrap();
+        prepare(&mut db);
+        set_room(&mut db, 77);
+    }
+    let rev = |app: &OfflinePreview| {
+        app.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap()
+    };
+    {
+        let app = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        app.change_rules(RuleChange::Panel(RulePanelAction::Events(RulePanelEdit {
+            revision: rev(&app),
+            gift_minimum: Some(10.),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+    }
+    let app = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+    let v = app.snapshot_since(None).unwrap();
+    assert_eq!(v["rules"]["events"]["gift_threshold_yuan"], 10.);
+    assert_eq!(v["rules"]["events"]["free_gift_on"], false);
+    let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let (dial, mut dials) = tokio::sync::mpsc::unbounded_channel();
+    let queue = scheduler::spawn(Arc::new(Heard {
+        pcm: AudioWriter::memory_fixture(48000, 1024),
+        jobs: tx,
+    }));
+    let cancel = CancellationToken::new();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut updates = app
+            .enter_memory_room(
+                NativeRoomEntry {
+                    uid: 42,
+                    room: 77,
+                    speech: true,
+                    revision: rev(&app),
+                },
+                queue.clone(),
+                &cancel,
+                dial,
+            )
+            .await
+            .unwrap();
+        let feed = dials.recv().await.unwrap();
+        for (i, price) in [9.9, 10., 10.1, 0.].into_iter().enumerate() {
+            let mut gift = LiveEvent::danmaku(77, Some(i as u64 + 1), "小葵", "");
+            gift.kind = EventKind::Gift;
+            gift.gift_name = format!("花束{i}");
+            gift.quantity = 1;
+            gift.coin_type = Some(if i == 3 { "silver" } else { "gold" }.into());
+            gift.price_yuan = price;
+            gift.platform_event_id = Some(format!("test-{i}"));
+            feed.events.send(gift).await.unwrap();
+        }
+        while updates.frame().history.messages < 4 {
+            assert!(updates.changed().await);
+        }
+        let mut state = queue.state();
+        let end = state
+            .wait_for(|s| s.history.len() >= 2 && s.current.is_none() && s.pending.is_empty())
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(end.history.len(), 2);
+        assert!(end.history.iter().all(|j| j.state == JobState::Played));
+        for (i, paid) in [(1, 10.), (2, 10.1)] {
+            let job = heard.recv().await.unwrap();
+            assert_eq!(job.origin, JobOrigin::Live);
+            assert_eq!(job.preview.event.price_yuan, paid);
+            assert!(job.preview.final_text.contains(&format!("花束{i}")));
+        }
+        assert!(heard.try_recv().is_err());
+        app.stop_account_room().await.unwrap();
+    })
+    .await
+    .unwrap();
+}

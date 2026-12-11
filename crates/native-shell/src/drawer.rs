@@ -158,7 +158,12 @@ impl App {
         let back = self.drawer_page != Page::Home
             && self.drawer_page != Page::About
             && !self.nested_drawer_editor();
-        if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose) {
+        let feedback = self.drawer_page == Page::Advanced
+            && self
+                .bridge
+                .as_mut()
+                .is_some_and(|b| b.rule_status(ui, english));
+        if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose, feedback) {
             if action == Nav::Back
                 && let Some(b) = &mut self.bridge
                 && b.room_qr.is_some()
@@ -242,7 +247,25 @@ impl App {
             b.diagnostics.close();
         }
         if let Some(error) = &b.error {
-            ui.label(error);
+            if b.rule_failure() {
+                if self.drawer_page == Page::Advanced {
+                    let message = if crate::rule_toggles::first_draft(ui).is_some() {
+                        tr(
+                            "保存失败，已保留草稿。可重试或取消。",
+                            "Save failed. Your draft is safe. Retry or cancel.",
+                        )
+                    } else {
+                        tr(
+                            "未能更改规则，请重试。",
+                            "Could not update rules. Please retry.",
+                        )
+                    };
+                    ui.colored_label(crate::settings_ui::Ink::new(ui).rose, message)
+                        .on_hover_text(error);
+                }
+            } else {
+                ui.label(error);
+            }
         }
         if b.console_pane.is_open() && b.show_console(ui) {
             return;
@@ -405,6 +428,7 @@ pub(super) fn heading(
     english: bool,
     ink: Color32,
     pose: Pose,
+    feedback: bool,
 ) -> Option<Nav> {
     let mut action = None;
     let (title, subtitle) = page.labels(english);
@@ -440,7 +464,8 @@ pub(super) fn heading(
     }
     let title_rect = Align2::LEFT_CENTER.anchor_size(left + vec2(pose.page_x, 0.), galley.size());
     title_painter.galley(title_rect.min, galley, ink);
-    if (!english || !title.eq_ignore_ascii_case(subtitle))
+    if !feedback
+        && (!english || !title.eq_ignore_ascii_case(subtitle))
         && title_rect.right()
             + 24.
             + title_painter

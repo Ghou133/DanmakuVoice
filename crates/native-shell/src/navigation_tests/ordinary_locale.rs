@@ -449,7 +449,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             assert_eq!(app.drawer_page, page);
             assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
             if page == drawer::Page::Advanced {
-                for text in ["至少", "元", "免费礼物也读"] {
+                for text in ["每次至少", "元", "免费礼物也读"] {
                     assert!(labels.iter().any(|s| s == text), "{labels:?}");
                 }
                 assert!(

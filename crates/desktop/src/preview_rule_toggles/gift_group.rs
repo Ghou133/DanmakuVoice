@@ -3,7 +3,7 @@
 use super::RulePanelEdit;
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::model::GiftMergeSettings;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GiftGroupEdit {
@@ -42,15 +42,20 @@ impl OfflinePreview {
         if old == edit.settings {
             return Ok(snapshot);
         }
-        self.app
-            .dispatch("live.save", json!({"gift_merge":edit.settings}))
-            .await
+        self.commit_native_rule_edit(edit.revision, |store| {
+            let mut settings = store.load_live_settings().map_err(|e| e.to_string())?;
+            settings.gift_merge = edit.settings;
+            store
+                .save_live_settings(&settings)
+                .map_err(|e| e.to_string())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[tokio::test]
     async fn merge_edit_preserves_rest_of_profile_and_uses_the_existing_sqlite_row() {
         use danmakuvoice_engine::{

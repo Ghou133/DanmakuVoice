@@ -81,8 +81,8 @@ pub(super) fn draw(
     let stale = d.revision != revision;
     let mut out = None;
     ui.weak(tr(
-        "同一观众连续赠送相同礼物时，等候一段时间后合并播报。",
-        "Combine matching gifts from the same viewer after a quiet interval.",
+        "每次赠送先过金额门槛。同一观众连送同种礼物，等候后合成一句。",
+        "Apply the minimum to each gift first. Then group matching gifts from the same viewer.",
     ));
     ui.add_enabled_ui(enabled, |ui| {
         let r = ui.checkbox(
@@ -163,6 +163,11 @@ pub(super) fn draw(
             ));
         }
     });
+    super::mark_draft(
+        ui,
+        super::DraftField::Group,
+        d.dirty() || d.composing.contains(&true),
+    );
     ui.data_mut(|m| m.insert_temp(id, d));
     out
 }

@@ -33,6 +33,8 @@ pub mod preview_readings;
 pub mod preview_restore;
 #[path = "preview_sounds.rs"]
 pub mod preview_sounds;
+#[path = "rule_history.rs"]
+pub mod rule_history;
 
 use crate::embedded_ffmpeg;
 use crate::local_service::{self, Endpoint, Health, Kind, LocalServices};

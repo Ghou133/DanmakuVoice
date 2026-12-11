@@ -2546,7 +2546,7 @@ impl eframe::App for App {
                         && b.pending);
                     child
                         .add_enabled_ui(can_leave, |ui| {
-                            drawer::heading(ui, page, true, english, ink, pose)
+                            drawer::heading(ui, page, true, english, ink, pose, false)
                         })
                         .inner
                         .or((can_leave && close_voice).then_some(Nav::CloseDrawer))

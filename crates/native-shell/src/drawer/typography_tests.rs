@@ -28,7 +28,7 @@ fn ordinary_readings_typography() {
                     Some((Page::Readings, 1)),
                     true,
                 );
-                heading(ui, Page::Readings, true, english, ink, pose);
+                heading(ui, Page::Readings, true, english, ink, pose, false);
                 readings::ReadingsPane::default().show(ui, &Default::default(), english, true);
             });
             output.textures_delta.clear();

@@ -200,10 +200,16 @@ impl OfflinePreview {
         if advanced_drawer {
             snapshot["rules"]["events"]["filter_bilibili_emoticons"] = Value::Bool(true);
         }
-        let rules = snapshot["rules"].take();
-        self.app
-            .dispatch("rules.save", json!({ "rules": rules }))
-            .await
+        let events = serde_json::from_value(snapshot["rules"]["events"].take())
+            .map_err(|_| "消息筛选设置不可用")?;
+        let templates = serde_json::from_value(snapshot["rules"]["templates"].take())
+            .map_err(|_| "播报文案不可用")?;
+        self.commit_native_rule_edit(edit.revision, |store| {
+            let mut rules = store.load_rules().map_err(|e| e.to_string())?;
+            rules.events = events;
+            rules.templates = templates;
+            store.save_rules(&rules).map_err(|e| e.to_string())
+        })
     }
 }
 

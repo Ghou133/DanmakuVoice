@@ -348,6 +348,7 @@ impl SoundSettings {
                 replace: None,
             });
         }
+        super::mark_draft(ui, super::DraftField::Sound, draft.is_some());
         ui.data_mut(|d| {
             d.remove::<Draft>(draft_id);
             if let Some(draft) = draft {

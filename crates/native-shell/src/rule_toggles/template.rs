@@ -150,6 +150,7 @@ pub(super) fn editor(
             draft.focus_on_open = true;
             ui.ctx().request_repaint();
         }
+        super::mark_draft(ui, super::DraftField::Template(kind), false);
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;
     }
@@ -300,6 +301,11 @@ pub(super) fn editor(
         ui.label(tr("文案未保存：", "Template not saved: "));
         ui.small(error);
     }
+    super::mark_draft(
+        ui,
+        super::DraftField::Template(kind),
+        draft.composing || draft.text != draft.base,
+    );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out
 }
