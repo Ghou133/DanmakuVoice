@@ -424,13 +424,13 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
                 "播报规则",
                 "消息筛选、模板、连送与关键词音效",
                 "语言、外观、备份与档案、诊断",
-                "礼物 ≥ 5 元",
                 "设置",
                 "观众与读法",
             ] {
                 assert!(labels.iter().any(|s| s == label), "{labels:?}");
             }
             assert!(!labels.iter().any(|s| s.contains("预览设置")
+                || s.contains("礼物 ≥")
                 || s.contains("隔离引擎")
                 || s.contains("输入法试写")));
             let input = egui::RawInput {
@@ -449,6 +449,22 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             assert_eq!(app.drawer_page, page);
             assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
             if page == drawer::Page::Advanced {
+                assert!(
+                    !labels
+                        .iter()
+                        .any(|s| s == "每次至少" || s == "免费礼物也读")
+                );
+                let mut frame = eframe::Frame::_new_kittest();
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+                        ..Default::default()
+                    },
+                    |ui| eframe::App::ui(&mut app, ui, &mut frame),
+                );
+                let r = visible_home_button(&out, "播报哪些消息");
+                click_at(&mut app, r.left() + r.width() * fraction, r.center().y);
+                let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
                 for text in ["每次至少", "元", "免费礼物也读"] {
                     assert!(labels.iter().any(|s| s == text), "{labels:?}");
                 }
@@ -458,6 +474,9 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
                         "档案数据" | "清除当前档案数据" | "外观与声音"
                     ))
                 );
+                click_settings_control(&mut app, &ctx, "播报哪些消息");
+                let (after, _) = scene_frame(&mut app, &ctx, vec![]);
+                assert!(!after.iter().any(|s| s == "免费礼物也读"));
             }
             // The CSS Back button extends 8 points into the drawer padding.
             click_at(&mut app, 667., 89.);

@@ -124,7 +124,6 @@ pub(super) fn show(
     let voice_detail = voice
         .map(|v| format!("{}  {v}", tr("默认", "Default")))
         .unwrap_or_else(|| tr("添加声音、试听与设为默认", "Add, preview and set a default").into());
-    let gifts = view.rule_toggles.gift_summary(english);
     let obs = match (view.overlay.obs_connected, english) {
         (true, false) => "OBS 已连接 · 昵称与画面预览",
         (true, true) => "OBS connected · Names and layout",
@@ -159,15 +158,6 @@ pub(super) fn show(
             if receiving { ink.live } else { ink.quiet },
         ),
         (
-            Page::Advanced,
-            tr(
-                "消息筛选、模板、连送与关键词音效",
-                "Filters, templates, gift combos and sounds",
-            ),
-            gifts.as_str(),
-            ink.accent,
-        ),
-        (
             Page::Voices,
             voice_detail.as_str(),
             voice_state.as_str(),
@@ -191,6 +181,15 @@ pub(super) fn show(
             obs,
             output_status,
             if output { ink.live } else { ink.quiet },
+        ),
+        (
+            Page::Advanced,
+            tr(
+                "消息筛选、模板、连送与关键词音效",
+                "Filters, templates, gift combos and sounds",
+            ),
+            "",
+            ink.quiet,
         ),
         (
             Page::General,
