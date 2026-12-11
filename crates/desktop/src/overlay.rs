@@ -5,6 +5,7 @@
 //! attempts) from reading chat through the loopback port. The overlay is a
 //! display copy: it never changes rules, the playback queue or credentials.
 
+use danmakuvoice_engine::storage::OverlaySettings;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -110,6 +111,9 @@ struct HubState {
     /// Advances with each token change; open streams end once it moves.
     token_generation: u64,
     config: Value,
+    // An explicit, process-local choice, never a saved account preference.
+    native_active: bool,
+    native_artwork: OverlaySettings,
     status: Value,
     reading: Value,
     items: VecDeque<Value>,
@@ -171,8 +175,38 @@ impl OverlayHub {
         }
     }
 
+    pub(crate) fn native_active(&self) -> bool {
+        self.lock().native_active
+    }
+
+    pub(crate) fn set_native_active(&self, enabled: bool) {
+        self.lock().native_active = enabled;
+    }
+
+    pub(crate) fn native_frame(&self) -> Option<(OverlaySettings, Value)> {
+        let state = self.lock();
+        state
+            .native_active
+            .then(|| (state.native_artwork.clone(), self.replay_locked(&state)))
+    }
+
+    #[cfg(test)]
     pub fn set_config(&self, config: Value) {
+        self.update_config(config, None);
+    }
+
+    pub(crate) fn set_artwork(&self, settings: &OverlaySettings, config: Value) {
+        // Keep the page address and port out of the native frame, even
+        // when a saved browser source is running alongside the window.
+        let artwork = OverlaySettings::default().with_edits_from(settings);
+        self.update_config(config, Some(artwork));
+    }
+
+    fn update_config(&self, config: Value, artwork: Option<OverlaySettings>) {
         let mut state = self.lock();
+        if let Some(artwork) = artwork {
+            state.native_artwork = artwork;
+        }
         if state.config == config {
             return;
         }
@@ -405,7 +439,10 @@ impl OverlayHub {
     }
 
     pub(crate) fn replay_snapshot(&self) -> Value {
-        let state = self.lock();
+        self.replay_locked(&self.lock())
+    }
+
+    fn replay_locked(&self, state: &HubState) -> Value {
         let items: Vec<Value> = if state.config["style"] == "spine" {
             // SC traffic must not evict the ordinary rows that a spine keeps
             // on screen. These caches remain bounded (12 + 12 + one read),

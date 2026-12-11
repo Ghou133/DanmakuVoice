@@ -397,7 +397,7 @@ impl Application {
             .unwrap_or_default()
             .with_lake_design();
         let overlay_hub = OverlayHub::new();
-        overlay_hub.set_config(overlay_config(&overlay_settings));
+        overlay_hub.set_artwork(&overlay_settings, overlay_config(&overlay_settings));
         // Like the overlay, a damaged OBS record reverts to off instead of blocking startup.
         let obs_settings = store.load_obs_settings().unwrap_or_default();
         let obs_has_password = store.has_obs_password().unwrap_or(false);
@@ -861,7 +861,9 @@ impl Application {
             {
                 state.invalidate_obs_activity(false);
             }
-            state.overlay_hub.set_config(overlay_config(&merged));
+            state
+                .overlay_hub
+                .set_artwork(&merged, overlay_config(&merged));
             state.overlay_settings = merged;
         }
         self.apply_overlay().await
@@ -882,7 +884,9 @@ impl Application {
             .store
             .save_overlay_settings(&settings)
             .map_err(display)?;
-        state.overlay_hub.set_config(overlay_config(&settings));
+        state
+            .overlay_hub
+            .set_artwork(&settings, overlay_config(&settings));
         state.overlay_settings = settings;
         Ok(())
     }
@@ -922,7 +926,7 @@ impl Application {
             (mut session, mut replay_after_ms),
         ) = {
             let state = self.lock()?;
-            if state.overlay_server.is_none() {
+            if state.overlay_server.is_none() && !state.overlay_hub.native_active() {
                 cursor.primed = false;
                 return Ok(());
             }
@@ -1562,7 +1566,7 @@ impl Application {
             "obs.overlay.sync" => return self.sync_existing_obs_overlay(&payload).await,
             "overlay.test" => {
                 let state = self.lock()?;
-                if state.overlay_server.is_none() {
+                if state.overlay_server.is_none() && !state.overlay_hub.native_active() {
                     return Err("请先启用 OBS 叠加层".into());
                 }
                 let kind = payload
@@ -3626,7 +3630,10 @@ impl Application {
         // OBS address stops working and the address shown in the UI is valid.
         state.ensure_overlay_token()?;
         let overlay_config = overlay_config(&state.overlay_settings);
-        state.overlay_hub.set_config(overlay_config);
+        state.overlay_hub.set_native_active(false);
+        state
+            .overlay_hub
+            .set_artwork(&state.overlay_settings, overlay_config);
         state.overlay_hub.clear_items();
         state.obs_settings = ObsSettings::default();
         state.obs_has_password = false;

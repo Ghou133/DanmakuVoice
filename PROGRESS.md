@@ -1,5 +1,11 @@
 # 唯一进度记录
 
+## 原生 OBS 输出数据源 · 第 3 批
+
+新增独立的进程内显示句柄。只有主动开启时才从共享事件与朗读状态取帧，不依赖网页服务；不携带网页地址、实际端口或令牌，不持有档案生命周期。画面和加载的数据在同一把锁下取得，清空房间时直接清空输出。临时档案测试 `app::preview_obs::tests::native_overlay_is_opt_in_listener_free_and_drops_with_the_profile` 通过，验证关闭网页服务、发送合成消息、清空和重开。下一步接原生透明子窗、普通设置开关以及绘制与关闭回归。
+
+前批 a2ccfe6 重新隔离编译后规则测试 27/27，desktop-sounds 2/2；Windows GNU 静态交叉检查通过。Linux 的 13 个 desktop-receive 测试在模拟登录确认 native_bili_qr.rs:678 即失败，不能证明切房；不绕开正式登录和凭据边界，需要 Windows 回归。尚未实测透明窗口、实机 IME、OBS 或便携构建。
+
 ## 云端可复测环境与候选取消 · 第 2 批
 
 Linux 离线锁定依赖，原生场景与交互 44 项通过。桌面清理流程对三处 Windows 自启动调用补平台隔离；原生壳为 Linux 测试单独激活 Wayland 后端，不需创建窗口。首次规则模拟 24 通过、3 失败：两个内存试听测试误用 Windows 版 FFmpeg，另一个取消候选词时残留未提交文字。本轮只在 Linux 的 QA 内存通道指定 /usr/bin/ffmpeg，保留 Windows 内嵌文件校验；组合输入时先锁定 Escape 的焦点，避免编辑器错过撤销候选事件。此批待复跑。命令：

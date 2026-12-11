@@ -9,6 +9,28 @@ use serde_json::Value;
 
 pub use danmakuvoice_engine::storage::{OverlayCorner, OverlayNames, OverlaySettings};
 
+/// Narrow, non-owning output handle. No application lock, database, address,
+/// or ability to start the browser listener is passed to the paint thread.
+#[derive(Clone)]
+pub struct NativeOverlaySource(std::sync::Weak<crate::overlay::OverlayHub>);
+
+impl NativeOverlaySource {
+    pub fn is_open(&self) -> bool {
+        self.0.upgrade().is_some_and(|hub| hub.native_active())
+    }
+
+    pub fn set_open(&self, enabled: bool) {
+        if let Some(hub) = self.0.upgrade() {
+            hub.set_native_active(enabled);
+        }
+    }
+
+    /// Artwork, history and reading progress are a single atomic observation.
+    pub fn frame(&self) -> Option<(OverlaySettings, Value)> {
+        self.0.upgrade()?.native_frame()
+    }
+}
+
 pub enum OverlayAction {
     Save(OverlaySettings),
     Title(String),
@@ -19,6 +41,12 @@ pub enum OverlayAction {
 }
 
 impl OfflinePreview {
+    pub fn native_overlay_source(&self) -> Option<NativeOverlaySource> {
+        let state = self.app.lock().ok()?;
+        (state.saved_account_qr && !state.shutdown.is_cancelled())
+            .then(|| NativeOverlaySource(std::sync::Arc::downgrade(&state.overlay_hub)))
+    }
+
     #[cfg(feature = "qa-broadcast")]
     pub fn inject_obs_process(
         &self,
@@ -200,6 +228,68 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use danmakuvoice_engine::storage::DataStore;
+
+    #[tokio::test]
+    async fn native_overlay_is_opt_in_listener_free_and_drops_with_the_profile() {
+        let offline = OfflinePreview::open().unwrap();
+        assert!(offline.native_overlay_source().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let preview = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
+        let source = preview.native_overlay_source().unwrap();
+        let mut cursor = super::super::OverlayCursor::default();
+        preview.app.overlay_tick(&mut cursor).unwrap();
+        assert!(!cursor.primed);
+        assert!(!source.is_open());
+        assert!(source.frame().is_none());
+
+        let before = preview.snapshot_since(None).unwrap();
+        let mut art = OverlaySettings::default();
+        art.title = "原生测试".to_owned();
+        art.show_gift = false;
+        art.offset_x = -57;
+        source.set_open(true);
+        let saved = preview
+            .overlay_action(
+                before["config_revision"].as_u64().unwrap(),
+                OverlayAction::Save(art),
+            )
+            .await
+            .unwrap();
+        preview.app.overlay_tick(&mut cursor).unwrap();
+        assert!(cursor.primed);
+        assert_eq!(saved["overlay"]["running"], false);
+        assert_eq!(saved["overlay"]["settings"]["enabled"], false);
+        let sample = preview
+            .overlay_action(
+                saved["config_revision"].as_u64().unwrap(),
+                OverlayAction::Sample(false),
+            )
+            .await
+            .unwrap();
+        let (settings, feed) = source.frame().unwrap();
+        assert_eq!(settings.title, "原生测试");
+        assert_eq!(settings.offset_x, -57);
+        assert!(!settings.show_gift);
+        assert!(settings.token.is_empty());
+        assert!(feed.get("token").is_none());
+        assert!(feed.get("url").is_none());
+        assert_eq!(feed, sample["overlay"]["preview"]);
+        assert_eq!(feed["items"].as_array().unwrap().len(), 1);
+        assert!(preview.app.lock().unwrap().overlay_server.is_none());
+
+        preview.app.lock().unwrap().overlay_hub.clear_items();
+        assert_eq!(source.frame().unwrap().1["items"], serde_json::json!([]));
+        source.set_open(false);
+        preview.app.overlay_tick(&mut cursor).unwrap();
+        assert!(!cursor.primed);
+        assert!(source.frame().is_none());
+        source.set_open(true);
+        drop(preview);
+        assert!(!source.is_open());
+        assert!(source.frame().is_none());
+        let reopened = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
+        assert!(!reopened.native_overlay_source().unwrap().is_open());
+    }
 
     #[tokio::test]
     async fn isolated_obs_settings_match_legacy_validation_and_survive_sqlite_reopen() {
