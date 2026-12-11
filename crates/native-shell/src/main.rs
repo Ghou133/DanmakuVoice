@@ -384,7 +384,7 @@ struct App {
     glass: danmaku_native_scene::GlassBackdrop,
     lake_volume: lake_volume::LakeVolume,
     voice_open: bool,
-    picker_motion: voices::PickerMotion,
+    picker_motion: panel_motion::Motion,
     audience: audience::Pane,
     editing_preset: Option<String>,
     audition_text: Option<String>,
@@ -2387,6 +2387,7 @@ impl eframe::App for App {
                 && !self.bridge.as_ref().is_some_and(|b| {
                     b.room_qr.is_some() || b.doubao_scan.active() || b.fish.is_some()
                 });
+            let incoming_page = self.drawer_page;
             let depth = u8::from(self.drawer_page != drawer::Page::Home)
                 + u8::from(self.nested_drawer_editor());
             let wide = self.drawer
@@ -2416,10 +2417,13 @@ impl eframe::App for App {
             }
             let mut surface = (settings_open || pose.sheet > 0.)
                 .then(|| drawer::Surface::new(ui, r, panel, scene.night, pose, &self.glass));
-            if let Some(surface) = &surface {
+            if let Some(surface) = &mut surface {
                 if !settings_open {
                     self.drawer_exit.show(surface, pose.sheet);
-                } else if surface.outside {
+                } else if retain_contents && pose.page_alpha < 1. {
+                    self.drawer_exit.depart(surface, pose);
+                }
+                if settings_open && surface.outside {
                     if settings_voice {
                         close_voice = true;
                     } else {
@@ -2430,9 +2434,16 @@ impl eframe::App for App {
                 self.drawer_exit = Default::default();
             }
             let picker_open = self.voice_open && !settings_open;
-            let amount = self
-                .picker_motion
-                .pose(ui, picker_open, self.reduced || !active);
+            let picker = self.picker_motion.frame(
+                panel_motion::Panel::Picker,
+                picker_open,
+                ctx.input(|i| i.time),
+                self.reduced || !active,
+            );
+            if picker.moving {
+                ctx.request_repaint();
+            }
+            let amount = picker.opacity;
             if !settings_open
                 && (picker_open || amount > 0.)
                 && let Some(b) = &mut self.bridge
@@ -2441,11 +2452,9 @@ impl eframe::App for App {
                 let feedback =
                     b.error.is_some() || b.lake_cancel.is_some() || b.lake_result.is_some();
                 let bounds = voices::picker_rect(r, v.voices.count(), feedback);
-                let hidden = 1. - amount;
-                let scale = 1. - hidden * if picker_open { 0.02 } else { 0.03 };
                 let panel = Rect::from_center_size(
-                    bounds.center() + vec2(0., 8. * hidden),
-                    bounds.size() * scale,
+                    bounds.center() + picker.shift,
+                    bounds.size() * picker.scale,
                 );
                 if picker_open {
                     // A newly opened or reopened menu must own the very next outside press.
@@ -2926,15 +2935,20 @@ impl eframe::App for App {
                 if self.drawer && self.leave.dest == Some(Nav::CloseDrawer) {
                     self.navigate(&ctx);
                 }
+                let close = !self.voice_open && !self.drawer;
+                let change =
+                    self.drawer_page != incoming_page || self.leave.dest == Some(Nav::Back);
+                // Keep only paint from the actual navigation frame. A private
+                // form never becomes a second, retained copy behind the next page.
                 if settings_open
-                    && !self.voice_open
-                    && !self.drawer
-                    && !self.reduced
                     && retain_contents
+                    && !self.reduced
+                    && active
+                    && (close || (change && depth <= 1))
                 {
                     self.drawer_exit.remember(surface);
                     ctx.request_repaint();
-                } else if settings_open {
+                } else if settings_open && (pose.page_alpha >= 1. || !retain_contents) {
                     self.drawer_exit = Default::default();
                 }
                 if settings_open {

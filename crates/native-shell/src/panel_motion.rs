@@ -5,14 +5,16 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2, vec2};
 pub(super) enum Panel {
     Audience,
     Viewer,
+    Picker,
 }
 
 #[derive(Default)]
 pub(super) struct Motion {
     open: bool,
-    start: Option<f64>,
+    start: Option<(f64, Pose)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
     pub opacity: f32,
     pub scrim: f32,
@@ -21,46 +23,79 @@ pub(super) struct Pose {
     pub moving: bool,
 }
 
+impl Panel {
+    fn settled(self, open: bool, entering: bool) -> Pose {
+        let (shift, scale) = if open {
+            (Vec2::ZERO, 1.)
+        } else {
+            match self {
+                Self::Viewer => (vec2(if entering { 26. } else { 30. }, 0.), 1.),
+                Self::Audience if !entering => (vec2(0., -6.), 0.97),
+                _ => (vec2(0., 8.), if entering { 0.98 } else { 0.97 }),
+            }
+        };
+        let opacity = u8::from(open) as f32;
+        Pose {
+            opacity,
+            scrim: opacity,
+            shift,
+            scale,
+            moving: false,
+        }
+    }
+}
+
 impl Motion {
-    pub fn frame(&mut self, panel: Panel, open: bool, now: f64, reduced: bool) -> Pose {
-        if self.open != open {
-            self.open = open;
-            self.start = Some(now);
-        }
-        if reduced {
-            self.start = None;
-        }
-        let (ms, a, b) = match (panel, open) {
-            (Panel::Audience, true) => (300., (0.3, 1.3), (0.5, 1.)),
+    fn sample(&self, panel: Panel, now: f64) -> Pose {
+        let target = panel.settled(self.open, false);
+        let Some((start, from)) = self.start else {
+            return target;
+        };
+        let (ms, a, b) = match (panel, self.open) {
+            (Panel::Audience | Panel::Picker, true) => (300., (0.3, 1.3), (0.5, 1.)),
             (Panel::Viewer, true) => (450., (0.2, 0.8), (0.2, 1.)),
             (Panel::Audience, false) => (190., (0.4, 0.), (1., 1.)),
+            (Panel::Picker, false) => (180., (0.4, 0.), (1., 1.)),
             (Panel::Viewer, false) => (280., (0.4, 0.), (1., 1.)),
         };
-        let elapsed = self
-            .start
-            .map_or(f64::INFINITY, |start| (now - start) * 1000.);
+        let distance = (from.opacity - target.opacity)
+            .abs()
+            .max((from.scrim - target.scrim).abs());
+        let elapsed = (now - start) * 1000. / f64::from(distance.max(0.1));
+        if elapsed >= ms {
+            return target;
+        }
         let t = (elapsed / ms).clamp(0., 1.) as f32;
-        let progress = ease(t, a, b);
-        let amount = if open { progress } else { 1. - progress };
-        let (shift, scale) = match panel {
-            Panel::Viewer => (vec2((1. - amount) * if open { 26. } else { 30. }, 0.), 1.),
-            Panel::Audience => (
-                vec2(0., (1. - amount) * if open { 8. } else { -6. }),
-                1. - (1. - amount) * if open { 0.02 } else { 0.03 },
-            ),
-        };
+        let amount = ease(t, a, b);
         let scrim = ease(
-            (elapsed / if open { 300. } else { 280. }).clamp(0., 1.) as f32,
+            (elapsed / ms.min(300.)).clamp(0., 1.) as f32,
             (0.25, 0.1),
             (0.25, 1.),
         );
         Pose {
-            opacity: amount.clamp(0., 1.),
-            shift,
-            scale,
-            scrim: if open { scrim } else { 1. - scrim },
-            moving: t < 1.,
+            opacity: (from.opacity + (target.opacity - from.opacity) * amount).clamp(0., 1.),
+            shift: from.shift + (target.shift - from.shift) * amount,
+            scale: from.scale + (target.scale - from.scale) * amount,
+            scrim: from.scrim + (target.scrim - from.scrim) * scrim,
+            moving: true,
         }
+    }
+
+    pub fn frame(&mut self, panel: Panel, open: bool, now: f64, reduced: bool) -> Pose {
+        if reduced {
+            self.open = open;
+            self.start = None;
+        } else if self.open != open {
+            let current = self.sample(panel, now);
+            let from = if current.moving {
+                current
+            } else {
+                panel.settled(!open, open)
+            };
+            self.start = Some((now, from));
+            self.open = open;
+        }
+        self.sample(panel, now)
     }
 }
 
@@ -130,32 +165,38 @@ pub(super) fn fade(ui: &egui::Ui, first: usize, opacity: f32) {
 mod tests {
     use super::*;
     #[test]
-    fn browser_keyframes_restart_on_reversal_and_snap_for_reduced_motion() {
+    fn panel_keyframes_reverse_in_place_and_snap_for_reduced_motion() {
         for (panel, ms, open_alpha, exit_ms) in [
             (Panel::Viewer, 135., 0.827631, 280.),
             (Panel::Audience, 90., 0.865178, 190.),
+            (Panel::Picker, 90., 0.865178, 180.),
         ] {
             let mut motion = Motion::default();
             assert_eq!(motion.frame(panel, true, 0., false).opacity, 0.);
             assert!(
                 (motion.frame(panel, true, ms / 1000., false).opacity - open_alpha).abs() < 0.0001
             );
-            assert_eq!(motion.frame(panel, false, 0.2, false).opacity, 1.);
+            let entering = motion.frame(panel, true, ms / 1000., false);
+            assert_eq!(motion.frame(panel, false, ms / 1000., false), entering);
+            let leaving = motion.frame(panel, false, ms / 1000. + 0.05, false);
+            assert!(leaving.opacity < entering.opacity);
+            assert_eq!(motion.frame(panel, true, ms / 1000. + 0.05, false), leaving);
+            assert_eq!(motion.frame(panel, false, 1., false).opacity, 1.);
             assert!(
                 (motion
-                    .frame(panel, false, 0.2 + exit_ms / 2000., false)
+                    .frame(panel, false, 1. + exit_ms / 2000., false)
                     .opacity
                     - 0.675185)
                     .abs()
                     < 0.0001
             );
-            assert_eq!(motion.frame(panel, true, 0.4, false).opacity, 0.);
-            let p = motion.frame(panel, true, 0.401, true);
+            assert_eq!(motion.frame(panel, true, 1.4, false).opacity, 0.);
+            let p = motion.frame(panel, true, 1.401, true);
             assert_eq!(
                 (p.opacity, p.shift, p.scale, p.moving),
                 (1., Vec2::ZERO, 1., false)
             );
-            assert_eq!(motion.frame(panel, false, 0.402, true).opacity, 0.);
+            assert_eq!(motion.frame(panel, false, 1.402, true).opacity, 0.);
         }
     }
 }

@@ -1,5 +1,5 @@
-//! Settings-only timelines from lake-redesign-settings.css. The legacy dialog finishes an
-//! interrupted close before starting a fresh entrance from the hidden pose.
+//! Preserve the full-travel curves. Reversals start at the current glass and veil
+//! opacities and take only the outstanding fraction of a full transition.
 use super::drawer::Page;
 
 #[derive(Default, Clone, Copy)]
@@ -8,12 +8,15 @@ pub(super) struct Pose {
     pub scrim: f32,
     pub page_x: f32,
     pub page_alpha: f32,
+    pub wind_age: f32,
 }
 
 #[derive(Default)]
 pub(super) struct Motion {
     open: bool,
     start: Option<f64>,
+    sheet_from: f32,
+    scrim_from: f32,
     page: Option<(Page, u8)>,
     page_start: f64,
     direction: f32,
@@ -90,9 +93,11 @@ impl Motion {
         use danmaku_native_scene::{Panel, panel_rect};
         // Keep the current editor width during its sheet exit.
         let target = wide.unwrap_or(self.width.wide);
-        let fraction = self
-            .width
-            .update(now, target, reduced || !self.open && wide.is_some());
+        let fraction = self.width.update(
+            now,
+            target,
+            reduced || !self.blocks_lake(now) && wide.is_some(),
+        );
         let mut panel = panel_rect(window, Panel::Settings);
         let expanded = panel_rect(window, Panel::ConnectedObs);
         panel.min.x += (expanded.min.x - panel.min.x) * fraction;
@@ -104,18 +109,23 @@ impl Motion {
     }
 
     fn sheet(&self, now: f64) -> Pose {
+        let to = u8::from(self.open) as f32;
+        let distance = (to - self.sheet_from)
+            .abs()
+            .max((to - self.scrim_from).abs());
         let t = self.start.map_or(1., |start| {
-            progress(now, start, if self.open { 0.300 } else { 0.220 })
+            let full = if self.open { 0.300 } else { 0.220 };
+            progress(now, start, full * f64::from(distance.max(0.1)))
         });
         let sheet = if self.open {
             ease(t, (0.2, 0.8), (0.2, 1.))
         } else {
             ease(t, (0.4, 0.), (1., 1.))
         };
-        let amount = |p| if self.open { p } else { 1. - p };
+        let amount = |from, p| if t == 1. { to } else { from + (to - from) * p };
         Pose {
-            sheet: amount(sheet),
-            scrim: amount(ease(t, (0.25, 0.1), (0.25, 1.))),
+            sheet: amount(self.sheet_from, sheet),
+            scrim: amount(self.scrim_from, ease(t, (0.25, 0.1), (0.25, 1.))),
             ..Default::default()
         }
     }
@@ -123,6 +133,9 @@ impl Motion {
     pub fn frame(&mut self, now: f64, page: Option<(Page, u8)>, reduced: bool) -> Pose {
         let open = page.is_some();
         if open != self.open {
+            let current = self.sheet(now);
+            self.sheet_from = current.sheet;
+            self.scrim_from = current.scrim;
             self.start = Some(now);
             self.open = open;
         }
@@ -145,6 +158,12 @@ impl Motion {
             self.page_start = f64::NEG_INFINITY;
         }
         let mut pose = self.sheet(now);
+        pose.wind_age = if page == Some((Page::Home, 0)) && !reduced {
+            let origin = self.start.unwrap_or(f64::NEG_INFINITY).max(self.page_start);
+            (now - origin).clamp(0., 2.) as f32
+        } else {
+            2.
+        };
         let swap = self.direction == 0.;
         let t = progress(now, self.page_start, if swap { 0.420 } else { 0.340 });
         pose.page_alpha = if swap {
@@ -193,11 +212,24 @@ mod tests {
         let mid = m.frame(1.15, home, false);
         assert!((mid.sheet - 0.946079).abs() < 0.0001);
         assert!((mid.scrim - 0.802403).abs() < 0.0001);
-        assert_eq!(m.frame(1.15, None, false).sheet, 1.);
-        let reversed = m.frame(1.26, None, false);
-        assert!((reversed.sheet - 0.675185).abs() < 0.0001);
-        assert!((reversed.scrim - 0.197597).abs() < 0.0001);
-        assert_eq!(m.frame(1.26, home, false).sheet, 0.);
+        let start_exit = m.frame(1.15, None, false);
+        assert_eq!((start_exit.sheet, start_exit.scrim), (mid.sheet, mid.scrim));
+        let when = 1.15 + 0.110 * f64::from(mid.sheet);
+        let reversed = m.frame(when, None, false);
+        assert!((reversed.sheet - mid.sheet * 0.675185).abs() < 0.0001);
+        assert!((reversed.scrim - mid.scrim * 0.197597).abs() < 0.0001);
+        let reentry = m.frame(when, home, false);
+        assert_eq!(
+            (reentry.sheet, reentry.scrim),
+            (reversed.sheet, reversed.scrim)
+        );
+        assert_eq!(m.frame(1.60, home, false).sheet, 1.);
+        assert_eq!(m.frame(1.60, None, false).sheet, 1.);
+        let exit = m.frame(1.71, None, false);
+        assert!((exit.sheet - 0.675185).abs() < 0.0001);
+        assert!((exit.scrim - 0.197597).abs() < 0.0001);
+        assert_eq!(m.frame(1.83, None, false).sheet, 0.);
+        m.frame(1.85, home, false);
         assert_eq!(m.frame(2., Some((Page::Readings, 1)), false).page_x, 18.);
         assert_eq!(m.frame(2.1, home, false).page_x, -18.);
         assert_eq!(m.frame(2.12, None, true).sheet, 0.);

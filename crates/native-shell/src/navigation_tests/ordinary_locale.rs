@@ -406,7 +406,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             );
         }
     };
-    // All six destinations now have full rows. Drive the rendered node's
+    // The two primary destinations share a row. Drive each rendered node's
     // actual bounds including both edges, and verify the page after release.
     ctx.enable_accesskit();
     for (label, page, content) in [
@@ -440,6 +440,12 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             let mut frame = eframe::Frame::_new_kittest();
             let out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
             let bounds = visible_home_button(&out, label);
+            if page == drawer::Page::Room {
+                let voices = visible_home_button(&out, "声音");
+                assert!(bounds.right() < voices.left());
+                assert_eq!(bounds.y_range(), voices.y_range());
+                assert!(voices.bottom() < visible_home_button(&out, "观众与读法").top());
+            }
             click_at(
                 &mut app,
                 bounds.left() + fraction * bounds.width(),
@@ -517,8 +523,12 @@ fn visible_home_button(out: &egui::FullOutput, label: &str) -> Rect {
         .collect::<Vec<_>>();
     assert_eq!(nodes.len(), 1, "expected one visible row for {label}");
     let rect = nodes[0];
+    let (min_width, min_height) = match label {
+        "直播间" | "声音" => (156., 80.),
+        _ => (300., 56.),
+    };
     assert!(
-        rect.width() >= 300. && rect.height() >= 56.,
+        rect.width() >= min_width && rect.height() >= min_height,
         "{label} {rect:?}"
     );
     assert!(out.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t)

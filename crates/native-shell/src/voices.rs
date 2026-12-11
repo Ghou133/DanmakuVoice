@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 mod inventory;
 mod picker;
-pub(crate) use picker::{PickerMotion, dock, picker_rect, water_ink};
+pub(crate) use picker::{dock, picker_rect, water_ink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {

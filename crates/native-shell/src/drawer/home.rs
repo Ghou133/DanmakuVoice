@@ -87,6 +87,87 @@ fn icon(p: &Painter, c: Pos2, page: Page, ink: Ink, accent: Color32) {
     }
 }
 
+fn lead(ui: &Ui, r: Rect, page: Page, detail: &str, english: bool, live: bool) -> bool {
+    let ink = Ink::new(ui);
+    let title = page.labels(english).0;
+    let response = button(ui, r, title, page);
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |n| n.set_description(detail));
+    let on = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+        ui.style().animation_time,
+    );
+    let p = ui.painter();
+    let compact = r.height() < 90.;
+    if on > 0. {
+        p.rect_filled(r.shrink2(vec2(3., 2.)), 13., ink.wash.gamma_multiply(on));
+    }
+    ink.focus(ui, r.shrink2(vec2(3., 2.)), &response);
+    let color = ink.secondary.lerp_to_gamma(ink.accent, 0.78 + 0.22 * on);
+    let center = r.center() + vec2(0., -r.height() * 0.246 - 1.8 * on);
+    if page == Page::Voices {
+        for (i, h) in [2., 5., 3., 8., 11.5, 6., 9., 4., 6., 3., 1.6]
+            .into_iter()
+            .enumerate()
+        {
+            let x = center.x + (i as f32 - 5.) * 3.6;
+            let amp = h * (0.88 + 0.18 * on * (i as f32 * 4.4).cos());
+            let ink = color.lerp_to_gamma(ink.rose, ((i as f32 - 1.) * 0.31).sin().max(0.));
+            p.line_segment(
+                [pos2(x, center.y - amp), pos2(x, center.y + amp)],
+                (1.7, ink),
+            );
+        }
+    } else {
+        let mut curve = Vec::new();
+        for i in 0..=40 {
+            let a = std::f32::consts::PI * i as f32 / 40.;
+            curve.push(center + vec2(10. * a.cos(), 2. - 10. * a.sin() - on * 1.4));
+        }
+        p.add(egui::Shape::line(curve, Stroke::new(1.55, color)));
+        for (y, x) in [(2., 16.), (5.5, 9.), (9., 4.)] {
+            p.hline(
+                center.x - x..=center.x + x,
+                center.y + y,
+                Stroke::new(1.35, color),
+            );
+        }
+        p.circle_filled(
+            center + vec2(13., -7. - on * 2.),
+            2.,
+            if live { ink.live } else { ink.rose },
+        );
+    }
+    let title_at = r.center() + vec2(-3., if compact { 5. } else { 6. });
+    let name = p.text(
+        title_at,
+        Align2::CENTER_CENTER,
+        title,
+        FontId::new(17., egui::FontFamily::Name(crate::fonts::BOLD.into())),
+        ink.text,
+    );
+    chevron(p, name.right_center() + vec2(11. + on * 2., 0.), ink.quiet);
+    let tone = if live { ink.live } else { ink.secondary };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        detail.to_owned(),
+        FontId::proportional(12.5),
+        tone,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 14.);
+    let galley = p.layout_job(job);
+    let center = r.center() + vec2(0., if compact { 25. } else { 30. });
+    let at = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+    let elided = galley.elided;
+    p.galley(at.min, galley, tone);
+    let clicked = response.clicked();
+    if elided {
+        response.on_hover_text(detail);
+    }
+    clicked
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     view: &View,
@@ -104,26 +185,24 @@ pub(super) fn show(
         .as_deref()
         .filter(|s| !s.is_empty());
     let room = if let Some(n) = view.onboarding.room_number() {
-        format!("{} · {n}", name.unwrap_or(tr("当前房间", "Room")))
+        let status = if receiving {
+            tr("接收中", "Live")
+        } else {
+            tr("未连接", "Offline")
+        };
+        format!("{status} · {n}")
     } else if let Some(name) = name {
         format!("{name} · {}", tr("选择房间", "Choose room"))
     } else {
-        tr(
-            "登录账号、切换房间与开播",
-            "Sign in, change rooms and go live",
-        )
-        .into()
+        tr("登录或切换房间", "Sign in or switch rooms").into()
     };
     let voice = view.voices.current_name();
-    let voice_state = match (view.speech, view.muted, voice) {
-        (false, _, _) => tr("播报已关", "Speech off").to_owned(),
-        (_, true, _) => tr("静音", "Muted").to_owned(),
-        (_, _, None) => tr("未添加", "None yet").to_owned(),
-        (_, _, Some(_)) => format!("{}%", view.volume),
+    let voice_detail = match (view.speech, view.muted, voice) {
+        (false, _, _) => tr("播报已关", "Speech off").into(),
+        (_, true, _) => tr("已静音", "Muted").into(),
+        (_, _, None) => tr("试听并添加声音", "Preview & add a voice").into(),
+        (_, _, Some(name)) => format!("{}  {name}", tr("默认", "Default")),
     };
-    let voice_detail = voice
-        .map(|v| format!("{}  {v}", tr("默认", "Default")))
-        .unwrap_or_else(|| tr("添加声音、试听与设为默认", "Add, preview and set a default").into());
     let obs = match (view.overlay.obs_connected, english) {
         (true, false) => "OBS 已连接 · 昵称与画面预览",
         (true, true) => "OBS connected · Names and layout",
@@ -138,35 +217,12 @@ pub(super) fn show(
     } else {
         format!("{count} 条")
     };
-    let room_status = if receiving {
-        tr("接收中", "Receiving")
-    } else if view.onboarding.account_uid().is_some() {
-        tr("未连接", "Offline")
-    } else {
-        tr("未登录", "Signed out")
-    };
     let output_status = if output {
         tr("透明窗已开", "Window on")
     } else {
         tr("透明窗已关", "Window off")
     };
     let rows = [
-        (
-            Page::Room,
-            room.as_str(),
-            room_status,
-            if receiving { ink.live } else { ink.quiet },
-        ),
-        (
-            Page::Voices,
-            voice_detail.as_str(),
-            voice_state.as_str(),
-            if voice.is_some() {
-                ink.accent
-            } else {
-                ink.quiet
-            },
-        ),
         (
             Page::Readings,
             tr(
@@ -202,9 +258,30 @@ pub(super) fn show(
         ),
     ];
     ui.spacing_mut().item_spacing.y = 0.;
-    let h = ((height - 58.) / 6.).clamp(63., 98.);
+    let extra = super::tide::extra(height);
+    let priority = (height * 0.195).clamp(82., 123.);
+    let h = ((height - extra - priority - 65.) / 4.).clamp(57., 96.);
     let width = ui.available_width();
     let mut dest = None;
+    ui.add_space(extra);
+    let (top, _) = ui.allocate_exact_size(vec2(width, priority), Sense::hover());
+    let bar = top.center().x;
+    ui.painter().vline(
+        bar,
+        top.top() + 14. ..=top.bottom() - 14.,
+        Stroke::new(1., ink.line),
+    );
+    let left = Rect::from_min_max(top.min, pos2(bar - 1., top.bottom()));
+    let right = Rect::from_min_max(pos2(bar + 1., top.top()), top.max);
+    if lead(ui, left, Page::Room, &room, english, receiving) {
+        dest = Some(Page::Room);
+    }
+    if lead(ui, right, Page::Voices, &voice_detail, english, false) {
+        dest = Some(Page::Voices);
+    }
+    ui.add_space(6.);
+    ui.painter()
+        .hline(top.x_range(), top.bottom() + 6., Stroke::new(1., ink.line));
     for (index, (page, detail, status, status_color)) in rows.into_iter().enumerate() {
         let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
         let title = page.labels(english).0;
@@ -219,8 +296,11 @@ pub(super) fn show(
             ui.style().animation_time,
         );
         let p = ui.painter();
+        let line_right = r.right();
         if t > 0. {
-            p.rect_filled(r.shrink2(vec2(0., 2.)), 12., ink.wash.gamma_multiply(t));
+            let mut bg = r.shrink2(vec2(0., 2.));
+            bg.max.x = line_right;
+            p.rect_filled(bg, 12., ink.wash.gamma_multiply(t));
         }
         ink.focus(ui, r, &response);
         let center = r.left_center() + vec2(18., 0.);
@@ -232,7 +312,7 @@ pub(super) fn show(
             ink.secondary.lerp_to_gamma(ink.accent, 0.62 + 0.38 * t),
         );
         let left = r.left_center() + vec2(46. + 2. * t, 0.);
-        let right = r.right() - 24.;
+        let right = line_right - 21.;
         let baseline = left.y - 11.5;
         let title_box = line(
             p,
@@ -259,12 +339,12 @@ pub(super) fn show(
         }
         chevron(
             p,
-            r.right_center() - vec2(8. - t * 2., 0.),
+            pos2(line_right - 8. + t * 2., r.center().y),
             ink.quiet.lerp_to_gamma(ink.accent, t),
         );
-        if index < 5 {
+        if index < 3 {
             p.hline(
-                r.left() + 46. ..=r.right() - 6.,
+                r.left() + 46. ..=line_right - 6.,
                 r.bottom(),
                 Stroke::new(1., ink.line),
             );
@@ -272,11 +352,11 @@ pub(super) fn show(
         if response.clicked() {
             dest = Some(page);
         }
-        if detail_box.right() > right - 6. || detail.chars().count() > 34 {
+        if detail_box.right() > right - 2. {
             response.on_hover_text(detail);
         }
     }
-    ui.add_space((height - h * 6. - 41.).max(10.));
+    ui.add_space((height - h * 4. - extra - priority - 52.).max(10.));
     version.show(ui, &view.about, english, false);
     dest
 }

@@ -78,35 +78,6 @@ pub(crate) fn picker_rect(window: egui::Rect, rows: usize, feedback: bool) -> eg
     panel
 }
 
-#[derive(Default)]
-pub(crate) struct PickerMotion {
-    open: bool,
-    start: f64,
-}
-
-impl PickerMotion {
-    pub fn pose(&mut self, ui: &egui::Ui, open: bool, reduced: bool) -> f32 {
-        let now = ui.input(|i| i.time);
-        if open != self.open {
-            self.start = now;
-            self.open = open;
-        }
-        if reduced || !open && self.start == 0. {
-            return u8::from(open) as f32;
-        }
-        let duration = if open { 0.30 } else { 0.18 };
-        let t = ((now - self.start) / duration).clamp(0., 1.) as f32;
-        if t < 1. {
-            ui.ctx().request_repaint();
-        }
-        if open {
-            crate::drawer_motion::ease(t, (0.3, 1.3), (0.5, 1.))
-        } else {
-            1. - crate::drawer_motion::ease(t, (0.4, 0.), (1., 1.))
-        }
-    }
-}
-
 impl VoicePanel {
     pub fn picker(
         &self,

@@ -1,6 +1,7 @@
 use super::drawer_motion::Pose;
 use super::{App, Nav, settings, sound_file};
 mod home;
+mod tide;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use std::time::Instant;
 
@@ -106,8 +107,7 @@ impl Surface {
             })
             .inner
     }
-    // Capture outgoing content at full intensity before applying this frame's
-    // opacity. A close during entry starts its own CSS keyframe at opacity 1.
+    // Capture unmodulated shapes once so reversing mid-flight never compounds alpha.
     pub fn fade_contents(&self, alpha: f32) {
         crate::panel_motion::fade(&self.ui, self.first, alpha);
     }
@@ -121,6 +121,21 @@ impl ExitPaint {
     }
     pub fn show(&self, surface: &Surface, alpha: f32) {
         self.0.paint(surface.ui.painter(), surface.panel.min, alpha);
+    }
+
+    pub fn depart(&self, surface: &mut Surface, pose: Pose) {
+        // This is paint only. The incoming page owns input immediately. Exclude
+        // this paint from subsequent captures even on rapid navigation.
+        let left = (1. - pose.page_alpha).powi(2);
+        if left > 0.001 {
+            let shift = vec2(-pose.page_x.signum() * 10. * (1. - left), 0.);
+            self.0.paint(
+                surface.ui.painter(),
+                surface.panel.min + shift,
+                left * pose.sheet,
+            );
+            surface.first = crate::panel_motion::first(&surface.ui);
+        }
     }
 }
 
@@ -153,6 +168,18 @@ impl App {
         let ink = style(ui, night);
         if matches!(self.drawer_page, Page::Home | Page::Advanced) {
             crate::settings_ui::apply(ui);
+        }
+        if self.drawer_page == Page::Home
+            && self.bridge.as_ref().is_some_and(|b| {
+                b.view.is_some()
+                    && b.error.is_none()
+                    && !b.console_pane.is_open()
+                    && b.clear_review.is_none()
+                    && b.logout_review.is_none()
+            })
+            && !self.aliases.has_drafts()
+        {
+            tide::paint(ui, pose);
         }
         // Nested editors own their own save, discard and back controls.
         let back = self.drawer_page != Page::Home
@@ -451,7 +478,10 @@ pub(super) fn heading(
         title,
         0.,
         egui::TextFormat {
-            font_id: FontId::new(22., egui::FontFamily::Name(crate::fonts::BLACK.into())),
+            font_id: FontId::new(
+                if page == Page::Home { 28. } else { 22. },
+                egui::FontFamily::Name(crate::fonts::BLACK.into()),
+            ),
             color: ink,
             extra_letter_spacing: 1.76,
             ..Default::default()
