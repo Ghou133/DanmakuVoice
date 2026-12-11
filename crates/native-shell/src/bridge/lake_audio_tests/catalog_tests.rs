@@ -240,7 +240,7 @@ fn provider_tabs_and_saved_preset_back_to_management() {
     lake.button("doubao · Fixture", false);
     lake.button("Fixture", false);
     lake.frame(vec![Event::Text(" connection".into())]);
-    lake.button("保存连接", false);
+    lake.scroll_to_button("保存连接");
     lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
     let connection = DataStore::open(&path)
         .unwrap()

@@ -8,7 +8,7 @@ use serde_json::json;
 #[test]
 fn ordinary_readings_typography() {
     for english in [false, true] {
-        for dpi in [1., 2.] {
+        for dpi in [1., 1.5, 2.] {
             let ctx = egui::Context::default();
             fonts::install(&ctx, true).unwrap();
             let mut input = egui::RawInput::default();
@@ -35,7 +35,7 @@ fn ordinary_readings_typography() {
             let locale = if english { "en" } else { "zh-CN" };
             let samples = [
                 ("brand", "超绝可爱弹幕姬", "DanmakuVoice"),
-                ("title", "记住的读法", "Saved readings"),
+                ("title", "观众与读法", "Viewers & readings"),
                 ("subtitle", "readings", "readings"),
                 ("empty", "还没有记住的读法", "No saved readings yet"),
                 (
@@ -52,6 +52,13 @@ fn ordinary_readings_typography() {
             let mut measures = serde_json::Map::new();
             for (role, zh, en) in samples {
                 let label = if english { en } else { zh };
+                if role == "subtitle" && english {
+                    // The English title already ends with “readings”. There
+                    // must be no duplicate word under the close button.
+                    assert!(!output.shapes.iter().any(|item| matches!(&item.shape,
+                        egui::Shape::Text(t) if t.galley.text() == en)));
+                    continue;
+                }
                 let g = output
                     .shapes
                     .iter()
@@ -68,6 +75,12 @@ fn ordinary_readings_typography() {
                 };
                 assert_eq!(g.job.sections[0].format.font_id.family, family, "{role}");
                 assert_eq!(g.rows.len(), 1, "{role} wrapped at {dpi}x");
+                if role == "title" {
+                    assert!(
+                        g.size().x < 330. - 26. - 32.,
+                        "heading hits the close button"
+                    );
+                }
                 let Some(dir) = &dest else { continue };
                 let atlas = ctx.fonts(|fonts| fonts.image());
                 let mut mask = GrayImage::new(

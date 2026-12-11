@@ -1598,16 +1598,13 @@ impl Bridge {
         use eframe::egui;
         let tr = |zh, en| if english { en } else { zh };
         let Some(view) = &self.view else { return };
-        let label = tr("恢复默认", "Restore defaults");
+        let label = tr("恢复默认播报规则", "Reset speech rules");
         let footer = ui
             .horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new(tr(
-                        "仅恢复播报规则，声音和读法不变。",
-                        "Reset rules only. Voices and saved readings are kept.",
-                    ))
-                    .weak()
-                    .size(11.),
+                    egui::RichText::new(tr("保留声音和观众读法", "Keep voices and readings"))
+                        .weak()
+                        .size(11.),
                 );
                 ui.add_enabled(
                     !self.pending,
@@ -1637,7 +1634,7 @@ impl Bridge {
             .corner_radius(26)
             .fill(surface);
         let modal = egui::Modal::new("advanced-reset".into()).frame(frame).show(ui.ctx(), |ui| {
-            ui.visuals_mut().override_text_color = Some(if night { egui::Color32::from_gray(244) } else { egui::Color32::from_rgb(42, 35, 64) });
+            crate::settings_ui::apply(ui);
             ui.set_width(352.);
             ui.heading(tr("恢复播报规则的默认值？", "Reset speech rules?"));
             ui.add_space(10.);
@@ -1645,10 +1642,9 @@ impl Bridge {
                 "Reset message types, templates, keyword sounds and gift merging. Voices and saved readings are kept."));
             ui.add_space(22.);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let primary = egui::Button::new(egui::RichText::new(label).color(egui::Color32::from_rgb(38, 30, 48)))
-                    .fill(egui::Color32::from_rgb(211, 185, 227)).corner_radius(22);
-                let confirm = ui.add_sized([94., 42.], primary);
-                let cancel = ui.add_sized([72., 42.], egui::Button::new(tr("取消", "Cancel")).frame_when_inactive(false));
+                let primary = crate::settings_ui::Ink::new(ui).primary(label);
+                let confirm = ui.add_sized([156., 40.], primary);
+                let cancel = ui.add_sized([96., 40.], egui::Button::new(tr("取消", "Cancel")).corner_radius(20));
                 if footer.clicked() { cancel.request_focus(); }
                 (cancel.clicked(), confirm.clicked())
             }).inner
@@ -1865,6 +1861,12 @@ impl Bridge {
         if let (Some(source), Some(view)) = (self.output_source.get(), &self.view) {
             view.overlay.output_window(ctx, source, view.english);
         }
+    }
+
+    pub(crate) fn overlay_open(&self) -> bool {
+        self.output_source
+            .get()
+            .is_some_and(|source| source.is_open())
     }
 
     pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
@@ -2326,13 +2328,7 @@ mod tests {
         await_reply(&mut bridge);
         let view = bridge.view.as_ref().unwrap();
         assert!(matches!(
-            click(&ctx, "Fish Audio · API Key", |ui| view.voices.ui(
-                ui,
-                true,
-                true,
-                true,
-                view.revision
-            )),
+            click_voice(&ctx, "Fish Audio · API Key", view),
             Some(crate::voices::VoiceAction::Fish)
         ));
         bridge.fish = Some(crate::fish_form::Form {
@@ -2500,6 +2496,76 @@ mod tests {
         draw: impl FnMut(&mut egui::Ui) -> Option<T>,
     ) -> Option<T> {
         click_at_size(ctx, egui::vec2(305., 270.), label, draw)
+    }
+
+    /// Real scroll input and hit tests in the original small editor.
+    fn click_voice(
+        ctx: &egui::Context,
+        label: &str,
+        view: &View,
+    ) -> Option<crate::voices::VoiceAction> {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(305., 270.));
+        ctx.enable_accesskit();
+        let draw = |events| {
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.push_id(("inventory", label), |ui| {
+                        crate::settings_ui::apply(ui);
+                        action = crate::voices::sheet_body(ui, |ui| {
+                            view.voices.ui(ui, true, true, view.speech, view.revision)
+                        });
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let hit=nodes.iter().find_map(|(_,node)|{
+                if node.role()!=egui::accesskit::Role::Button || node.label()!=Some(label) || node.is_disabled(){return None}
+                let b=node.bounds()?;
+                let r=egui::Rect::from_min_max(egui::pos2(b.x0 as f32,b.y0 as f32),egui::pos2(b.x1 as f32,b.y1 as f32));
+                if !bounds.contains_rect(r) || r.height()<18. || r.width()<24. {return None}
+                out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if r.intersect(s.clip_rect).contains(t.pos+t.galley.size()*0.5))).then_some(r)
+            });
+            (hit, action)
+        };
+        for _ in 0..40 {
+            let (hit, action) = draw(vec![]);
+            assert!(action.is_none());
+            if let Some(rect) = hit {
+                let pos = rect.center();
+                let press = |pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                };
+                let (hit, action) = draw(press(true));
+                assert!(action.is_none() && hit.is_some_and(|r| r.contains(pos)));
+                return draw(press(false)).1;
+            }
+            let (_, action) = draw(vec![
+                Event::PointerMoved(bounds.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., -32.),
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            assert!(action.is_none());
+        }
+        panic!("Could not reach {label} by scrolling voice settings");
     }
 
     fn click_at_size<T>(
@@ -3285,9 +3351,7 @@ mod tests {
         await_reply(&mut bridge);
         let view = bridge.view.as_ref().unwrap();
         let Some(VoiceAction::ChooseDirectory(revision, kind)) =
-            click(&ctx, "Choose GPT-SoVITS folder", |ui| {
-                view.voices.ui(ui, true, true, false, view.revision)
-            })
+            click_voice(&ctx, "Choose GPT-SoVITS folder", view)
         else {
             panic!("directory button")
         };
@@ -3312,9 +3376,7 @@ mod tests {
         assert!(bridge.error.is_none());
         let view = bridge.view.as_ref().unwrap();
         let Some(VoiceAction::ClearDirectory(ticket, selected)) =
-            click(&ctx, "Clear folder", |ui| {
-                view.voices.ui(ui, true, true, false, view.revision)
-            })
+            click_voice(&ctx, "Clear folder", view)
         else {
             panic!("saved folder")
         };
@@ -3359,9 +3421,7 @@ mod tests {
         let view = bridge.view.as_ref().unwrap();
         let revision = view.revision;
         let Some(crate::voices::VoiceAction::ScanModels(id)) =
-            click(&ctx, "Browse GPT-SoVITS models", |ui| {
-                view.voices.ui(ui, true, true, false, revision)
-            })
+            click_voice(&ctx, "Browse GPT-SoVITS models", view)
         else {
             panic!()
         };
@@ -3509,9 +3569,8 @@ mod tests {
         await_reply(&mut bridge);
         let view = bridge.view.as_ref().unwrap();
         let revision = view.revision;
-        let Some(VoiceAction::ScanModels(id)) = click(&ctx, "Browse GPT-SoVITS models", |ui| {
-            view.voices.ui(ui, true, true, false, revision)
-        }) else {
+        let Some(VoiceAction::ScanModels(id)) = click_voice(&ctx, "Browse GPT-SoVITS models", view)
+        else {
             panic!("missing model scanner")
         };
         bridge.scan_models(revision, &id);
@@ -3600,9 +3659,7 @@ mod tests {
         let view = bridge.view.as_ref().unwrap();
         let revision = view.revision;
         let Some(crate::voices::VoiceAction::NewDots(id)) =
-            click(&ctx, "Add dots.tts voice", |ui| {
-                view.voices.ui(ui, true, true, false, revision)
-            })
+            click_voice(&ctx, "Add dots.tts voice", view)
         else {
             panic!("expected dots form")
         };
@@ -3815,7 +3872,7 @@ mod tests {
         await_reply(&mut bridge);
         let revision = bridge.view.as_ref().unwrap().revision;
         for stale in [true, false] {
-            click_at_size(&ctx, egui::vec2(780., 580.), "Restore defaults", |ui| {
+            click_at_size(&ctx, egui::vec2(780., 580.), "Reset speech rules", |ui| {
                 bridge.advanced_reset_footer(ui, true);
                 None::<()>
             });

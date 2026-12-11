@@ -87,48 +87,76 @@ fn parse_amount(text: &str) -> Option<f64> {
 }
 
 fn section_header(ui: &mut Ui, title: &str, detail: &str, expanded: bool) -> Response {
+    use crate::settings_ui::{Ink, line};
+    use egui::{FontId, Stroke, vec2};
+    let ink = Ink::new(ui);
     let (row, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.), egui::Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), 41.), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), expanded, title)
     });
-    let ink = ui.visuals().text_color();
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(row, 4., ink.gamma_multiply(0.08));
+    let p = ui.painter();
+    if response.hovered() {
+        p.rect_filled(row, 9., ink.wash);
     }
-    let painter = ui
-        .painter()
-        .with_clip_rect(row.shrink2(egui::vec2(0., 1.)).intersect(ui.clip_rect()));
-    let title_rect = painter.text(
-        row.left_center(),
-        egui::Align2::LEFT_CENTER,
-        title,
-        egui::FontId::proportional(14.),
-        ink,
+    ink.focus(ui, row, &response);
+    let t = ui.ctx().animate_bool_with_time(
+        response.id.with("fold"),
+        expanded,
+        ui.style().animation_time,
     );
-    let muted = ui.visuals().weak_text_color();
-    let detail_rect = egui::Rect::from_min_max(row.min, row.max - egui::vec2(20., 0.));
-    painter
-        .with_clip_rect(detail_rect.intersect(ui.clip_rect()))
-        .text(
-            title_rect.right_center() + egui::vec2(10., 0.),
-            egui::Align2::LEFT_CENTER,
-            detail,
-            egui::FontId::proportional(12.),
-            muted,
-        );
-    let center = row.right_center() - egui::vec2(8., 0.);
-    let dy = if expanded { -2. } else { 2. };
-    for dx in [-4., 4.] {
-        painter.line_segment(
-            [center + egui::vec2(dx, -dy), center + egui::vec2(0., dy)],
-            egui::Stroke::new(1., muted),
-        );
+    let c = row.right_center() - vec2(10., 0.);
+    let edge = c.x - 15.;
+    let start = row.left_center() + vec2(2., 0.);
+    let title_end = line(
+        p,
+        start,
+        edge - start.x,
+        title,
+        FontId::proportional(14.5),
+        ink.text.lerp_to_gamma(ink.accent, t),
+    )
+    .right();
+    if !detail.is_empty() {
+        let galley = p.layout_no_wrap(detail.to_owned(), FontId::proportional(12.), ink.quiet);
+        if title_end + 8. + galley.size().x <= edge {
+            p.galley(
+                egui::pos2(edge - galley.size().x, c.y - galley.size().y * 0.5),
+                galley,
+                ink.quiet,
+            );
+        }
     }
+    let dy = 2.1 - 4.2 * t;
+    p.add(egui::Shape::line(
+        vec![c + vec2(-4., -dy), c + vec2(0., dy), c + vec2(4., -dy)],
+        Stroke::new(1.25, ink.secondary),
+    ));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl RuleToggles {
+    pub(crate) fn gift_summary(&self, english: bool) -> String {
+        if !self.flags[RuleToggle::Gift as usize] {
+            return if english { "Gifts off" } else { "礼物已关" }.into();
+        }
+        let threshold = self.minimum[0];
+        if threshold > 0. {
+            return if english {
+                format!("Gifts ≥ ¥{threshold}")
+            } else {
+                format!("礼物 ≥ {threshold} 元")
+            };
+        }
+        match (english, self.flags[RuleToggle::FreeGift as usize]) {
+            (false, true) => "含免费礼物",
+            (false, false) => "仅付费礼物",
+            (true, true) => "All gifts",
+            (true, false) => "Paid gifts",
+        }
+        .into()
+    }
+
     pub fn read(snapshot: &serde_json::Value) -> Result<Self, String> {
         let mut flags = Self::default();
         for (i, toggle) in RuleToggle::ALL.into_iter().enumerate() {
@@ -196,10 +224,24 @@ impl RuleToggles {
         ] {
             let title = if english { en } else { zh };
             let expanded = open == Some(section);
+            let tr = |zh, en| if english { en } else { zh };
             let detail = match section {
-                Section::Templates => RuleTemplate::ALL.len().to_string(),
-                Section::Sounds => self.sounds.summary(),
-                _ => String::new(),
+                Section::Events if expanded => {
+                    tr("开关即存 · 金额按回车", "Enter to save amounts").into()
+                }
+                Section::Events => self.gift_summary(english),
+                Section::Templates => tr("5 种消息", "5 types").into(),
+                Section::Group if self.gift_group.enabled => tr("已开启", "On").into(),
+                Section::Group => tr("已关闭", "Off").into(),
+                Section::Sounds => {
+                    let saved = self.sounds.summary();
+                    if saved.is_empty() {
+                        tr("未设置", "None").into()
+                    } else {
+                        saved
+                    }
+                }
+                Section::Sample => tr("仅预览", "No audio").into(),
             };
             let header = ui
                 .push_id(section, |ui| section_header(ui, title, &detail, expanded))
@@ -332,12 +374,40 @@ impl RuleToggles {
                         RuleToggle::Guard => tr("大航海", "Membership"),
                         RuleToggle::Entry => tr("观众进场", "Room entries"),
                     };
-                    let (row, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 50.),
-                        egui::Sense::click(),
-                    );
+                    use crate::settings_ui::{Ink, line, switch_track};
+                    use egui::{FontId, Rect, Stroke, vec2};
+                    let ink = Ink::new(ui);
+                    let minimum = match toggle {
+                        RuleToggle::Gift => Some(0),
+                        RuleToggle::SuperChat => Some(1),
+                        _ => None,
+                    };
+                    let free = toggle == RuleToggle::FreeGift;
+                    let h = if free { 48. } else { 38. };
+                    let (row, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
                     let on = self.flags[i];
-                    response.widget_info(|| {
+                    // A label or switch press is intentional. The amount, its
+                    // units and the blank gutter must never toggle the row.
+                    let target = if minimum.is_some() {
+                        Rect::from_min_max(row.right_top() - vec2(46., 0.), row.max)
+                    } else {
+                        row
+                    };
+                    let hit = ui.interact(target, ui.id().with("switch"), egui::Sense::click());
+                    let label_click = minimum.is_some().then(|| {
+                        let bounds = Rect::from_min_max(
+                            row.min,
+                            egui::pos2(row.right() - 195., row.bottom()),
+                        );
+                        ui.interact(
+                            bounds,
+                            ui.id().with("toggle-label"),
+                            egui::Sense::click() - egui::Sense::focusable_noninteractive(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    });
+                    hit.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::Checkbox,
                             ui.is_enabled(),
@@ -345,55 +415,54 @@ impl RuleToggles {
                             label,
                         )
                     });
-                    let ink = ui.visuals().text_color();
-                    if response.has_focus() || response.hovered() {
-                        ui.painter().rect_filled(row, 4., ink.gamma_multiply(0.08));
+                    let response = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let p = ui.painter();
+                    if response.hovered() || label_click.as_ref().is_some_and(|r| r.hovered()) {
+                        p.rect_filled(target, 10., ink.wash);
                     }
-                    let indent = if toggle == RuleToggle::FreeGift {
-                        16.
-                    } else {
-                        0.
-                    };
-                    let left = row.left_center() + egui::vec2(indent, 0.);
-                    ui.painter().text(
-                        left,
-                        egui::Align2::LEFT_CENTER,
+                    ink.focus(ui, target, &response);
+                    let left = row.left_center() + vec2(if free { 24. } else { 4. }, 0.);
+                    if free {
+                        let arm = row.left_center() + vec2(10., -9.);
+                        p.add(egui::Shape::line(
+                            vec![arm - vec2(0., 12.), arm, arm + vec2(7., 0.)],
+                            Stroke::new(1.15, ink.quiet),
+                        ));
+                        let description = if !self.flags[RuleToggle::Gift as usize] {
+                            tr("先打开礼物播报", "Turn on gifts first")
+                        } else if self.minimum[0] > 0. {
+                            tr(
+                                "最低金额为 0 元时才生效",
+                                "Only applies when the minimum is ¥0",
+                            )
+                        } else {
+                            tr("打开后也播报免费赠送", "Include gifts charged in silver")
+                        };
+                        line(
+                            p,
+                            left + vec2(0., 10.),
+                            row.width() - 74.,
+                            description,
+                            FontId::proportional(12.),
+                            ink.quiet,
+                        );
+                        response.ctx.accesskit_node_builder(response.id, |node| {
+                            node.set_description(description)
+                        });
+                    }
+                    line(
+                        p,
+                        left - vec2(0., if free { 10. } else { 0. }),
+                        row.width() - 78.,
                         label,
-                        egui::FontId::proportional(14.),
-                        ink,
+                        FontId::proportional(if free { 13.5 } else { 14. }),
+                        ink.text,
                     );
-                    let track = egui::Rect::from_center_size(
-                        row.right_center() - egui::vec2(15., 0.),
-                        egui::vec2(30., 16.),
-                    );
-                    let fill = if on {
-                        if ui.visuals().dark_mode {
-                            egui::Color32::from_rgb(195, 158, 218)
-                        } else {
-                            egui::Color32::from_rgb(116, 83, 156)
-                        }
-                    } else {
-                        ink.gamma_multiply(0.18)
-                    };
-                    ui.painter().rect_filled(track, 8., fill);
-                    ui.painter().circle_filled(
-                        track.center() + egui::vec2(if on { 7. } else { -7. }, 0.),
-                        5.5,
-                        if on {
-                            egui::Color32::WHITE
-                        } else {
-                            ink.gamma_multiply(0.65)
-                        },
-                    );
+                    switch_track(ui, &response, row.right_center() - vec2(22., 0.), on);
                     witness(Widget::Toggle(toggle), &response);
-                    if response.clicked() && enabled {
+                    if enabled && (response.clicked() || label_click.is_some_and(|r| r.clicked())) {
                         edit.toggle = Some((toggle, !on));
                     }
-                    let minimum = match toggle {
-                        RuleToggle::Gift => Some(0),
-                        RuleToggle::SuperChat => Some(1),
-                        _ => None,
-                    };
                     if let Some(idx) = minimum {
                         let amount = amount_control(
                             ui,
@@ -490,17 +559,25 @@ fn amount_control(
     let stale = revision != draft.revision;
     let tr = |zh, en| if english { en } else { zh };
     let mut out = None;
+    let ink = crate::settings_ui::Ink::new(ui);
     let field_rect = egui::Rect::from_center_size(
-        row.right_center() - egui::vec2(66., 0.),
-        egui::vec2(52., 24.),
+        row.right_center() - egui::vec2(108., 0.),
+        egui::vec2(64., 30.),
     );
-    let caption = tr("至少 ¥", "Min ¥");
+    let caption = tr("至少", "Min");
     ui.painter().text(
-        field_rect.left_center() - egui::vec2(5., 0.),
+        field_rect.left_center() - egui::vec2(8., 0.),
         egui::Align2::RIGHT_CENTER,
         caption,
-        egui::FontId::proportional(12.),
-        ui.visuals().weak_text_color(),
+        egui::FontId::proportional(12.5),
+        ink.secondary,
+    );
+    ui.painter().text(
+        field_rect.right_center() + egui::vec2(6., 0.),
+        egui::Align2::LEFT_CENTER,
+        tr("元", "¥"),
+        egui::FontId::proportional(12.5),
+        ink.secondary,
     );
     let label = if idx == 0 {
         tr("礼物最低金额（元）", "Gift minimum (yuan)")
@@ -512,7 +589,10 @@ fn amount_control(
             field_rect,
             egui::TextEdit::singleline(&mut draft.text)
                 .id(id.with("text"))
-                .desired_width(52.)
+                .horizontal_align(egui::Align::Center)
+                .vertical_align(egui::Align::Center)
+                .margin(egui::Margin::symmetric(5, 4))
+                .desired_width(54.)
                 .char_limit(64),
         )
         .on_hover_text(label);
@@ -521,6 +601,19 @@ fn amount_control(
     witness(Widget::Amount(idx), &r);
     let focused = ui.input(|i| i.focused);
     let ime_frame = ime_state(ui, &r, &mut draft.composing);
+    if r.gained_focus()
+        && !r.changed()
+        && !draft.composing
+        && !ime_frame
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
+    {
+        use egui::text::{CCursor, CCursorRange};
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(draft.text.chars().count()),
+        )));
+        state.store(ui.ctx(), r.id);
+    }
     if r.changed() {
         draft.sent = None;
     }
@@ -534,7 +627,15 @@ fn amount_control(
         && value.is_some_and(|v| v != source);
     if dirty || stale || draft.composing {
         ui.horizontal_wrapped(|ui| {
-            let apply = ui.add_enabled(allowed, egui::Button::new(tr("保存", "Save")));
+            let retry = draft.sent.is_some() && enabled && !stale;
+            let apply = ui.add_enabled(
+                allowed,
+                egui::Button::new(if retry {
+                    tr("重试保存", "Retry")
+                } else {
+                    tr("保存", "Save")
+                }),
+            );
             witness(Widget::Apply(idx), &apply);
             let escape = !draft.composing
                 && !ime_frame
@@ -542,7 +643,12 @@ fn amount_control(
                 && ui.input(|i| i.focused && i.key_pressed(Key::Escape));
             let reload = ui.add_enabled(
                 enabled && (dirty || stale || draft.composing),
-                egui::Button::new(tr("重读", "Reload")),
+                egui::Button::new(if stale {
+                    tr("重读", "Reload")
+                } else {
+                    tr("取消", "Cancel")
+                })
+                .frame_when_inactive(false),
             );
             witness(Widget::Reload(idx), &reload);
             if escape || reload.clicked() {
@@ -560,10 +666,14 @@ fn amount_control(
                     "Settings changed; reload first.",
                 ));
             } else if dirty && !draft.composing && value.is_none() {
-                ui.weak(tr(
-                    "请输入 0 或正数，步长 0.1 元。",
-                    "Enter a nonnegative amount in steps of 0.1.",
-                ));
+                ui.colored_label(
+                    ink.rose,
+                    tr("金额不得为负，精确到角", "Use ¥0 or more in ¥0.1 steps"),
+                );
+            } else if draft.sent.is_some() && !enabled {
+                ui.weak(tr("正在保存…", "Saving…"));
+            } else if !retry && !draft.composing {
+                ui.weak(tr("回车或离开输入框保存", "Enter or leave to save"));
             }
         });
     }

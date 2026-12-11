@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('Account','Offline','Temporary','Direct')][string]$Mode='Direct',
     [string]$Probe,
-    [string]$Page='OBS',
+    [string]$Page='OBS 叠加层',
     [int]$Width=1040, [int]$Height=740
 )
 $ErrorActionPreference='Stop'

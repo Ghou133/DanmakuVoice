@@ -60,6 +60,7 @@ mod readings;
 mod reference_edit;
 mod rule_toggles;
 mod settings;
+mod settings_ui;
 mod sound_file;
 mod sovits_catalog;
 mod sovits_form;
@@ -2560,6 +2561,7 @@ impl eframe::App for App {
                     && self.dots_form.is_none()
                     && self.editing_preset.is_none();
                 voices::style_form(child);
+                settings_ui::apply(child);
                 if inventory || self.editing_preset.is_some() {
                     voices::audition_status(child, b, english);
                 }

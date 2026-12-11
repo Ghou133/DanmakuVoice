@@ -82,13 +82,13 @@ fn native_local_service_check_start_external_stop_and_timeout() {
     let mut lake = Lake::new(parent.path().into());
     lake.button("选择声音", false);
     lake.button("管理声音", false);
-    lake.button("检查", false);
+    lake.scroll_to_button("检查");
     wait_label(&mut lake, "健康检查已就绪");
-    lake.button("停止", false);
+    lake.scroll_to_button("停止");
     assert!(!lake.app.bridge.as_ref().unwrap().pending);
-    lake.button("启动", false);
+    lake.scroll_to_button("启动");
     wait_label(&mut lake, "本地服务已就绪");
-    lake.button("检查", false);
+    lake.scroll_to_button("检查");
     wait_label(&mut lake, "超时");
     lake.finish();
     worker.join().unwrap();
@@ -142,7 +142,7 @@ fn main() {
     lake.button("选择声音", false);
     lake.button("管理声音", false);
     for stop in [true, false] {
-        lake.button("启动", false);
+        lake.scroll_to_button("启动");
         let end = Instant::now() + Duration::from_secs(10);
         while !marker.exists() {
             lake.frame(vec![]);
@@ -155,7 +155,7 @@ fn main() {
         );
         if stop {
             wait_label(&mut lake, "服务正在加载模型");
-            lake.button("停止", false);
+            lake.scroll_to_button("停止");
             wait_label(&mut lake, "本次会话已暂停");
             std::fs::remove_file(&marker).unwrap();
         }

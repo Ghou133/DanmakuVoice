@@ -406,54 +406,107 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             );
         }
     };
-    // Centers of the actual legacy rows and back control at 1040 × 740.
-    for (y, page, content) in [
-        (173., drawer::Page::Room, "查看首次引导"),
-        (277., drawer::Page::Voices, "播报弹幕"),
-        (381., drawer::Page::Obs, "OBS 设置"),
-        (485., drawer::Page::Readings, "找一个名字、词或表情"),
-        (578., drawer::Page::General, "导出备份"),
-        (624., drawer::Page::Advanced, "播报哪些消息"),
+    // All six destinations now have full rows. Drive the rendered node's
+    // actual bounds including both edges, and verify the page after release.
+    ctx.enable_accesskit();
+    for (label, page, content) in [
+        ("直播间", drawer::Page::Room, "查看首次引导"),
+        ("声音", drawer::Page::Voices, "语音播报总开关"),
+        ("OBS 叠加层", drawer::Page::Obs, "OBS 设置"),
+        ("观众与读法", drawer::Page::Readings, "找一个名字、词或表情"),
+        ("通用", drawer::Page::General, "导出备份"),
+        ("播报规则", drawer::Page::Advanced, "播报哪些消息"),
     ] {
-        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-        for label in [
-            "通用",
-            "播报规则",
-            "门槛 · 模板 · 音效",
-            "语言 · 备份 · 诊断",
-            "设置",
-            "记住的读法",
-        ] {
-            assert!(labels.iter().any(|s| s == label), "{labels:?}");
-        }
-        assert!(
-            !labels.iter().any(|s| s.contains("预览设置")
+        for fraction in [0.04, 0.5, 0.96] {
+            let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            for label in [
+                "通用",
+                "播报规则",
+                "消息筛选、模板、连送与关键词音效",
+                "语言、外观、备份与档案、诊断",
+                "礼物 ≥ 5 元",
+                "设置",
+                "观众与读法",
+            ] {
+                assert!(labels.iter().any(|s| s == label), "{labels:?}");
+            }
+            assert!(!labels.iter().any(|s| s.contains("预览设置")
                 || s.contains("隔离引擎")
-                || s.contains("输入法试写"))
-        );
-        click_at(&mut app, 960., y);
-        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.drawer_page, page);
-        assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
-        if page == drawer::Page::Advanced {
-            assert!(labels.iter().any(|s| s == "至少 ¥"), "{labels:?}");
-            assert!(
-                !labels
-                    .iter()
-                    .any(|s| matches!(s.as_str(), "档案数据" | "清除当前档案数据" | "外观与声音"))
+                || s.contains("输入法试写")));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            let bounds = visible_home_button(&out, label);
+            click_at(
+                &mut app,
+                bounds.left() + fraction * bounds.width(),
+                bounds.center().y,
             );
+            let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+            assert_eq!(app.drawer_page, page);
+            assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
+            if page == drawer::Page::Advanced {
+                for text in ["至少", "元", "免费礼物也读"] {
+                    assert!(labels.iter().any(|s| s == text), "{labels:?}");
+                }
+                assert!(
+                    !labels.iter().any(|s| matches!(
+                        s.as_str(),
+                        "档案数据" | "清除当前档案数据" | "外观与声音"
+                    ))
+                );
+            }
+            // The CSS Back button extends 8 points into the drawer padding.
+            click_at(&mut app, 667., 89.);
+            scene_frame(&mut app, &ctx, vec![]);
+            assert!(app.drawer && !app.voice_open);
+            assert_eq!(app.drawer_page, drawer::Page::Home);
         }
-        // The CSS Back button extends 8 points into the drawer padding.
-        click_at(&mut app, 667., 89.);
-        scene_frame(&mut app, &ctx, vec![]);
-        assert!(app.drawer && !app.voice_open);
-        assert_eq!(app.drawer_page, drawer::Page::Home);
     }
     click_at(&mut app, 989., 89.);
     assert!(!app.drawer);
     drop(app);
     cleanup.finish(Duration::from_secs(3)).unwrap();
 }
+fn visible_home_button(out: &egui::FullOutput, label: &str) -> Rect {
+    let tree = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessible settings surface");
+    let nodes = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| {
+            if n.role() != egui::accesskit::Role::Button
+                || n.label() != Some(label)
+                || n.is_disabled()
+            {
+                return None;
+            }
+            let b = n.bounds()?;
+            let r = Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            );
+            (r.left() >= 648. && r.right() <= 1028. && r.top() >= 100. && r.bottom() <= 728.)
+                .then_some(r)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(nodes.len(), 1, "expected one visible row for {label}");
+    let rect = nodes[0];
+    assert!(
+        rect.width() >= 300. && rect.height() >= 56.,
+        "{label} {rect:?}"
+    );
+    assert!(out.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(t)
+        if t.galley.text()==label && rect.intersect(item.clip_rect).contains(t.pos + t.galley.size()*0.5))));
+    rect
+}
+
 #[test]
 fn moving_readings_keeps_keyboard_focus_and_waits_for_pending_close() {
     let ctx = egui::Context::default();
@@ -507,9 +560,11 @@ fn moving_readings_keeps_keyboard_focus_and_waits_for_pending_close() {
             );
         }
     };
+    ctx.enable_accesskit();
     let _ = run(&mut app, 1., vec![]);
-    let _ = run(&mut app, 1.3, vec![]);
-    click(&mut app, 1.4, 960., 485.);
+    let home = run(&mut app, 1.3, vec![]);
+    let point = visible_home_button(&home, "观众与读法").center();
+    click(&mut app, 1.4, point.x, point.y);
     assert_eq!(app.drawer_page, drawer::Page::Readings);
     let _ = run(&mut app, 1.4, vec![]);
     let _ = run(&mut app, 1.45, vec![]);

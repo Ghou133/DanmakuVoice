@@ -1,0 +1,190 @@
+//! Shared ink, spacing and interaction states for glass settings drawers.
+//! All style changes are scoped to the drawer UI, never to the lake canvas.
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ink {
+    pub text: Color32,
+    pub secondary: Color32,
+    pub quiet: Color32,
+    pub accent: Color32,
+    pub rose: Color32,
+    pub live: Color32,
+    pub line: Color32,
+    pub wash: Color32,
+    pub on_accent: Color32,
+}
+
+impl Ink {
+    pub fn new(ui: &Ui) -> Self {
+        let rgb = Color32::from_rgb;
+        if ui.visuals().dark_mode {
+            Self {
+                text: rgb(246, 243, 252),
+                secondary: rgb(194, 191, 213),
+                quiet: rgb(157, 155, 182),
+                accent: rgb(211, 190, 251),
+                rose: rgb(248, 181, 205),
+                live: rgb(144, 219, 207),
+                line: Color32::from_rgba_unmultiplied(210, 205, 238, 35),
+                wash: Color32::from_rgba_unmultiplied(205, 193, 251, 19),
+                on_accent: rgb(39, 29, 62),
+            }
+        } else {
+            Self {
+                text: rgb(41, 41, 72),
+                secondary: rgb(77, 82, 112),
+                quiet: rgb(98, 104, 133),
+                accent: rgb(92, 68, 156),
+                rose: rgb(157, 57, 101),
+                live: rgb(23, 105, 99),
+                line: Color32::from_rgba_unmultiplied(62, 66, 107, 38),
+                wash: Color32::from_rgba_unmultiplied(106, 92, 159, 20),
+                on_accent: Color32::WHITE,
+            }
+        }
+    }
+
+    pub fn primary(self, label: &str) -> egui::Button<'_> {
+        egui::Button::new(egui::RichText::new(label).size(13.5).color(self.on_accent))
+            .min_size(vec2(96., 34.))
+            .fill(self.accent)
+            .stroke(Stroke::NONE)
+            .corner_radius(17.)
+    }
+
+    pub fn focus(self, ui: &Ui, rect: Rect, response: &Response) {
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.),
+                10.,
+                Stroke::new(1.3, self.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+pub fn apply(ui: &mut Ui) {
+    let ink = Ink::new(ui);
+    let style = ui.style_mut();
+    style.spacing.button_padding = vec2(11., 5.);
+    style.spacing.interact_size.y = 30.;
+    style.spacing.item_spacing = vec2(8., 6.);
+    style.spacing.icon_width = 17.;
+    style.spacing.icon_spacing = 6.;
+    style.spacing.slider_width = 132.;
+    for (role, size) in [
+        (egui::TextStyle::Small, 12.),
+        (egui::TextStyle::Body, 14.),
+        (egui::TextStyle::Button, 13.5),
+    ] {
+        style.text_styles.insert(role, FontId::proportional(size));
+    }
+    let visuals = &mut style.visuals;
+    visuals.override_text_color = Some(ink.text);
+    visuals.weak_text_color = Some(ink.secondary);
+    visuals.hyperlink_color = ink.accent;
+    visuals.error_fg_color = ink.rose;
+    visuals.text_edit_bg_color = Some(ink.wash);
+    visuals.selection.bg_fill = if visuals.dark_mode {
+        Color32::from_rgb(98, 75, 137)
+    } else {
+        Color32::from_rgb(212, 199, 250)
+    };
+    visuals.selection.stroke = Stroke::new(1.4, ink.accent);
+    let w = &mut visuals.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1., ink.line);
+    w.noninteractive.fg_stroke = Stroke::new(1.2, ink.secondary);
+    for (state, amount) in [
+        (&mut w.inactive, 0.08),
+        (&mut w.hovered, 0.16),
+        (&mut w.active, 0.23),
+        (&mut w.open, 0.18),
+    ] {
+        state.corner_radius = egui::CornerRadius::same(10);
+        state.weak_bg_fill = ink.accent.gamma_multiply(amount);
+        state.bg_fill = ink.accent.gamma_multiply(amount + 0.04);
+        state.bg_stroke = Stroke::new(
+            1.,
+            if amount > 0.1 {
+                ink.accent.gamma_multiply(0.68)
+            } else {
+                ink.line
+            },
+        );
+        state.fg_stroke = Stroke::new(1.4, if amount > 0.1 { ink.accent } else { ink.text });
+        state.expansion = 0.;
+    }
+}
+
+/// Keep a full name in the hover text/accessibility tree and show an ellipsis
+/// instead of clipping a glyph or pushing an adjacent control out of view.
+pub fn line(
+    p: &Painter,
+    start: Pos2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    if width <= 0. {
+        return Rect::NOTHING;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let galley = p.layout_job(job);
+    let rect = Align2::LEFT_CENTER.anchor_size(start, galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
+
+pub fn chevron(p: &Painter, c: Pos2, ink: Color32) {
+    p.add(egui::Shape::line(
+        vec![c + vec2(-2., -4.), c + vec2(2., 0.), c + vec2(-2., 4.)],
+        Stroke::new(1.25, ink),
+    ));
+}
+
+pub fn switch_track(ui: &Ui, response: &Response, center: Pos2, on: bool) {
+    let ink = Ink::new(ui);
+    let painter = ui.painter();
+    let t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("track"), on, ui.style().animation_time);
+    let fill = ink
+        .secondary
+        .gamma_multiply(0.23)
+        .lerp_to_gamma(ink.accent, t);
+    let handle = ink.secondary.lerp_to_gamma(ink.on_accent, t);
+    painter.rect_filled(Rect::from_center_size(center, vec2(34., 19.)), 10., fill);
+    painter.circle_filled(center + vec2(15. * (t - 0.5), 0.), 6.5, handle);
+}
+
+pub fn switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> Response {
+    let ink = Ink::new(ui);
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, r) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 42.), egui::Sense::click());
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), value, label)
+        });
+        if r.hovered() {
+            ui.painter().rect_filled(rect, 10., ink.wash);
+        }
+        ink.focus(ui, rect, &r);
+        line(
+            ui.painter(),
+            rect.left_center() + vec2(5., 0.),
+            rect.width() - 60.,
+            label,
+            FontId::proportional(14.),
+            ink.text,
+        );
+        switch_track(ui, &r, rect.right_center() - vec2(22., 0.), value);
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
+}

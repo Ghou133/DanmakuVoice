@@ -1,7 +1,7 @@
 use super::drawer_motion::Pose;
 use super::{App, Nav, settings, sound_file};
-use crate::bridge::View;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+mod home;
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use std::time::Instant;
 
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -24,8 +24,8 @@ impl Page {
             Self::Room => ("直播间", "Live room", "room"),
             Self::AddVoice => ("添加声音", "Add voice", "new voice"),
             Self::Voices => ("声音", "Voices", "voices"),
-            Self::Obs => ("OBS", "OBS", "overlay"),
-            Self::Readings => ("记住的读法", "Saved readings", "readings"),
+            Self::Obs => ("OBS 叠加层", "OBS overlay", "overlay"),
+            Self::Readings => ("观众与读法", "Viewers & readings", "readings"),
             Self::General => ("通用", "General", "general"),
             Self::Advanced => ("播报规则", "Speech rules", "speech rules"),
             Self::About => ("关于", "About", "about"),
@@ -151,6 +151,9 @@ impl App {
         self.rule_toggles_open = false;
         let bottom = ui.max_rect().bottom();
         let ink = style(ui, night);
+        if matches!(self.drawer_page, Page::Home | Page::Advanced) {
+            crate::settings_ui::apply(ui);
+        }
         // Nested editors own their own save, discard and back controls.
         let back = self.drawer_page != Page::Home
             && self.drawer_page != Page::About
@@ -175,7 +178,7 @@ impl App {
             .max_height(height)
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
-                self.drawer_contents(ui, frame, english, ink, height, now);
+                self.drawer_contents(ui, frame, english, height, now);
             });
     }
 
@@ -184,7 +187,6 @@ impl App {
         ui: &mut Ui,
         frame: &mut eframe::Frame,
         english: bool,
-        ink: Color32,
         height: f32,
         now: Instant,
     ) {
@@ -251,7 +253,14 @@ impl App {
         };
         match self.drawer_page {
             Page::Home => {
-                if let Some(next) = home(ui, v, &mut b.version_row, english, ink, height) {
+                if let Some(next) = home::show(
+                    ui,
+                    v,
+                    b.overlay_open(),
+                    b.room.as_ref().is_some_and(|room| room.running),
+                    &mut b.version_row,
+                    height,
+                ) {
                     match next {
                         Page::Voices => {
                             self.drawer_page = next;
@@ -359,7 +368,7 @@ impl App {
                 if let Some(edit) = edit {
                     b.edit_rule_toggle(edit, || sound_file::choose(frame));
                 }
-                ui.add_space((top + height - ui.cursor().top() - 26.).max(12.));
+                ui.add_space((top + height - ui.cursor().top() - 40.).max(12.));
                 b.advanced_reset_footer(ui, english);
             }
             Page::Voices | Page::AddVoice => self.leave.request(Nav::Voice, now),
@@ -431,7 +440,15 @@ pub(super) fn heading(
     }
     let title_rect = Align2::LEFT_CENTER.anchor_size(left + vec2(pose.page_x, 0.), galley.size());
     title_painter.galley(title_rect.min, galley, ink);
-    if !english || !title.eq_ignore_ascii_case(subtitle) {
+    if (!english || !title.eq_ignore_ascii_case(subtitle))
+        && title_rect.right()
+            + 24.
+            + title_painter
+                .layout_no_wrap(subtitle.into(), italic(16.), ink)
+                .size()
+                .x
+            < header.right() - 32.
+    {
         title_painter.text(
             title_rect.right_center() + vec2(12., 2.),
             Align2::LEFT_CENTER,
@@ -501,230 +518,6 @@ fn header_button(ui: &Ui, center: Pos2, back: bool, english: bool, ink: Color32)
         }
     }
     response.on_hover_text(label).clicked()
-}
-
-fn home(
-    ui: &mut Ui,
-    v: &View,
-    version_row: &mut crate::version_row::VersionRow,
-    english: bool,
-    ink: Color32,
-    height: f32,
-) -> Option<Page> {
-    let tr = |zh, en| if english { en } else { zh };
-    let room_label = if v.onboarding.account_uid().is_some() {
-        v.console
-            .lake_room
-            .strip_suffix(if english {
-                "'s live room"
-            } else {
-                "的直播间"
-            })
-            .unwrap_or(&v.console.lake_room)
-    } else {
-        tr("还没登录", "Not signed in")
-    };
-    let voice = format!(
-        "{} · {}",
-        v.voices
-            .current_name()
-            .unwrap_or(tr("还没有默认声音", "No default voice yet")),
-        v.voices.count()
-    );
-    let obs = if v.overlay.obs_connected {
-        tr("已连接", "Connected")
-    } else if v.obs_settings.enabled || v.overlay.settings.enabled {
-        tr("已配置", "Configured")
-    } else {
-        tr("还没连上", "Not connected")
-    };
-    let mut destination = None;
-    let width = ui.available_width();
-    // Secondary links, footer and gaps reserve 172 points beneath the four primary rows.
-    let min_row_height = if ui.ctx().content_rect().height() <= 600. {
-        64.
-    } else {
-        76.
-    };
-    let row_height = ((height - 172.) / 4.).clamp(min_row_height, 116.);
-    let night = ui.visuals().dark_mode;
-    let muted = ink.gamma_multiply(if night { 0.66 } else { 0.72 });
-    let dim = ink.gamma_multiply(if night { 0.42 } else { 0.52 });
-    let lilac = if night {
-        Color32::from_rgb(200, 182, 240)
-    } else {
-        Color32::from_rgb(106, 88, 176)
-    };
-    let pink = if night {
-        Color32::from_rgb(242, 167, 195)
-    } else {
-        Color32::from_rgb(184, 74, 122)
-    };
-    ui.spacing_mut().item_spacing.y = 0.;
-    for (page, detail) in [
-        (Page::Room, room_label),
-        (Page::Voices, voice.as_str()),
-        (Page::Obs, obs),
-        (
-            Page::Readings,
-            tr("观众名字、词和表情", "Viewer names, words and emoticons"),
-        ),
-        (
-            Page::General,
-            tr("语言 · 备份 · 诊断", "Language · Backup · Diagnostics"),
-        ),
-        (
-            Page::Advanced,
-            tr("门槛 · 模板 · 音效", "Limits · Templates · Sounds"),
-        ),
-    ] {
-        let primary = !matches!(page, Page::General | Page::Advanced);
-        if page == Page::General {
-            ui.add_space((height - 4. * row_height - 154.).max(18.));
-        }
-        let (r, _) = ui.allocate_exact_size(
-            vec2(width, if primary { row_height } else { 46. }),
-            Sense::hover(),
-        );
-        let title = page.labels(english).0;
-        let response = button(ui, r, title, page);
-        let active = response.hovered() || response.has_focus();
-        let p = ui.painter();
-        let color = if active { ink } else { muted };
-        let c = r.left_center() + vec2(20., 0.);
-        let left = r.left_center() + vec2(if primary { 56. } else { 0. }, 0.);
-        let title_bounds = p.text(
-            left + vec2(0., if primary { -10. } else { 0. }),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(if primary { 14.5 } else { 13. }),
-            if primary { ink } else { color },
-        );
-        if primary {
-            let detail_rect =
-                Rect::from_min_max(left + vec2(0., 0.), pos2(r.right() - 22., r.bottom()));
-            let detail_color = if active { muted } else { dim };
-            let galley = p.layout(
-                detail.to_owned(),
-                FontId::proportional(12.),
-                detail_color,
-                f32::INFINITY,
-            );
-            p.with_clip_rect(detail_rect.intersect(ui.clip_rect()))
-                .galley(
-                    left + vec2(0., 12. - galley.size().y / 2.),
-                    galley,
-                    detail_color,
-                );
-        }
-        if !primary {
-            // Keep the familiar six hit regions, but make the two destinations
-            // discoverable without opening them. Never draw over the title or arrow.
-            let hint = Rect::from_min_max(
-                pos2(title_bounds.right() + 10., r.top()),
-                pos2(r.right() - 22., r.bottom()),
-            );
-            if hint.is_positive() {
-                p.with_clip_rect(hint.intersect(ui.clip_rect())).text(
-                    hint.right_center(),
-                    Align2::RIGHT_CENTER,
-                    detail,
-                    FontId::proportional(12.),
-                    muted,
-                );
-            }
-        }
-        match page {
-            Page::Room => {
-                p.circle_filled(c, 19.5, ink.gamma_multiply(0.07));
-                p.circle_stroke(c, 19.5, Stroke::new(1., ink.gamma_multiply(0.20)));
-                let initial = if v.onboarding.account_uid().is_some() {
-                    room_label.chars().next().unwrap_or('·')
-                } else {
-                    if english { 'D' } else { '超' }
-                };
-                p.text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    initial,
-                    FontId::new(14., egui::FontFamily::Name(crate::fonts::BOLD.into())),
-                    color,
-                );
-            }
-            Page::Voices | Page::AddVoice => {
-                let mut last = c + vec2(-17., 0.);
-                for (x, y) in [
-                    (-12., 0.),
-                    (-9., -4.),
-                    (-6., 6.),
-                    (-2., -7.),
-                    (2., 7.),
-                    (6., -4.),
-                    (10., 2.),
-                    (13., 0.),
-                    (17., 0.),
-                ] {
-                    let next = c + vec2(x, y);
-                    p.line_segment([last, next], Stroke::new(1.2, color));
-                    last = next;
-                }
-            }
-            Page::Obs => {
-                p.rect_stroke(
-                    Rect::from_center_size(c, vec2(35., 25.)),
-                    4.,
-                    Stroke::new(1., ink.gamma_multiply(0.23)),
-                    egui::StrokeKind::Inside,
-                );
-                p.line_segment(
-                    [c + vec2(-9., -7.), c + vec2(-9., 7.)],
-                    Stroke::new(1., color),
-                );
-                for (y, end) in [(-5., 12.), (0., 7.), (5., 11.)] {
-                    p.line_segment([c + vec2(-5., y), c + vec2(end, y)], Stroke::new(1., color));
-                }
-            }
-            Page::Readings => {
-                p.text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    v.readings.count(),
-                    italic(30.),
-                    color,
-                );
-            }
-            _ => {}
-        }
-        if active || primary {
-            let tip = r.right_center() - vec2(if active { 3. } else { 6. }, 0.);
-            for dy in [-4., 4.] {
-                p.line_segment(
-                    [tip + vec2(-4., dy), tip],
-                    Stroke::new(1., if active { lilac } else { dim }),
-                );
-            }
-        }
-        p.line_segment(
-            [r.left_bottom(), r.right_bottom()],
-            Stroke::new(1., ink.gamma_multiply(0.12)),
-        );
-        if active {
-            let mut line = egui::Mesh::default();
-            for (fraction, color) in [(0., lilac), (0.42, pink), (0.92, Color32::TRANSPARENT)] {
-                let x = r.left() + fraction * r.width();
-                line.colored_vertex(pos2(x, r.bottom() - 1.), color.gamma_multiply(0.8));
-                line.colored_vertex(pos2(x, r.bottom()), color.gamma_multiply(0.8));
-            }
-            line.indices.extend([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
-            p.add(line);
-        }
-        if response.clicked() {
-            destination = Some(page);
-        }
-    }
-    ui.add_space(25.);
-    version_row.show(ui, &v.about, english, false);
-    destination
 }
 
 #[cfg(all(test, windows))]

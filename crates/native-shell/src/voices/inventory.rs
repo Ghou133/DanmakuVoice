@@ -1,0 +1,304 @@
+use super::{Row, Service, VoiceAction};
+use crate::settings_ui::{Ink, line};
+use danmakuvoice::preview_presets::DefaultPresetEdit;
+use danmakuvoice::preview_sounds::LakeAudition;
+use eframe::egui::{self, Align2, FontId, Rect, Response, Sense, Stroke, Ui, vec2};
+
+/// Echo the waterline and the reflected voice, with a small pearl at rest.
+/// Static geometry, no extra texture, clock or repaint source.
+pub(super) fn waveform(ui: &mut Ui, compact: bool) {
+    let ink = Ink::new(ui);
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if compact { 38. } else { 74. }),
+        Sense::hover(),
+    );
+    let p = ui.painter();
+    let mid = rect.center();
+    let radius = (rect.width() * 0.46).min(164.);
+    let unit = radius / 36.;
+    let amp = if compact { 14. } else { 22. };
+    for n in -35_i32..=35 {
+        let f = n as f32 / 36.;
+        let phase = (1. - f.abs()).powf(1.25);
+        let h = 1.2 + phase * (amp * (f * 11. + 0.2).cos().abs() * (f * 29.).sin().abs() + 3.);
+        let x = mid.x + unit * n as f32;
+        let color = ink
+            .accent
+            .lerp_to_gamma(ink.rose, 0.5 + 0.45 * (f * 5.).sin());
+        let strength = 0.26 + 0.74 * phase;
+        if !compact && n.abs() < 4 {
+            continue;
+        }
+        p.vline(
+            x,
+            mid.y - h..=mid.y + h,
+            Stroke::new(
+                if compact { 1.25 } else { 1.6 },
+                color.gamma_multiply(strength),
+            ),
+        );
+    }
+    if !compact {
+        p.circle_stroke(mid, 11.5, Stroke::new(1., ink.rose.gamma_multiply(0.35)));
+        p.circle_filled(mid, 7.6, ink.rose);
+        p.circle_filled(mid + vec2(-2., -2.5), 2., ink.text.gamma_multiply(0.55));
+        for (dx, dy, s) in [(-55., -21., 2.6), (34., 21., 1.8), (84., -13., 1.35)] {
+            let c = mid + vec2(dx, dy);
+            p.vline(c.x, c.y - s..=c.y + s, Stroke::new(1., ink.accent));
+            p.hline(c.x - s..=c.x + s, c.y, Stroke::new(1., ink.accent));
+        }
+    }
+}
+
+pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAction> {
+    let tr = |zh, en| if english { en } else { zh };
+    let ink = Ink::new(ui);
+    let compact = ui.ctx().content_rect().height() < 620.;
+    waveform(ui, compact);
+    let mut action = None;
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new(tr("还没有声音", "No saved voices"))
+                .size(19.)
+                .color(ink.text),
+        );
+        ui.label(
+            egui::RichText::new(tr(
+                "先选服务，再试听。试听不会更改默认声音。",
+                "Choose a service, then preview before adding.",
+            ))
+            .size(13.)
+            .color(ink.secondary),
+        );
+    });
+    ui.add_space(if compact { 2. } else { 8. });
+    let size = vec2(
+        (ui.available_width() - ui.spacing().item_spacing.x) * 0.5,
+        36.,
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.add_sized(size, ink.primary(tr("选择服务试听", "Browse voices")))
+            })
+            .inner
+            .clicked()
+        {
+            action = Some(VoiceAction::Add);
+        }
+        let tone = egui::Button::new(tr("测试扬声器", "Test speakers")).corner_radius(18.);
+        if ui
+            .add_enabled_ui(enabled, |ui| ui.add_sized(size, tone))
+            .inner
+            .on_hover_text(tr(
+                "仅检查输出音量，不使用语音服务",
+                "Check output volume without a voice service",
+            ))
+            .clicked()
+        {
+            action = Some(VoiceAction::Audition(LakeAudition::Tone));
+        }
+    });
+    ui.add_space(if compact { 2. } else { 10. });
+    action
+}
+
+pub(super) fn service_heading(ui: &mut Ui, label: &str) {
+    let ink = Ink::new(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+    let p = ui.painter();
+    let end = p.text(
+        r.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        ink.quiet,
+    );
+    p.hline(
+        end.right() + 12. ..=r.right(),
+        r.center().y,
+        Stroke::new(1., ink.line),
+    );
+}
+
+/// The name edits the preset. Preview and default selection always have
+/// independent, stable targets, including two voices sharing the same name.
+pub(super) fn row(
+    ui: &mut Ui,
+    row: &Row,
+    english: bool,
+    enabled: bool,
+    revision: u64,
+    witness: &mut impl FnMut(&str, &Response),
+) -> Option<VoiceAction> {
+    let tr = |zh, en| if english { en } else { zh };
+    let mut action = None;
+    let ink = Ink::new(ui);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 58.), Sense::hover());
+    let center = rect.left_center() + vec2(16., 0.);
+    ui.painter().circle_filled(center, 15., ink.wash);
+    if let Some(initial) = row.name.chars().next() {
+        ui.painter().text(
+            center,
+            Align2::CENTER_CENTER,
+            initial,
+            FontId::proportional(14.),
+            if row.selected {
+                ink.accent
+            } else {
+                ink.secondary
+            },
+        );
+    }
+    let width = if english { 108. } else { 84. };
+    let play_w = if english { 68. } else { 48. };
+    let select =
+        Rect::from_center_size(rect.right_center() - vec2(width / 2., 0.), vec2(width, 34.));
+    let play = Rect::from_center_size(
+        select.left_center() - vec2(play_w / 2. + 4., 0.),
+        vec2(play_w, 34.),
+    );
+    let title_rect = Rect::from_min_max(
+        rect.min + vec2(36., 1.),
+        play.left_bottom() + vec2(-4., 10.),
+    );
+    let editing = row.fields.is_some();
+    let name = ui.interact(
+        title_rect,
+        ui.id().with("edit"),
+        if editing && enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if editing {
+        name.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &row.name)
+        });
+        ink.focus(ui, title_rect, &name);
+        if name.clicked() && enabled {
+            action = Some(VoiceAction::Edit(row.id.clone()));
+        }
+    }
+    let color = if name.hovered() && editing {
+        ink.accent
+    } else {
+        ink.text
+    };
+    let left = title_rect.left_center() + vec2(3., 0.);
+    line(
+        ui.painter(),
+        left - vec2(0., 10.),
+        title_rect.width() - 5.,
+        &row.name,
+        FontId::proportional(14.5),
+        color,
+    );
+    line(
+        ui.painter(),
+        left + vec2(0., 10.),
+        title_rect.width() - 5.,
+        row.service.label(english),
+        FontId::proportional(12.),
+        ink.quiet,
+    );
+    let name = if editing {
+        name.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        name
+    };
+    name.on_hover_text(format!("{}\n{}", row.name, row.status.text(english)));
+    ui.add_enabled_ui(enabled, |ui| {
+        let preview = ui.place(
+            play,
+            egui::Button::new(tr("试听", "Preview")).frame_when_inactive(false),
+        );
+        if preview.clicked() {
+            action = Some(VoiceAction::Audition(LakeAudition::Preset(row.id.clone())));
+        }
+        if row.selected {
+            ui.painter().text(
+                select.center(),
+                Align2::CENTER_CENTER,
+                tr("当前默认", "Default"),
+                FontId::proportional(13.),
+                ink.live,
+            );
+        } else {
+            let choice = ui.place(
+                select,
+                egui::Button::new(tr("设为默认", "Set as default")).corner_radius(16.),
+            );
+            witness(&row.id, &choice);
+            if choice.clicked() {
+                action = Some(VoiceAction::Default(DefaultPresetEdit {
+                    revision,
+                    id: row.id.clone(),
+                }));
+            }
+        }
+    });
+    if (row.service == Service::Dots || row.model_reference)
+        && ui
+            .add_enabled(
+                enabled,
+                egui::Button::new(tr("参考录音", "Reference audio")).frame_when_inactive(false),
+            )
+            .clicked()
+    {
+        action = Some(if row.model_reference {
+            VoiceAction::ModelReference(row.id.clone())
+        } else {
+            VoiceAction::Reference(row.id.clone())
+        });
+    }
+    action
+}
+
+/// Single action per row, with an optional right-aligned secondary link.
+/// The visible name and action share one keyboard and accessibility target.
+pub(super) fn service_action(
+    ui: &mut Ui,
+    enabled: bool,
+    name: &str,
+    action: &str,
+    label: &str,
+) -> Response {
+    let ink = Ink::new(ui);
+    let height = if ui.ctx().content_rect().height() <= 600. {
+        32.
+    } else {
+        41.
+    };
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        let p = ui.painter();
+        if r.hovered() {
+            p.rect_filled(rect, 10., ink.wash);
+        }
+        ink.focus(ui, rect, &r);
+        let a = p.text(
+            rect.right_center() - vec2(24., 0.),
+            Align2::RIGHT_CENTER,
+            action,
+            FontId::proportional(13.),
+            ink.accent,
+        );
+        line(
+            p,
+            rect.left_center() + vec2(5., 0.),
+            a.left() - rect.left() - 12.,
+            name,
+            FontId::proportional(14.5),
+            ink.text,
+        );
+        crate::settings_ui::chevron(p, rect.right_center() - vec2(8., 0.), ink.quiet);
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
+}

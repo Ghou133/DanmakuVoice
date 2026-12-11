@@ -3,6 +3,7 @@ use danmakuvoice::preview_presets::{DefaultPresetEdit, LocalServiceKind};
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
+mod inventory;
 mod picker;
 pub(crate) use picker::{PickerMotion, dock, picker_rect, water_ink};
 
@@ -712,20 +713,7 @@ impl VoicePanel {
                 }
             });
             child.add_space(9.);
-            let (wave, _) = child.allocate_exact_size(
-                egui::vec2(child.available_width(), 36.),
-                egui::Sense::hover(),
-            );
-            for n in 0..54 {
-                let i = n as f32;
-                let x = wave.left() + (i + 0.5) * wave.width() / 54.;
-                let h = 2.5 + (i * 0.63).sin().abs() * (i * 0.31).cos().abs() * 14.5;
-                child.painter().vline(
-                    x,
-                    wave.center().y - h..=wave.center().y + h,
-                    egui::Stroke::new(1., child.visuals().weak_text_color()),
-                );
-            }
+            inventory::waveform(child, true);
             child.add_space(7.);
             if child
                 .add(
@@ -806,29 +794,33 @@ impl VoicePanel {
             revision,
         } = state;
         let mut action = None;
-        if ui
-            .horizontal(|ui| {
-                ui.set_min_height(34.);
-                ui.weak(format!(
-                    "{}  {}",
-                    if english {
-                        "All voices"
-                    } else {
-                        "全部声音"
-                    },
-                    self.rows.len()
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled(
-                        enabled,
-                        egui::Button::new(if english { "Add voice" } else { "添加声音" })
-                            .frame(false),
-                    )
+        if !self.rows.is_empty()
+            && ui
+                .horizontal(|ui| {
+                    ui.set_min_height(36.);
+                    ui.weak(format!(
+                        "{}  {}",
+                        if english {
+                            "All voices"
+                        } else {
+                            "全部声音"
+                        },
+                        self.rows.len()
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled(
+                            enabled,
+                            crate::settings_ui::Ink::new(ui).primary(if english {
+                                "Add voice"
+                            } else {
+                                "添加声音"
+                            }),
+                        )
+                    })
+                    .inner
                 })
                 .inner
-            })
-            .inner
-            .clicked()
+                .clicked()
         {
             action = Some(VoiceAction::Add);
         }
@@ -892,6 +884,7 @@ impl VoicePanel {
                 });
             });
         }
+        ui.add_space(5.);
         self.services(ui, english, enabled, revision, None, witness)
             .or(action)
     }
@@ -902,27 +895,18 @@ impl VoicePanel {
         enabled: bool,
         speech: bool,
     ) -> Option<VoiceAction> {
-        let mut value = speech;
-        let changed = ui
-            .horizontal_wrapped(|ui| {
-                ui.weak(egui::RichText::new("NOW READING").small());
-                ui.add_enabled(
-                    enabled,
-                    egui::Checkbox::new(
-                        &mut value,
-                        if english {
-                            "Read messages aloud"
-                        } else {
-                            "播报弹幕"
-                        },
-                    ),
-                )
-                .changed()
-            })
-            .inner;
-
-        ui.separator();
-        changed.then_some(VoiceAction::Speech(value))
+        let changed = crate::settings_ui::switch(
+            ui,
+            if english {
+                "Voice playback"
+            } else {
+                "语音播报总开关"
+            },
+            speech,
+            enabled,
+        )
+        .clicked();
+        changed.then_some(VoiceAction::Speech(!speech))
     }
 
     fn rows_ui(
@@ -936,132 +920,15 @@ impl VoicePanel {
     ) -> Option<VoiceAction> {
         let mut action = None;
         if self.rows.is_empty() {
-            if ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(if english {
-                        "Play test tone"
-                    } else {
-                        "播放测试音"
-                    }),
-                )
-                .clicked()
-            {
-                action = Some(VoiceAction::Audition(
-                    danmakuvoice::preview_sounds::LakeAudition::Tone,
-                ));
-            }
-            ui.label(if english {
-                "No saved voices"
-            } else {
-                "还没有声音"
-            });
+            return inventory::empty(ui, english, enabled);
         } else {
             for row in &self.rows {
-                ui.horizontal_wrapped(|ui| {
-                    if row.fields.is_some() {
-                        ui.set_row_height(52.);
-                        let (badge, _) =
-                            ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
-                        ui.painter().circle_filled(
-                            badge.center(),
-                            14.,
-                            ui.visuals().selection.bg_fill.gamma_multiply(0.22),
-                        );
-                        if let Some(initial) = row.name.chars().next() {
-                            ui.painter().text(
-                                badge.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                egui::FontId::proportional(13.),
-                                ui.visuals().text_color(),
-                            );
-                        }
-                        if ui
-                            .add_enabled(enabled, egui::Button::new(&row.name).frame(false))
-                            .on_hover_text(row.status.text(english))
-                            .clicked()
-                        {
-                            action = Some(VoiceAction::Edit(row.id.clone()));
-                        }
-                        if row.selected {
-                            ui.weak(if english { "Default" } else { "默认" });
-                        } else {
-                            let choice = ui.add_enabled(
-                                enabled,
-                                egui::Button::new(if english {
-                                    "Set as default"
-                                } else {
-                                    "设为默认"
-                                }),
-                            );
-                            witness(&row.id, &choice);
-                            if choice.clicked() {
-                                action = Some(VoiceAction::Default(DefaultPresetEdit {
-                                    revision,
-                                    id: row.id.clone(),
-                                }));
-                            }
-                        }
-                    } else if row.selected {
-                        ui.strong(if english { "Default" } else { "默认" });
-                        ui.label(&row.name);
-                    } else {
-                        let choice = ui
-                            .push_id(&row.id, |ui| {
-                                ui.add_enabled(enabled, egui::Button::new(&row.name))
-                            })
-                            .inner
-                            .on_hover_text(if english {
-                                "Set as default"
-                            } else {
-                                "设为默认"
-                            });
-                        witness(&row.id, &choice);
-                        if choice.clicked() {
-                            action = Some(VoiceAction::Default(DefaultPresetEdit {
-                                revision,
-                                id: row.id.clone(),
-                            }));
-                        }
-                    }
-                    ui.weak(row.service.label(english));
-                    if ui
-                        .push_id(("audition", &row.id), |ui| {
-                            ui.add_enabled(
-                                enabled,
-                                egui::Button::new(if english { "Preview" } else { "试听" }),
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        action = Some(VoiceAction::Audition(
-                            danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
-                        ));
-                    }
-                    if (row.service == Service::Dots || row.model_reference)
-                        && ui
-                            .push_id(("dots-reference", &row.id), |ui| {
-                                ui.add_enabled(
-                                    enabled,
-                                    egui::Button::new(if english {
-                                        "Reference audio"
-                                    } else {
-                                        "参考录音"
-                                    }),
-                                )
-                            })
-                            .inner
-                            .clicked()
-                    {
-                        action = Some(if row.model_reference {
-                            VoiceAction::ModelReference(row.id.clone())
-                        } else {
-                            VoiceAction::Reference(row.id.clone())
-                        });
-                    }
-                });
+                action = ui
+                    .push_id(("inventory", &row.id), |ui| {
+                        inventory::row(ui, row, english, enabled, revision, &mut witness)
+                    })
+                    .inner
+                    .or(action);
                 action = ui
                     .push_id(("inline", &row.id), |ui| inline(ui, &row.id))
                     .inner
@@ -1227,16 +1094,31 @@ impl VoicePanel {
         mut witness: impl FnMut(&str, &egui::Response),
     ) -> Option<VoiceAction> {
         let accepts = |service| provider.is_none_or(|p| p == service);
+        let tr = |zh, en| if english { en } else { zh };
         let mut action = None;
-        if accepts(Service::Fish) {
-            let fish = ui.add_enabled(
-                enabled,
-                egui::Button::new(if english {
-                    "Fish Audio · API Key"
+        if provider.is_none() {
+            inventory::service_heading(
+                ui,
+                if english {
+                    "Online services"
                 } else {
-                    "Fish Audio · API 密钥"
-                }),
+                    "在线服务"
+                },
             );
+        }
+        if accepts(Service::Fish) {
+            let label = tr("Fish Audio · API 密钥", "Fish Audio · API Key");
+            let fish = if provider.is_none() {
+                inventory::service_action(
+                    ui,
+                    enabled,
+                    "Fish Audio",
+                    tr("API 密钥", "API key"),
+                    label,
+                )
+            } else {
+                ui.add_enabled(enabled, egui::Button::new(label))
+            };
             witness("fish", &fish);
             if fish.clicked() {
                 action = Some(VoiceAction::Fish);
@@ -1250,33 +1132,80 @@ impl VoicePanel {
                     "用豆包 App 扫码，或在官方网页中完成登录验证。"
                 });
             }
-            ui.horizontal_wrapped(|ui| {
-                let button = ui.add_enabled(
-                    enabled,
-                    egui::Button::new(if english {
-                        "Sign in to Doubao"
+            let sign_in = tr("豆包扫码登录", "Sign in to Doubao");
+            let web = tr("官方网页登录", "Official web sign-in");
+            let ink = crate::settings_ui::Ink::new(ui);
+            let mut sign_in_buttons = |ui: &mut egui::Ui| {
+                let compact = provider.is_none();
+                let button = if compact {
+                    let width = ui.available_width();
+                    let padding = ui.spacing().item_spacing.x;
+                    let scan_width = 82.;
+                    let web_width = 106.;
+                    ui.set_min_height(if ui.ctx().content_rect().height() <= 600. {
+                        32.
                     } else {
-                        "豆包扫码登录"
-                    }),
-                );
+                        41.
+                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(
+                            (width - scan_width - web_width - padding * 2.).max(60.),
+                            32.,
+                        ),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add_space(5.);
+                            ui.label(egui::RichText::new(tr("豆包", "Doubao")).size(14.5));
+                        },
+                    );
+                    let r = ui.add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new(tr("扫码登录", "Scan QR")).color(ink.accent),
+                        )
+                        .min_size(egui::vec2(scan_width, 32.))
+                        .frame_when_inactive(false),
+                    );
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, sign_in)
+                    });
+                    r
+                } else {
+                    ui.add_enabled(enabled, egui::Button::new(sign_in))
+                };
                 witness("doubao-sign-in", &button);
                 if button.clicked() {
                     action = Some(VoiceAction::BeginDoubao(revision));
                 }
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(if english {
-                            "Official web sign-in"
+                let button = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(
+                        egui::RichText::new(if compact && english {
+                            "Web sign-in"
                         } else {
-                            "官方网页登录"
-                        }),
+                            web
+                        })
+                        .color(ink.accent),
                     )
-                    .clicked()
-                {
+                    .min_size(egui::vec2(106., 32.))
+                    .frame_when_inactive(!compact),
+                );
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, web)
+                });
+                if button.clicked() {
                     action = Some(VoiceAction::WebDoubao(revision));
                 }
-            });
+            };
+            if provider.is_none() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 7.;
+                    sign_in_buttons(ui);
+                });
+            } else {
+                ui.horizontal_wrapped(sign_in_buttons);
+            }
         }
         if accepts(Service::Doubao) && self.doubao_resume {
             let resume = ui.add_enabled(
@@ -1292,7 +1221,18 @@ impl VoicePanel {
                 action = Some(VoiceAction::ResumeDoubao(revision));
             }
         }
-        ui.horizontal_wrapped(|ui| {
+        if provider.is_none() {
+            ui.add_space(5.);
+            inventory::service_heading(
+                ui,
+                if english {
+                    "Local services"
+                } else {
+                    "本地服务"
+                },
+            );
+        }
+        ui.vertical(|ui| {
             for ((kind, label), configured) in [
                 (LocalServiceKind::Dots, "dots.tts"),
                 (LocalServiceKind::GptSovits, "GPT-SoVITS"),
@@ -1342,13 +1282,22 @@ impl VoicePanel {
                     } else {
                         format!("添加 {label} 连接")
                     };
-                    let button = ui
-                        .add_enabled(enabled, egui::Button::new(text))
-                        .on_hover_text(if english {
-                            "Save the local address without starting the service"
-                        } else {
-                            "保存本地地址，不启动服务"
-                        });
+                    let button = if provider.is_none() {
+                        inventory::service_action(
+                            ui,
+                            enabled,
+                            label,
+                            tr("添加连接", "Connect"),
+                            &text,
+                        )
+                    } else {
+                        ui.add_enabled(enabled, egui::Button::new(text))
+                    }
+                    .on_hover_text(if english {
+                        "Save the local address without starting the service"
+                    } else {
+                        "保存本地地址，不启动服务"
+                    });
                     witness(label, &button);
                     if button.clicked() {
                         action = Some(VoiceAction::AddConnection(revision, kind));

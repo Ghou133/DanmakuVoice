@@ -1244,7 +1244,7 @@ mod tests {
         let pos = eframe::egui::pos2(868., 22.);
         crate::navigation_tests::click_scene_at(&mut app, &ctx, pos);
         assert!(app.drawer);
-        click_settings_control(&mut app, &ctx, "还没登录");
+        click_settings_control(&mut app, &ctx, "未登录");
         assert!(inbox.try_recv().is_err());
         click_settings_control(&mut app, &ctx, "扫码登录");
         let first = take_login(&mut inbox);
