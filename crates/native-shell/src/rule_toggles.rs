@@ -443,6 +443,23 @@ pub(crate) fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
             }
         });
     }
+    // egui normally drops focus at the start of the Escape frame, before
+    // TextEdit can receive the IME's empty preedit. Keep focus through that
+    // frame so cancellation actually removes provisional text. TextEdit
+    // reinstates its normal filter once the composition has ended.
+    if *composing && r.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                r.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                    ..Default::default()
+                },
+            )
+        });
+    }
     ime_frame
 }
 

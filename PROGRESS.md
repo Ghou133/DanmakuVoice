@@ -1,5 +1,14 @@
 # 唯一进度记录
 
+## 云端可复测环境与候选取消 · 第 2 批
+
+Linux 离线锁定依赖，原生场景与交互 44 项通过。桌面清理流程对三处 Windows 自启动调用补平台隔离；原生壳为 Linux 测试单独激活 Wayland 后端，不需创建窗口。首次规则模拟 24 通过、3 失败：两个内存试听测试误用 Windows 版 FFmpeg，另一个取消候选词时残留未提交文字。本轮只在 Linux 的 QA 内存通道指定 /usr/bin/ffmpeg，保留 Windows 内嵌文件校验；组合输入时先锁定 Escape 的焦点，避免编辑器错过撤销候选事件。此批待复跑。命令：
+
+```sh
+cargo test --locked --offline -p danmakuvoice-native --features qa-fixtures,native-receive-trial -- rule_toggles:: --test-threads=1
+cargo check --locked --offline --target x86_64-pc-windows-gnu --tests -p danmakuvoice-native --features qa-fixtures,native-receive-trial
+```
+
 ## 云端设置导航与输入法保护 · 第 1 批
 
 从设置首页的「高级」改为「播报规则」，增加「门槛 · 模板 · 音效」及通用页「语言 · 备份 · 诊断」两条提示，保留原六个点击区域和路由。首次进入直接展开消息门槛；手动收起后保持收起。外观与声音、档案数据移到通用，清除档案保留独立确认；恢复规则明确不改声音和读法。金额及模板编辑遇到候选词取消或窗口失焦不应误弃草稿。增加首次展开、关闭记忆、IME 取消、普通入口与危险动作隔离断言。此批源码尚待编译复测，不能据此认定 Windows 输入法、焦点或完整路径通过。

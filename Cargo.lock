@@ -1230,7 +1230,9 @@ dependencies = [
  "danmakuvoice-desktop-core",
  "danmakuvoice-engine",
  "eframe",
+ "egui-winit",
  "gif",
+ "glutin-winit",
  "image",
  "libloading 0.8.9",
  "png 0.18.1",
@@ -2307,6 +2309,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "once_cell",
  "raw-window-handle",
+ "wayland-sys",
  "windows-sys 0.52.0",
 ]
 

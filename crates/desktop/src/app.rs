@@ -3676,6 +3676,7 @@ impl Application {
         if let Err(error) = diagnostics::clear(&data_dir) {
             cleanup_errors.push(format!("运行日志：{error}"));
         }
+        #[cfg(windows)]
         if native_revision.is_none() {
             match std::env::current_exe() {
                 Ok(executable) => match crate::startup::is_enabled(&executable, &data_dir) {
@@ -5295,8 +5296,13 @@ impl crate::OfflinePreview {
     }
 
     pub async fn clear_reviewed_profile(&self, revision: u64) -> Result<Value, String> {
-        self.clear_reviewed_profile_with(revision, crate::startup::clear_native_run)
-            .await
+        #[cfg(windows)]
+        let cleanup = crate::startup::clear_native_run;
+        // Other platforms cannot create a Windows Run entry (see startup.set).
+        // Keep the same revision-bound database and file cleanup on every host.
+        #[cfg(not(windows))]
+        let cleanup = |_: Option<&Path>| Ok(());
+        self.clear_reviewed_profile_with(revision, cleanup).await
     }
 
     async fn clear_reviewed_profile_with(

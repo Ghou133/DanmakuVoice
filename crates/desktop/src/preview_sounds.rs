@@ -451,6 +451,12 @@ impl OfflinePreview {
                     AuditionOutput::Memory(writer) | AuditionOutput::CatalogFixture(writer, _) => {
                         writer.set_master_volume(volume);
                         if state.scheduler.is_none() {
+                            // The packaged decoder is a Windows PE. Linux headless QA
+                            // uses a fixed system decoder only on this memory-output path.
+                            // Do not change selected-device or Windows package validation.
+                            #[cfg(target_os = "linux")]
+                            let path = std::path::PathBuf::from("/usr/bin/ffmpeg");
+                            #[cfg(not(target_os = "linux"))]
                             let path = crate::embedded_ffmpeg::ensure(self._profile.path())?;
                             let executor = danmakuvoice_engine::playback::PlaybackExecutor::new(
                                 writer.clone(),
