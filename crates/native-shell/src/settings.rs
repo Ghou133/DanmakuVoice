@@ -265,6 +265,22 @@ pub(super) fn general(
     }
     let about = section(ui, tr("故障排查", "Troubleshooting"), true);
     diagnostics(ui, bridge, english);
+    // Neither app-wide preferences nor profile deletion belongs to the
+    // scope of the "reset speech rules" action. Keep data deletion behind
+    // an explicit, separate entry and the existing revision-bound confirmation.
+    if let Some(view) = &bridge.view
+        && let Some(action) = ui
+            .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
+                controls(ui, view, !bridge.pending)
+            })
+            .body_returned
+            .flatten()
+    {
+        bridge.submit(action);
+    }
+    ui.collapsing(tr("档案数据", "Profile data"), |ui| {
+        bridge.profile_clear_control(ui, english);
+    });
     ui.add_space((top + height - ui.cursor().top() - 40.).max(4.));
     bridge.version_row.show(ui, &info, english, true);
     about

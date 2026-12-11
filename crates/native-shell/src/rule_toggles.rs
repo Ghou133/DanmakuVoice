@@ -178,7 +178,10 @@ impl RuleToggles {
         mut witness: impl FnMut(Widget, &Response),
     ) -> (Option<RulePaneAction>, bool) {
         let id = ui.make_persistent_id("rules-section");
-        let mut open: Option<Section> = ui.data(|d| d.get_temp(id)).flatten();
+        // An absent value means first visit; Some(None) is an explicit collapse.
+        let mut open = ui
+            .data(|d| d.get_temp::<Option<Section>>(id))
+            .unwrap_or(Some(Section::Events));
         let mut action = None;
         for (section, zh, en) in [
             (Section::Events, "播报哪些消息", "Messages to announce"),
@@ -516,8 +519,10 @@ fn amount_control(
         ui.horizontal_wrapped(|ui| {
             let apply = ui.add_enabled(allowed, egui::Button::new(tr("保存", "Save")));
             witness(Widget::Apply(idx), &apply);
-            let escape =
-                (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape));
+            let escape = !draft.composing
+                && !ime_frame
+                && (r.has_focus() || r.lost_focus())
+                && ui.input(|i| i.focused && i.key_pressed(Key::Escape));
             let reload = ui.add_enabled(
                 enabled && (dirty || stale || draft.composing),
                 egui::Button::new(tr("重读", "Reload")),
@@ -710,10 +715,8 @@ mod tests {
                 .collect()
         }
         fn type_amount(&mut self, model: &RuleToggles, rev: u64, text: &str) {
-            assert!(
-                self.click_widget(model, rev, Widget::Header(Section::Events))
-                    .is_empty()
-            );
+            self.find(model, rev, Widget::Amount(0));
+            self.watch = None;
             assert!(self.frame(model, rev, true, vec![]).is_none());
             self.ctx
                 .memory_mut(|m| m.request_focus(self.field.unwrap()));
@@ -1022,13 +1025,34 @@ mod tests {
     }
 
     #[test]
-    fn inline_amount_focus_does_not_toggle_its_event() {
+    fn event_threshold_is_visible_on_first_visit_and_explicit_collapse_persists() {
         let mut form = Form::new();
         let model = RuleToggles::default();
+        form.find(&model, 1, Widget::Amount(0));
         assert!(
             form.click_widget(&model, 1, Widget::Header(Section::Events))
                 .is_empty()
         );
+        form.watch = Some(Widget::Amount(0));
+        for _ in 0..3 {
+            form.found = None;
+            assert!(form.frame(&model, 1, true, vec![]).is_none());
+            assert!(
+                form.found.is_none(),
+                "a repaint must not reopen the section"
+            );
+        }
+        assert!(
+            form.click_widget(&model, 1, Widget::Header(Section::Events))
+                .is_empty()
+        );
+        form.find(&model, 1, Widget::Amount(0));
+    }
+
+    #[test]
+    fn inline_amount_focus_does_not_toggle_its_event() {
+        let mut form = Form::new();
+        let model = RuleToggles::default();
         for idx in [0, 1] {
             assert!(form.click_widget(&model, 1, Widget::Amount(idx)).is_empty());
             let field = form.find(&model, 1, Widget::Amount(idx)).0;

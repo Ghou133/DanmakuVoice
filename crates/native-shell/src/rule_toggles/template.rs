@@ -265,8 +265,12 @@ pub(super) fn editor(
             reload = b.clicked();
         });
     }
-    let escape =
-        (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    // Escape closes a candidate list first. It is not a request to discard
+    // the template that was already typed before the composition began.
+    let escape = !draft.composing
+        && !ime_frame
+        && (r.has_focus() || r.lost_focus())
+        && ui.input(|i| i.focused && i.key_pressed(egui::Key::Escape));
     let pointer_used_tool =
         hovering_tool && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
     let mut out = None;
@@ -524,6 +528,34 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn cancelling_an_ime_candidate_does_not_discard_the_template_draft() {
+        let mut form = Form::new();
+        let source = "{message}";
+        let typed = "草稿：{message}";
+        form.type_text(source, 3, typed);
+        let preedit = |text: &str| {
+            Event::Ime(ImeEvent::Preedit {
+                text: text.to_owned(),
+                active_range_chars: None,
+            })
+        };
+        assert!(form.frame(source, 3, true, vec![preedit("候")]).is_none());
+        assert!(form.draft.as_ref().unwrap().composing);
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(
+            form.frame(source, 3, true, vec![preedit(""), escape])
+                .is_none()
+        );
+        assert_eq!(form.draft.as_ref().unwrap().text, typed);
+    }
+
     #[test]
     fn invalid_stale_busy_and_composing_templates_never_commit() {
         let source = "{message}";

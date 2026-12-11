@@ -1594,8 +1594,8 @@ impl Bridge {
             .horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new(tr(
-                        "这些一般不用动，改乱了可以一键恢复。",
-                        "You rarely need to change these. Reset them anytime.",
+                        "仅恢复播报规则，声音和读法不变。",
+                        "Reset rules only. Voices and saved readings are kept.",
                     ))
                     .weak()
                     .size(11.),
@@ -1630,7 +1630,7 @@ impl Bridge {
         let modal = egui::Modal::new("advanced-reset".into()).frame(frame).show(ui.ctx(), |ui| {
             ui.visuals_mut().override_text_color = Some(if night { egui::Color32::from_gray(244) } else { egui::Color32::from_rgb(42, 35, 64) });
             ui.set_width(352.);
-            ui.heading(tr("恢复高级设置的默认值？", "Reset advanced settings?"));
+            ui.heading(tr("恢复播报规则的默认值？", "Reset speech rules?"));
             ui.add_space(10.);
             ui.label(tr("播报消息、模板、关键词音效和礼物合并会恢复默认。声音和记住的读法会保留。",
                 "Reset message types, templates, keyword sounds and gift merging. Voices and saved readings are kept."));

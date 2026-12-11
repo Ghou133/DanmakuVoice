@@ -27,7 +27,7 @@ impl Page {
             Self::Obs => ("OBS", "OBS", "overlay"),
             Self::Readings => ("记住的读法", "Saved readings", "readings"),
             Self::General => ("通用", "General", "general"),
-            Self::Advanced => ("高级", "Advanced", "advanced"),
+            Self::Advanced => ("播报规则", "Speech rules", "speech rules"),
             Self::About => ("关于", "About", "about"),
         };
         (if english { en } else { zh }, subtitle)
@@ -356,18 +356,9 @@ impl App {
                     })
                     .inner;
                 self.rule_toggles_open = sounds_open;
-                let preference = ui
-                    .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
-                        settings::controls(ui, v, !b.pending)
-                    })
-                    .body_returned
-                    .flatten();
                 if let Some(edit) = edit {
                     b.edit_rule_toggle(edit, || sound_file::choose(frame));
-                } else if let Some(action) = preference {
-                    b.submit(action);
                 }
-                b.profile_clear_control(ui, english);
                 ui.add_space((top + height - ui.cursor().top() - 26.).max(12.));
                 b.advanced_reset_footer(ui, english);
             }
@@ -578,8 +569,14 @@ fn home(
             Page::Readings,
             tr("观众名字、词和表情", "Viewer names, words and emoticons"),
         ),
-        (Page::General, ""),
-        (Page::Advanced, ""),
+        (
+            Page::General,
+            tr("语言 · 备份 · 诊断", "Language · Backup · Diagnostics"),
+        ),
+        (
+            Page::Advanced,
+            tr("门槛 · 模板 · 音效", "Limits · Templates · Sounds"),
+        ),
     ] {
         let primary = !matches!(page, Page::General | Page::Advanced);
         if page == Page::General {
@@ -596,7 +593,7 @@ fn home(
         let color = if active { ink } else { muted };
         let c = r.left_center() + vec2(20., 0.);
         let left = r.left_center() + vec2(if primary { 56. } else { 0. }, 0.);
-        p.text(
+        let title_bounds = p.text(
             left + vec2(0., if primary { -10. } else { 0. }),
             Align2::LEFT_CENTER,
             title,
@@ -619,6 +616,23 @@ fn home(
                     galley,
                     detail_color,
                 );
+        }
+        if !primary {
+            // Keep the familiar six hit regions, but make the two destinations
+            // discoverable without opening them. Never draw over the title or arrow.
+            let hint = Rect::from_min_max(
+                pos2(title_bounds.right() + 10., r.top()),
+                pos2(r.right() - 22., r.bottom()),
+            );
+            if hint.is_positive() {
+                p.with_clip_rect(hint.intersect(ui.clip_rect())).text(
+                    hint.right_center(),
+                    Align2::RIGHT_CENTER,
+                    detail,
+                    FontId::proportional(12.),
+                    muted,
+                );
+            }
         }
         match page {
             Page::Room => {

@@ -400,7 +400,14 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         (624., drawer::Page::Advanced, "播报哪些消息"),
     ] {
         let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
-        for label in ["通用", "高级", "设置", "记住的读法"] {
+        for label in [
+            "通用",
+            "播报规则",
+            "门槛 · 模板 · 音效",
+            "语言 · 备份 · 诊断",
+            "设置",
+            "记住的读法",
+        ] {
             assert!(labels.iter().any(|s| s == label), "{labels:?}");
         }
         assert!(
@@ -412,6 +419,14 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
         assert_eq!(app.drawer_page, page);
         assert!(labels.iter().any(|s| s == content), "{page:?}: {labels:?}");
+        if page == drawer::Page::Advanced {
+            assert!(labels.iter().any(|s| s == "至少 ¥"), "{labels:?}");
+            assert!(
+                !labels
+                    .iter()
+                    .any(|s| matches!(s.as_str(), "档案数据" | "清除当前档案数据" | "外观与声音"))
+            );
+        }
         // The CSS Back button extends 8 points into the drawer padding.
         click_at(&mut app, 667., 89.);
         scene_frame(&mut app, &ctx, vec![]);
