@@ -10,9 +10,9 @@ use std::{
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
+    event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
     platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows},
-    window::WindowBuilder,
+    window::{Window, WindowBuilder},
 };
 
 type Cancelled = extern "system" fn(*mut c_void) -> bool;
@@ -57,7 +57,50 @@ fn show(
         .with_inner_size(LogicalSize::new(1040., 760.))
         .with_min_inner_size(LogicalSize::new(720., 560.))
         .build(&events)?;
-    let web = wry::WebViewBuilder::new_with_web_context(&mut browser)
+    let result = run_dialog(
+        &window,
+        &mut browser,
+        &mut events,
+        context,
+        cancelled,
+        confirmed,
+    );
+    // On Windows Tao's Window::drop posts a message to the creating thread.
+    // Returning that thread to the blocking pool without dispatching it leaves
+    // a visible window with no event loop, even after the UI reports cancel.
+    // Also run this path if WebView creation failed.
+    window.set_visible(false);
+    let id = window.id();
+    drop(window);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    events.run_return(|event, _, flow| {
+        *flow = if matches!(
+            event,
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Destroyed,
+                ..
+            } if window_id == id
+        ) || Instant::now() >= deadline
+        {
+            ControlFlow::Exit
+        } else {
+            ControlFlow::WaitUntil(deadline)
+        };
+    });
+    drop(browser);
+    result
+}
+
+fn run_dialog(
+    window: &Window,
+    browser: &mut wry::WebContext,
+    events: &mut EventLoop<()>,
+    context: *mut c_void,
+    cancelled: Cancelled,
+    confirmed: Confirmed,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    let web = wry::WebViewBuilder::new_with_web_context(browser)
         .with_url(policy::LOGIN_URL)
         .with_incognito(true)
         .with_devtools(false)
@@ -66,7 +109,7 @@ fn show(
         })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
-        .build(&window)?;
+        .build(window)?;
     let mut next = Instant::now() + Duration::from_millis(1200);
     let mut settling = false;
     let mut exit = 1;
@@ -114,7 +157,5 @@ fn show(
     });
     let _ = web.clear_all_browsing_data();
     drop(web);
-    drop(window);
-    drop(browser);
     Ok(exit)
 }
