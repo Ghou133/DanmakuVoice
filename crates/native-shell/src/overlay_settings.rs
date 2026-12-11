@@ -1,6 +1,7 @@
 use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
 mod native_window;
+mod spine;
 use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::Value;
@@ -25,6 +26,7 @@ pub struct OverlayView {
 struct PreviewFeed {
     rows: Vec<PreviewRow>,
     super_chat: Option<(i64, String, String)>,
+    ticket_duration_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +76,8 @@ impl PreviewFeed {
                         name
                     };
                     feed.super_chat = Some((at, label.into(), message.into()));
+                    feed.ticket_duration_ms =
+                        spine::ticket_duration(item["price"].as_f64().unwrap_or_default());
                 }
                 continue;
             }
@@ -1449,7 +1453,7 @@ fn paint_artwork(
     }
     if let Some((at, name, words)) = &feed.super_chat {
         let age = chrono::Utc::now().timestamp_millis().saturating_sub(*at);
-        if (0..14000).contains(&age) {
+        if (0..feed.ticket_duration_ms).contains(&age) {
             let top = stage.center_top() + vec2(0., stage.height() * 0.05);
             painter.text(
                 top,
@@ -1477,7 +1481,9 @@ fn paint_artwork(
             let origin = top + vec2(-galley.rect.center().x, 15. - galley.rect.top());
             painter.galley(origin, galley, gold);
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis((14000 - age) as u64));
+                .request_repaint_after(std::time::Duration::from_millis(
+                    (feed.ticket_duration_ms - age) as u64,
+                ));
         }
     }
     let tagline = if draft.tagline.is_empty() {

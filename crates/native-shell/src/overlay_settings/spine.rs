@@ -1,0 +1,414 @@
+//! Local playback turns for the transparent surface. The editor remains a
+//! five-row placement preview. The on-air spine follows the browser source's
+//! three-row rhythm, advancing from the shared replay rather than networking.
+use super::{OverlayNames, OverlaySettings, PreviewFeed};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+const BACKLOG: usize = 12;
+const ROWS: usize = 3;
+const WAIT_JOB_MS: u64 = 10_000;
+const READING_GAP_MS: u64 = 350;
+const STALE_MS: u64 = 30_000;
+
+pub(super) fn ticket_duration(price: f64) -> i64 {
+    match price.round() as u64 {
+        2000.. => 7_200_000,
+        1000.. => 3_600_000,
+        500.. => 1_800_000,
+        100.. => 300_000,
+        50.. => 120_000,
+        _ => 60_000,
+    }
+}
+
+fn visible(item: &Value, settings: &OverlaySettings) -> bool {
+    match item["kind"].as_str() {
+        Some("gift") => settings.show_gift,
+        Some("guard") => settings.show_guard,
+        Some("super_chat") => settings.show_super_chat,
+        _ => settings.show_danmaku,
+    }
+}
+
+fn matching_job(item: &Value, job: u64) -> bool {
+    item["job_id"].as_u64() == Some(job)
+}
+
+fn redact(item: &mut Value, names: OverlayNames) {
+    if names == OverlayNames::None || names == OverlayNames::Special && item["kind"] == "danmaku" {
+        item["name"] = Value::Null;
+    }
+}
+
+fn merge_key(item: &Value) -> Option<String> {
+    if item["kind"] != "danmaku" || !item["job_id"].is_null() {
+        return None;
+    }
+    let key = item["message"]
+        .as_str()?
+        .split_whitespace()
+        .collect::<String>()
+        .to_lowercase();
+    (!key.is_empty()).then_some(key)
+}
+
+#[derive(Default, Clone)]
+struct Clock {
+    job: Option<u64>,
+    peak: u64,
+    shown: f32,
+}
+
+impl Clock {
+    /// queued_ms is remaining audio, not total job duration. Do not jump to
+    /// completion at the first short packet or rewind as a new packet arrives.
+    fn observe(&mut self, job: u64, reading: &Value) -> f32 {
+        if self.job != Some(job) {
+            *self = Self {
+                job: Some(job),
+                ..Self::default()
+            };
+        }
+        let played = reading["played_ms"].as_u64().unwrap_or(0);
+        let queued = reading["queued_ms"].as_u64().unwrap_or(0);
+        self.peak = self.peak.max(queued);
+        let draining = self.peak >= 1200 && queued.saturating_add(250) < self.peak;
+        let minimum = if draining {
+            1
+        } else {
+            reading["chars"]
+                .as_u64()
+                .unwrap_or(1)
+                .saturating_mul(260)
+                .max(1200)
+        };
+        let total = played.saturating_add(queued).max(minimum);
+        let target = (played as f32 / total as f32).min(if draining { 0.995 } else { 0.97 });
+        self.shown = self.shown.max(target);
+        self.shown
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Spine {
+    key: Option<(String, u64)>,
+    latest: u64,
+    rows: VecDeque<Value>,
+    waiting: VecDeque<(u64, Value)>,
+    next_turn: u64,
+    clock: Clock,
+    ticket: Option<Value>,
+}
+
+impl Spine {
+    fn show(&mut self, item: Value) {
+        if self.rows.len() >= ROWS {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(item);
+    }
+
+    fn merge(&mut self, item: &Value) -> bool {
+        let Some(key) = merge_key(item) else {
+            return false;
+        };
+        let same = self
+            .rows
+            .iter_mut()
+            .chain(self.waiting.iter_mut().map(|(_, i)| i))
+            .find(|i| merge_key(i).as_ref() == Some(&key));
+        let Some(row) = same else {
+            return false;
+        };
+        row["count"] = Value::from(row["count"].as_u64().unwrap_or(1).saturating_add(1));
+        true
+    }
+
+    fn enqueue(&mut self, now: u64, item: Value) {
+        if self.waiting.len() >= BACKLOG {
+            let expendable = self
+                .waiting
+                .iter()
+                .position(|(_, i)| i["job_id"].is_null())
+                .unwrap_or(0);
+            self.waiting.remove(expendable);
+        }
+        self.waiting.push_back((now, item));
+    }
+
+    pub(super) fn frame(
+        &mut self,
+        replay: &Value,
+        settings: &OverlaySettings,
+        english: bool,
+        now: u64,
+        wall: i64,
+    ) -> PreviewFeed {
+        let session = replay["session"].as_u64().unwrap_or_default();
+        let key = (
+            replay["instance"].as_str().unwrap_or_default().to_owned(),
+            session,
+        );
+        let restore = self.key.as_ref() != Some(&key);
+        if restore {
+            *self = Self {
+                key: Some(key),
+                ..Default::default()
+            };
+        }
+        self.rows.retain(|i| visible(i, settings));
+        self.waiting
+            .retain(|(t, i)| visible(i, settings) && now.saturating_sub(*t) < STALE_MS);
+        for i in self
+            .rows
+            .iter_mut()
+            .chain(self.waiting.iter_mut().map(|(_, i)| i))
+        {
+            redact(i, settings.names);
+        }
+        let current = &replay["reading"];
+        let job = current["job_id"]
+            .as_u64()
+            .filter(|_| current["session"].as_u64().is_none_or(|s| s == session));
+        let mut reading_item = None;
+        for item in replay["items"].as_array().into_iter().flatten() {
+            if item["session"].as_u64().is_some_and(|s| s != session) {
+                continue;
+            }
+            let Some(seq) = item["seq"].as_u64() else {
+                continue;
+            };
+            let fresh = seq > self.latest;
+            self.latest = self.latest.max(seq);
+            if !visible(item, settings) {
+                continue;
+            }
+            if item["kind"] == "super_chat" {
+                if fresh && ticket_live(item, wall) {
+                    self.ticket = Some(item.clone());
+                }
+                continue;
+            }
+            // The hub may reintroduce the current audio item outside the
+            // twelve-row replay window, with a sequence older than latest.
+            if job.is_some_and(|j| matching_job(item, j)) {
+                reading_item = Some(item.clone());
+                continue;
+            }
+            if !fresh || (settings.merge_duplicates && self.merge(item)) {
+                continue;
+            }
+            let mut item = item.clone();
+            redact(&mut item, settings.names);
+            if restore {
+                self.show(item);
+            } else {
+                self.enqueue(now, item);
+            }
+        }
+        if self
+            .ticket
+            .as_ref()
+            .is_some_and(|i| !settings.show_super_chat || !ticket_live(i, wall))
+        {
+            self.ticket = None;
+        }
+        if let Some(ticket) = &mut self.ticket {
+            redact(ticket, settings.names);
+        }
+        let mut progress = None;
+        if let Some(job) = job {
+            if let Some(mut active) = reading_item {
+                // A delayed reading has priority over both display-only
+                // backlog and a turn still waiting for audio.
+                if self.clock.job != Some(job) || !self.rows.iter().any(|i| matching_job(i, job)) {
+                    let seq = active["seq"].as_u64().unwrap_or_default();
+                    self.waiting.retain(|(_, i)| {
+                        i["seq"].as_u64().is_some_and(|s| s > seq) && !matching_job(i, job)
+                    });
+                    self.rows.retain(|i| !matching_job(i, job));
+                    redact(&mut active, settings.names);
+                    self.show(active);
+                }
+            }
+            if self.rows.iter().any(|i| matching_job(i, job)) {
+                progress = Some(self.clock.observe(job, current));
+            }
+        }
+        if progress.is_none() {
+            if self.clock.job.take().is_some() {
+                self.next_turn = now.saturating_add(READING_GAP_MS);
+            }
+            if now >= self.next_turn
+                && let Some((_, item)) = self.waiting.pop_front()
+            {
+                let duration = if item["job_id"].is_number() {
+                    WAIT_JOB_MS
+                } else {
+                    let text = item["message"]
+                        .as_str()
+                        .or_else(|| item["gift"].as_str())
+                        .unwrap_or_default();
+                    (1000 + 120 * text.chars().take(22).count() as u64).clamp(1800, 3600)
+                };
+                self.show(item);
+                self.next_turn = now.saturating_add(duration);
+            }
+        }
+        let mut artwork = settings.clone();
+        // Spoken jobs are distinct even when the words match. Only combine
+        // display-only records in the queue, never again during projection.
+        artwork.merge_duplicates = false;
+        let items: Vec<_> = self.rows.iter().chain(self.ticket.iter()).collect();
+        let mut feed = PreviewFeed::read(&json!({"items":items}), &artwork, english);
+        if let Some(progress) = progress
+            && let Some(row) = feed.rows.last_mut()
+        {
+            row.reading = Some(progress);
+        }
+        feed
+    }
+}
+
+fn ticket_live(item: &Value, wall: i64) -> bool {
+    let duration = ticket_duration(item["price"].as_f64().unwrap_or_default());
+    item["at"]
+        .as_i64()
+        .is_some_and(|at| (0..duration).contains(&wall.saturating_sub(at)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn chat(seq: u64, text: &str) -> Value {
+        json!({"kind":"danmaku","seq":seq,"message":text,"name":"Lin","session":1})
+    }
+    fn job(seq: u64, id: u64, text: &str) -> Value {
+        let mut item = chat(seq, text);
+        item["job_id"] = json!(id);
+        item
+    }
+    fn snapshot(items: Vec<Value>) -> Value {
+        json!({"instance":"local","session":1,"items":items})
+    }
+    fn draw(spine: &mut Spine, data: &Value, t: u64) -> PreviewFeed {
+        spine.frame(data, &OverlaySettings::default(), true, t, t as i64)
+    }
+    #[test]
+    fn fresh_turns_wait_and_merge_only_unspoken_rows() {
+        let mut spine = Spine::default();
+        draw(&mut spine, &snapshot(vec![]), 0);
+        let data = snapshot(vec![
+            chat(1, "Hello"),
+            chat(2, "h ELLo"),
+            job(3, 8, "Hello"),
+            job(4, 9, "Hello"),
+        ]);
+        let feed = draw(&mut spine, &data, 0);
+        assert_eq!(feed.rows.len(), 1);
+        assert_eq!(feed.rows[0].count, 2);
+        assert_eq!(spine.waiting.len(), 2);
+        assert_eq!(draw(&mut spine, &data, 1799).rows.len(), 1);
+        assert_eq!(draw(&mut spine, &data, 1800).rows.len(), 2);
+        assert_eq!(draw(&mut spine, &data, 11_799).rows.len(), 2);
+        let feed = draw(&mut spine, &data, 11_800);
+        assert_eq!(feed.rows.len(), 3);
+        assert_eq!(feed.rows[0].count, 2);
+        assert_eq!(feed.rows[1].count, 1);
+        assert_eq!(feed.rows[2].count, 1);
+    }
+    #[test]
+    fn retained_audio_outranks_backlog_and_progress_cannot_run_backward() {
+        let mut spine = Spine::default();
+        let mut data = snapshot((1..=14).map(|i| chat(i, &format!("row{i}"))).collect());
+        assert_eq!(draw(&mut spine, &data, 0).rows.len(), 3);
+        data["items"] = json!([job(1, 9, "old job"), chat(15, "next")]);
+        data["reading"] = json!({"job_id":9,"played_ms":1000,"queued_ms":1500,"session":1});
+        let active = draw(&mut spine, &data, 10);
+        assert_eq!(active.rows.len(), 3);
+        assert_eq!(active.rows[2].text, "old job");
+        assert_eq!(active.rows[2].reading, Some(0.4));
+        data["reading"]["queued_ms"] = json!(3200);
+        assert_eq!(draw(&mut spine, &data, 100).rows[2].reading, Some(0.4));
+        data["reading"]["queued_ms"] = json!(100);
+        data["reading"]["played_ms"] = json!(2400);
+        assert_eq!(draw(&mut spine, &data, 200).rows[2].reading, Some(0.96));
+        data["reading"] = Value::Null;
+        assert_eq!(draw(&mut spine, &data, 250).rows[2].text, "old job");
+        assert_eq!(draw(&mut spine, &data, 599).rows[2].text, "old job");
+        assert_eq!(draw(&mut spine, &data, 600).rows[2].text, "next");
+    }
+    #[test]
+    fn session_change_erases_stale_jobs_tickets_and_queued_items() {
+        let mut spine = Spine::default();
+        draw(&mut spine, &snapshot(vec![]), 0);
+        let mut data = snapshot(vec![
+            job(1, 2, "first"),
+            chat(2, "queued"),
+            json!({"seq":3,"kind":"super_chat","message":"paid","at":0,"session":1}),
+        ]);
+        data["reading"] = json!({"job_id":2,"session":1});
+        let frame = draw(&mut spine, &data, 1);
+        assert!(frame.super_chat.is_some());
+        assert_eq!(spine.waiting.len(), 1);
+        data["session"] = json!(2);
+        let frame = draw(&mut spine, &data, 2);
+        assert!(frame.rows.is_empty() && frame.super_chat.is_none());
+        assert!(spine.waiting.is_empty());
+        assert!(spine.clock.job.is_none());
+    }
+    #[test]
+    fn source_filters_redact_retained_names_and_drop_disabled_rows() {
+        let mut spine = Spine::default();
+        let mut settings = OverlaySettings {
+            names: OverlayNames::All,
+            ..Default::default()
+        };
+        let data = snapshot(vec![
+            chat(1, "one"),
+            json!({"kind":"gift","name":"Ren","seq":2,"gift":"Gift"}),
+        ]);
+        let shown = spine.frame(&data, &settings, true, 0, 0);
+        assert_eq!(shown.rows[0].name, "Lin");
+        settings.names = OverlayNames::Special;
+        let hidden = spine.frame(&data, &settings, true, 1, 1);
+        assert!(hidden.rows[0].name.is_empty());
+        assert_eq!(hidden.rows[1].name, "Ren");
+        settings.names = OverlayNames::None;
+        settings.show_danmaku = false;
+        let hidden = spine.frame(&data, &settings, true, 2, 2);
+        assert_eq!(hidden.rows.len(), 1);
+        assert!(hidden.rows[0].name.is_empty());
+    }
+    #[test]
+    fn ticket_tiers_and_stale_backlog_match_the_browser_contract() {
+        for (price, seconds) in [
+            (0., 60),
+            (49., 60),
+            (50., 120),
+            (100., 300),
+            (500., 1800),
+            (1000., 3600),
+            (2000., 7200),
+        ] {
+            let mut spine = Spine::default();
+            let data = snapshot(vec![
+                json!({"seq":1,"kind":"super_chat","message":"paid","at":0,"price":price}),
+            ]);
+            assert!(
+                draw(&mut spine, &data, seconds * 1000 - 1)
+                    .super_chat
+                    .is_some()
+            );
+            assert!(draw(&mut spine, &data, seconds * 1000).super_chat.is_none());
+        }
+        let mut spine = Spine::default();
+        draw(&mut spine, &snapshot(vec![]), 0);
+        let data = snapshot((1..=70).map(|i| chat(i, &format!("m{i}"))).collect());
+        draw(&mut spine, &data, 1);
+        assert!(spine.waiting.len() <= BACKLOG);
+        draw(&mut spine, &data, STALE_MS + 1);
+        assert!(spine.waiting.is_empty());
+    }
+}

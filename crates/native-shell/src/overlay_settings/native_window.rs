@@ -1,6 +1,6 @@
 //! Independent native capture viewport. No page, OBS client or localhost
 //! service is needed to draw it. Only the artwork is included in the surface.
-use super::{NativeOverlaySource, OverlayView, PreviewFeed, paint_artwork};
+use super::{NativeOverlaySource, OverlayView, paint_artwork, spine::Spine};
 use eframe::egui::{self, Rect, ViewportBuilder, ViewportId, vec2};
 
 const TITLE: &str = "DanmakuVoice · Overlay";
@@ -45,7 +45,9 @@ impl OverlayView {
         source: &NativeOverlaySource,
         english: bool,
     ) {
+        let state_id = egui::Id::new("native-overlay-spine");
         if !source.is_open() || ctx.embed_viewports() {
+            ctx.data_mut(|data| data.remove::<Spine>(state_id));
             return;
         }
         let canvas = vec2(self.canvas[0], self.canvas[1]);
@@ -84,7 +86,12 @@ impl OverlayView {
             let available = ctx.content_rect();
             let ratio = (available.width() / canvas.x).min(available.height() / canvas.y);
             let stage = Rect::from_center_size(available.center(), canvas * ratio);
-            let feed = PreviewFeed::read(&replay, &settings, english);
+            let now_ms = (ui.input(|i| i.time) * 1000.) as u64;
+            let wall_ms = chrono::Utc::now().timestamp_millis();
+            let feed = ctx.data_mut(|data| {
+                data.get_temp_mut_or_default::<Spine>(state_id)
+                    .frame(&replay, &settings, english, now_ms, wall_ms)
+            });
             paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
             // Match the desktop feed cadence. Never rely on focus, pointer
             // activity or the root window continuing to paint.
@@ -118,7 +125,48 @@ mod tests {
             frame
         };
         assert!(!run_root().viewport_output.contains_key(&output_id()));
-        source.set_open(true);
+        // Drive the same bilingual settings control the user clicks, not
+        // just the underlying handle. It must not also enable the web source.
+        let click_toggle = |label: &str| {
+            let render = |events| {
+                let mut frame = ctx.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| toggle(ui, Some(&source), true),
+                );
+                frame.textures_delta.clear();
+                frame
+            };
+            let frame = render(vec![]);
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("visible window action");
+            for pressed in [true, false] {
+                let _ = render(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+        };
+        click_toggle("Open overlay window");
+        assert!(source.is_open());
+        click_toggle("Close overlay window");
+        assert!(!source.is_open());
+        click_toggle("Open overlay window");
         let root_frame = run_root();
         let viewport = &root_frame.viewport_output[&output_id()];
         let builder = &viewport.builder;
@@ -128,19 +176,23 @@ mod tests {
         assert_eq!(builder.decorations, Some(false));
         assert_eq!(builder.mouse_passthrough, Some(true));
         let repaint = viewport.viewport_ui_cb.clone().unwrap();
-        let run_child = || {
+        let run_child = |closing: bool| {
             let mut raw = RawInput {
                 viewport_id: output_id(),
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 720.))),
                 focused: false,
                 ..Default::default()
             };
-            raw.viewports.insert(output_id(), Default::default());
+            let mut window = egui::ViewportInfo::default();
+            if closing {
+                window.events.push(egui::ViewportEvent::Close);
+            }
+            raw.viewports.insert(output_id(), window);
             let mut frame = ctx.run_ui(raw, |ui| repaint(ui));
             frame.textures_delta.clear();
             frame
         };
-        let first = run_child();
+        let first = run_child(false);
         assert!(
             first
                 .shapes
@@ -169,7 +221,7 @@ mod tests {
             .as_str()
             .unwrap();
         // Use the very same child callback: the main window did not paint again.
-        let refreshed = run_child();
+        let refreshed = run_child(false);
         let labels = refreshed
             .shapes
             .iter()
@@ -183,7 +235,8 @@ mod tests {
         assert!(!labels.contains(&"Open overlay window"));
         assert!(!labels.iter().any(|s| s.contains("127.0.0.1")));
         assert!(!sample["overlay"]["running"].as_bool().unwrap());
-        source.set_open(false);
+        let _closed = run_child(true);
+        assert!(!source.is_open());
         assert!(!run_root().viewport_output.contains_key(&output_id()));
     }
 }
