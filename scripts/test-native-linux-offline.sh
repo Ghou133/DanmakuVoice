@@ -23,4 +23,14 @@ test_cmd=(cargo test --offline --locked)
     obs_settings::transport_tests::overlay_ \
     obs_settings::transport_tests::wide_readability_slider_ \
     obs_settings::transport_tests::retry_after_sqlite_failure_
+# Only local or simulated inputs. Never pass --include-ignored: this package
+# also has an opt-in live audience test. Run just the two offline comparators.
+engine=("${test_cmd[@]}" -p danmakuvoice-engine --features qa-fixtures --lib)
+"${engine[@]}" -- --test-threads=1 audio::tests:: ffmpeg::tests:: live::tests:: \
+    live_history::tests:: audience::tests:: bilibili::tests::stalled_room_ \
+    playback::tests::clip_only_message_plays_without_a_tts_connection \
+    playback::tests::managed_sound_plans_decode_their_frozen_pcm_after_replacement_and_removal
+"${engine[@]}" -- --ignored --exact --test-threads=1 \
+    ffmpeg::tests::matching_pcm_matches_shipped_ffmpeg_for_all_s16_values \
+    ffmpeg::tests::native_stereo_to_mono_matches_ffmpeg_after_gain_for_wav_and_raw_pcm
 echo 'Linux offline subset passed. Windows identity, actual IME, OBS capture and hardware remain unverified.'

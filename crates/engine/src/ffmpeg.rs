@@ -258,6 +258,13 @@ pub async fn play_tts(
             ]);
         }
     }
+    if pcm_format.is_some() {
+        // The WAV header has already been validated and stripped, or the
+        // stream explicitly declares s16le. Rate and channel count are known.
+        // Some decoders otherwise wait for more than half a second of PCM
+        // before producing any output. Leave encoded AAC probing untouched.
+        command.args(["-probesize", "32"]);
+    }
     command.args(["-i", "pipe:0"]);
     output_args(&mut command, output, playback.speed)?;
     command.stdin(Stdio::piped());
@@ -1248,26 +1255,37 @@ mod tests {
 
     #[tokio::test]
     async fn real_ffmpeg_begins_before_source_finishes() {
+        assert_first_pcm_before_eof(AudioEncoding::Wav, streaming_wav(), 44 + 24_000).await;
+    }
+
+    #[tokio::test]
+    async fn raw_pcm_at_non_default_speed_begins_before_source_finishes() {
+        assert_first_pcm_before_eof(
+            AudioEncoding::PcmS16Le {
+                sample_rate: 24_000,
+                channels: 1,
+            },
+            streaming_wav()[44..].to_vec(),
+            24_000,
+        )
+        .await;
+    }
+
+    async fn assert_first_pcm_before_eof(encoding: AudioEncoding, input: Vec<u8>, split: usize) {
         let Some(ffmpeg) = std::env::var_os("DANMAKUVOICE_TEST_FFMPEG") else {
             return;
         };
         let path = std::path::PathBuf::from(ffmpeg);
-        let input = streaming_wav();
-        let split = 44 + 24_000;
         let (first_tx, first_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
-        let stream = spawn_stream(
-            AudioEncoding::Wav,
-            &cancel,
-            move |sender, token| async move {
-                send_bytes(&sender, &token, &input[..split]).await;
-                let _ = first_tx.send(());
-                let _ = release_rx.await;
-                send_bytes(&sender, &token, &input[split..]).await;
-                Ok(())
-            },
-        );
+        let stream = spawn_stream(encoding, &cancel, move |sender, token| async move {
+            send_bytes(&sender, &token, &input[..split]).await;
+            let _ = first_tx.send(());
+            let _ = release_rx.await;
+            send_bytes(&sender, &token, &input[split..]).await;
+            Ok(())
+        });
         let writer = test_writer(48_000, 2, 400_000);
         writer.activate(7);
         let task_writer = writer.clone();
