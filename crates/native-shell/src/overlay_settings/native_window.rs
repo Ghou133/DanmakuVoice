@@ -1,0 +1,185 @@
+//! Independent native capture viewport. No page, OBS client or localhost
+//! service is needed to draw it. Only the artwork is included in the surface.
+use super::{NativeOverlaySource, OverlayView, PreviewFeed, paint_artwork};
+use eframe::egui::{self, Rect, ViewportBuilder, ViewportId, vec2};
+
+const TITLE: &str = "DanmakuVoice · Overlay";
+
+pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, english: bool) {
+    let Some(source) = source else { return };
+    let open = source.is_open();
+    let label = match (english, open) {
+        (false, false) => "打开透明窗",
+        (false, true) => "关闭透明窗",
+        (true, false) => "Open overlay window",
+        (true, true) => "Close overlay window",
+    };
+    let supported = !ui.ctx().embed_viewports();
+    let help = match (english, supported) {
+        (false, true) => "仅本次打开。OBS 窗口采集选择「DanmakuVoice · Overlay」。不自动添加来源。",
+        (false, false) => "当前环境不支持独立透明窗口。",
+        (true, true) => {
+            "For this session only. Choose DanmakuVoice · Overlay in OBS Window Capture. No source is added automatically."
+        }
+        (true, false) => "This environment does not support separate windows.",
+    };
+    if ui
+        .add_enabled(supported || open, egui::Button::new(label))
+        .on_hover_text(help)
+        .on_disabled_hover_text(help)
+        .clicked()
+    {
+        source.set_open(!open);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn output_id() -> ViewportId {
+    ViewportId::from_hash_of("danmakuvoice-native-overlay")
+}
+
+impl OverlayView {
+    pub(crate) fn output_window(
+        &self,
+        ctx: &egui::Context,
+        source: &NativeOverlaySource,
+        english: bool,
+    ) {
+        if !source.is_open() || ctx.embed_viewports() {
+            return;
+        }
+        let canvas = vec2(self.canvas[0], self.canvas[1]);
+        if !canvas.is_finite() || canvas.min_elem() <= 0. {
+            return;
+        }
+        // OBS canvas size is in physical pixels. Avoid runaway window sizes
+        // from unusual scene reports and preserve the aspect ratio throughout.
+        let limit = (4096. / canvas.max_elem()).min(1.);
+        let size = canvas * limit / ctx.pixels_per_point();
+        let source = source.clone();
+        let viewport = ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size(size)
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_has_shadow(false)
+            .with_active(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_mouse_passthrough(true);
+        ctx.show_viewport_deferred(output_id(), viewport, move |ui, class| {
+            let ctx = ui.ctx().clone();
+            if class != egui::ViewportClass::Deferred
+                || ctx.input(|i| i.viewport().close_requested())
+            {
+                source.set_open(false);
+                ctx.request_repaint_of(ViewportId::ROOT);
+                return;
+            }
+            let Some((mut settings, replay)) = source.frame() else {
+                // The worker may have closed between scheduling and painting.
+                ctx.request_repaint_of(ViewportId::ROOT);
+                return;
+            };
+            let available = ctx.content_rect();
+            let ratio = (available.width() / canvas.x).min(available.height() / canvas.y);
+            let stage = Rect::from_center_size(available.center(), canvas * ratio);
+            let feed = PreviewFeed::read(&replay, &settings, english);
+            paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
+            // Match the desktop feed cadence. Never rely on focus, pointer
+            // activity or the root window continuing to paint.
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use danmakuvoice::OfflinePreview;
+    use danmakuvoice::preview_obs::{OverlayAction, OverlaySettings};
+    use egui::{Context, RawInput, Shape};
+
+    #[tokio::test]
+    async fn output_is_transparent_nonactivating_and_refreshes_without_root_paint() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = OfflinePreview::open_account_profile(Some(root.path())).unwrap();
+        let source = profile.native_overlay_source().unwrap();
+        let snapshot = profile.snapshot_since(None).unwrap();
+        let overlay = OverlayView::read(&snapshot).unwrap();
+        let ctx = Context::default();
+        super::super::install_preview_test_fonts(&ctx);
+        ctx.set_embed_viewports(false);
+        let run_root = || {
+            ctx.run_ui(RawInput::default(), |ui| {
+                overlay.output_window(ui.ctx(), &source, true);
+            })
+        };
+        assert!(!run_root().viewport_output.contains_key(&output_id()));
+        source.set_open(true);
+        let root_frame = run_root();
+        let viewport = &root_frame.viewport_output[&output_id()];
+        let builder = &viewport.builder;
+        assert_eq!(builder.title.as_deref(), Some(TITLE));
+        assert_eq!(builder.transparent, Some(true));
+        assert_eq!(builder.active, Some(false));
+        assert_eq!(builder.decorations, Some(false));
+        assert_eq!(builder.mouse_passthrough, Some(true));
+        let repaint = viewport.viewport_ui_cb.clone().unwrap();
+        let run_child = || {
+            let mut raw = RawInput {
+                viewport_id: output_id(),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 720.))),
+                focused: false,
+                ..Default::default()
+            };
+            raw.viewports.insert(output_id(), Default::default());
+            ctx.run_ui(raw, |ui| repaint(ui))
+        };
+        let first = run_child();
+        assert!(
+            first
+                .shapes
+                .iter()
+                .all(|item| !matches!(item.shape, Shape::Rect(_)))
+        );
+        let settings = OverlaySettings {
+            title: "INDEPENDENT".into(),
+            ..Default::default()
+        };
+        let saved = profile
+            .overlay_action(
+                snapshot["config_revision"].as_u64().unwrap(),
+                OverlayAction::Save(settings),
+            )
+            .await
+            .unwrap();
+        let sample = profile
+            .overlay_action(
+                saved["config_revision"].as_u64().unwrap(),
+                OverlayAction::Sample(false),
+            )
+            .await
+            .unwrap();
+        let message = sample["overlay"]["preview"]["items"][0]["message"]
+            .as_str()
+            .unwrap();
+        // Use the very same child callback: the main window did not paint again.
+        let refreshed = run_child();
+        let labels = refreshed
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"INDEPENDENT"), "{labels:?}");
+        assert!(labels.contains(&message), "{labels:?}");
+        assert!(!labels.contains(&"Open overlay window"));
+        assert!(!labels.iter().any(|s| s.contains("127.0.0.1")));
+        assert!(!sample["overlay"]["running"].as_bool().unwrap());
+        source.set_open(false);
+        assert!(!run_root().viewport_output.contains_key(&output_id()));
+    }
+}

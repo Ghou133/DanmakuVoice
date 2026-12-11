@@ -1,4 +1,6 @@
 use crate::bridge::View;
+use danmakuvoice::preview_obs::NativeOverlaySource;
+mod native_window;
 use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::Value;
@@ -267,6 +269,7 @@ impl OverlayPane {
         ui: &mut egui::Ui,
         view: &View,
         enabled: bool,
+        output: Option<&NativeOverlaySource>,
     ) -> (bool, Option<OverlayAction>) {
         let tr = |zh, en| if view.english { en } else { zh };
         let saved = &view.overlay;
@@ -277,8 +280,15 @@ impl OverlayPane {
                 revision == view.revision
                     && ui.ctx().cumulative_frame_nr().saturating_sub(frame) <= 1
             });
-            if connected || ui.button(tr("网页叠加层", "Web overlay")).clicked() {
+            if connected {
                 self.open(view);
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("网页叠加层", "Web overlay")).clicked() {
+                        self.open(view);
+                    }
+                    native_window::toggle(ui, output, view.english);
+                });
             }
             return (self.draft.is_some(), None);
         };
@@ -351,7 +361,7 @@ impl OverlayPane {
                 if !self.advanced {
                     let settled = enabled && self.canvas_edit.settled();
                     ui.add_space((heading_space - 56.).max(0.));
-                    match binding_row(ui, view, settled, *draft == saved.settings) {
+                    match binding_row(ui, view, settled, *draft == saved.settings, output) {
                         Some(HeaderAction::Back) => leave_preview = true,
                         Some(HeaderAction::Add) => action = Some(OverlayAction::Add),
                         None => {}
@@ -426,6 +436,7 @@ impl OverlayPane {
                     self.advanced = !self.advanced;
                 }
                 if self.advanced {
+                    native_window::toggle(ui, output, view.english);
                     ui.add_enabled_ui(enabled, |ui| {
                         ui.checkbox(
                             &mut draft.enabled,
@@ -485,6 +496,24 @@ impl OverlayPane {
                                 ui.selectable_value(&mut draft.names, mode, label);
                             }
                         });
+                        if !saved.running && output.is_some_and(NativeOverlaySource::is_open) {
+                            ui.horizontal_wrapped(|ui| {
+                                for (paid, label) in [
+                                    (false, tr("预览弹幕", "Preview chat")),
+                                    (true, tr("预览醒目留言", "Preview Super Chat")),
+                                ] {
+                                    if ui
+                                        .add_enabled(
+                                            *draft == saved.settings,
+                                            egui::Button::new(label),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(OverlayAction::Sample(paid));
+                                    }
+                                }
+                            });
+                        }
                         ui.add_enabled_ui(saved.running, |ui| {
                             if ui
                                 .add_enabled(
@@ -614,6 +643,7 @@ fn binding_row(
     view: &View,
     settled: bool,
     saved_draft: bool,
+    output: Option<&NativeOverlaySource>,
 ) -> Option<HeaderAction> {
     let saved = &view.overlay;
     let tr = |zh, en| if view.english { en } else { zh };
@@ -690,6 +720,7 @@ fn binding_row(
                 "OBS is on another computer; it connects whenever it is running",
             )
         };
+        native_window::toggle(ui, output, view.english);
         let action_width = if !bound { 127. } else { 0. };
         let width = (ui.available_width() - action_width - 10.).max(1.);
         ui.allocate_ui_with_layout(
@@ -1088,9 +1119,25 @@ fn placement_editor(
         egui::Sense::hover(),
     );
     let stage = egui::Rect::from_center_size(row.center(), size);
-    let painter = ui.painter().with_clip_rect(stage.intersect(ui.clip_rect()));
     paint_landscape(ui, stage, canvas.x / canvas.y, &mut edit.landscape);
-    let design = (canvas.x / 1920.).min(canvas.y / 1080.) * ratio;
+    paint_artwork(ui, draft, feed, stage, ratio, Some(edit));
+}
+
+/// Use exactly the same layout for the editor and the native capture surface.
+/// Only an editor owns hit regions, selection handles and a mutable draft.
+fn paint_artwork(
+    ui: &mut egui::Ui,
+    draft: &mut OverlaySettings,
+    feed: &PreviewFeed,
+    stage: Rect,
+    ratio: f32,
+    edit: Option<&mut CanvasEdit>,
+) {
+    if !stage.is_positive() || !ratio.is_finite() || ratio <= 0. {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(stage.intersect(ui.clip_rect()));
+    let design = (stage.width() / 1920.).min(stage.height() / 1080.);
     let unit = design * draft.scale;
     let lines: Vec<_> = feed
         .rows
@@ -1168,72 +1215,75 @@ fn placement_editor(
         origin + egui::vec2(draft.offset_x as f32, draft.offset_y as f32) * ratio,
         size,
     );
-    if edit
-        .gesture
-        .as_ref()
-        .is_some_and(|g| g.moved && !g.resizing)
-        && ui.input(|i| i.pointer.primary_down())
-    {
-        let guide = Stroke::new(1., Color32::from_rgba_unmultiplied(242, 167, 195, 153));
-        if draft.offset_x == 0 {
-            let x = if at_right {
-                block.right()
-            } else {
-                block.left()
-            };
-            painter.extend(egui::Shape::dashed_line(
-                &[pos2(x, stage.top()), pos2(x, stage.bottom())],
-                guide,
-                3.,
-                3.,
-            ));
+    let controls = edit.map(|edit| {
+        if edit
+            .gesture
+            .as_ref()
+            .is_some_and(|g| g.moved && !g.resizing)
+            && ui.input(|i| i.pointer.primary_down())
+        {
+            let guide = Stroke::new(1., Color32::from_rgba_unmultiplied(242, 167, 195, 153));
+            if draft.offset_x == 0 {
+                let x = if at_right {
+                    block.right()
+                } else {
+                    block.left()
+                };
+                painter.extend(egui::Shape::dashed_line(
+                    &[pos2(x, stage.top()), pos2(x, stage.bottom())],
+                    guide,
+                    3.,
+                    3.,
+                ));
+            }
+            if draft.offset_y == 0 {
+                let y = if at_bottom {
+                    block.bottom()
+                } else {
+                    block.top()
+                };
+                painter.extend(egui::Shape::dashed_line(
+                    &[pos2(stage.left(), y), pos2(stage.right(), y)],
+                    guide,
+                    3.,
+                    3.,
+                ));
+            }
         }
-        if draft.offset_y == 0 {
-            let y = if at_bottom {
-                block.bottom()
-            } else {
-                block.top()
-            };
-            painter.extend(egui::Shape::dashed_line(
-                &[pos2(stage.left(), y), pos2(stage.right(), y)],
-                guide,
-                3.,
-                3.,
-            ));
-        }
-    }
-    let response = ui.interact(
-        stage.intersect(block.expand(8.)),
-        ui.id().with("overlay-block"),
-        egui::Sense::click_and_drag(),
-    );
-    let handle = Rect::from_center_size(block.max + vec2(8., 8.), vec2(20., 20.));
-    let resize = ui
-        .interact(
-            stage.intersect(handle),
-            ui.id().with("overlay-scale"),
+        let response = ui.interact(
+            stage.intersect(block.expand(8.)),
+            ui.id().with("overlay-block"),
             egui::Sense::click_and_drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-    if ui.input(|i| i.pointer.primary_pressed()) {
-        if resize.is_pointer_button_down_on() {
-            resize.request_focus();
-        } else if response.is_pointer_button_down_on() {
-            response.request_focus();
+        );
+        let handle = Rect::from_center_size(block.max + vec2(8., 8.), vec2(20., 20.));
+        let resize = ui
+            .interact(
+                stage.intersect(handle),
+                ui.id().with("overlay-scale"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            if resize.is_pointer_button_down_on() {
+                resize.request_focus();
+            } else if response.is_pointer_button_down_on() {
+                response.request_focus();
+            }
         }
-    }
-    let outline = if response.has_focus() || resize.has_focus() {
-        egui::Color32::from_rgb(200, 182, 240)
-    } else {
-        egui::Color32::from_white_alpha(115)
-    };
-    painter.rect_stroke(
-        block.expand(8.),
-        10.,
-        egui::Stroke::new(1., outline),
-        egui::StrokeKind::Inside,
-    );
+        let outline = if response.has_focus() || resize.has_focus() {
+            egui::Color32::from_rgb(200, 182, 240)
+        } else {
+            egui::Color32::from_white_alpha(115)
+        };
+        painter.rect_stroke(
+            block.expand(8.),
+            10.,
+            egui::Stroke::new(1., outline),
+            egui::StrokeKind::Inside,
+        );
 
+        (edit, response, resize, handle)
+    });
     let shade = Rect::from_min_max(
         block.min + vec2(if at_right { 60. } else { -240. }, -180.) * unit,
         block.max + vec2(if at_right { 240. } else { -60. }, 180.) * unit,
@@ -1440,9 +1490,9 @@ fn placement_editor(
         (true, at(32.), draft.title.as_str()),
         (false, at(102.) + vec2(dir * 124. * unit, 0.), tagline),
     ] {
-        if edit
-            .text
+        if controls
             .as_ref()
+            .and_then(|(edit, ..)| edit.text.as_ref())
             .is_some_and(|(active, _)| *active == title)
         {
             continue;
@@ -1469,6 +1519,9 @@ fn placement_editor(
         let galley = clipped.layout_job(job);
         let text_rect = align.anchor_size(at, galley.size());
         clipped.galley(text_rect.min, galley, ink);
+        let Some((_, response, _, _)) = &controls else {
+            continue;
+        };
         let target = ui.interact(
             text_rect.intersect(stage),
             response.id.with(title),
@@ -1484,6 +1537,9 @@ fn placement_editor(
             begin = Some(title);
         }
     }
+    let Some((edit, response, resize, handle)) = controls else {
+        return;
+    };
     painter.circle_filled(handle.center(), 10., Color32::from_white_alpha(41));
     painter.circle_filled(handle.center(), 6., Color32::WHITE);
     if let Some(title) = begin {

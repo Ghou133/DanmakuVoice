@@ -979,7 +979,19 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        // Glow uses the same clear color for every viewport. The opaque
+        // main window paints its lake; the capture window must retain alpha.
+        [0.; 4]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // logic can run even when the main window has no visible ui pass.
+        if !self.exit_authorized
+            && let Some(bridge) = &self.bridge
+        {
+            bridge.output_window(ctx);
+        }
         let active =
             ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
         self.reduced = self.motion.refresh(active, motion::read);

@@ -1,5 +1,11 @@
 # 唯一进度记录
 
+## 原生透明输出窗口 · 第 4 批
+
+在「设置 → OBS 叠加层」主动点「打开透明窗」。每次进入应用默认关闭；OBS 侧手动选择名为 DanmakuVoice · Overlay 的窗口，既有网页来源仍可单独使用。透明子窗从同一个数据源独立重绘，共用摆放、缩放、历史、文字、朗读进度和暗角，不在输出中画编辑底图、热区和拖动把手。不自动添加 OBS 来源，不启动网页监听。
+
+Windows GNU 目标的 native-shell 测试编译检查通过；透明子窗的无主窗更新模拟刚写入，尚待实际运行。实机透明度、Windows DPI、主窗最小化及 OBS 采集能否连续显示未验，不能把 API 标志当成出画证据。下一项：`cargo test --offline --locked -p danmakuvoice-native --features qa-fixtures,native-receive-trial -- overlay_settings:: --test-threads=1`。
+
 ## 原生 OBS 输出数据源 · 第 3 批
 
 新增独立的进程内显示句柄。只有主动开启时才从共享事件与朗读状态取帧，不依赖网页服务；不携带网页地址、实际端口或令牌，不持有档案生命周期。画面和加载的数据在同一把锁下取得，清空房间时直接清空输出。临时档案测试 `app::preview_obs::tests::native_overlay_is_opt_in_listener_free_and_drops_with_the_profile` 通过，验证关闭网页服务、发送合成消息、清空和重开。下一步接原生透明子窗、普通设置开关以及绘制与关闭回归。

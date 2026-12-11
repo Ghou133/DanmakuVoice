@@ -292,6 +292,7 @@ enum Reply {
     History(crate::history::HistoryReply),
 }
 pub struct Bridge {
+    output_source: Arc<std::sync::OnceLock<danmakuvoice::preview_obs::NativeOverlaySource>>,
     pub version_row: crate::version_row::VersionRow,
     pub fish: Option<crate::fish_form::Form>,
     pub chat: crate::chat::Composer,
@@ -556,6 +557,8 @@ impl Bridge {
             .unzip();
         let account_changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let changed = account_changed.clone();
+        let output_source = Arc::new(std::sync::OnceLock::new());
+        let output_handle = output_source.clone();
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -579,6 +582,9 @@ impl Bridge {
                 }
             };
             let overlay_feed = if account {
+                if let Some(source) = controller.native_overlay_source() {
+                    let _ = output_handle.set(source);
+                }
                 runtime.block_on(controller.start_native_overlay())
             } else {
                 None
@@ -1026,7 +1032,9 @@ impl Bridge {
             }
         });
         *cleanup.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
-        Self::connected(version_row, tx, login, account_changed, result, stop)
+        let mut bridge = Self::connected(version_row, tx, login, account_changed, result, stop);
+        bridge.output_source = output_source;
+        bridge
     }
 
     fn connected(
@@ -1073,6 +1081,7 @@ impl Bridge {
             lake_editor: None,
             console_pane: Default::default(),
             overlay_pane: Default::default(),
+            output_source: Default::default(),
             obs_reply: None,
             diagnostics: Default::default(),
             restore_reply: None,
@@ -1852,12 +1861,20 @@ impl Bridge {
         }
     }
 
+    pub(crate) fn output_window(&self, ctx: &eframe::egui::Context) {
+        if let (Some(source), Some(view)) = (self.output_source.get(), &self.view) {
+            view.overlay.output_window(ctx, source, view.english);
+        }
+    }
+
     pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
         let Some(view) = &self.view else { return false };
         if self.login.is_none() {
             return false;
         }
-        let (open, action) = self.overlay_pane.show(ui, view, !self.pending);
+        let (open, action) =
+            self.overlay_pane
+                .show(ui, view, !self.pending, self.output_source.get());
         if let Some(action) = action {
             self.queue_change(Command::Overlay(view.revision, action));
         }
@@ -2174,6 +2191,9 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        if let Some(output) = self.output_source.get() {
+            output.set_open(false);
+        }
         if let Some(cancel) = &self.lake_cancel {
             cancel.cancel();
         }
