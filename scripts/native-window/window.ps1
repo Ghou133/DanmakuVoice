@@ -38,6 +38,13 @@ public static class LakeWin {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr awareness);
     [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint what);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint what);
+    [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,uint attr,out int value,int size);
+    public static int Cloaked(IntPtr h) {
+        if (DwmGetWindowAttribute(h,14,out int value,4)<0) throw new Exception("Cloak state unavailable");
+        return value;
+    }
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd,IntPtr dc,uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Box r);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Location l);

@@ -5,6 +5,10 @@ use eframe::egui::{self, Rect, ViewportBuilder, ViewportId, vec2};
 
 const TITLE: &str = "DanmakuVoice · Overlay";
 
+#[cfg(all(windows, not(test)))]
+#[path = "capture_window.rs"]
+mod capture_window;
+
 pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, english: bool) {
     let Some(source) = source else { return };
     let open = source.is_open();
@@ -29,8 +33,24 @@ pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, en
         .on_disabled_hover_text(help)
         .clicked()
     {
+        ui.ctx()
+            .data_mut(|d| d.remove::<bool>(egui::Id::new("native-output-error")));
         source.set_open(!open);
         ui.ctx().request_repaint();
+    }
+    if ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::new("native-output-error")))
+        .is_some()
+    {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            if english {
+                "Could not create the capture window. Try again."
+            } else {
+                "透明窗创建失败，请重试。"
+            },
+        );
     }
 }
 
@@ -48,6 +68,8 @@ impl OverlayView {
         let state_id = egui::Id::new("native-overlay-spine");
         if !source.is_open() || ctx.embed_viewports() {
             ctx.data_mut(|data| data.remove::<Spine>(state_id));
+            #[cfg(all(windows, not(test)))]
+            capture_window::forget(ctx);
             return;
         }
         let canvas = vec2(self.canvas[0], self.canvas[1]);
@@ -69,11 +91,24 @@ impl OverlayView {
             .with_resizable(false)
             .with_taskbar(false)
             .with_mouse_passthrough(true);
+        // First paint installs the owner and non-activation style before
+        // showing the surface. Never flash a full canvas across the desktop.
+        #[cfg(all(windows, not(test)))]
+        let viewport = viewport
+            .with_visible(false)
+            .with_position(capture_window::origin());
         ctx.show_viewport_deferred(output_id(), viewport, move |ui, class| {
             let ctx = ui.ctx().clone();
             if class != egui::ViewportClass::Deferred
                 || ctx.input(|i| i.viewport().close_requested())
             {
+                source.set_open(false);
+                ctx.request_repaint_of(ViewportId::ROOT);
+                return;
+            }
+            #[cfg(all(windows, not(test)))]
+            if !capture_window::present(&ctx) {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("native-output-error"), true));
                 source.set_open(false);
                 ctx.request_repaint_of(ViewportId::ROOT);
                 return;

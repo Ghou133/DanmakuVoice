@@ -581,10 +581,10 @@ impl Bridge {
                     return;
                 }
             };
+            if let Some(source) = controller.native_overlay_source() {
+                let _ = output_handle.set(source);
+            }
             let overlay_feed = if account {
-                if let Some(source) = controller.native_overlay_source() {
-                    let _ = output_handle.set(source);
-                }
                 runtime.block_on(controller.start_native_overlay())
             } else {
                 None
@@ -1869,9 +1869,6 @@ impl Bridge {
 
     pub fn show_overlay(&mut self, ui: &mut eframe::egui::Ui) -> bool {
         let Some(view) = &self.view else { return false };
-        if self.login.is_none() {
-            return false;
-        }
         let (open, action) =
             self.overlay_pane
                 .show(ui, view, !self.pending, self.output_source.get());

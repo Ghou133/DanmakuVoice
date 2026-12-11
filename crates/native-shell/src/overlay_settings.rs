@@ -277,6 +277,7 @@ impl OverlayPane {
     ) -> (bool, Option<OverlayAction>) {
         let tr = |zh, en| if view.english { en } else { zh };
         let saved = &view.overlay;
+        let web = output.is_none_or(NativeOverlaySource::web_controls_available);
         let Some((rev, draft)) = &mut self.draft else {
             let transition = ui
                 .data_mut(|d| d.remove_temp::<(u64, u64)>(egui::Id::new("obs-connected-preview")));
@@ -288,7 +289,12 @@ impl OverlayPane {
                 self.open(view);
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr("网页叠加层", "Web overlay")).clicked() {
+                    let label = if web {
+                        tr("网页叠加层", "Web overlay")
+                    } else {
+                        tr("画面预览", "Preview")
+                    };
+                    if ui.button(label).clicked() {
                         self.open(view);
                     }
                     native_window::toggle(ui, output, view.english);
@@ -425,7 +431,7 @@ impl OverlayPane {
                     self.canvas_edit.save_appearance |= vignette.changed() || history.changed();
                     if ui
                         .add_enabled(
-                            *draft == saved.settings,
+                            web && *draft == saved.settings,
                             egui::Button::new(tr("添加到 OBS", "Add to OBS")),
                         )
                         .clicked()
@@ -442,10 +448,12 @@ impl OverlayPane {
                 if self.advanced {
                     native_window::toggle(ui, output, view.english);
                     ui.add_enabled_ui(enabled, |ui| {
-                        ui.checkbox(
-                            &mut draft.enabled,
-                            tr("启用网页叠加层", "Enable web overlay"),
-                        );
+                        if web {
+                            ui.checkbox(
+                                &mut draft.enabled,
+                                tr("启用网页叠加层", "Enable web overlay"),
+                            );
+                        }
                         ui.label(tr("主标题", "Title"));
                         ui.text_edit_singleline(&mut draft.title);
                         ui.label(tr("副标题", "Subtitle"));
@@ -518,7 +526,7 @@ impl OverlayPane {
                                 }
                             });
                         }
-                        ui.add_enabled_ui(saved.running, |ui| {
+                        ui.add_enabled_ui(web && saved.running, |ui| {
                             if ui
                                 .add_enabled(
                                     draft.title != saved.settings.title && {
@@ -573,7 +581,7 @@ impl OverlayPane {
                 ui.add_enabled_ui(enabled, |ui| {
                     if ui
                         .add_enabled(
-                            *draft != saved.settings || draft.enabled && !saved.running,
+                            *draft != saved.settings || web && draft.enabled && !saved.running,
                             egui::Button::new(tr("保存叠加层设置", "Save overlay settings")),
                         )
                         .clicked()

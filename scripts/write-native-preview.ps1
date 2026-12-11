@@ -56,18 +56,20 @@ if ($QaFixtures) {
     $stamp['nativeReceiveTrialBoundary'] = 'Fresh temporary profile. Explicit sign-in contacts Bilibili for QR sign-in and own-room verification. A separate Start Receive action enables read-only reception only in that verified room. No existing profile, TTS, audio output, OBS, chat sending, moderation, or broadcast controls. Local cleanup is not service logout.'
 } else {
     $normalLauncher = '启动弹幕语音.cmd'
-    @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --account-profile') |
+    @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe"') |
         Set-Content -LiteralPath (Join-Path $output $normalLauncher) -Encoding ascii
     $stamp['normalLauncher'] = $normalLauncher
     $launcher = '使用独立配置.cmd'
-    @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --local-profile') |
+    @('@echo off', 'if not exist "%~dp0Offline\" mkdir "%~dp0Offline" || exit /b 1', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --local-profile "%~dp0Offline"') |
         Set-Content -LiteralPath (Join-Path $output $launcher) -Encoding ascii
     $accountLauncher = '打开账号引导.cmd'
-    @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --account-profile --setup') |
+    @('@echo off', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --account-profile "%~dp0." --setup') |
         Set-Content -LiteralPath (Join-Path $output $accountLauncher) -Encoding ascii
     $stamp['accountProfileLauncher'] = $accountLauncher
     $stamp['localProfileLauncher'] = $launcher
-    $stamp['localProfileSetupRun'] = 'DanmakuVoice-native-preview.exe --local-profile --setup'
+    $stamp['portableProfile'] = 'DanmakuVoice-native-internal'
+    $stamp['offlineProfile'] = 'Offline\DanmakuVoice-native-internal'
+    $stamp['portableRun'] = 'DanmakuVoice-native-preview.exe'
 }
 $stamp | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preview.json') -Encoding utf8NoBOM
 [PSCustomObject]$stamp

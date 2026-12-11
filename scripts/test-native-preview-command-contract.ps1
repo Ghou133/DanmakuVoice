@@ -26,7 +26,7 @@ $kinds = @{
 }
 $commands = @{ offlineRun = "$exe --offline-engine" }
 switch ($ExpectedMode) {
-    Plain { $commands.Add('localProfileSetupRun', "$exe --local-profile --setup") }
+    Plain { $commands.Add('portableRun', $exe) }
     Receive {
         $commands.Add('qaCoreFlowRun', "$exe --qa-core-flow")
         $commands.Add('qaControllerLoginRun', "$exe --qa-controller-login")
@@ -64,6 +64,25 @@ try {
     }
 } finally { $document.Dispose() }
 $stamp = $manifestText | ConvertFrom-Json -AsHashtable
+if ($ExpectedMode -eq 'Plain') {
+    if ($stamp.portableProfile -cne 'DanmakuVoice-native-internal' -or
+        $stamp.offlineProfile -cne 'Offline\DanmakuVoice-native-internal') {throw 'Wrong portable profile layout.'}
+    $launchers = @{
+        normalLauncher = @('启动弹幕语音.cmd', 'start "" "%~dp0DanmakuVoice-native-preview.exe"')
+        accountProfileLauncher = @('打开账号引导.cmd', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --account-profile "%~dp0." --setup')
+        localProfileLauncher = @('使用独立配置.cmd', 'if not exist "%~dp0Offline\" mkdir "%~dp0Offline" || exit /b 1', 'start "" "%~dp0DanmakuVoice-native-preview.exe" --local-profile "%~dp0Offline"')
+    }
+    foreach ($key in $launchers.Keys) {
+        $name, $lines = $launchers[$key]
+        if ($stamp[$key] -cne $name) { throw 'Wrong launcher name.' }
+        $launcher = Get-Item -Force -LiteralPath (Join-Path $root.FullName $name)
+        if ($launcher -isnot [IO.FileInfo] -or $launcher.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $launcher.Length -gt 1KB -or
+            [IO.File]::ReadAllText($launcher.FullName,$decoder) -cne ((@('@echo off')+@($lines)+@('')) -join [Environment]::NewLine)) {
+            throw "Wrong portable launcher $name"
+        }
+    }
+}
 if ($stamp -isnot [Collections.IDictionary] -or $stamp.kind -cne $kinds[$ExpectedMode] -or
     $stamp.distribution -cne 'Local development use only. License/source and Store gates audited separately.') {
     throw 'Unexpected preview mode or distribution label.'

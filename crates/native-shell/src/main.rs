@@ -1,6 +1,5 @@
-//! The default native candidate stays offline and does not open the old
-//! profile. Separate opt-in trials use fresh profiles, without chat sending,
-//! speech or OBS.
+//! The portable desktop uses its own marked directory beside the executable.
+//! Empty profiles start without a connection. Opt-in trials stay separate.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod about;
 mod audience;
@@ -195,13 +194,20 @@ impl Options {
                 ..Default::default()
             });
         }
-        let first_run = args.peek().is_none();
-        let mut res = Self {
-            tray: first_run,
-            setup: first_run,
-            engine: first_run,
-            ..Self::default()
-        };
+        if args.peek().is_none() {
+            // Double-click and the ordinary launcher must agree even if the
+            // process was started with an unrelated working directory.
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            let parent = executable.parent().ok_or("找不到便携目录")?;
+            return Ok(Self {
+                engine: true,
+                tray: true,
+                account_profile: true,
+                local_profile: Some(ProfileHome::Directory(parent.to_owned())),
+                ..Self::default()
+            });
+        }
+        let mut res = Self::default();
 
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -1095,6 +1101,13 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // With an independent capture viewport open, eframe can still call
+        // root ui() for the tiny iconic Win32 client (even 157 x 25 points).
+        // A settings sheet below the 40-point title bar cannot be laid out.
+        // Keep the controller, tray and output viewport alive in logic().
+        if ctx.content_rect().height() <= 40. {
+            return;
+        }
         self.motion.apply_to_widgets(&ctx, self.reduced);
         if self.exit_authorized {
             return;
@@ -4364,20 +4377,28 @@ mod fixture_arguments {
             selected.local_profile,
             Some(crate::ProfileHome::UserLocal)
         ));
-        assert!(!parse(&[]).unwrap().account_profile);
+        let portable = parse(&[]).unwrap();
+        assert!(portable.account_profile && portable.engine && portable.tray);
+        assert!(matches!(
+            portable.local_profile,
+            Some(crate::ProfileHome::Directory(path))
+                if path == std::env::current_exe().unwrap().parent().unwrap()
+        ));
         assert!(!parse(&["--local-profile"]).unwrap().account_profile);
         assert!(parse(&["--account-profile", "--capture", "scan.png"]).is_err());
     }
 
     #[test]
-    fn double_click_starts_the_empty_profile_and_welcome_without_a_trial_or_fixture() {
+    fn double_click_resumes_welcome_from_the_profile_without_a_trial_or_fixture() {
         for args in [
             &[][..],
             &["--setup"][..],
             &["--setup", "--offline-engine"][..],
         ] {
             let options = parse(args).unwrap();
-            assert!(options.engine && options.setup);
+            assert!(options.engine);
+            assert_eq!(options.setup, !args.is_empty());
+            assert_eq!(options.local_profile.is_some(), args.is_empty());
             assert!(
                 !options.fixture
                     && !options.synthetic_feed

@@ -1,5 +1,9 @@
 # 唯一进度记录
 
+## 便携入口与主播不可见的采集窗
+
+无参数和普通启动器共用 EXE 旁的标记档案。附加离线入口使用单独的 Offline 子目录，均不接触已安装配置。独立采集窗的所有者、分层重定向和透明边沿见 [测试记录与复跑方法](docs/NATIVE-CAPTURE-WINDOW.md)。全新构建目录 `phase` 的静态 MSVC Release 从无参数、显式空账号、独立离线、临时离线四个入口各通过两次开关及主窗最小化、进托盘时的实窗采集。16 次 Windows Graphics Capture 均为 1920×1080，空角无杂色、无非预乘边线，采集窗口从未在这些观测点成为前台。无参数重开没有自动重开透明窗。见 `overlay3/{Direct,Account,Offline,Temporary}`。仅覆盖 Windows 接口，OBS 软件和游戏未运行。17 项定向测试与原生壳、桌面核心严格 Clippy 通过。旧归档与当前树共用编译目录导致的旧依赖报错记录在 `overlay2.log`，切换到新目录后通过。
+
 ## Windows x64 MSVC 内部版 · 接手与授权窗
 
 在干净的 `next/native-rust@afcc1c7` 继续，`main@ff2747b` 只读。证据根目录 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。静态 CRT Release 来自 Git 归档与独立构建目录。空档案普通窗口通过前后台焦点、选区、最小化还原和返回湖面（`base/focus-7`），前六轮未获测试前台的原始记录仍保留。中文输入法布局下的定向键消息只打出字母，不能计作候选窗通过。安全本地组合复跑 392 通过、2 忽略，见 `safe-base/result.json`。首轮六场景单次计数见 `base/idle-1`，尚非优化结论。

@@ -12,22 +12,29 @@ pub use danmakuvoice_engine::storage::{OverlayCorner, OverlayNames, OverlaySetti
 /// Narrow, non-owning output handle. No application lock, database, address,
 /// or ability to start the browser listener is passed to the paint thread.
 #[derive(Clone)]
-pub struct NativeOverlaySource(std::sync::Weak<crate::overlay::OverlayHub>);
+pub struct NativeOverlaySource {
+    hub: std::sync::Weak<crate::overlay::OverlayHub>,
+    web_controls: bool,
+}
 
 impl NativeOverlaySource {
+    pub fn web_controls_available(&self) -> bool {
+        self.web_controls
+    }
+
     pub fn is_open(&self) -> bool {
-        self.0.upgrade().is_some_and(|hub| hub.native_active())
+        self.hub.upgrade().is_some_and(|hub| hub.native_active())
     }
 
     pub fn set_open(&self, enabled: bool) {
-        if let Some(hub) = self.0.upgrade() {
+        if let Some(hub) = self.hub.upgrade() {
             hub.set_native_active(enabled);
         }
     }
 
     /// Artwork, history and reading progress are a single atomic observation.
     pub fn frame(&self) -> Option<(OverlaySettings, Value)> {
-        self.0.upgrade()?.native_frame()
+        self.hub.upgrade()?.native_frame()
     }
 }
 
@@ -43,8 +50,10 @@ pub enum OverlayAction {
 impl OfflinePreview {
     pub fn native_overlay_source(&self) -> Option<NativeOverlaySource> {
         let state = self.app.lock().ok()?;
-        (state.saved_account_qr && !state.shutdown.is_cancelled())
-            .then(|| NativeOverlaySource(std::sync::Arc::downgrade(&state.overlay_hub)))
+        (!state.shutdown.is_cancelled()).then(|| NativeOverlaySource {
+            hub: std::sync::Arc::downgrade(&state.overlay_hub),
+            web_controls: state.saved_account_qr,
+        })
     }
 
     #[cfg(feature = "qa-broadcast")]
@@ -76,8 +85,17 @@ impl OfflinePreview {
         let serial = self.changes.lock().await;
         {
             let state = self.app.lock()?;
-            if !state.saved_account_qr
-                || state.shutdown.is_cancelled()
+            if !state.saved_account_qr {
+                // Offline modes can edit artwork and send a preview to the
+                // local capture window. Do not change browser/OBS bindings.
+                match &action {
+                    OverlayAction::Sample(_) => {}
+                    OverlayAction::Save(next) if next.enabled == state.overlay_settings.enabled => {
+                    }
+                    _ => return Err("离线档案只支持透明窗和画面设置".into()),
+                }
+            }
+            if state.shutdown.is_cancelled()
                 || state.config_snapshot.is_none()
                 || state.config_revision != revision
             {
@@ -232,7 +250,45 @@ mod tests {
     #[tokio::test]
     async fn native_overlay_is_opt_in_listener_free_and_drops_with_the_profile() {
         let offline = OfflinePreview::open().unwrap();
-        assert!(offline.native_overlay_source().is_none());
+        let local = offline.native_overlay_source().unwrap();
+        assert!(!local.web_controls_available());
+        assert!(!local.is_open());
+        assert!(offline.start_native_overlay().await.is_none());
+        local.set_open(true);
+        let view = offline.snapshot_since(None).unwrap();
+        let rev = view["config_revision"].as_u64().unwrap();
+        for command in [
+            OverlayAction::Add,
+            OverlayAction::Sync,
+            OverlayAction::ResetToken,
+            OverlayAction::Save(OverlaySettings {
+                enabled: true,
+                ..Default::default()
+            }),
+        ] {
+            assert!(offline.overlay_action(rev, command).await.is_err());
+        }
+        let local_view = offline
+            .overlay_action(
+                rev,
+                OverlayAction::Save(OverlaySettings {
+                    names: OverlayNames::None,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let rev = local_view["config_revision"].as_u64().unwrap();
+        offline
+            .overlay_action(rev, OverlayAction::Sample(false))
+            .await
+            .unwrap();
+        let (art, feed) = local.frame().unwrap();
+        assert_eq!(art.names, OverlayNames::None);
+        assert_eq!(feed["items"].as_array().unwrap().len(), 1);
+        assert!(offline.app.lock().unwrap().overlay_server.is_none());
+        local.set_open(false);
+        assert!(local.frame().is_none());
         let dir = tempfile::tempdir().unwrap();
         let preview = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
         let source = preview.native_overlay_source().unwrap();

@@ -1,4 +1,5 @@
-//! The saved internal profile uses its own directory under Windows LocalAppData.
+//! The saved internal profile uses its own marked directory under an explicit
+//! parent (portable desktop) or Windows LocalAppData (legacy explicit mode).
 //! Preview, QA and login-trial paths continue to allocate temporary profiles.
 use std::{
     fs::{self, File, OpenOptions},
