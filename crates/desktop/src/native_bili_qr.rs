@@ -650,6 +650,60 @@ mod receive_authority_tests {
         BiliSession::from_secret_payload(&serde_json::to_vec(&payload).unwrap()).unwrap()
     }
 
+    // This does not simulate DPAPI or exercise the Windows success path.
+    // On a host without it, even a valid fixture session must fail before
+    // exposing an account, looking up its room, or authorizing transport.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn unavailable_credential_protection_never_publishes_simulated_account() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        let qr = profile.account_qr().start().unwrap();
+        let (before, before_auth, before_console) = {
+            let state = profile.app.lock().unwrap();
+            (
+                state.store.load_live_settings().unwrap(),
+                state.prefs.authenticated,
+                state.prefs.broadcast_console,
+            )
+        };
+        let cancel = {
+            let mut state = profile.app.lock().unwrap();
+            state.native_qr_issued(
+                qr.generation,
+                NativeQrPixels::from_url("synthetic-only://unsupported-platform").unwrap(),
+                Instant::now() + Duration::from_secs(180),
+            );
+            state.native_qr_scanned(qr.generation, true);
+            assert!(state.qr_poll_ready("bilibili"));
+            state.qr_cancel.clone()
+        };
+        let result = profile
+            .app
+            .apply_native_bili_poll(
+                QrRequest::new(&profile.app, qr.generation),
+                &cancel,
+                Ok(QrPoll::Complete(invented_session(FAKE_UID))),
+                ROOM_TIMEOUT,
+                async |_| panic!("room lookup must not run on storage failure"),
+            )
+            .await;
+        assert!(result.as_ref().is_err_and(|error| error.contains("DV-K06")));
+        assert!(matches!(
+            profile.app.finish_native_advance(&qr, result),
+            Err(NativeBiliQrError::Failed)
+        ));
+        let state = profile.app.lock().unwrap();
+        assert!(state.bili_user_id.is_none());
+        assert!(state.store.load_bili_session().unwrap().is_none());
+        assert_eq!(state.prefs.authenticated, before_auth);
+        assert_eq!(state.prefs.broadcast_console, before_console);
+        assert!(state.live.is_none());
+        assert_eq!(state.store.load_live_settings().unwrap(), before);
+        drop(state);
+        assert!(profile.app.verified_native_receive_inputs(&qr).is_err());
+    }
+
     async fn finish_invented_qr(
         app: &Application,
         ticket: &NativeBiliQrAttempt,

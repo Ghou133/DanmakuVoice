@@ -28,6 +28,8 @@ test_cmd=(cargo test --offline --locked)
     app::preview_presets::tests::local_directory_ app::preview_presets::tests::native_default_ \
     app::preview_presets::tests::ordinary_edit_ app::preview_presets::tests::remove_saved_default_ \
     app::preview_presets::tests::seed_and_edit_ app::preview_presets::tests::two_edits_
+"${test_cmd[@]}" -p danmakuvoice-desktop-core --features native-receive-trial --lib -- --exact \
+    app::native_bili_qr::receive_authority_tests::unavailable_credential_protection_never_publishes_simulated_account
 # The separate preset credential and saved-session tests require the Windows
 # store. Leave them intact and report their status separately on that OS.
 "${test_cmd[@]}" -p danmakuvoice-native --features qa-fixtures,native-receive-trial -- --test-threads=1 \

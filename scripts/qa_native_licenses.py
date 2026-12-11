@@ -12,8 +12,9 @@ import re
 import sys
 import tarfile
 import tomllib
+import zipfile
 
-from qa_native_graph import PACKAGE_ROW, TARGET, Inconclusive, cargo, check
+from qa_native_graph import PACKAGE_ROW, TARGET, TARGETS, Inconclusive, cargo, check
 
 NOTICE = re.compile(r"^(?:licenses?|licences?|copying|notices?|attributions?|authors|patents|copyright|credits|unlicense|druid_license)(?:[._-].*)?$", re.I)
 ROOT_LICENSE = re.compile(r"^(?:licen[sc]e|copying|unlicense|druid_license)(?:[._-].*)?$", re.I)
@@ -47,6 +48,34 @@ EMBEDDED_NOTICES = {
         "api_webgl/specs/latest/2.0/webgl2.idl": (PERMISSION_NOTICE,),
     },
 }
+
+
+WEBVIEW2_SDK_VERSION = "1.0.3800.47"
+WEBVIEW2_SDK_URL = (
+    "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/"
+    "microsoft.web.webview2.1.0.3800.47.nupkg"
+)
+WEBVIEW2_SDK_SHA256 = "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db"
+WEBVIEW2_LICENSE_SHA256 = "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+WEBVIEW2_LOADER_MEMBER = "runtimes/win-x64/native/WebView2Loader.dll"
+
+
+def webview2_materials(sdk, expected_loader_hash):
+    if not expected_loader_hash:
+        raise ValueError("locked WebView2 Loader absent")
+    if filehash(sdk) != WEBVIEW2_SDK_SHA256:
+        raise ValueError("pinned Microsoft NuGet SDK digest mismatch")
+    try:
+        with zipfile.ZipFile(sdk) as archive:
+            license_hash = hashlib.sha256(archive.read("LICENSE.txt")).hexdigest()
+            loader_hash = hashlib.sha256(archive.read(WEBVIEW2_LOADER_MEMBER)).hexdigest()
+    except (KeyError, zipfile.BadZipFile):
+        raise ValueError("Microsoft NuGet SDK materials missing") from None
+    if loader_hash != expected_loader_hash or license_hash != WEBVIEW2_LICENSE_SHA256:
+        raise ValueError("Microsoft WebView2 SDK license or loader does not match pinned inputs")
+    return {"sdk_version": WEBVIEW2_SDK_VERSION, "sdk_url": WEBVIEW2_SDK_URL,
+            "sdk_sha256": WEBVIEW2_SDK_SHA256, "loader_sha256": loader_hash,
+            "license_sha256": license_hash, "runtime_included": False}
 
 
 def filehash(path):
@@ -132,8 +161,10 @@ def request_material(package):
     return "Recover applicable upstream project license and notices at archive_vcs_revision; do not assume another crate's generic text is the project license."
 
 
-def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
-    gate = check(manifest, package, binary, features, no_default, auth_dll=auth_dll)
+def collect(manifest, package, binary, features, no_default, *, auth_dll=False, target=TARGET, crate_archives=None, webview2_sdk=None):
+    if webview2_sdk is not None and not auth_dll:
+        raise Inconclusive("WebView2 SDK applies only to the separate sign-in DLL")
+    gate = check(manifest, package, binary, features, no_default, auth_dll=auth_dll, target=target)
     manifest = Path(manifest).resolve()
     opts = ["--locked", "--offline", "--manifest-path", str(manifest)]
     feat = ["--no-default-features"] if no_default else []
@@ -142,10 +173,14 @@ def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
     members = json.loads(cargo(["metadata", *opts, "--no-deps", "--format-version=1"], manifest.parent))
     pkg_manifest = next(p["manifest_path"] for p in members["packages"] if p["name"] == package)
     root = Path(members["workspace_root"])
+    if crate_archives is not None:
+        crate_archives = Path(crate_archives).resolve(strict=True)
+        if not crate_archives.is_dir():
+            raise Inconclusive("expected a directory of original locked crate archives")
     lock_digest = filehash(root/"Cargo.lock")
     meta = json.loads(cargo(["metadata", "--manifest-path", pkg_manifest, "--locked", "--offline",
-                             "--format-version=1", "--filter-platform", TARGET, *feat], manifest.parent))
-    raw = cargo(["tree", *opts, "--target", TARGET, "--package", package, "--edges", "normal,build",
+                             "--format-version=1", "--filter-platform", target, *feat], manifest.parent))
+    raw = cargo(["tree", *opts, "--target", target, "--package", package, "--edges", "normal,build",
                  "--prefix", "none", "--format", "{p}", "--color", "never", *feat], manifest.parent)
     selected = set()
     for line in raw.splitlines():
@@ -177,17 +212,27 @@ def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
         try:
             if p["source"] != "registry+https://github.com/rust-lang/crates.io-index":
                 raise ValueError("unsupported source; audit separately")
-            installed = Path(p["manifest_path"]).parent
-            if installed.parent.parent.name != "src" or installed.name != f"{name}-{version}":
-                raise ValueError("standard Cargo archive cache unavailable")
-            crate = installed.parents[2]/"cache"/installed.parent.name/(installed.name + ".crate")
+            if crate_archives is None:
+                installed = Path(p["manifest_path"]).parent
+                if installed.parent.parent.name != "src" or installed.name != f"{name}-{version}":
+                    raise ValueError("standard Cargo archive cache unavailable")
+                crate = installed.parents[2]/"cache"/installed.parent.name/(installed.name + ".crate")
+            else:
+                # Source-replacement vendors an unpacked tree. Don't infer or
+                # trust its content as the registry-signed archive.
+                crate = crate_archives / f"{name}-{version}.crate"
+                if crate.is_symlink() or not crate.is_file():
+                    raise ValueError("original locked crate archive unavailable")
             checksum = locked[(name, version, p["source"])]["checksum"]
             payloads = {} if auth_dll else None
             notices, has_license, vcs, reasons, extra_hashes = scan(crate, name, version, checksum, p.get("license_file"), payloads=payloads)
             if payloads:
                 row["archive_payload_sha256"] = payloads
             if auth_dll and name == "webview2-com-sys":
-                reasons.append("Microsoft WebView2 Loader SDK redistribution materials not verified by the Rust binding license")
+                if webview2_sdk is None:
+                    reasons.append("Microsoft WebView2 Loader SDK redistribution materials not verified by the Rust binding license")
+                else:
+                    row["microsoft_sdk"] = webview2_materials(webview2_sdk, payloads.get("x64/WebView2Loader.dll"))
             row.update(archive_sha256=checksum, notices=notices,
                        upstream_repository=p.get("repository"), archive_vcs_revision=vcs)
             if name == "epaint_default_fonts":
@@ -230,7 +275,7 @@ def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
         raise Inconclusive("Cargo.lock changed during inventory")
     identity = {"scope": "on-demand-auth-dll-local-inputs", "dll": binary + ".dll"} if auth_dll else {
         "scope": "local-input-inventory-only", "binary": binary}
-    return {"schema":1, **identity, "package":package,"target":TARGET,
+    return {"schema":1, **identity, "package":package,"target":target,
             "features":list(features),"default_features":not no_default,"dependency_gate":gate,
             "cargo_lock_sha256":lock_digest, "project_materials":app_materials(root) if not auth_dll else
             {name: filehash(root/name) for name in ("LICENSE", "NOTICE.md")},
@@ -240,9 +285,12 @@ def collect(manifest, package, binary, features, no_default, *, auth_dll=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--target", default=TARGET, choices=TARGETS)
+    ap.add_argument("--crate-archives", type=Path, help="directory of original, lockfile-verified .crate archives")
     ap.add_argument("--manifest-path", default="Cargo.toml")
     ap.add_argument("--package")
     ap.add_argument("--bin")
+    ap.add_argument("--webview2-sdk", type=Path, help="pinned Microsoft.Web.WebView2 SDK NuGet package (auth DLL only)")
     ap.add_argument("--auth-dll", action="store_true", help="inventory only the separately loaded Doubao auth cdylib")
     ap.add_argument("--features",action="append",default=[])
     ap.add_argument("--no-default-features",action="store_true")
@@ -252,8 +300,10 @@ def main():
         if args.auth_dll and (args.package or args.bin):
             ap.error("--auth-dll selects its own package and cdylib")
         package = "danmakuvoice-doubao-auth-window" if args.auth_dll else args.package or "danmakuvoice-native"
-        target = "danmakuvoice_doubao_auth_window" if args.auth_dll else args.bin or "danmakuvoice-native"
-        report = collect(args.manifest_path,package,target,args.features,args.no_default_features,auth_dll=args.auth_dll)
+        binary = "danmakuvoice_doubao_auth_window" if args.auth_dll else args.bin or "danmakuvoice-native"
+        report = collect(args.manifest_path, package, binary, args.features, args.no_default_features,
+                         auth_dll=args.auth_dll, target=args.target, crate_archives=args.crate_archives,
+                         webview2_sdk=args.webview2_sdk)
         data = json.dumps(report, ensure_ascii=True, indent=2)+"\n"
         if args.output:
             with args.output.open("x",encoding="utf-8",newline="\n") as f:

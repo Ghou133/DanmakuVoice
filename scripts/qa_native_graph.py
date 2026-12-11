@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 TARGET = "x86_64-pc-windows-msvc"
+TARGETS = (TARGET, "x86_64-pc-windows-gnu")
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 # Parse Cargo's {p}; never report absolute source/cache/worktree paths.
 PACKAGE_ROW = re.compile(r"([A-Za-z0-9_-]+) v([0-9][0-9A-Za-z.+-]*)(?: .*|)$")
@@ -31,7 +32,9 @@ def cargo(args, root):
     return run.stdout
 
 
-def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=False):
+def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=False, target=TARGET):
+    if target not in TARGETS:
+        raise Inconclusive("unsupported Windows target")
     manifest = Path(manifest).resolve(strict=True)
     if not PACKAGE_NAME.fullmatch(package) or not PACKAGE_NAME.fullmatch(binary):
         raise Inconclusive("invalid workspace package or binary name")
@@ -46,7 +49,7 @@ def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=
     targets = [t for t in members[0]["targets"] if kind in t["kind"] and t["name"] == binary]
     if len(targets) != 1:
         raise Inconclusive("named binary target is absent; library-only checks cannot pass")
-    args = ["tree", *common, "--package", package, "--target", TARGET,
+    args = ["tree", *common, "--package", package, "--target", target,
             "--edges", "normal,no-proc-macro", "--prefix", "none", "--color", "never", "--format", "{p}|{f}"]
     if no_default:
         args.append("--no-default-features")
@@ -73,10 +76,10 @@ def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=
     if auth_dll:
         allowed = {"wry", "webview2-com", "webview2-com-sys"}
         unexpected = [hit for hit in hits if hit.split()[0] not in allowed]
-        return {"scope": "on-demand-auth-dll-windows-normal-graph", "target": TARGET,
+        return {"scope": "on-demand-auth-dll-windows-normal-graph", "target": target,
                 "dll": binary + ".dll", "dependencies": sorted(f"{name} {ver}" for name, ver in seen),
                 "web_dependencies": hits, "blocked": unexpected, "result": "rejected" if unexpected else "inventoried"}
-    return {"schema": 1, "scope": "cargo-windows-normal-dependency-graph", "target": TARGET,
+    return {"schema": 1, "scope": "cargo-windows-normal-dependency-graph", "target": target,
             "package": package, "binary": binary, "default_features": not no_default,
             "features": list(features), "name_version_pairs": len(seen), "blocked": hits,
             "result": "rejected" if hits else "pass"}
@@ -84,6 +87,7 @@ def check(manifest, package, binary, features=(), no_default=False, *, auth_dll=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", default=TARGET, choices=TARGETS)
     parser.add_argument("--manifest-path", default="Cargo.toml")
     parser.add_argument("--package", required=True)
     parser.add_argument("--bin", required=True)
@@ -91,7 +95,7 @@ def main():
     parser.add_argument("--no-default-features", action="store_true")
     args = parser.parse_args()
     try:
-        result = check(args.manifest_path, args.package, args.bin, args.features, args.no_default_features)
+        result = check(args.manifest_path, args.package, args.bin, args.features, args.no_default_features, target=args.target)
     except (ValueError, OSError, KeyError, TypeError) as err:
         # Other unexpected failures must also never produce a pass.
         print(json.dumps({"result": "inconclusive",
