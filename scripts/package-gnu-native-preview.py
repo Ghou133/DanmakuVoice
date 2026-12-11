@@ -54,7 +54,50 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def pe(path, objdump, *, dll=False, gui=False, extra=()):
+def delayed_dlls(image, pe_offset, rva, size):
+    if (rva, size) == (0, 0):
+        return set()
+    require(size > 0 and size <= 1024 and size % 32 == 0, "invalid delay import directory")
+    optional = pe_offset + 24
+    section_count = struct.unpack_from("<H", image, pe_offset + 6)[0]
+    optional_size = struct.unpack_from("<H", image, pe_offset + 20)[0]
+    sections = optional + optional_size
+    require(1 <= section_count <= 96 and sections + 40 * section_count <= len(image),
+            "invalid delay import section table")
+
+    def offset(address, length):
+        matches = []
+        for i in range(section_count):
+            virtual, address_base, raw, start = struct.unpack_from(
+                "<IIII", image, sections + i * 40 + 8)
+            within = address - address_base
+            if 0 <= within and within + length <= min(virtual, raw) and start + within + length <= len(image):
+                matches.append(start + within)
+        require(len(matches) == 1, "invalid delay import address")
+        return matches[0]
+
+    imports = set()
+    for i in range(0, size, 32):
+        fields = struct.unpack_from("<8I", image, offset(rva + i, 32))
+        if not any(fields):
+            require(i + 32 == size, "early delay import terminator")
+            return imports
+        require(fields[0] == 1 and fields[1] != 0, "expected RVA-based delay import")
+        name = bytearray()
+        for index in range(64):
+            b = image[offset(fields[1] + index, 1)]
+            if not b:
+                break
+            name.append(b)
+        require(re.fullmatch(rb"[a-z0-9_.-]+\.dll", name.lower()) and index < 63,
+                "invalid delayed DLL name")
+        dll = name.decode("ascii").lower()
+        require(dll not in imports, "duplicate delayed DLL")
+        imports.add(dll)
+    raise ValueError("missing delay import terminator")
+
+
+def pe(path, objdump, *, dll=False, gui=False, extra=(), allowed_delayed=()):
     image = path.read_bytes()
     require(64 <= len(image) <= 64 * 1024 * 1024 and image[:2] == b"MZ",
             "expected a bounded PE file")
@@ -68,13 +111,14 @@ def pe(path, objdump, *, dll=False, gui=False, extra=()):
             "unexpected PE image type")
     table = capture(objdump, "-p", str(path))
     delay = re.findall(r"(?m)^Entry d ([0-9a-f]+) ([0-9a-f]+) Delay Import Directory", table)
-    require(len(delay) == 1 and all(int(v, 16) == 0 for v in delay[0]),
-            "unexpected delayed PE import")
+    require(len(delay) == 1, "missing PE delay import table summary")
+    delayed = delayed_dlls(image, begin, *(int(v, 16) for v in delay[0]))
+    require(delayed == set(allowed_delayed) and delayed <= SYSTEM32, "unlisted delayed PE import")
     names = {m.lower() for m in re.findall(r"(?m)^\s*DLL Name:\s*(\S+)\s*$", table)}
     require(names and names <= SYSTEM32 | set(extra), "unlisted PE import")
     require(set(extra) <= names, "required sibling DLL is not imported")
     return image, {"sha256": sha(image), "bytes": len(image), "dll": dll, "subsystem": sub,
-                   "imports": sorted(names)}
+                   "imports": sorted(names), "delay_imports": sorted(delayed)}
 
 
 def zip_write(path, files):
@@ -182,7 +226,8 @@ def main():
     loader_path = args.output / LOADER
     loader_path.write_bytes(loader)
     try:
-        _, loader_info = pe(loader_path, args.objdump, dll=True)
+        _, loader_info = pe(loader_path, args.objdump, dll=True,
+                            allowed_delayed=("advapi32.dll", "ole32.dll"))
     finally:
         loader_path.unlink()
     tag = args.commit[:7]
@@ -219,4 +264,3 @@ SHA-256：{src_hash}
 
 if __name__ == "__main__":
     main()
-
