@@ -30,11 +30,11 @@ python3 scripts/package-gnu-native-preview.py \
 ```bash
 mkdir ../dmv-empty-cargo
 python3 scripts/restore-gnu-registry.py --vendor ../dmv-empty-cargo/vendor
-cat > ../dmv-empty-cargo/config.toml <<'TOML'
+cat > ../dmv-empty-cargo/config.toml <<TOML
 [source.crates-io]
 replace-with = "preview-archives"
 [source.preview-archives]
-directory = "vendor"
+directory = "$(realpath ../dmv-empty-cargo/vendor)"
 [net]
 offline = true
 TOML

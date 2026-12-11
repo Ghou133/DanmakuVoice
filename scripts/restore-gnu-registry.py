@@ -25,7 +25,7 @@ def unpack(archive, checksum, package_path):
         with tarfile.open(fileobj=f, mode="r|gz") as t:
             for m in t:
                 name = PurePosixPath(m.name)
-                if (name.is_absolute() or "\\" in m.name or ":" in m.name or ".." in name.parts
+                if (not name.parts or name.is_absolute() or "\\" in m.name or ":" in m.name or ".." in name.parts
                     or name.parts[0] != package_path.name or not (m.isfile() or m.isdir())
                     or name in paths or str(name) != m.name.rstrip("/")):
                     raise ValueError("invalid crate member: " + archive.name)
