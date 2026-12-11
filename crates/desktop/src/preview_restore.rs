@@ -315,6 +315,12 @@ mod tests {
         let rev = revision(&preview);
         let reviewed = preview.prepare_restore(rev, file.path()).await.unwrap();
         let pcm = AudioWriter::memory_fixture(48_000, 65_536);
+        // This test needs real, audible PCM in the in-memory writer. Spawning
+        // the embedded Windows PE on Linux completes the job with a decode
+        // error before the restore checks, so the test never exercises them.
+        #[cfg(target_os = "linux")]
+        let ffmpeg = std::path::PathBuf::from("/usr/bin/ffmpeg");
+        #[cfg(not(target_os = "linux"))]
         let ffmpeg = crate::embedded_ffmpeg::ensure(preview._profile.path()).unwrap();
         let actor = scheduler::spawn(Arc::new(
             PlaybackExecutor::new(pcm.clone(), &ffmpeg).unwrap(),
