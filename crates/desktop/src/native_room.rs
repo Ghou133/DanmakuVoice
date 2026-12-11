@@ -750,6 +750,8 @@ mod reading_marker_tests {
         snapshot.recent_events.extend(std::iter::repeat_n(first, 5));
         let (tx, rx) = watch::channel(snapshot);
         let mut updates = NativeRoomUpdates {
+            #[cfg(feature = "qa-audio-output")]
+            memory_clock: None,
             session: NativeRoomSession {
                 profile: uuid::Uuid::nil(),
                 generation: 1,

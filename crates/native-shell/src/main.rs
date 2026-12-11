@@ -3758,7 +3758,7 @@ mod navigation_tests {
     #[cfg(all(windows, feature = "qa-fixtures"))]
     mod onboarding_flow;
 
-    #[cfg(all(windows, feature = "qa-fixtures"))]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "qa-fixtures"))]
     mod ordinary_locale;
 
     #[cfg(all(windows, feature = "qa-fixtures"))]

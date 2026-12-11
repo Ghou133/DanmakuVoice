@@ -51,7 +51,28 @@ fn unpack(bytes: &'static [u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(windows))]
+// Headless Linux tests still lay out the bundled WOFF2 artwork rather than
+// dropping the CJK and serif faces. This is not the Windows DirectWrite gate.
+#[cfg(all(test, target_os = "linux"))]
+fn unpack(bytes: &'static [u8]) -> Result<Vec<u8>, String> {
+    let scratch = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let input = scratch.path().join("fixture.woff2");
+    std::fs::write(&input, bytes).map_err(|err| err.to_string())?;
+    let process = std::process::Command::new("woff2_decompress")
+        .arg(&input)
+        .output()
+        .map_err(|err| format!("Linux tests require woff2_decompress: {err}"))?;
+    if !process.status.success() {
+        return Err("Cannot decompress bundled WOFF2 fixture".into());
+    }
+    let sfnt = std::fs::read(input.with_extension("ttf")).map_err(|err| err.to_string())?;
+    if !(1..=64 * 1024 * 1024).contains(&sfnt.len()) {
+        return Err("invalid font extent".into());
+    }
+    Ok(sfnt)
+}
+
+#[cfg(not(any(windows, all(test, target_os = "linux"))))]
 fn unpack(_: &'static [u8]) -> Result<Vec<u8>, String> {
     Err("This native probe targets Windows 10 2004+.".into())
 }

@@ -1,31 +1,43 @@
 use super::*;
-use danmakuvoice::{LanguagePreference, OfflinePreview, preview_sounds::AuditionOutput};
-use danmakuvoice_engine::{audio::AudioWriter, storage::DataStore};
+use danmakuvoice::{OfflinePreview, preview_sounds::AuditionOutput};
+use danmakuvoice_engine::audio::AudioWriter;
+// Live fixture setup requires Windows-backed account storage. Drawer
+// navigation and keyboard focus below use only blank, offline profiles.
+#[cfg(windows)]
+use danmakuvoice::LanguagePreference;
+#[cfg(windows)]
+use danmakuvoice_engine::storage::DataStore;
 
+#[cfg(windows)]
 #[test]
 fn ordinary_drawer_persists_language_without_replacing_draft() {
     exercise_drawer(false, false, false);
 }
 
+#[cfg(windows)]
 #[test]
 fn opening_settings_releases_selected_history_viewer() {
     exercise_drawer(true, false, false);
 }
 
+#[cfg(windows)]
 #[test]
 fn opening_settings_saves_current_viewer_alias() {
     exercise_drawer(true, false, true);
 }
 
+#[cfg(windows)]
 #[test]
 fn drawer_language_change_preserves_scrolled_event_anchor() {
     exercise_drawer(false, true, false);
 }
 
+#[cfg(windows)]
 fn exercise_drawer(with_viewer: bool, long_history: bool, edit_alias: bool) {
     exercise(with_viewer, long_history, edit_alias, None);
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Retry,
@@ -33,21 +45,25 @@ enum Recovery {
     SwitchRoom,
 }
 
+#[cfg(windows)]
 #[test]
 fn ordinary_settings_alias_failure_retry() {
     exercise(true, false, true, Some(Recovery::Retry));
 }
 
+#[cfg(windows)]
 #[test]
 fn ordinary_settings_alias_failure_discard() {
     exercise(true, false, true, Some(Recovery::Discard));
 }
 
+#[cfg(windows)]
 #[test]
 fn ordinary_settings_alias_failure_room_switch() {
     exercise(true, false, true, Some(Recovery::SwitchRoom));
 }
 
+#[cfg(windows)]
 fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: Option<Recovery>) {
     let parent = tempfile::tempdir().unwrap();
     let home = parent.path().to_owned();

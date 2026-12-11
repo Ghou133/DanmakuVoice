@@ -111,9 +111,11 @@ mod tests {
         super::super::install_preview_test_fonts(&ctx);
         ctx.set_embed_viewports(false);
         let run_root = || {
-            ctx.run_ui(RawInput::default(), |ui| {
+            let mut frame = ctx.run_ui(RawInput::default(), |ui| {
                 overlay.output_window(ui.ctx(), &source, true);
-            })
+            });
+            frame.textures_delta.clear();
+            frame
         };
         assert!(!run_root().viewport_output.contains_key(&output_id()));
         source.set_open(true);
@@ -134,7 +136,9 @@ mod tests {
                 ..Default::default()
             };
             raw.viewports.insert(output_id(), Default::default());
-            ctx.run_ui(raw, |ui| repaint(ui))
+            let mut frame = ctx.run_ui(raw, |ui| repaint(ui));
+            frame.textures_delta.clear();
+            frame
         };
         let first = run_child();
         assert!(

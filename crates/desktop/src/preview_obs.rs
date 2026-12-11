@@ -243,10 +243,12 @@ mod tests {
         assert!(source.frame().is_none());
 
         let before = preview.snapshot_since(None).unwrap();
-        let mut art = OverlaySettings::default();
-        art.title = "原生测试".to_owned();
-        art.show_gift = false;
-        art.offset_x = -57;
+        let art = OverlaySettings {
+            title: "原生测试".to_owned(),
+            show_gift: false,
+            offset_x: -57,
+            ..Default::default()
+        };
         source.set_open(true);
         let saved = preview
             .overlay_action(

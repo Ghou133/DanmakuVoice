@@ -1775,9 +1775,9 @@ fn paint_artwork(
 
 #[cfg(test)]
 pub(crate) fn install_preview_test_fonts(ctx: &egui::Context) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     crate::fonts::install(ctx, true).unwrap();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let mut fonts = egui::FontDefinitions::default();
         let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
