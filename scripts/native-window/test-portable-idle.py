@@ -46,6 +46,16 @@ class PortableComparisons(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner["report"]([], [])
 
+    def test_daily_has_no_starting_point_overlay_or_partial_pairs(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("run-portable-idle.py")))
+        daily = runner["DAILY"]
+        expected = [("min", s) for s in ("a1", "b1", "b2", "a2", "a3", "b3")]
+        self.assertEqual(daily, expected + [("min", "d"), ("tray-overlay", "d")])
+        with self.assertRaises(ValueError):
+            runner["report"]([], [], daily)
+        with self.assertRaises(ValueError):
+            runner["previous"](None, {"schedule": []}, daily)
+
     def test_wrong_binary_or_entry_cannot_be_resumed(self):
         runner = runpy.run_path(str(Path(__file__).with_name("run-portable-idle.py")))
         plan = dict(binaries=dict(a="old", b="new"), scripts={"file": "1"}, imageAudit="image")

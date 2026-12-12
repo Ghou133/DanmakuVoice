@@ -20,10 +20,11 @@ $full=@(
         }
     }
 )
+$isolatedScenes=$full+@('min-sparse-off','beside-cluster-off')
 # A named single scenario starts a new process and room. Only list members
 # are eligible for a per-scenario pair. -Only never counts as such a run.
-if($Suite -cnotin @('Pilot','Full','Short','Key','Front') -and $Suite -cnotin $full){throw 'Unknown suite'}
-$isolated=$Suite -cin $full
+if($Suite -cnotin @('Pilot','Full','Short','Key','Front') -and $Suite -cnotin $isolatedScenes){throw 'Unknown suite'}
+$isolated=$Suite -cin $isolatedScenes
 if($isolated -and $Only){throw 'Use a suite, not a single scenario, with -Only'}
 if($isolated -and $Duration -lt 60){throw 'A named isolated scenario requires at least 60 seconds'}
 $testFolder=$PSScriptRoot

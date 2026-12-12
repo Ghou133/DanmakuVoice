@@ -1,6 +1,8 @@
 r"""Run all 27 scenarios, one fresh process and profile per 72-second sample.
 
 python -B run-resident-matrix.py --before A.exe --after B.exe --out D:\qa\matrix
+Add --daily for the five common small-room cases. This retains all per-trial
+checks and the same AB BA AB order. Daily results are labelled separately.
 Add --resume to recheck previously completed trials before continuing. Each
 scenario runs AB BA AB. A focus interruption keeps the full failed attempt,
 including any partial HWND trace. The next attempt starts a new process.
@@ -24,6 +26,7 @@ require = ev.require
 ORDER = ("a1", "b1", "b2", "a2", "a3", "b3")
 SCENES = [f"{s}-{k}-{d}" for s in ("min", "tray", "beside", "covered")
           for d in ("off", "on") for k in ("stream", "burst", "idle")] + compare["FRONT"]
+DAILY = compare["DAILY"]
 require(sorted(SCENES) == sorted(compare["SUITES"]["Full"]), "incomplete design")
 
 
@@ -101,7 +104,7 @@ def accepted(root, specs):
         if e["event"] != "accepted":
             continue
         scene, slot = e["scene"], e["slot"]
-        require((scene, slot) == schedule()[len(records)], "unexpected trial order")
+        require((scene, slot) == schedule(specs["scenes"])[len(records)], "unexpected trial order")
         folder = e["folder"]
         require(Path(folder).name == folder and folder.startswith(scene + "-" + slot + "-"),
                 "unexpected attempt folder")
@@ -116,16 +119,18 @@ def accepted(root, specs):
     return records
 
 
-def schedule():
-    return [(scene, slot) for scene in SCENES for slot in ORDER]
+def schedule(scenes=SCENES):
+    require(scenes in (SCENES, DAILY), "unexpected trial design")
+    return [(scene, slot) for scene in scenes for slot in ORDER]
 
 
-def validate_matrix(results):
-    require([r["scope"] for r in results] == SCENES, "missing or reordered scenario")
+def validate_matrix(results, scenes=SCENES):
+    require(scenes in (SCENES, DAILY), "unexpected trial design")
+    require([r["scope"] for r in results] == scenes, "missing or reordered scenario")
     modes = {(r["display_mode"], r["dpi"]) for test in results for r in test["measurements"]}
     require(len(modes) == 1, "display mode or DPI changed across runs")
     binaries, scripts, previous = {}, None, None
-    for scene, r in zip(SCENES, results, strict=True):
+    for scene, r in zip(scenes, results, strict=True):
         require(not r["pilot"] and len(r["measurements"]) == len(r["evidence"]) == len(ORDER),
                 f"{scene}: wrong trial count")
         require("".join(e[2] for e in r["sequence"]) == "ABBAAB", "incorrect order")
@@ -144,16 +149,16 @@ def validate_matrix(results):
     require(len(set(binaries.values())) == 2, "two different binaries required")
 
 
-def publish(root, records, out):
-    require(list(records) == schedule(), "27 complete scenarios required")
+def publish(root, records, out, scenes=SCENES):
+    require(list(records) == schedule(scenes), "incomplete or unordered design")
     out.mkdir(exist_ok=False)
     by_scene = []
-    for name in SCENES:
+    for name in scenes:
         pairs = [(records[name, f"a{i}"], records[name, f"b{i}"]) for i in (1, 2, 3)]
         compare["compare"](pairs, out / name, False, name)
         by_scene.append(ev.read(out / name / "results.json"))
-    validate_matrix(by_scene)
-    report = dict(scope="Isolated", pilot=False, units=ev.UNITS, analysis=by_scene[0]["analysis"])
+    validate_matrix(by_scene, scenes)
+    report = dict(scope="Daily" if scenes == DAILY else "Isolated", pilot=False, units=ev.UNITS, analysis=by_scene[0]["analysis"])
     report["analysis"][Path(__file__).name] = ev.sha(Path(__file__))
     for key in ("evidence", "sequence", "measurements", "comparisons"):
         report[key] = [item for r in by_scene for item in r[key]]
@@ -174,7 +179,8 @@ def run(args):
         "measure-resident.ps1", "resident-sampling.ps1", "resident.ps1", "window.ps1",
         "foreground-peer.ps1", "../sample-native-performance.ps1",
         "../native-process-memory.ps1", "../native-process-tree.ps1")}
-    plan = dict(binaries=binaries, scripts=scripts, scenes=SCENES, order=list(ORDER))
+    scenes = DAILY if args.daily else SCENES
+    plan = dict(binaries=binaries, scripts=scripts, scenes=scenes, order=list(ORDER))
     if args.resume:
         require(ev.read(root / "design.json") == plan, "design changed")
         records = accepted(root, plan)
@@ -186,7 +192,7 @@ def run(args):
         records = {}
     mode = next((e["mode"] for e in compare["metrics"].records(root / "journal.jsonl")
                  if e["event"] == "accepted"), None)
-    for scene, slot in schedule():
+    for scene, slot in schedule(scenes):
         if (scene, slot) in records:
             continue
         for trial in range(4):
@@ -217,7 +223,7 @@ def run(args):
             records[scene, slot] = path
             break
     # Re-read and hash every accepted file once more after all measurement.
-    publish(root, accepted(root, plan), root / "report")
+    publish(root, accepted(root, plan), root / "report", scenes)
     journal(root, "complete", samples=len(records))
 
 
@@ -226,5 +232,6 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--daily", action="store_true", help="five small-room scenarios, three pairs each")
     parser.add_argument("--resume", action="store_true")
     run(parser.parse_args())

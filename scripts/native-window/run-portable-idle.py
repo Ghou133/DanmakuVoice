@@ -20,6 +20,9 @@ ev, require, journal = (matrix[k] for k in ("ev", "require", "journal"))
 ROUTES = {"a": "StartingPoint", "b": "Account", "d": "Direct"}
 SCENES = idle["SCENES"]
 SCHEDULE = [(s, v) for s in SCENES[:4] for v in matrix["ORDER"]] + [(s, "d") for s in SCENES]
+# --daily keeps all three matched minimized comparisons and adds separate
+# no-argument measurements of the portable build with and without the overlay.
+DAILY = [("min", slot) for slot in matrix["ORDER"]] + [("min", "d"), ("tray-overlay", "d")]
 DRIVER = "measure-portable-idle.ps1"
 
 
@@ -41,13 +44,15 @@ def same_display(first, current):
     return all(first[k] == current[k] for k in ("dpi", "display_mode"))
 
 
-def previous(root, plan):
+def previous(root, plan, schedule=SCHEDULE):
+    require(schedule in (SCHEDULE, DAILY) and plan["schedule"] == [list(x) for x in schedule],
+            "unexpected portable schedule")
     rows, audits = [], []
     for event in idle["metrics"].records(root / "journal.jsonl"):
         if event["event"] != "accepted":
             continue
         scene, slot = event["scene"], event["slot"]
-        require(len(rows) < len(SCHEDULE) and (scene, slot) == SCHEDULE[len(rows)],
+        require(len(rows) < len(schedule) and (scene, slot) == schedule[len(rows)],
                 "out-of-order accepted run")
         row, audit = verify(root, plan, scene, slot, event["folder"])
         require(event["digest"] == audit["raw_sha256"] and event["binary"] == row["binary"]
@@ -59,10 +64,13 @@ def previous(root, plan):
     return rows, audits
 
 
-def report(rows, audits):
-    require(len(rows) == len(audits) == len(SCHEDULE), "expected four comparisons and six direct runs")
+def report(rows, audits, schedule=SCHEDULE):
+    require(schedule in (SCHEDULE, DAILY) and len(rows) == len(audits) == len(schedule),
+            "incomplete or unknown portable design")
+    require(all(row["name"] == scene and row["entry"] == ROUTES[slot[0]]
+                for row, (scene, slot) in zip(rows, schedule, strict=True)), "unexpected portable order")
     results = {}
-    for i, scene in enumerate(SCENES[:4]):
+    for i, scene in enumerate(name for name, slot in schedule if slot == "a1"):
         selection = slice(i * 6, i * 6 + 6)
         results[scene] = idle["paired"](rows[selection], audits[selection])
     return dict(rows=rows, evidence=audits, comparisons=results, units=ev.UNITS)
@@ -70,11 +78,13 @@ def report(rows, audits):
 
 def run(args):
     root = args.out.resolve()
+    schedule = DAILY if args.daily else SCHEDULE
     design = root / "design.json"
     summary = root / "results.json"
     if args.audit:
-        require(report(*previous(root, ev.read(design))) == ev.read(summary), "report changed")
-        print(f"Verified {len(SCHEDULE)} samples")
+        require(report(*previous(root, ev.read(design), schedule), schedule) == ev.read(summary),
+                "report changed")
+        print(f"Verified {len(schedule)} samples")
         return
     require(args.before and args.after, "two ordinary binaries required")
     files = {"a": args.before.resolve(strict=True), "b": args.after.resolve(strict=True)}
@@ -84,7 +94,7 @@ def run(args):
         DRIVER, "resident-sampling.ps1", "resident.ps1", "window.ps1", "foreground-peer.ps1",
         "../sample-native-performance.ps1", "../native-process-memory.ps1", "../native-process-tree.ps1")}
     plan = dict(binaries=bins, scripts=scripts, imageAudit=ev.sha(HERE / "image-evidence.ps1"),
-                schedule=[list(r) for r in SCHEDULE], routes=ROUTES)
+                schedule=[list(r) for r in schedule], routes=ROUTES)
     if args.resume:
         require(ev.read(design) == plan and not summary.exists(), "design changed or report exists")
     else:
@@ -92,8 +102,8 @@ def run(args):
         with design.open("x", encoding="utf8") as f:
             json.dump(plan, f, indent=2)
         journal(root, "started")
-    rows, _ = previous(root, plan)
-    for scene, slot in SCHEDULE[len(rows):]:
+    rows, _ = previous(root, plan, schedule)
+    for scene, slot in schedule[len(rows):]:
         folder = f"{scene}-{slot}-{time.time_ns()}"
         entry = ROUTES[slot[0]]
         exe = files["a" if slot[0] == "a" else "b"]
@@ -113,7 +123,7 @@ def run(args):
             raise
         matrix["append_result"](root, scene, slot, path, audit)
         rows.append(row)
-    result = report(*previous(root, plan))
+    result = report(*previous(root, plan, schedule), schedule)
     with summary.open("x", encoding="utf8") as f:
         json.dump(result, f, ensure_ascii=False, allow_nan=False, indent=2)
     journal(root, "complete", samples=len(rows))
@@ -124,6 +134,7 @@ if __name__ == "__main__":
     p.add_argument("--before", type=Path)
     p.add_argument("--after", type=Path)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--daily", action="store_true", help="minimized A/B and two direct portable checks")
     action = p.add_mutually_exclusive_group()
     action.add_argument("--resume", action="store_true")
     action.add_argument("--audit", action="store_true")

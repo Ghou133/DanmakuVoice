@@ -40,7 +40,9 @@ SUITES = {
 
 # A full matrix can also be collected with one fresh process per named
 # phase. A single such pair only supports a claim for that exact phase.
-SUITES.update({scene: [scene] for scene in SUITES["Full"]})
+DAILY = ["min-idle-off", "min-sparse-off", "beside-cluster-off", "tray-idle-on", "tray-stream-on"]
+SINGLE = set(SUITES["Full"]) | set(DAILY)
+SUITES.update({scene: [scene] for scene in sorted(SINGLE)})
 
 MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "dxgi_local", "dxgi_nonlocal", "handles",
             "feed", "projections", "logic", "root", "child", "restore", "root_draw95",
@@ -59,8 +61,31 @@ DETAILS = ["variant", "pair", "run", "name", "binary", "sha", "dpi", "display_mo
 def timeline(kind, seconds):
     if kind == "idle":
         return []
+    if kind == "sparse":
+        return [[t, 1, 740] for t in range(1500, seconds*1000-900, 36000)]
+    if kind == "cluster":
+        return [[150, 6, 400]]
+    require(kind in ("stream", "burst"), "invalid timeline kind")
     step, tail, count, duration = (840, 900, 1, 740) if kind == "stream" else (2100, 1550, 12, 100)
     return [[t, count, duration] for t in range(150, seconds*1000-tail, step)]
+
+
+def suppress_short_tails(row, activity):
+    # The unabridged per-event timings stay in the underlying JSON. Do not
+    # promote a two-message maximum to a P95 or a P99 in the formal reports.
+    if row["pcm"] < 20:
+        row["first95"] = row["jitter95"] = None
+    if row["pcm"] < 100:
+        row["first99"] = None
+    for viewport in ("root", "child"):
+        if row[viewport] < 20:
+            row[viewport + "_draw95"] = None
+    for series in ("first", "gap", "tail"):
+        count = activity.get(series + "_n", 0)
+        for p, minimum in ((95, 20), (99, 100)):
+            k = f"{series}_p{p}_ms"
+            if k in row and count < minimum:
+                row[k] = None
 
 
 def validate(folder, pilot, suite="Full"):
@@ -80,7 +105,7 @@ def validate(folder, pilot, suite="Full"):
         require(not options["only"] and options["suite"] == suite and names == SUITES[suite]
                 and 3 <= options["warmup"] <= 30 and 60 <= options["duration"] <= 300,
                 f"{folder}: expected complete {suite} suite, use --pilot for exploratory data")
-    if not pilot and suite in SUITES["Full"]:
+    if not pilot and suite in SINGLE:
         require(not any(e["kind"] == "interrupted" for e in trace)
                 and all(e["details"]["foreground"] for e in trace if e["kind"] == "key-state"),
                 f"{folder}: foreground transfer during isolated scenario")
@@ -102,6 +127,7 @@ def validate(folder, pilot, suite="Full"):
                 row[key] = activity[key]
             elif key not in row:
                 row[key] = None
+        suppress_short_tails(row, activity)
         if name in restored:
             require(row["restore"] is not None, f"{label}: missing restore")
         states = metrics.read(run / (name+"-states.json"))

@@ -71,6 +71,14 @@ function Get-ResidentTimeline([string]$Kind,[int]$DurationMs){
         for($at=150;$at -lt $DurationMs-900;$at+=840){$list.Add(@($at,1,740))}
     }elseif($Kind -eq 'burst'){
         for($at=150;$at -lt $DurationMs-1550;$at+=2100){$list.Add(@($at,12,100))}
+    }elseif($Kind -eq 'sparse'){
+        # Example: 100 messages spread over an hour, including quiet gaps.
+        for($at=1500;$at -lt $DurationMs-900;$at+=36000){$list.Add(@($at,1,740))}
+    }elseif($Kind -eq 'cluster'){
+        # One group per trial. Leave even a 3-second warm-up time to drain.
+        $list.Add(@(150,6,400))
+    }elseif($Kind -ne 'idle'){
+        throw "Unknown resident timeline $Kind"
     }
     return ,$list.ToArray()
 }

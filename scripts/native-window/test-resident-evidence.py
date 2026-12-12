@@ -216,6 +216,41 @@ class IsolatedScenarioChecks(unittest.TestCase):
         data["overlay"] = None
         self.assertFalse(retry())
 
+    def test_sparse_samples_keep_median_and_raw_maximum_but_not_tails(self):
+        row = dict(pcm=2, first=2.5, first95=4, first99=4, jitter95=3,
+                   root=5, child=100, root_draw95=1, child_draw95=2,
+                   first_p95_ms=6, gap_p95_ms=7, gap_p99_ms=8, gap_max_ms=9, tail_p95_ms=5)
+        bench["suppress_short_tails"](row, dict(first_n=2, gap_n=20, tail_n=2))
+        for key in ("first95", "first99", "jitter95", "first_p95_ms", "gap_p99_ms", "tail_p95_ms", "root_draw95"):
+            self.assertIsNone(row[key])
+        self.assertEqual((row["first"], row["child_draw95"], row["gap_p95_ms"], row["gap_max_ms"]),
+                         (2.5, 2, 7, 9))
+
+    def test_daily_timeline_is_sparse_except_for_one_short_cluster(self):
+        timeline = bench["timeline"]
+        self.assertEqual(timeline("sparse", 7), [[1500, 1, 740]])
+        self.assertEqual(timeline("sparse", 72), [[1500, 1, 740], [37500, 1, 740]])
+        self.assertEqual(len(timeline("sparse", 3600)), 100)
+        self.assertEqual(timeline("cluster", 72), [[150, 6, 400]])
+        self.assertEqual(timeline("cluster", 3), [[150, 6, 400]])
+        with self.assertRaises(ValueError):
+            timeline("misspelled", 72)
+
+    def test_daily_is_separate_from_the_full_schedule(self):
+        scenes = self.runner["DAILY"]
+        self.assertEqual(scenes, ["min-idle-off", "min-sparse-off", "beside-cluster-off",
+                                  "tray-idle-on", "tray-stream-on"])
+        schedule = self.runner["schedule"]
+        self.assertEqual(len(schedule(scenes)), 30)
+        for scene in scenes:
+            self.assertEqual(bench["SUITES"][scene], [scene])
+            self.assertEqual([s for n, s in schedule(scenes) if n == scene],
+                             ["a1", "b1", "b2", "a2", "a3", "b3"])
+        with self.assertRaises(ValueError):
+            schedule(scenes[:-1])
+        with self.assertRaises(ValueError):
+            self.runner["validate_matrix"]([], scenes)
+
     def test_matrix_requires_order_and_common_binaries(self):
         matrix, validate = [], self.runner["validate_matrix"]
         for i, scene in enumerate(self.runner["SCENES"]):

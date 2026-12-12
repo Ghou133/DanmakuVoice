@@ -152,7 +152,7 @@ def analyze(run):
         result["initial_history"] = before["live"]["history"]["messages"]
         first = [(row[2] - row[1]) / 1000 for row in samples["pcm"]]
         jitter = [(row[2] - row[1]) / 1000 for row in samples["input"]]
-        result.update(first=q(first, .5), first95=q(first, .95), first99=q(first, .99),
+        result.update(first=statistics.median(first) if first else None, first95=q(first, .95), first99=q(first, .99),
                       jitter95=q(jitter, .95), total=after["live"]["history"]["messages"])
         for key in ("received", "enqueued", "errors", "filtered", "no_voice"):
             result[key] = after["live"][key] - before["live"][key]
