@@ -1597,6 +1597,56 @@ mod tests {
         assert!(d.command().is_none());
     }
     #[test]
+    fn tab_and_shift_tab_can_fix_both_halves_of_a_complete_draft_before_saving() {
+        for group in [Group::Viewer, Group::Word] {
+            let ctx = dictionary_test_context();
+            let mut pane = ReadingsPane::default();
+            pane.open(group, None, 7);
+            let d = pane.draft.as_mut().unwrap();
+            let step = |d: &mut Draft, events| {
+                let (command, close) = frame(&ctx, d, events);
+                assert!(
+                    command.is_none() && !close,
+                    "moving within a row must not commit or close it"
+                );
+            };
+            let tab = |d: &mut Draft, modifiers| {
+                for pressed in [true, false] {
+                    step(
+                        d,
+                        vec![Event::Key {
+                            key: Key::Tab,
+                            physical_key: Some(Key::Tab),
+                            pressed,
+                            repeat: false,
+                            modifiers,
+                        }],
+                    );
+                }
+                step(d, vec![]);
+            };
+            step(d, vec![]);
+            let original_id = ctx.memory(|m| m.focused().expect("original field"));
+            step(d, vec![Event::Text("单".into())]);
+            tab(d, Modifiers::NONE);
+            let reading_id = ctx.memory(|m| m.focused().expect("reading field"));
+            assert_ne!(reading_id, original_id);
+            step(d, vec![Event::Text("善".into())]);
+            assert_eq!(d.value, pair("单", "善"));
+            tab(d, Modifiers::SHIFT);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(original_id));
+            step(d, vec![Event::Text("先生".into())]);
+            assert_eq!(d.value, pair("单先生", "善"));
+            tab(d, Modifiers::NONE);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(reading_id));
+            step(d, vec![Event::Text("先生".into())]);
+            let (command, close) = frame(&ctx, d, vec![key(Key::Enter)]);
+            assert!(!close);
+            assert_eq!(command.unwrap().replacement, Some(pair("单先生", "善先生")));
+        }
+    }
+
+    #[test]
     fn incomplete_new_row_keeps_keyboard_focus_to_finish_or_cancel() {
         for cancel in [false, true] {
             let ctx = dictionary_test_context();

@@ -93,7 +93,13 @@ pub(crate) fn hidden_draft(ui: &Ui) -> Option<DraftField> {
     })
 }
 
-fn mark_draft(ui: &Ui, field: DraftField, dirty: bool, bounds: egui::Rect) {
+fn mark_draft(
+    ui: &Ui,
+    field: DraftField,
+    dirty: bool,
+    bounds: egui::Rect,
+    focus: Option<egui::Id>,
+) {
     let clip = ui.clip_rect();
     let visible = bounds.is_positive()
         && bounds.top() >= clip.top() - 0.5
@@ -119,6 +125,15 @@ fn mark_draft(ui: &Ui, field: DraftField, dirty: bool, bounds: egui::Rect) {
     });
     if reveal && dirty && bounds.is_positive() {
         ui.scroll_to_rect(bounds, Some(egui::Align::Center));
+        // Only the explicit header action can move focus. The control has
+        // just published its stable id and its own cursor is still intact.
+        // Never leave a focus request queued for a later window activation.
+        if let Some(id) = focus
+            && ui.is_enabled()
+            && ui.input(|i| i.focused)
+        {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
     }
     if changed {
         ui.ctx().request_repaint();
@@ -749,12 +764,12 @@ fn amount_control(
     witness(Widget::Amount(idx), &r);
     let focused = ui.input(|i| i.focused);
     let ime_frame = ime_state(ui, &r, &mut draft.composing);
-    if r.gained_focus() && !draft.composing && !ime_frame {
-        crate::settings_ui::select_number(&r, &draft.text);
-    }
     let value = parse_amount(&draft.text);
     let now = ui.input(|i| i.time);
     let dirty = value != Some(draft.source) || draft.text.trim_end().ends_with('.');
+    if r.gained_focus() && !dirty && !draft.composing && !ime_frame {
+        crate::settings_ui::select_number(&r, &draft.text);
+    }
     if r.changed() {
         if enabled {
             draft.sent = None;
@@ -869,6 +884,7 @@ fn amount_control(
             || parse_amount(&draft.text) != Some(draft.source)
             || draft.text.trim_end().ends_with('.'),
         field_rect,
+        r.enabled().then_some(r.id),
     );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out
@@ -1440,6 +1456,59 @@ mod tests {
                 .is_empty()
         );
         form.find(&model, 1, Widget::Amount(0));
+    }
+
+    #[test]
+    fn returning_to_unfinished_amount_focuses_its_cursor_without_replacing_the_draft() {
+        let model = RuleToggles {
+            minimum: [5., 30.],
+            ..Default::default()
+        };
+        let mut form = Form::new();
+        form.ctx.enable_accesskit();
+        form.type_amount(&model, 1, "58x");
+        let amount = form.field.unwrap();
+        assert!(
+            form.click_widget(&model, 1, Widget::Header(Section::Templates))
+                .is_empty()
+        );
+        assert!(form.frame(&model, 1, true, vec![]).is_none());
+        assert!(!form.ctx.memory(|m| m.has_focus(amount)));
+        form.now += 1. / 120.;
+        let mut frame = form.ctx.run_ui(
+            RawInput {
+                time: Some(form.now),
+                ..Default::default()
+            },
+            |ui| {
+                let target = hidden_draft(ui).expect("the hidden draft must be offered");
+                assert!(target == DraftField::Amount(0));
+                target.show(ui);
+            },
+        );
+        frame.textures_delta.clear();
+        for _ in 0..3 {
+            assert!(form.frame(&model, 1, true, vec![]).is_none());
+            assert!(form.ctx.memory(|m| m.has_focus(amount)));
+        }
+        let state = egui::TextEdit::load_state(&form.ctx, amount).unwrap();
+        let caret = state.cursor.char_range().unwrap();
+        assert_eq!(caret.as_sorted_char_range(), 3usize.into()..3usize.into());
+        assert!(
+            form.frame(
+                &model,
+                1,
+                true,
+                vec![key(egui::Key::Backspace, Modifiers::NONE)]
+            )
+            .is_none()
+        );
+        form.now += 0.7;
+        let saved = form
+            .frame(&model, 1, true, vec![])
+            .expect("the edited number should be valid");
+        assert_eq!(saved.gift_minimum, Some(58.));
+        assert!(form.frame(&model, 1, false, vec![]).is_none());
     }
 
     #[test]

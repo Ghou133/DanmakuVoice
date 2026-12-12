@@ -255,7 +255,13 @@ pub(super) fn editor(
             draft.focus_on_open = true;
             ui.ctx().request_repaint();
         }
-        super::mark_draft(ui, super::DraftField::Template(kind), false, preview.rect);
+        super::mark_draft(
+            ui,
+            super::DraftField::Template(kind),
+            false,
+            preview.rect,
+            None,
+        );
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;
     }
@@ -446,6 +452,7 @@ pub(super) fn editor(
         super::DraftField::Template(kind),
         draft.composing || draft.text != draft.base,
         scroll.inner_rect,
+        r.enabled().then_some(r.id),
     );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out

@@ -182,7 +182,13 @@ impl SoundSettings {
         let ink = Ink::new(ui);
         let browse = enabled && draft.is_none() && confirm.is_none();
         if self.assets.is_empty() && self.rules.is_empty() && draft.is_none() {
-            super::mark_draft(ui, super::DraftField::Sound, false, egui::Rect::NOTHING);
+            super::mark_draft(
+                ui,
+                super::DraftField::Sound,
+                false,
+                egui::Rect::NOTHING,
+                None,
+            );
             return empty_library(ui, english, enabled).then_some(Action::ChooseFile {
                 revision,
                 replace: None,
@@ -220,6 +226,7 @@ impl SoundSettings {
             ));
         }
         let mut anchor = egui::Rect::NOTHING;
+        let mut focus = None;
         let mut editor = |ui: &mut Ui, d: &mut Draft| {
             let mut intent_out = None;
             let current = d.revision == revision;
@@ -295,6 +302,7 @@ impl SoundSettings {
             let ime_frame = super::ime_state(ui, &text, &mut d.composing);
             witness(FormControl::Keyword, &text);
             anchor = text.rect;
+            focus = text.enabled().then_some(text.id);
             let discard = ui
                 .horizontal_wrapped(|ui| {
                     if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
@@ -525,7 +533,7 @@ impl SoundSettings {
                 });
             }
         }
-        super::mark_draft(ui, super::DraftField::Sound, draft.is_some(), anchor);
+        super::mark_draft(ui, super::DraftField::Sound, draft.is_some(), anchor, focus);
         ui.data_mut(|d| {
             d.remove::<Draft>(draft_id);
             if let Some(draft) = draft {

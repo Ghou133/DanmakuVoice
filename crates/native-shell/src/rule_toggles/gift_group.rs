@@ -129,6 +129,7 @@ pub(super) fn draw(
         ),
     );
     let mut anchor = egui::Rect::NOTHING;
+    let mut focus = None;
     ui.add_enabled_ui(enabled, |ui| {
         let r = settings_ui::toggle(
             ui,
@@ -138,6 +139,7 @@ pub(super) fn draw(
         );
         witness(Control::Toggle, &r);
         anchor = r.rect;
+        focus = r.enabled().then_some(r.id);
         let toggled = r.changed();
         let mut lost_focus = false;
         let mut ime = false;
@@ -175,6 +177,7 @@ pub(super) fn draw(
                     witness(Control::Time(i), &field);
                     if d.seconds[i] != d.original_text[i] || d.composing[i] {
                         anchor = field.rect;
+                        focus = field.enabled().then_some(field.id);
                     }
                     ime |= super::ime_state(ui, &field, &mut d.composing[i]);
                     if field.gained_focus()
@@ -246,6 +249,7 @@ pub(super) fn draw(
         super::DraftField::Group,
         d.dirty() || d.composing.contains(&true),
         anchor,
+        focus,
     );
     ui.data_mut(|m| m.insert_temp(id, d));
     out

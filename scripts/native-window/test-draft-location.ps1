@@ -23,6 +23,11 @@ $ErrorActionPreference='Stop'
         if($rows.Count -ne 1 -or !(Test-InSheet $rows[0])){throw 'Entry editor not fully in view'}
         $rows[0].value
     }
+    function Assert-EntryFocus {
+        if(!(Get-LakeState).foreground -or !(Find-LakeNode '观众进场' Edit).Current.HasKeyboardFocus){
+            throw 'Review draft must focus the actual text field in the visible foreground window'
+        }
+    }
     Set-LakeFront
     Invoke-LakeClick '进入湖面，下次直接打开'
     Invoke-LakeClick '设置'
@@ -66,15 +71,23 @@ $ErrorActionPreference='Stop'
     Assert-Jump $true
     Invoke-LakeClick '返回草稿' -Fraction 0.92 -Delay 900
     Save-LakePage revealed
+    Assert-EntryFocus
     if((Get-Entry) -cne $before.Insert(1,'x')){throw 'Returning to the draft changed its content'}
     Assert-Jump $false
+    # The caret was immediately after the inserted x. Backspace must neither
+    # overwrite a selection nor remove the last character of the template.
+    Send-LakeKey 8 240
+    if((Get-Entry) -cne $before){throw 'The caret was not restored to the inserted character'}
+    Send-LakeKey 88 380
+    if((Get-Entry) -cne $before.Insert(1,'x')){throw 'The focused draft cannot take direct input'}
+    Save-LakePage continued
     Move-RuleList 1800
     Assert-Jump $true
     Invoke-LakeClick '返回草稿' -Fraction 0.07 -Delay 860
     Save-LakePage revealed-again
     if((Get-Entry) -cne $before.Insert(1,'x')){throw 'Same-section return lost the draft'}
     Assert-Jump $false
-    Invoke-LakeClick '观众进场' Edit
+    Assert-EntryFocus
     Send-LakeKey 27 520
     Save-LakePage discarded
     if((Get-Entry) -cne $before){throw 'Escape did not discard only the invalid edit'}
