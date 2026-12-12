@@ -82,13 +82,17 @@ impl Status {
         });
         ui.separator();
         ui.add_space(2.);
+        let row_width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             crate::settings_ui::section(ui, settings_ui::Glyph::Health, service);
             let text = ui
                 .painter()
                 .layout_no_wrap(label.into(), FontId::proportional(12.), tint);
             let w = text.size().x + 32.;
-            ui.add_space((ui.available_width() - w - 1.).max(0.));
+            // Wrapped layouts report the full next line as available_width.
+            // Only fill the space remaining after the service name, otherwise
+            // the tag can widen the following rows beyond the drawer edge.
+            ui.add_space((ui.available_rect_before_wrap().width() - w - 1.).max(0.));
             let (r, tag) = ui.allocate_exact_size(vec2(w, 24.), Sense::hover());
             tag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
             let p = ui.painter();
@@ -119,7 +123,7 @@ impl Status {
         }
         let mut picked = None;
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+            let width = (row_width - 2. * ui.spacing().item_spacing.x) / 3.;
             for (op, name, allow) in [
                 (Action::Check, tr("检查", "Check"), true),
                 (
@@ -306,4 +310,72 @@ pub(super) fn folder(
         }
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_tag_and_three_controls_fit_the_original_drawer_width() {
+        for (english, service, status) in [
+            (false, "dots.tts", "尚未检查"),
+            (true, "GPT-SoVITS", "Not checked"),
+        ] {
+            for width in [272., 330.] {
+                let ctx = egui::Context::default();
+                let mut body = Rect::NOTHING;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 340.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::drawer::style(ui, !english);
+                        settings_ui::apply(ui);
+                        body = ui.available_rect_before_wrap();
+                        assert!(
+                            Status::default()
+                                .controls(ui, service, None, true, english)
+                                .is_none()
+                        );
+                        assert!(ui.min_rect().right() <= body.right() + 1.);
+                    },
+                );
+                out.textures_delta.clear();
+                let center = |label: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|item| match &item.shape {
+                            Shape::Text(t) if t.galley.text() == label => {
+                                Some(t.pos + t.galley.size() * 0.5)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {label}"))
+                };
+                assert!((center(service).y - center(status).y).abs() < 2.);
+                let buttons: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|item| match &item.shape {
+                        Shape::Rect(r) if (r.rect.height() - 35.).abs() < 0.1 => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(buttons.len(), 3);
+                assert!((buttons[0].left() - body.left()).abs() <= 1.);
+                assert!((buttons[2].right() - body.right()).abs() <= 1.);
+                let labels = if english {
+                    ["Check", "Start", "Stop"]
+                } else {
+                    ["检查", "启动", "停止"]
+                };
+                for (rect, label) in buttons.iter().zip(labels) {
+                    assert!(rect.contains(center(label)));
+                    assert!((rect.width() - buttons[0].width()).abs() <= 1.);
+                }
+            }
+        }
+    }
 }

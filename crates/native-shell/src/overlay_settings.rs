@@ -541,8 +541,8 @@ impl OverlayPane {
                 hint(
                     ui,
                     tr(
-                        "画布操作与下面两项自动保存，双击画面可改字。",
-                        "Double-click text to edit. Canvas edits and the two sliders below autosave.",
+                        "双击文字可编辑。画布、暗角和历史清晰度自动保存。",
+                        "Double-click text to edit. Canvas edits, Vignette and Older lines autosave.",
                     ),
                 );
                 ui.add_enabled_ui(tuning, |ui| {
@@ -1862,6 +1862,100 @@ pub(crate) fn install_preview_test_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_position_choice_needs_the_save_button_before_the_header_reports_saved() {
+        for english in [false, true] {
+            let tr = |zh, en| if english { en } else { zh };
+            let saved = OverlayView {
+                settings: OverlaySettings {
+                    corner: OverlayCorner::TopLeft,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut draft = saved.settings.clone();
+            let ctx = egui::Context::default();
+            let mut review = details::Review::default();
+            let mut frame = |events| {
+                let mut action = None;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(318., 720.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::drawer::style(ui, !english);
+                        crate::settings_ui::apply(ui);
+                        assert!(!review.header(
+                            ui,
+                            english,
+                            true,
+                            (draft != saved.settings, false),
+                            &mut action,
+                            &draft
+                        ));
+                        details::Details {
+                            english,
+                            web: false,
+                            output: None,
+                            saved: &saved,
+                            review: &mut review,
+                        }
+                        .show(ui, &mut draft, &mut action);
+                    },
+                );
+                out.textures_delta.clear();
+                let labels: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => {
+                            Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (labels, action)
+            };
+            let locate = |labels: &[(String, egui::Pos2)], text: &str| {
+                labels
+                    .iter()
+                    .find(|(s, _)| s == text)
+                    .unwrap_or_else(|| panic!("missing {text}: {labels:?}"))
+                    .1
+            };
+            let mouse = |pos, pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ]
+            };
+            let (clean, action) = frame(vec![]);
+            assert!(action.is_none());
+            let saved_label = tr("全部已保存", "All saved");
+            locate(&clean, saved_label);
+            locate(&clean, tr("需手动保存", "Manual save"));
+            let corner = locate(&clean, tr("右下", "Bottom right"));
+            for pressed in [true, false] {
+                assert!(frame(mouse(corner, pressed)).1.is_none());
+            }
+            let (pending, action) = frame(vec![]);
+            assert!(action.is_none());
+            assert!(!pending.iter().any(|(s, _)| s == saved_label));
+            let save = locate(&pending, tr("保存叠加层设置", "Save overlay settings"));
+            assert!(frame(mouse(save, true)).1.is_none());
+            assert!(
+                matches!(frame(mouse(save, false)).1, Some(OverlayAction::Save(settings)) if settings.corner == OverlayCorner::BottomRight)
+            );
+        }
+    }
 
     #[test]
     fn scale_grip_is_fully_visible_and_draggable_in_every_corner() {

@@ -72,7 +72,7 @@ impl Review {
                 } else {
                     ui.label(
                         egui::RichText::new(if enabled {
-                            tr("已保存", "Saved")
+                            tr("全部已保存", "All saved")
                         } else {
                             tr("处理中…", "Working…")
                         })
@@ -133,7 +133,7 @@ impl Details<'_> {
         section(
             ui,
             tr("文字与位置", "Text & position"),
-            tr("修改后请保存", "Save to apply"),
+            tr("需手动保存", "Manual save"),
         );
         entry(ui, tr("主标题", "Title"), &mut draft.title);
         entry(ui, tr("副标题", "Subtitle"), &mut draft.tagline);
@@ -163,7 +163,11 @@ impl Details<'_> {
             0.5..=2.,
             Readout::Editable,
         );
-        section(ui, tr("显示哪些消息", "Messages"), "");
+        section(
+            ui,
+            tr("显示哪些消息", "Messages"),
+            tr("需手动保存", "Manual save"),
+        );
         let cell = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
         for pair in [
             [

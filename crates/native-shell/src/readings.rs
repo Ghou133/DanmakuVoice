@@ -1200,7 +1200,11 @@ fn editor_contents(
         let combo = crate::settings_ui::combo(&child, egui::ComboBox::from_id_salt("preset"))
             .width(picker.width())
             .truncate()
-            .selected_text(egui::RichText::new(label).size(13.).color(accent(ui)))
+            .selected_text(
+                egui::RichText::new(if choices.is_empty() { "" } else { label })
+                    .size(13.)
+                    .color(accent(ui)),
+            )
             .show_ui(&mut child, |ui| {
                 let options = std::iter::once((None, follow)).chain(
                     choices
@@ -1216,8 +1220,23 @@ fn editor_contents(
                 }
                 None
             });
+        // Keep the empty picker and chevron disabled. Its explanation uses
+        // the parent ink so it remains readable in both drawer themes.
+        if choices.is_empty() {
+            crate::settings_ui::line(
+                ui.painter(),
+                picker.left_center(),
+                picker.width() - 16.,
+                label,
+                egui::FontId::proportional(13.),
+                crate::settings_ui::Ink::new(ui).secondary,
+            );
+        }
         ui.ctx().accesskit_node_builder(combo.response.id, |node| {
-            node.set_label(t("TA 的声音", "Their voice"))
+            node.set_label(t("TA 的声音", "Their voice"));
+            if choices.is_empty() {
+                node.set_value(label);
+            }
         });
         focus |= combo.response.has_focus()
             || combo.inner.is_some()
@@ -1435,6 +1454,57 @@ mod tests {
         batch.textures_delta.clear();
         (out, close)
     }
+    #[test]
+    fn empty_voice_picker_keeps_its_guidance_at_normal_caption_contrast() {
+        for (english, hint) in [
+            (false, "可在「声音」中添加"),
+            (true, "Add a voice in Voices"),
+        ] {
+            for night in [false, true] {
+                let ctx = dictionary_test_context();
+                let mut draft = new_draft();
+                let mut expected = egui::Color32::TRANSPARENT;
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(290., 360.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::drawer::style(ui, night);
+                        crate::settings_ui::apply(ui);
+                        expected = crate::settings_ui::Ink::new(ui).secondary;
+                        let (action, close) = editor(
+                            ui,
+                            &mut draft,
+                            ReadingEditorState {
+                                english,
+                                enabled: true,
+                                failed: false,
+                                current_revision: 7,
+                            },
+                            &[],
+                            None,
+                        );
+                        assert!(action.is_none() && !close);
+                    },
+                );
+                out.textures_delta.clear();
+                let mut labels = out.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == hint => Some(t),
+                    _ => None,
+                });
+                let text = labels.next().expect("missing voice guidance");
+                assert!(!text.galley.elided);
+                assert_eq!(text.galley.job.sections[0].format.color, expected);
+                assert!(labels.next().is_none());
+                assert!(draft.choice.is_none());
+            }
+        }
+    }
+
     #[test]
     fn ime_confirm_enter_does_not_save_and_escape_cancels_changes() {
         let ctx = dictionary_test_context();

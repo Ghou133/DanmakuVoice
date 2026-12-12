@@ -102,7 +102,7 @@ function Show-OverlayWebSwitch {
     Save-LakePage review
     Invoke-LakeClick '继续编辑'
     Invoke-LakeClick '保存叠加层设置' -Delay 810
-    [void](Find-LakeNode '已保存' Text)
+    [void](Find-LakeNode '全部已保存' Text)
     Send-LakeWheel -1820 ($client.w-328) ($client.h-270)
     Show-OverlayWebSwitch
     Save-LakePage web-before

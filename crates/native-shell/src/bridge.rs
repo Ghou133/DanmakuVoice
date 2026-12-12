@@ -1898,7 +1898,7 @@ impl Bridge {
             ui.label(tr("将删除本档案中的设置、登录信息、历史、托管素材和备份。","Settings, sign-in details, history, managed assets and backups in this profile will be deleted."));
             ui.colored_label(ink.rose, tr("清除后无法撤销。", "This cannot be undone."));
             ui.add_space(16.);
-            let cancelled = ui.add(ink.primary(tr("取消", "Cancel"))).clicked()
+            let cancelled = ui.add_sized(eframe::egui::vec2(96., 34.), ink.primary(tr("取消", "Cancel"))).clicked()
                 || ui.input_mut(|i| {
                     i.focused
                         && i.consume_key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Escape)
