@@ -1,6 +1,7 @@
 use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
 mod native_window;
+mod overview;
 mod spine;
 use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
@@ -12,11 +13,11 @@ pub struct OverlayView {
     pub(crate) running: bool,
     pub(crate) obs_connected: bool,
     needs_setup: bool,
-    checking: bool,
     pub(crate) url: String,
     status: String,
     scene: Option<String>,
     bound: bool,
+    has_sync_status: bool,
     english_status: Option<&'static str>,
     canvas: [f32; 2],
     feed: PreviewFeed,
@@ -55,7 +56,13 @@ impl PreviewFeed {
                 continue;
             }
             let message = item["message"].as_str().unwrap_or_default();
-            let name = item["name"].as_str().unwrap_or_default();
+            let name = if settings.names == OverlayNames::None
+                || settings.names == OverlayNames::Special && kind == "danmaku"
+            {
+                ""
+            } else {
+                item["name"].as_str().unwrap_or_default()
+            };
             let repeated = settings.merge_duplicates
                 && kind == "danmaku"
                 && previous.is_some_and(|p| {
@@ -176,7 +183,6 @@ impl OverlayView {
         Ok(Self {
             settings,
             obs_connected: obs["state"] == "ok" || obs["connected"] == true,
-            checking: !matches!(obs["state"].as_str(), Some("ok" | "error")),
             needs_setup: obs["state"] == "error"
                 && obs["message"].as_str().is_some_and(|message| {
                     ["DV-OB02", "DV-OB03", "DV-OB04"]
@@ -185,6 +191,7 @@ impl OverlayView {
                 }),
             running: overlay["running"].as_bool().unwrap_or(false),
             url: overlay["url"].as_str().unwrap_or_default().into(),
+            has_sync_status: sync["state"].is_string() || overlay["error"].is_string(),
             bound: matches!(sync["state"].as_str(), Some("ready" | "updated"))
                 && overlay["error"].as_str().is_none(),
             scene: sync["scene"]
@@ -218,6 +225,7 @@ pub struct OverlayPane {
     baseline: Option<OverlaySettings>,
     canvas_edit: CanvasEdit,
     advanced: bool,
+    pub launch_obs_settings: bool,
     last_save: Option<(OverlaySettings, OverlaySettings)>,
     pub error: Option<String>,
 }
@@ -288,17 +296,7 @@ impl OverlayPane {
             if connected {
                 self.open(view);
             } else {
-                ui.horizontal_wrapped(|ui| {
-                    let label = if web {
-                        tr("网页叠加层", "Web overlay")
-                    } else {
-                        tr("画面预览", "Preview")
-                    };
-                    if ui.button(label).clicked() {
-                        self.open(view);
-                    }
-                    native_window::toggle(ui, output, view.english);
-                });
+                return self.overview(ui, view, enabled, output);
             }
             return (self.draft.is_some(), None);
         };
@@ -373,9 +371,18 @@ impl OverlayPane {
                     ui.add_space((heading_space - 56.).max(0.));
                     match binding_row(ui, view, settled, *draft == saved.settings, output) {
                         Some(HeaderAction::Back) => leave_preview = true,
+                        Some(HeaderAction::Settings) => {
+                            self.launch_obs_settings = true;
+                            leave_preview = true;
+                        }
                         Some(HeaderAction::Add) => action = Some(OverlayAction::Add),
                         None => {}
                     }
+                } else if !saved.obs_connected && !saved.has_sync_status {
+                    ui.weak(tr(
+                        "画面更改会同时用于透明窗和网页来源",
+                        "Layout changes apply to both outputs",
+                    ));
                 } else if let Some(scene) = &saved.scene {
                     ui.label(if view.english {
                         format!("Added to scene “{scene}”")
@@ -648,6 +655,7 @@ impl CanvasEdit {
 enum HeaderAction {
     Back,
     Add,
+    Settings,
 }
 
 fn binding_row(
@@ -661,7 +669,7 @@ fn binding_row(
     let tr = |zh, en| if view.english { en } else { zh };
     let palette = Palette::new(ui);
     let mut action = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.set_min_height(36.);
         let back_label = tr("返回设置", "Back to settings");
         let back = ui
@@ -703,49 +711,53 @@ fn binding_row(
             }
         } else if saved.obs_connected {
             tr("已连接 OBS", "Connected to OBS").into()
-        } else if saved.checking {
-            tr("正在检测 OBS…", "Checking OBS…").into()
         } else {
-            tr("OBS 还没打开", "OBS isn't open").into()
+            tr("未连接 OBS", "OBS not connected").into()
         };
-        ui.label(egui::RichText::new(status).size(13.).color(palette.ink));
+        let budget = (ui.available_width() - if bound { 190. } else { 324. }).clamp(120., 230.);
+        ui.scope(|ui| {
+            ui.set_max_width(budget);
+            ui.add(
+                egui::Label::new(egui::RichText::new(&status).size(13.).color(palette.ink))
+                    .truncate(),
+            )
+            .on_hover_text(status);
+        });
         let detail = if bound {
             tr(
                 "之后的改动会自动同步到 OBS",
                 "Changes sync to OBS automatically",
             )
+        } else if output.is_some_and(NativeOverlaySource::is_open) {
+            native_window::TITLE
         } else if saved.obs_connected {
             tr(
                 saved.status.as_str(),
                 saved.english_status.unwrap_or(&saved.status),
             )
-        } else if saved.checking {
-            ""
-        } else if view.obs_settings.is_local() {
-            tr(
-                "打开后会自动连上，在这里摆好的位置会同步过去",
-                "It connects on its own once open; the layout you set here carries over",
-            )
         } else {
             tr(
-                "OBS 在另一台电脑上，它开着就会自动连上",
-                "OBS is on another computer; it connects whenever it is running",
+                "可直接采集透明窗，或设置 OBS 联动",
+                "Capture the window directly or link OBS",
             )
         };
         native_window::toggle(ui, output, view.english);
         let action_width = if !bound { 127. } else { 0. };
         let width = (ui.available_width() - action_width - 10.).max(1.);
-        ui.allocate_ui_with_layout(
-            vec2(width, 36.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_width(width);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(detail).size(12.5).color(palette.dim))
-                        .wrap(),
-                );
-            },
-        );
+        if width >= 100. {
+            ui.allocate_ui_with_layout(
+                vec2(width, 36.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(width);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(detail).size(12.5).color(palette.dim))
+                            .truncate(),
+                    )
+                    .on_hover_text(detail);
+                },
+            );
+        }
         if !bound {
             let label = if saved.obs_connected {
                 tr("＋  添加到 OBS", "＋  Add to OBS")
@@ -764,7 +776,7 @@ fn binding_row(
                 action = Some(if saved.obs_connected {
                     HeaderAction::Add
                 } else {
-                    HeaderAction::Back
+                    HeaderAction::Settings
                 });
             }
         }
@@ -1900,6 +1912,7 @@ mod tests {
     fn saved_filters_apply_before_duplicate_merging_and_reading_selection() {
         let settings = OverlaySettings {
             show_gift: false,
+            names: OverlayNames::All,
             ..Default::default()
         };
         let data = serde_json::json!({"items":[
@@ -1922,6 +1935,17 @@ mod tests {
         let feed = PreviewFeed::read(&data, &OverlaySettings::default(), false);
         assert_eq!(feed.rows.len(), 4);
         assert_eq!(feed.rows[1].text, "送出 flower × 2");
+        assert!(feed.rows[0].name.is_empty());
+        assert_eq!(feed.super_chat.unwrap().1, "Lin");
+        // Even a replay assembled before the user changed privacy must be safe.
+        let privacy = OverlaySettings {
+            names: OverlayNames::None,
+            ..settings
+        };
+        let hidden = PreviewFeed::read(&data, &privacy, false);
+        assert!(hidden.rows.iter().all(|r| r.name.is_empty()));
+        assert_eq!(hidden.super_chat.unwrap().1, "醒目留言");
+        assert_eq!(hidden.rows[0].count, 2);
     }
 
     #[test]

@@ -5,12 +5,54 @@ use eframe::egui::{self, FontId, Painter, Pos2, Rect, Stroke, Ui, vec2};
 pub(crate) enum Mark {
     Console,
     Guide,
+    Web,
+    Link,
+    Layout,
 }
 
 fn mark(p: &Painter, c: Pos2, kind: Mark, ink: Ink) {
     let s = Stroke::new(1.35, ink.accent);
     let at = |x, y| c + vec2(x, y);
     match kind {
+        Mark::Link => {
+            for side in [-1., 1.] {
+                p.circle_stroke(
+                    at(7. * side, 0.),
+                    3.,
+                    if side > 0. {
+                        Stroke::new(1.4, ink.rose)
+                    } else {
+                        s
+                    },
+                );
+            }
+            p.line_segment([at(-4., 0.), at(4., 0.)], s);
+            p.line_segment([at(0., -4.), at(0., -8.)], s);
+            p.line_segment([at(0., 4.), at(0., 8.)], s);
+        }
+        Mark::Web => {
+            p.circle_stroke(c, 9.5, s);
+            p.line_segment([at(-9., 0.), at(9., 0.)], s);
+            p.add(egui::Shape::closed_line(
+                (0..40)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / 40.;
+                        at(4.2 * t.cos(), 9. * t.sin())
+                    })
+                    .collect(),
+                (1.1, ink.rose),
+            ));
+        }
+        Mark::Layout => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(20., 16.)),
+                3.,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            p.line_segment([at(-5., -3.), at(1., -3.)], s);
+            p.line_segment([at(-5., 1.), at(5., 1.)], (1.5, ink.rose));
+        }
         Mark::Console => {
             p.rect_stroke(
                 Rect::from_center_size(c - vec2(0., 1.5), vec2(20., 14.)),

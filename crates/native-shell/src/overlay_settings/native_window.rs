@@ -3,7 +3,7 @@
 use super::{NativeOverlaySource, OverlayView, paint_artwork, spine::Spine};
 use eframe::egui::{self, Rect, ViewportBuilder, ViewportId, vec2};
 
-const TITLE: &str = "DanmakuVoice · Overlay";
+pub(super) const TITLE: &str = "DanmakuVoice · Overlay";
 
 #[cfg(all(windows, not(test)))]
 #[path = "capture_window.rs"]
@@ -27,8 +27,16 @@ pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, en
         }
         (true, false) => "This environment does not support separate windows.",
     };
+    let ink = crate::settings_ui::Ink::new(ui);
+    let button = if open {
+        egui::Button::new(label)
+            .min_size(vec2(96., 34.))
+            .corner_radius(17)
+    } else {
+        ink.primary(label)
+    };
     if ui
-        .add_enabled(supported || open, egui::Button::new(label))
+        .add_enabled(supported || open, button)
         .on_hover_text(help)
         .on_disabled_hover_text(help)
         .clicked()

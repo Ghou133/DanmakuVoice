@@ -211,7 +211,7 @@ impl App {
         let ink = style(ui, night);
         if matches!(
             self.drawer_page,
-            Page::Home | Page::Advanced | Page::Readings | Page::Room
+            Page::Home | Page::Advanced | Page::Readings | Page::Room | Page::Obs
         ) {
             crate::settings_ui::apply(ui);
         }
@@ -414,6 +414,12 @@ impl App {
             }
             Page::Obs => {
                 if !self.obs_pane.is_open() && b.show_overlay(ui) {
+                    if std::mem::take(&mut b.overlay_pane.launch_obs_settings)
+                        && let Some(view) = &b.view
+                    {
+                        self.obs_pane.open(&view.obs_settings, view.revision);
+                        ui.ctx().request_repaint();
+                    }
                     return;
                 }
                 b.show_obs(&mut self.obs_pane, ui, english);

@@ -138,6 +138,11 @@ impl Draft {
 }
 
 impl ObsPane {
+    pub fn open(&mut self, saved: &ObsSettings, revision: u64) {
+        self.advanced = false;
+        self.draft = Some(Draft::new(saved, revision));
+    }
+
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
@@ -219,9 +224,27 @@ impl ObsPane {
     ) -> Option<ObsSettingsEdit> {
         let tr = |en, zh| if english { en } else { zh };
         let Some(draft) = &mut self.draft else {
-            if ui.button(tr("OBS settings", "OBS 设置")).clicked() {
-                self.advanced = false;
-                self.draft = Some(Draft::new(saved, revision));
+            let status = if connected {
+                tr(
+                    "Connected · Manage OBS connection",
+                    "已连接 · 管理 OBS 连接",
+                )
+            } else if saved.enabled {
+                tr("Disconnected · Check connection", "未连接 · 检查连接设置")
+            } else {
+                tr(
+                    "Not connected · Optional control",
+                    "未连接 · 可选的 OBS 联动",
+                )
+            };
+            if crate::settings_ui::route(
+                ui,
+                crate::settings_ui::Mark::Link,
+                tr("OBS settings", "OBS 设置"),
+                status,
+                true,
+            ) {
+                self.open(saved, revision);
             }
             return None;
         };
@@ -242,42 +265,55 @@ impl ObsPane {
             self.draft = None;
             return None;
         }
-        ui.add_space(12.);
-        if !connected && !self.advanced {
-            let (strip, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.), egui::Sense::hover());
-            let center = strip.center().y;
-            let left = egui::pos2(strip.left() + 22., center);
-            let right = egui::pos2(strip.right() - 22., center);
-            let painter = ui.painter();
-            let line = egui::Stroke::new(1., ui.visuals().weak_text_color());
-            painter.circle_filled(left, 22., egui::Color32::from_rgb(223, 197, 237));
-            painter.circle_filled(left, 4., egui::Color32::from_rgb(28, 23, 37));
-            painter.add(egui::Shape::dashed_line(
-                &[left + egui::vec2(30., 0.), right - egui::vec2(30., 0.)],
-                line,
-                3.,
-                4.,
-            ));
-            painter.circle_stroke(right, 21., line);
-            painter.text(
-                right,
-                egui::Align2::CENTER_CENTER,
-                "OBS",
-                egui::FontId::proportional(12.),
-                ui.visuals().text_color(),
+        let ink = crate::settings_ui::Ink::new(ui);
+        let compact = ui.ctx().content_rect().height() <= 600.;
+        ui.add_space(if compact { 1. } else { 7. });
+        ui.horizontal(|ui| {
+            ui.heading(
+                egui::RichText::new(if connected {
+                    tr("Connected to OBS", "已连接 OBS")
+                } else {
+                    tr("Connect to OBS", "连接 OBS")
+                })
+                .size(19.)
+                .color(ink.text),
             );
-        }
-        ui.heading(if connected {
-            tr("Connected to OBS", "已连接 OBS")
-        } else {
-            tr("Connect to OBS", "还没连上 OBS")
+            let (strip, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.), egui::Sense::hover());
+            let p = ui.painter();
+            let link = if connected { ink.live } else { ink.accent };
+            let a = strip.right_center() - egui::vec2(78., 0.);
+            let b = strip.right_center() - egui::vec2(14., 0.);
+            let offset = egui::vec2(10., 0.);
+            let stroke = egui::Stroke::new(1., link);
+            p.circle_stroke(a, 9., stroke);
+            p.circle_filled(a, 3., link);
+            if connected {
+                p.line_segment([a + offset, b - offset], stroke);
+            } else {
+                p.add(egui::Shape::dashed_line(
+                    &[a + offset, b - offset],
+                    stroke,
+                    3.,
+                    4.,
+                ));
+            }
+            p.circle_stroke(b, 9., stroke);
+            if connected {
+                p.circle_filled(b, 3., link);
+            }
         });
         if !connected {
-            ui.label(tr("In OBS, open Tools › WebSocket Server Settings and enable the server. Enter its port and password here.", "在 OBS 里打开「工具 › WebSocket 服务器设置」，勾上「开启 WebSocket 服务器」，把端口和密码填在下面。"));
+            ui.label(
+                egui::RichText::new(tr(
+                    "Enable the WebSocket server in OBS › Tools, then enter its port and password.",
+                    "打开 OBS 的「工具 › WebSocket 服务器设置」，启用服务器，填入端口和密码。",
+                ))
+                .color(ink.secondary)
+                .size(13.),
+            );
         }
-        ui.add_space(10.);
-
+        ui.add_space(if compact { 1. } else { 9. });
         if !draft.matching(saved, revision) {
             ui.label(tr("Saved settings have changed.", "已保存的设置有变更。"));
             if ui
@@ -289,27 +325,28 @@ impl ObsPane {
         }
         let editable = enabled && draft.matching(saved, revision);
         ui.add_enabled_ui(editable, |ui| {
-            egui::Grid::new("obs-endpoint")
-                .num_columns(2)
-                .spacing([12., 10.])
-                .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.horizontal(|ui| {
+                let port = 78.;
+                let host = (width - port - ui.spacing().item_spacing.x).max(48.);
+                ui.vertical(|ui| {
+                    ui.set_width(host);
                     ui.label(tr("Host", "地址"));
-                    ui.add(egui::TextEdit::singleline(&mut draft.values.host).desired_width(156.));
-                    ui.end_row();
-                    ui.label(tr("Port", "端口"));
-                    ui.add(egui::DragValue::new(&mut draft.values.port).range(1..=65535));
-                    ui.end_row();
+                    ui.add_sized(
+                        [host, 31.],
+                        egui::TextEdit::singleline(&mut draft.values.host),
+                    );
                 });
-            ui.add_space(6.);
-            ui.label(tr(
-                "OBS executable (optional)",
-                "OBS 可执行文件路径（可选）",
-            ));
-            let mut path = draft.values.executable.clone().unwrap_or_default();
-            if ui.text_edit_singleline(&mut path).changed() {
-                draft.values.executable = (!path.is_empty()).then_some(path);
-            }
-            ui.add_space(6.);
+                ui.vertical(|ui| {
+                    ui.set_width(port);
+                    ui.label(tr("Port", "端口"));
+                    ui.add_sized(
+                        [port, 31.],
+                        egui::DragValue::new(&mut draft.values.port).range(1..=65535),
+                    );
+                });
+            });
+            ui.add_space(2.);
             if ui
                 .selectable_label(self.advanced, tr("Advanced", "高级"))
                 .clicked()
@@ -317,7 +354,17 @@ impl ObsPane {
                 self.advanced = !self.advanced;
             }
             if self.advanced {
-                ui.weak(tr("Broadcast integration", "开播联动"));
+                ui.weak(tr(
+                    "OBS executable (optional)",
+                    "OBS 可执行文件路径（可选）",
+                ));
+                let mut path = draft.values.executable.clone().unwrap_or_default();
+                if ui
+                    .add_sized([width, 31.], egui::TextEdit::singleline(&mut path))
+                    .changed()
+                {
+                    draft.values.executable = (!path.is_empty()).then_some(path);
+                }
                 ui.checkbox(
                     &mut draft.values.enabled,
                     tr("Sync with broadcasts", "开播联动 OBS"),
@@ -331,7 +378,7 @@ impl ObsPane {
         if ui
             .add_enabled(
                 editable && draft.values != draft.original,
-                egui::Button::new(tr("Save OBS settings", "保存 OBS 设置")),
+                ink.primary(tr("Save OBS settings", "保存 OBS 设置")),
             )
             .clicked()
         {
@@ -356,11 +403,14 @@ impl Draft {
         advanced: bool,
     ) -> Option<PaneAction> {
         let tr = |en, zh| if english { en } else { zh };
+        let ink = crate::settings_ui::Ink::new(ui);
+        ui.add_space(3.);
         ui.separator();
+        ui.add_space(3.);
         if !can_connect {
             ui.label(tr(
-                "Open OBS settings in the native account window to connect.",
-                "请在原生账号配置窗口打开 OBS 设置以连接。",
+                "Offline mode. Window Capture still works without a connection.",
+                "当前为离线模式。透明窗可直接采集，无需连接。",
             ));
             return None;
         }
@@ -379,11 +429,12 @@ impl Draft {
         let action = ui
             .add_enabled_ui(enabled && clean, |ui| {
                 ui.label(tr(
-                    "WebSocket password (save separately for linking)",
-                    "WebSocket 密码（联动需单独保存）",
+                    "WebSocket password · not saved on connect",
+                    "WebSocket 密码 · 仅连接不会保存",
                 ));
                 if ui
-                    .add(
+                    .add_sized(
+                        [ui.available_width(), 31.],
                         egui::TextEdit::singleline(&mut *self.password)
                             .password(!self.show_password)
                             .char_limit(256),
@@ -411,28 +462,29 @@ impl Draft {
                 {
                     action = Some(ObsAction::StorePassword);
                 }
-                if ui
-                    .add_enabled(
-                        self.original.is_local(),
-                        egui::Button::new(tr("Launch local OBS", "启动本机 OBS")),
-                    )
-                    .clicked()
-                {
-                    action = Some(ObsAction::Launch);
-                }
-                if !self.original.is_local() {
-                    ui.label(tr(
-                        "Start OBS on the remote computer.",
-                        "请在远端电脑启动 OBS。",
-                    ));
-                }
-                ui.horizontal(|ui| {
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
                     if ui
-                        .button(if advanced {
+                        .add_enabled(
+                            self.original.is_local(),
+                            egui::Button::new(tr("Launch local OBS", "启动本机 OBS")),
+                        )
+                        .clicked()
+                    {
+                        action = Some(ObsAction::Launch);
+                    }
+                    if !self.original.is_local() {
+                        ui.label(tr(
+                            "Start OBS on the remote computer.",
+                            "请在远端电脑启动 OBS。",
+                        ));
+                    }
+                    if ui
+                        .add(ink.primary(if advanced {
                             tr("Test connection", "测试连接")
                         } else {
                             tr("Connect", "连接")
-                        })
+                        }))
                         .clicked()
                     {
                         self.open_preview = !advanced;
