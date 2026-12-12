@@ -1653,8 +1653,11 @@ impl eframe::App for App {
                 },
                 |page| page.total,
             );
+            // The lake footer and hover preview stay over water, even when the
+            // morning sky above them needs dark text.
+            let (water_ink, water_muted) = lake_depth::archive_ink(scene.night);
             let (ink, muted) = if scene.deep || scene.night {
-                lake_depth::archive_ink(scene.night)
+                (water_ink, water_muted)
             } else {
                 (
                     Color32::from_rgb(63, 51, 76),
@@ -2278,7 +2281,7 @@ impl eframe::App for App {
                             lake_peek::Layout::new(r, l.horizon_y, voice_dock),
                             room,
                             english,
-                            ink,
+                            water_ink,
                         )
                         .map(|selected| {
                             selected.is_some_and(|item| self.history.open_peek(&view.history, item))
@@ -2295,7 +2298,7 @@ impl eframe::App for App {
                         history_link,
                         &label,
                         egui::pos2(r.left() + 96. * sx, r.bottom() - 40. * sy),
-                        muted,
+                        water_muted,
                         peek.is_none(),
                     );
                     if depth.changed
@@ -2487,10 +2490,10 @@ impl eframe::App for App {
                         .id_salt("account-chat")
                         .max_rect(composer_bounds),
                 );
-                if scene.deep && !scene.night {
-                    composer.visuals_mut().weak_text_color = Some(muted);
+                if !scene.night {
+                    composer.visuals_mut().weak_text_color = Some(water_muted);
                     composer.visuals_mut().widgets.noninteractive.bg_stroke =
-                        egui::Stroke::new(1., muted.gamma_multiply(0.42));
+                        egui::Stroke::new(1., water_muted.gamma_multiply(0.42));
                 }
                 b.chat.glass = self.glass.clone();
                 b.show_chat(&mut composer, english, scene.night, active && !self.reduced);

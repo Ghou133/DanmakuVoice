@@ -62,6 +62,27 @@ fn depth_down_requires_session_messages() {
             .total(),
         3
     );
+    // The shore and sky use dark type in Mist. This link stays down in the water.
+    for day in [true, false] {
+        app.options.day = day;
+        app.last_day = None;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.))),
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut app, ui, &mut frame),
+        );
+        output.textures_delta.clear();
+        let color = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "3 句沉在湖里" => {
+                Some(text.galley.job.sections[0].format.color)
+            }
+            _ => None,
+        });
+        assert_eq!(color, Some(lake_depth::archive_ink(!day).1), "day={day}");
+    }
     click_settings_control(&mut app, &ctx, "3 句沉在湖里");
     scene_frame(&mut app, &ctx, vec![]);
     assert!(
