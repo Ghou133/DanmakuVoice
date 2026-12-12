@@ -7,6 +7,8 @@
 
 2026-12-12 的工作以 `afcc1c7` 为起点。先前 Q01 组合问题已在起点的 Windows 五组安全回归中复验。设置清单和任务变更见 [实窗记录](NATIVE-SETTINGS-TASKS.md)，接手、例外和性能复跑见[唯一进度记录](../PROGRESS.md)。用户要求保留湖面美术，设置入口、低频礼物折叠与自动提交以最新设计为准。后续各次交付都应以普通二进制重新验收，测试功能构建只用于离线注入。
 
+细项检查已覆盖滑杆、选单、输入与错误恢复、观众卡快速保存、房管折叠、声音与待播切换、表情包受限和发送回执。开发构建的真实窗口操作和合成边界见 `NATIVE-SETTINGS-TASKS.md`。下一批核对长时间常驻、按轮交替采样、最终普通包窗口和离线重建。历史排期的工位已结束。
+
 ### 历史排期与旧检查点
 
 **当前工单 Q01/C15/C02 · 修复组合后试听与切房回归。** 下一项具体动作：核对 preset-integration 与 room-integration 对 ec6cf9e-tests.log 中三项失败的结果；合入后在固定源码目录重新执行 native-mixed、desktop-receive、desktop-sounds 和严格 Clippy，再冻结包含桌面设置的 Release。C26 普通预览直接启动/重连在 obs-header 工位核对。继续收取 general-finish、rank-entry、rules-visual-finish、voice-layout-finish 与 release-perf 的证据。

@@ -9,6 +9,9 @@
 | 开播台、房间、授权 | 未登录可返回账号页，`test-console.ps1` 合成账号标题和分区、拒绝写入，`test-auth.ps1` 按需加载独立授权模块 | 本机回环或隔离窗。未登录、未开播 |
 | 采集与隐私 | `test-overlay.ps1` 验证开关与模式，`test-overlay-motion.ps1` 检查实际窗口采集与透明像素，`test-tray-animation.ps1` 混合最小化、恢复与采集 | Windows Graphics Capture。OBS 选窗、合成和真实推流另验 |
 | 常驻 | `measure-resident.ps1`、`soak-resident.ps1`、`measure-competition.ps1` | 原生窗口和实际进程计数，测试构建注入消息与内存 PCM，独立合成渲染负载 |
+| 下潜、历史、观众详情 | `test-dive.ps1`、`test-viewer.ps1`、`test-viewer-options.ps1`。视角可逆，读音与声音同一保存点，房管默认收起 | 合成用户、临时 SQLite 拒写与回读、实窗切换目标和 Esc |
+| 声音浮层与队列 | `test-queue.ps1`。未在首页新增控件，浮层内可查看当前及待播消息，原调度语义不变 | 隔离房间 77 与 78，真实滚轮和 UIA 命中，顺序内存 PCM |
+| 发送与表情 | `test-chat.ps1`。发送文字、合成表情、刷新错误与锁定项，按键切包 | Windows 实窗和回环请求计数，中文输入法事件另由模拟测试覆盖 |
 
 ## 早期窗口和行为对照
 
