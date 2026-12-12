@@ -18,6 +18,7 @@ pub(crate) struct Request {
     host: WebHost,
     web: bool,
     revision: u64,
+    connection: Option<String>,
     cancel: CancellationToken,
     reply: mpsc::Sender<Reply>,
 }
@@ -27,7 +28,11 @@ impl Request {
         if self.web {
             let cancel = self.cancel;
             let result = tokio::task::spawn_blocking(move || {
-                let login = profile.doubao_web_login(self.revision, &cancel)?;
+                let login = profile.doubao_web_login_for(
+                    self.revision,
+                    self.connection.as_deref(),
+                    &cancel,
+                )?;
                 match (self.host)(&login) {
                     Ok(true) => Ok(()),
                     Ok(false) => Err("官方授权已取消 / Official sign-in cancelled".into()),
@@ -54,7 +59,12 @@ impl Request {
         };
         #[cfg(not(all(test, feature = "qa-fixtures")))]
         let result = profile
-            .scan_doubao(self.revision, self.cancel, update)
+            .scan_doubao_for(
+                self.revision,
+                self.connection.as_deref(),
+                self.cancel,
+                update,
+            )
             .await;
         #[cfg(all(test, feature = "qa-fixtures"))]
         let result = match self.fixture_port {
@@ -63,7 +73,13 @@ impl Request {
                     danmakuvoice_engine::tts::dobao_auth::DoubaoQrAuth::loopback_fixture(port)
                         .unwrap();
                 profile
-                    .scan_doubao_fixture(&auth, self.revision, self.cancel, update)
+                    .scan_doubao_fixture_for(
+                        &auth,
+                        self.revision,
+                        self.connection.as_deref(),
+                        self.cancel,
+                        update,
+                    )
                     .await
             }
             None => Err("No synthetic QR transport".into()),
@@ -89,6 +105,15 @@ pub(crate) struct Scan {
 
 impl Scan {
     pub(crate) fn start(&mut self, revision: u64, web: bool) -> Request {
+        self.start_for(revision, web, None)
+    }
+
+    pub(crate) fn start_for(
+        &mut self,
+        revision: u64,
+        web: bool,
+        connection: Option<String>,
+    ) -> Request {
         self.retire();
         self.web = web;
         let (reply, receiver) = mpsc::channel();
@@ -104,6 +129,7 @@ impl Scan {
             #[cfg(all(test, feature = "qa-fixtures"))]
             fixture_port: self.fixture_port,
             revision,
+            connection,
             cancel,
             reply,
         }
@@ -208,6 +234,24 @@ impl Drop for Scan {
     fn drop(&mut self) {
         self.retire();
     }
+}
+
+#[test]
+fn starting_a_targeted_request_retires_only_the_previous_attempt() {
+    let mut scan = Scan::default();
+    let ordinary = scan.start(5, false);
+    assert!(ordinary.connection.is_none());
+    let qr = scan.start_for(5, false, Some("a".into()));
+    assert!(ordinary.cancel.is_cancelled());
+    assert_eq!(qr.connection.as_deref(), Some("a"));
+    let web = scan.start_for(6, true, Some("b".into()));
+    assert!(qr.cancel.is_cancelled());
+    assert_eq!(web.connection.as_deref(), Some("b"));
+    assert!(web.web && web.revision == 6 && !web.cancel.is_cancelled());
+    assert!(qr.reply.send(Reply::Finished(Ok(()))).is_err());
+    assert!(scan.active());
+    scan.retire();
+    assert!(web.cancel.is_cancelled());
 }
 
 fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {

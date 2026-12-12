@@ -39,9 +39,20 @@ impl OfflinePreview {
         revision: u64,
         cancel: &CancellationToken,
     ) -> Result<WebLogin<'_>, String> {
+        self.doubao_web_login_for(revision, None, cancel)
+    }
+
+    /// A requested connection must still belong to Doubao at this revision.
+    /// Only an untargeted sign-in can select or create the first connection.
+    pub fn doubao_web_login_for(
+        &self,
+        revision: u64,
+        connection: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<WebLogin<'_>, String> {
         let (generation, cancel, english) = self
             .app
-            .reserve_doubao_web(None, Some((revision, cancel)))?;
+            .reserve_doubao_web(connection, Some((revision, cancel)))?;
         Ok(WebLogin {
             profile: self,
             revision,
@@ -82,8 +93,20 @@ impl OfflinePreview {
         cancel: CancellationToken,
         update: impl FnMut(ScanUpdate) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.scan_doubao_for(revision, None, cancel, update).await
+    }
+
+    /// Pass the exact saved connection ID for a re-login, including on retry.
+    pub async fn scan_doubao_for(
+        &self,
+        revision: u64,
+        connection: Option<&str>,
+        cancel: CancellationToken,
+        update: impl FnMut(ScanUpdate) -> Result<(), String>,
+    ) -> Result<(), String> {
         let auth = DoubaoQrAuth::new().map_err(display)?;
-        self.scan_doubao_with(&auth, revision, cancel, update).await
+        self.scan_doubao_with(&auth, revision, connection, cancel, update)
+            .await
     }
 
     #[cfg(feature = "qa-native-login")]
@@ -94,20 +117,37 @@ impl OfflinePreview {
         cancel: CancellationToken,
         update: impl FnMut(ScanUpdate) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.scan_doubao_with(auth, revision, cancel, update).await
+        self.scan_doubao_fixture_for(auth, revision, None, cancel, update)
+            .await
+    }
+
+    #[cfg(feature = "qa-native-login")]
+    pub async fn scan_doubao_fixture_for(
+        &self,
+        auth: &DoubaoQrAuth,
+        revision: u64,
+        connection: Option<&str>,
+        cancel: CancellationToken,
+        update: impl FnMut(ScanUpdate) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.scan_doubao_with(auth, revision, connection, cancel, update)
+            .await
     }
 
     async fn scan_doubao_with(
         &self,
         auth: &DoubaoQrAuth,
         revision: u64,
+        connection: Option<&str>,
         cancel: CancellationToken,
         mut update: impl FnMut(ScanUpdate) -> Result<(), String>,
     ) -> Result<(), String> {
         if cancel.is_cancelled() {
             return Err("扫码已取消 / Sign-in cancelled".into());
         }
-        let (generation, retired) = self.app.reserve_doubao(None, Some((revision, &cancel)))?;
+        let (generation, retired) = self
+            .app
+            .reserve_doubao(connection, Some((revision, &cancel)))?;
         let _attempt = Attempt {
             app: &self.app,
             generation,
@@ -214,6 +254,134 @@ mod tests {
         (auth, server)
     }
 
+    fn two_connections(parent: &tempfile::TempDir) -> OfflinePreview {
+        let profile = OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+        {
+            let mut state = profile.app.lock().unwrap();
+            for id in ["a", "b"] {
+                let connection = ServiceConnection {
+                    id: id.into(),
+                    name: "豆包".into(),
+                    settings: ConnectionSettings::Doubao { timeout_secs: 15 },
+                    has_credential: false,
+                };
+                state
+                    .store
+                    .save_connection_with_credential(&connection, Some(b"sessionid=synthetic"))
+                    .unwrap();
+            }
+            state.config_snapshot = None;
+        }
+        profile
+    }
+
+    #[tokio::test]
+    async fn targeted_doubao_sign_in_rejects_unknown_or_wrong_provider_without_fallback() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = two_connections(&parent);
+        let snapshot = profile.ensure_demo_preset().await.unwrap();
+        let rev = snapshot["config_revision"].as_u64().unwrap();
+        let other_provider = snapshot["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["settings"]["provider"] == "gpt_sovits")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let first = profile.doubao_web_login(rev, &cancel).unwrap();
+        assert_eq!(
+            profile.app.lock().unwrap().doubao_web_connection.as_deref(),
+            Some("a")
+        );
+        let (auth, server) = fixture(&[]).await;
+        for id in ["", "not-present", other_provider] {
+            assert!(
+                profile
+                    .doubao_web_login_for(rev, Some(id), &cancel)
+                    .is_err()
+            );
+            let result = profile
+                .scan_doubao_with(&auth, rev, Some(id), cancel.clone(), |_| {
+                    panic!("invalid target issued a QR code")
+                })
+                .await;
+            assert!(matches!(result, Err(message) if message == "豆包连接不存在"));
+            assert!(!first.cancelled());
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn targeted_doubao_sign_in_updates_only_the_requested_connection_after_confirmation() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = two_connections(&parent);
+        let rev = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let check_sessions = |second: &str| {
+            let state = profile.app.lock().unwrap();
+            for (id, expected) in [("a", "sessionid=synthetic"), ("b", second)] {
+                let value = state.store.connection_credential(id).unwrap().unwrap();
+                assert!(
+                    value
+                        .as_str()
+                        .unwrap()
+                        .split(';')
+                        .any(|part| part.trim() == expected)
+                );
+            }
+        };
+        let cancel = CancellationToken::new();
+        let first = profile.doubao_web_login(rev, &cancel).unwrap();
+        let second = profile
+            .doubao_web_login_for(rev, Some("b"), &cancel)
+            .unwrap();
+        assert!(first.cancelled());
+        drop(first);
+        assert!(!second.cancelled());
+        cancel.cancel();
+        assert!(!second.confirm(b"sessionid=late-fixture").unwrap());
+        drop(second);
+        check_sessions("sessionid=synthetic");
+
+        let cancel = CancellationToken::new();
+        let (auth, server) = fixture(&["issue"]).await;
+        let result = profile
+            .scan_doubao_with(&auth, rev, Some("b"), cancel.clone(), |event| {
+                if matches!(event, ScanUpdate::Issued { .. }) {
+                    cancel.cancel();
+                }
+                Ok(())
+            })
+            .await;
+        server.await.unwrap();
+        assert!(cancel.is_cancelled() && result.is_err());
+        check_sessions("sessionid=synthetic");
+
+        let (auth, server) = fixture(&["issue", "confirmed"]).await;
+        profile
+            .scan_doubao_with(&auth, rev, Some("b"), CancellationToken::new(), |_| Ok(()))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        check_sessions("sessionid=fixture-only");
+        assert!(
+            profile
+                .doubao_web_login_for(rev, Some("b"), &CancellationToken::new())
+                .is_err()
+        );
+        let current = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let login = profile
+            .doubao_web_login_for(current, Some("b"), &CancellationToken::new())
+            .unwrap();
+        assert!(login.confirm(b"sessionid=official-window-fixture").unwrap());
+        check_sessions("sessionid=official-window-fixture");
+    }
+
     #[tokio::test]
     async fn native_doubao_denial_expiry_cancel_and_retry_reopen_the_expected_profile() {
         let parent = tempfile::tempdir().unwrap();
@@ -230,7 +398,7 @@ mod tests {
             let cancel = CancellationToken::new();
             let mut issued = 0;
             let result = profile
-                .scan_doubao_with(&auth, rev, cancel.clone(), |event| {
+                .scan_doubao_with(&auth, rev, None, cancel.clone(), |event| {
                     if let ScanUpdate::Issued { png, expires_at } = event {
                         assert!(png.starts_with(b"\x89PNG") && expires_at > Instant::now());
                         issued += 1;
@@ -266,6 +434,7 @@ mod tests {
                 .scan_doubao_with(
                     &auth,
                     view["config_revision"].as_u64().unwrap(),
+                    None,
                     CancellationToken::new(),
                     |_| panic!("offline profile issued QR")
                 )
