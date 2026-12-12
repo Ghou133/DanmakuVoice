@@ -4,6 +4,7 @@ mod details;
 mod native_window;
 pub(crate) use native_window::wake_output;
 mod overview;
+mod shade;
 mod spine;
 mod ticket;
 use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
@@ -1370,31 +1371,7 @@ fn paint_artwork(
         block.min + vec2(if at_right { 60. } else { -240. }, -180.) * unit,
         block.max + vec2(if at_right { 240. } else { -60. }, 180.) * unit,
     );
-    let mut mesh = egui::Mesh::default();
-    let boost = ((draft.vignette - 0.6) / 0.4).clamp(0., 1.);
-    for (ring, (r, opacity)) in [
-        (0., 0.86 * draft.vignette),
-        (0.5, 0.44 * draft.vignette + 0.2 * boost),
-        (0.78, 0.12 * draft.vignette + 0.22 * boost),
-        (1., 0.),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for i in 0..=48 {
-            let dir = egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 48.);
-            mesh.colored_vertex(
-                shade.center() + shade.size() * dir * (r * 0.5),
-                Color32::from_rgba_unmultiplied(8, 7, 13, (255. * opacity).round() as u8),
-            );
-            if ring > 0 && i > 0 {
-                let n = (ring * 49 + i) as u32;
-                mesh.add_triangle(n - 50, n - 49, n);
-                mesh.add_triangle(n - 50, n, n - 1);
-            }
-        }
-    }
-    painter.add(mesh);
+    painter.add(shade::mesh(shade, draft.vignette));
     let align = if at_right {
         egui::Align2::RIGHT_TOP
     } else {
