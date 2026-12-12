@@ -5,12 +5,14 @@ param(
     [string]$FfmpegCopying,
     [string]$FfmpegLicenseDescription,
     [switch]$RequireCleanCheckout,
-    [switch]$DevelopmentSnapshot
+    [switch]$DevelopmentSnapshot,
+    [switch]$NativePreview
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'source-package-metadata.ps1')
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$nativeRoots = @('danmakuvoice-native', 'danmakuvoice-doubao-auth-window')
 $distRoot = Join-Path $repoRoot 'dist'
 $repoTop = (& git -C $repoRoot rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($repoTop) -ne $repoRoot) {
@@ -100,7 +102,7 @@ foreach ($path in $tracked) {
     $allowed = ($path -in $rootFiles) -or $supplementPaths.Contains($path) -or
         @($prefixes | Where-Object { $path.StartsWith($_, [StringComparison]::Ordinal) }).Count -gt 0
     if (-not $allowed) { throw "Review unlisted tracked path before source packaging: $path" }
-    if ($path -match '(?i)(^|/)(cookies\.json|session\.json|\.env(?:\..*)?|[^/]+\.(?:sqlite|db|pem|key|p12|pfx|kdbx))$') {
+    if ($path -match '(?i)(^|/)(cookies\.json|session\.json|\.env(?:\..*)?|[^/]+\.(?:sqlite(?:3)?|db|pem|key|p12|pfx|kdbx))$') {
         throw "Refusing credential or database path in source archive: $path"
     }
 }
@@ -137,15 +139,6 @@ function Get-WindowsBuildPackages([string]$sourceRoot, [string]$cargoPath) {
         Where-Object { $_.source } | Sort-Object name, version)
 }
 
-function Get-AllLockedRustPackages([string]$sourceRoot, [string]$cargoPath) {
-    # Cargo resolves the whole lock file before a release build, including
-    # dev-only and other-platform packages. Keep those sources in the source
-    # ZIP too so the extracted project can build with an empty Cargo cache.
-    $manifestFile = Join-Path $sourceRoot 'Cargo.toml'
-    $metadata = Read-SourcePackageMetadata -CargoPath $cargoPath -ManifestPath $manifestFile
-    return @($metadata.packages | Where-Object { $_.source } | Sort-Object name, version)
-}
-
 function Get-LockChecksums([string]$lockPath) {
     $text = Get-Content -LiteralPath $lockPath -Raw
     $checksums = @{}
@@ -169,8 +162,26 @@ function Get-LockChecksums([string]$lockPath) {
 }
 
 function Copy-LockedRustSources([string]$sourceRoot, [string]$cargoPath) {
-    $buildPackages = @(Get-WindowsBuildPackages $sourceRoot $cargoPath)
-    $packages = @(Get-AllLockedRustPackages $sourceRoot $cargoPath)
+    # Keep the complete lock, including dev-only and other-platform packages,
+    # for a rebuild with an empty Cargo home. Only the build index is targeted.
+    $manifestFile = Join-Path $sourceRoot 'Cargo.toml'
+    $metadata = Read-SourcePackageMetadata -CargoPath $cargoPath -ManifestPath $manifestFile -Offline:$NativePreview
+    $packages = @($metadata.packages | Where-Object { $_.source } | Sort-Object name, version)
+    if ($NativePreview) {
+        $selected = Read-NativeSourceBuildKeys -CargoPath $cargoPath -ManifestPath $manifestFile -Roots $nativeRoots
+        $buildPackages = @(foreach ($package in $metadata.packages) {
+            $key = "$($package.name) $($package.version)"
+            if (!$selected.Remove($key)) { continue }
+            if ($package.source) { $package }
+            elseif ($package.id -cnotin $metadata.workspace_members) {
+                throw "External path dependency in native source tree: $key"
+            }
+        })
+        if ($selected.Count) { throw "Native dependencies absent from locked metadata: $($selected -join ', ')" }
+        if (!$buildPackages.Count) { throw 'Empty native Windows build index.' }
+    } else {
+        $buildPackages = @(Get-WindowsBuildPackages $sourceRoot $cargoPath)
+    }
     $checksums = Get-LockChecksums (Join-Path $sourceRoot 'Cargo.lock')
     $buildKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($package in $buildPackages) {
@@ -226,6 +237,12 @@ function Copy-LockedRustSources([string]$sourceRoot, [string]$cargoPath) {
         scope = 'DanmakuVoice Windows x64 normal/build dependencies, excluding dev-only packages'
         source = 'Archived Cargo.lock, verified against local crates.io .crate bytes'
         archives = $buildManifest.ToArray()
+    }
+    if ($NativePreview) {
+        $inventory.scope = 'Native desktop EXE and on-demand sign-in DLL, normal/build dependencies excluding dev-only packages'
+        $inventory['target'] = 'x86_64-pc-windows-msvc'
+        $inventory['roots'] = $nativeRoots
+        $inventory['features'] = 'default'
     }
     $inventory | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $sourceRoot 'third-party\Rust\CRATE-ARCHIVES.json') -Encoding UTF8

@@ -8,6 +8,7 @@ Exit 0 = all checked contents match; 1 = missing content; 2 = inconclusive.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -25,8 +26,8 @@ MAX_PE = 256 * 1024 * 1024
 MAX_ASSET = 16 * 1024 * 1024
 
 
-def rdata(image):
-    """Limit matches to contiguous loaded content in MSVC's read-only .rdata."""
+def pe_layout(image, *, dll=False):
+    """Return checked PE32+ section extents for file-backed RVA lookups."""
     if len(image) < 64 or image[:2] != b"MZ":
         raise ValueError("missing DOS header")
     pe = struct.unpack_from("<I", image, 0x3c)[0]
@@ -38,7 +39,10 @@ def rdata(image):
     table = opt + opt_size
     if machine != 0x8664 or not 1 <= count <= 96 or opt_size < 112 or table + count * 40 > len(image):
         raise ValueError("expected a bounded Windows x64 PE section table")
-    if struct.unpack_from("<H", image, opt)[0] != 0x20b or struct.unpack_from("<H", image, opt + 68)[0] != 2:
+    if bool(struct.unpack_from("<H", image, pe + 22)[0] & 0x2000) != dll:
+        raise ValueError("unexpected Windows EXE/DLL image type")
+    if struct.unpack_from("<H", image, opt)[0] != 0x20b or (
+            not dll and struct.unpack_from("<H", image, opt + 68)[0] != 2):
         raise ValueError("expected a PE32+ Windows GUI image")
     headers = struct.unpack_from("<I", image, opt + 60)[0]
     if not table + count * 40 <= headers <= len(image):
@@ -46,7 +50,7 @@ def rdata(image):
     mapped_size = struct.unpack_from("<I", image, opt + 56)[0]
     if mapped_size < headers:
         raise ValueError("invalid mapped image extent")
-    ranges = []
+    ranges, sections = [], []
     mapped = []
     result = None
     for pos in range(table, table + count * 40, 40):
@@ -69,6 +73,8 @@ def rdata(image):
                 if start < hi and end > lo:
                     raise ValueError("overlapping raw sections")
             ranges.append((start, end))
+        if min(virtual, raw):
+            sections.append((rva, rva + min(virtual, raw), start, flags))
         if name == b".rdata\0\0":
             # initialized data, read; no write, execute, or discardable bit.
             if result is not None or (flags & 0xe2000040) != 0x40000040 or not min(virtual, raw):
@@ -76,22 +82,30 @@ def rdata(image):
             result = (start, start + min(virtual, raw))
     if result is None:
         raise ValueError("no .rdata section (unsupported linker layout)")
-    return result
+    return result, opt, opt_size, sections
+
+
+def rdata(image):
+    """Limit matches to contiguous loaded content in MSVC's read-only .rdata."""
+    return pe_layout(image)[0]
 
 
 def git(root, *args):
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(root), "cat-file", *args],
-                            capture_output=True, check=False)
+    result = subprocess.run(
+        ["git", "--no-replace-objects", "-c", "protocol.allow=never", "-C", str(root), "cat-file", *args],
+        capture_output=True, check=False,
+        env=dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0"),
+    )
     if result.returncode:
         raise ValueError("Git cannot resolve the requested local commit or a required asset")
     return result.stdout
 
 
-def read_source(root, commit):
+def read_source(root, commit, *, extra=()):
     if not re.fullmatch("[0-9a-f]{40}", commit) or git(root, "-t", commit).strip() != b"commit":
         raise ValueError("expected a full local Git commit ID")
     contents = {}
-    for path in ASSETS:
+    for path in (*ASSETS, *extra):
         spec = f"{commit}:{path}"
         length = int(git(root, "-s", spec))
         if not 0 < length <= MAX_ASSET:
