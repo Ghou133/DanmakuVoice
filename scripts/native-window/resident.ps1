@@ -39,9 +39,22 @@ function Switch-ResidentRoom([ValidateSet(77,78)][int]$Number){
     Invoke-LakeClick '直播间'
     Invoke-LakeClick '换一个'
     Invoke-LakeClick '直播间号' Edit -Fraction 0.87
+    function Assert-RoomDraft([string]$Step,[string]$Expected) {
+        $state=Get-LakeState
+        $field=@(Get-LakeEntries|Where-Object {$_.name -eq '直播间号' -and $_.kind -eq 'Edit'})
+        Write-LakeTrace 'room-input' @{step=$Step; expected=$Expected; active=$state.foreground; edit=$field}
+        if(!$state.foreground -or $field.Count -ne 1 -or !$field[0].focus -or $field[0].value -cne $Expected){
+            $observed=Send-ResidentCommand
+            Write-LakeTrace 'room-interrupted' @{room=$observed.live.room;dials=$observed.dials;running=$observed.live.running}
+            throw "Room input interrupted at $Step. Expected $Expected in the focused room editor."
+        }
+    }
+    Assert-RoomDraft 'focused' ([string]$before.live.room)
     Send-LakeKey 35 40
     Send-LakeKey 8 40
+    Assert-RoomDraft 'prefix' '7'
     Send-LakeKey (48+$Number%10) 120
+    Assert-RoomDraft 'target' ([string]$Number)
     Invoke-LakeClick '切换房间' -Delay 900
     $status=Send-ResidentCommand
     if($status.live.room -ne $Number -or !$status.live.running -or $status.dials -ne 1+$before.dials -or $status.old_open -or $status.live.history.session_id -eq $before.live.history.session_id -or $status.live.history.messages){
