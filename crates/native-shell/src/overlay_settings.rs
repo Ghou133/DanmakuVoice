@@ -3,6 +3,7 @@ use danmakuvoice::preview_obs::NativeOverlaySource;
 mod native_window;
 mod overview;
 mod spine;
+mod ticket;
 use danmakuvoice::preview_obs::{OverlayAction, OverlayCorner, OverlayNames, OverlaySettings};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::Value;
@@ -26,8 +27,7 @@ pub struct OverlayView {
 #[derive(Default, Debug, Clone)]
 struct PreviewFeed {
     rows: Vec<PreviewRow>,
-    super_chat: Option<(i64, String, String)>,
-    ticket_duration_ms: i64,
+    tickets: Vec<ticket::Ticket>,
     next_turn_ms: Option<u64>,
 }
 
@@ -58,6 +58,16 @@ impl PreviewRow {
 impl PreviewFeed {
     fn next_frame_ms(&self, motion: bool) -> Option<u64> {
         let mut deadline = self.next_turn_ms;
+        if !self.tickets.is_empty() {
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut full = true;
+            for ticket in self.tickets.iter().rev() {
+                if let Some(delay) = ticket.next_frame_ms(motion, full, now) {
+                    deadline = Some(delay.min(deadline.unwrap_or(u64::MAX)));
+                    full = false;
+                }
+            }
+        }
         for row in &self.rows {
             if row.demo || motion && (row.elapsed < spine::IN_MS || row.remaining <= spine::OUT_MS)
             {
@@ -115,9 +125,11 @@ impl PreviewFeed {
                     } else {
                         name
                     };
-                    feed.super_chat = Some((at, label.into(), message.into()));
-                    feed.ticket_duration_ms =
-                        spine::ticket_duration(item["price"].as_f64().unwrap_or_default());
+                    if feed.tickets.len() == ticket::LIMIT {
+                        feed.tickets.remove(0);
+                    }
+                    feed.tickets
+                        .push(ticket::Ticket::new(at, label, message, item));
                 }
                 continue;
             }
@@ -551,7 +563,7 @@ impl OverlayPane {
                                 ui.selectable_value(&mut draft.names, mode, label);
                             }
                         });
-                        if !saved.running && output.is_some_and(NativeOverlaySource::is_open) {
+                        if saved.running || output.is_some_and(NativeOverlaySource::is_open) {
                             ui.horizontal_wrapped(|ui| {
                                 for (paid, label) in [
                                     (false, tr("预览弹幕", "Preview chat")),
@@ -593,11 +605,6 @@ impl OverlayPane {
                                     ui.ctx().copy_text(saved.url.clone());
                                 }
                                 for (label, op) in [
-                                    (tr("预览弹幕", "Preview chat"), OverlayAction::Sample(false)),
-                                    (
-                                        tr("预览醒目留言", "Preview Super Chat"),
-                                        OverlayAction::Sample(true),
-                                    ),
                                     (
                                         tr("同步已有来源", "Sync existing source"),
                                         OverlayAction::Sync,
@@ -705,7 +712,8 @@ fn binding_row(
     let tr = |zh, en| if view.english { en } else { zh };
     let palette = Palette::new(ui);
     let mut action = None;
-    ui.horizontal_wrapped(|ui| {
+    let narrow = ui.available_width() < 540.;
+    ui.horizontal(|ui| {
         ui.set_min_height(36.);
         let back_label = tr("返回设置", "Back to settings");
         let back = ui
@@ -777,7 +785,9 @@ fn binding_row(
                 "Capture the window directly or link OBS",
             )
         };
-        native_window::toggle(ui, output, view.english);
+        if !narrow {
+            native_window::toggle(ui, output, view.english);
+        }
         let action_width = if !bound { 127. } else { 0. };
         let width = (ui.available_width() - action_width - 10.).max(1.);
         if width >= 100. {
@@ -817,6 +827,9 @@ fn binding_row(
             }
         }
     });
+    if narrow {
+        native_window::toggle(ui, output, view.english);
+    }
     action
 }
 
@@ -1554,41 +1567,7 @@ fn paint_artwork(
             );
         }
     }
-    if let Some((at, name, words)) = &feed.super_chat {
-        let age = chrono::Utc::now().timestamp_millis().saturating_sub(*at);
-        if (0..feed.ticket_duration_ms).contains(&age) {
-            let top = stage.center_top() + vec2(0., stage.height() * 0.05);
-            painter.text(
-                top,
-                Align2::CENTER_TOP,
-                name,
-                face(10., crate::fonts::DISPLAY),
-                Color32::from_rgb(235, 203, 147),
-            );
-            let gold = Color32::from_rgb(235, 203, 147);
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = (stage.width() * 0.45).floor();
-            job.halign = egui::Align::Center;
-            job.append(
-                words,
-                0.,
-                egui::TextFormat {
-                    font_id: face(18., crate::fonts::BOLD),
-                    line_height: Some(27.),
-                    extra_letter_spacing: 0.25,
-                    color: gold,
-                    ..Default::default()
-                },
-            );
-            let galley = painter.layout_job(job);
-            let origin = top + vec2(-galley.rect.center().x, 15. - galley.rect.top());
-            painter.galley(origin, galley, gold);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(
-                    (feed.ticket_duration_ms - age) as u64,
-                ));
-        }
-    }
+    ticket::paint(&painter, &feed.tickets, stage, block, design, motion);
     let tagline = if draft.tagline.is_empty() {
         "say a word — it'll be read aloud."
     } else {
@@ -1982,7 +1961,7 @@ mod tests {
         );
         assert_eq!(view.feed.rows[3].reading, Some(0.25));
         assert_eq!(
-            view.feed.super_chat,
+            view.feed.tickets.last().map(ticket::Ticket::headline),
             Some((700, "醒目留言".into(), "SC".into()))
         );
         snapshot["obs"]["status"]["canvas_height"] = 2160.into();
@@ -2012,14 +1991,14 @@ mod tests {
         assert_eq!(feed.rows[0].reading, Some(0.2));
         assert_eq!(feed.rows[1].text, "Subscribed to captain");
         assert_eq!(
-            feed.super_chat,
+            feed.tickets.last().map(ticket::Ticket::headline),
             Some((20, "Lin".into(), "first line\nsecond line".into()))
         );
         let feed = PreviewFeed::read(&data, &OverlaySettings::default(), false);
         assert_eq!(feed.rows.len(), 4);
         assert_eq!(feed.rows[1].text, "送出 flower × 2");
         assert!(feed.rows[0].name.is_empty());
-        assert_eq!(feed.super_chat.unwrap().1, "Lin");
+        assert_eq!(feed.tickets.last().unwrap().name, "Lin");
         // Even a replay assembled before the user changed privacy must be safe.
         let privacy = OverlaySettings {
             names: OverlayNames::None,
@@ -2027,7 +2006,7 @@ mod tests {
         };
         let hidden = PreviewFeed::read(&data, &privacy, false);
         assert!(hidden.rows.iter().all(|r| r.name.is_empty()));
-        assert_eq!(hidden.super_chat.unwrap().1, "醒目留言");
+        assert_eq!(hidden.tickets.last().unwrap().name, "醒目留言");
         assert_eq!(hidden.rows[0].count, 2);
     }
 

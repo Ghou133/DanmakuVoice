@@ -80,6 +80,8 @@ impl OverlayView {
             capture_window::forget(ctx);
             return;
         }
+        #[cfg(all(windows, not(test)))]
+        capture_window::wake_due(ctx);
         let canvas = vec2(self.canvas[0], self.canvas[1]);
         if !canvas.is_finite() || canvas.min_elem() <= 0. {
             return;
@@ -136,6 +138,14 @@ impl OverlayView {
                     .frame(&replay, &settings, english, now_ms, wall_ms)
             });
             paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
+            #[cfg(all(windows, not(test)))]
+            {
+                let delay = feed
+                    .next_frame_ms(ui.style().animation_time > 0.)
+                    .unwrap_or(150)
+                    .min(150);
+                capture_window::painted(&ctx, std::time::Duration::from_millis(delay));
+            }
             // Match the desktop feed cadence. Never rely on focus, pointer
             // activity or the root window continuing to paint.
             ctx.request_repaint_after(std::time::Duration::from_millis(150));

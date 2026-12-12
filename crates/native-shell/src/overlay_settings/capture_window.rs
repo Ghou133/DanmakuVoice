@@ -5,7 +5,10 @@
 //! its hidden, independent owner is a tool window. Owning it from the main
 //! window instead would minimize the capture when the streamer minimizes us.
 use eframe::egui::{Context, Id};
-use std::ptr::{null, null_mut};
+use std::{
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -19,8 +22,49 @@ fn key() -> Id {
     Id::new("capture-only-window")
 }
 
+const SHOW_DUE_FRAME: u32 = WM_APP + 203;
+
+#[derive(Clone)]
+struct Surface {
+    hwnd: isize,
+    by: Option<Instant>,
+}
+
 pub(super) fn forget(ctx: &Context) {
-    ctx.data_mut(|d| d.remove::<bool>(key()));
+    ctx.data_mut(|d| d.remove::<Surface>(key()));
+}
+
+pub(super) fn painted(ctx: &Context, next: Duration) {
+    ctx.data_mut(|d| {
+        if let Some(mut s) = d.get_temp::<Surface>(key()) {
+            s.by = Instant::now().checked_add(next);
+            d.insert_temp(key(), s);
+        }
+    });
+}
+
+/// Windows defers low priority WM_PAINT on a WS_EX_TRANSPARENT sibling
+/// behind the continuously animating root. If a frame is due, give the
+/// viewport one turn on the normal message queue *after* this paint.
+/// Coalesce until it actually painted. Never run a nested egui pass.
+pub(super) fn wake_due(ctx: &Context) {
+    let target = ctx.data_mut(|d| {
+        let mut s = d.get_temp::<Surface>(key())?;
+        if s.by? > Instant::now() {
+            return None;
+        }
+        s.by = None;
+        let hwnd = s.hwnd;
+        d.insert_temp(key(), s);
+        Some(hwnd as HWND)
+    });
+    if let Some(hwnd) = target {
+        unsafe {
+            if GetWindowThreadProcessId(hwnd, null_mut()) == GetCurrentThreadId() {
+                PostMessageW(hwnd, SHOW_DUE_FRAME, 0, 0);
+            }
+        }
+    }
 }
 
 fn outside() -> (i32, i32) {
@@ -79,10 +123,14 @@ unsafe extern "system" fn keep_outside(
 ) -> LRESULT {
     unsafe {
         match msg {
+            SHOW_DUE_FRAME => {
+                return DefSubclassProc(hwnd, WM_PAINT, 0, 0);
+            }
             // winit offsets undecorated clients down one pixel to leave space
             // for a shadow. WGC then gets a stray line and loses the last row.
             WM_NCCALCSIZE if word != 0 => return 0,
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+            WM_NCHITTEST => return HTTRANSPARENT as isize,
             WM_WINDOWPOSCHANGING if long != 0 => {
                 let pos = &mut *(long as *mut WINDOWPOS);
                 if pos.flags & SWP_NOMOVE == 0 {
@@ -122,7 +170,7 @@ unsafe extern "system" fn keep_outside(
 }
 
 pub(super) fn present(ctx: &Context) -> bool {
-    if ctx.data(|d| d.get_temp::<bool>(key())).is_some() {
+    if ctx.data(|d| d.get_temp::<Surface>(key())).is_some() {
         return true;
     }
     let mut hwnd: HWND = null_mut();
@@ -187,6 +235,14 @@ pub(super) fn present(ctx: &Context) -> bool {
             return false;
         }
     }
-    ctx.data_mut(|d| d.insert_temp(key(), true));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            key(),
+            Surface {
+                hwnd: hwnd as isize,
+                by: None,
+            },
+        )
+    });
     true
 }

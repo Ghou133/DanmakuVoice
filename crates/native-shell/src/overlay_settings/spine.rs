@@ -120,7 +120,8 @@ pub(super) struct Spine {
     waiting: VecDeque<(u64, Value)>,
     next_turn: u64,
     clock: Clock,
-    ticket: Option<Value>,
+    tickets: VecDeque<Value>,
+    ticket_clock: Clock,
 }
 
 impl Spine {
@@ -231,7 +232,10 @@ impl Spine {
             }
             if item["kind"] == "super_chat" {
                 if fresh && ticket_live(item, wall) {
-                    self.ticket = Some(item.clone());
+                    if self.tickets.len() == super::ticket::LIMIT {
+                        self.tickets.pop_front();
+                    }
+                    self.tickets.push_back(item.clone());
                 }
                 continue;
             }
@@ -262,16 +266,10 @@ impl Spine {
                 self.enqueue(now, item);
             }
         }
-        if self
-            .ticket
-            .as_ref()
-            .is_some_and(|i| !settings.show_super_chat || !ticket_live(i, wall))
-        {
-            self.ticket = None;
-        }
-        if let Some(ticket) = &mut self.ticket {
+        self.tickets.retain_mut(|ticket| {
             redact(ticket, settings.names);
-        }
+            settings.show_super_chat && ticket_live(ticket, wall)
+        });
         let mut progress = None;
         if let Some(job) = job {
             if let Some(mut active) = reading_item {
@@ -321,9 +319,20 @@ impl Spine {
             .rows
             .iter()
             .map(|turn| &turn.item)
-            .chain(self.ticket.iter())
+            .chain(self.tickets.iter())
             .collect();
         let mut feed = PreviewFeed::read(&json!({"items":items}), &artwork, english);
+        if let Some(job) = job
+            && self
+                .tickets
+                .back()
+                .is_some_and(|ticket| matching_job(ticket, job))
+            && let Some(ticket) = feed.tickets.last_mut()
+        {
+            ticket.progress = Some(self.ticket_clock.observe(job, current));
+        } else {
+            self.ticket_clock = Clock::default();
+        }
         if !self.waiting.is_empty() && progress.is_none() {
             feed.next_turn_ms = Some(self.next_turn.saturating_sub(now));
         }
@@ -427,11 +436,11 @@ mod tests {
         ]);
         data["reading"] = json!({"job_id":2,"session":1});
         let frame = draw(&mut spine, &data, 1);
-        assert!(frame.super_chat.is_some());
+        assert_eq!(frame.tickets.len(), 1);
         assert_eq!(spine.waiting.len(), 1);
         data["session"] = json!(2);
         let frame = draw(&mut spine, &data, 2);
-        assert!(frame.rows.is_empty() && frame.super_chat.is_none());
+        assert!(frame.rows.is_empty() && frame.tickets.is_empty());
         assert!(spine.waiting.is_empty());
         assert!(spine.clock.job.is_none());
     }
@@ -509,6 +518,40 @@ mod tests {
         assert!(draw(&mut spine, &data, 34200).rows.is_empty());
     }
     #[test]
+    fn tickets_fold_with_separate_clocks_no_hidden_names_and_no_old_room() {
+        let mut spine = Spine::default();
+        let mut data = snapshot(
+            (1..=6)
+                .map(|seq| {
+                    json!({
+                        "kind":"super_chat","seq":seq,"session":1,"name":"Lin","job_id":seq,
+                        "at":100,"price":if seq==6 {50}else{30},"message":format!("m{seq}")
+                    })
+                })
+                .collect(),
+        );
+        data["reading"] = json!({"job_id":6,"session":1,"played_ms":600,"queued_ms":600});
+        let feed = draw(&mut spine, &data, 100);
+        assert_eq!(feed.tickets.len(), 4);
+        assert_eq!(feed.tickets[0].headline(), (100, "Lin".into(), "m3".into()));
+        assert_eq!(feed.tickets[3].progress, Some(0.5));
+        let settings = OverlaySettings {
+            names: OverlayNames::None,
+            ..Default::default()
+        };
+        let hidden = spine.frame(&data, &settings, false, 200, 200);
+        assert!(hidden.tickets.iter().all(|t| t.name == "醒目留言"));
+        let feed = draw(&mut spine, &data, 60100);
+        assert_eq!(feed.tickets.len(), 1);
+        assert_eq!(
+            feed.tickets[0].headline(),
+            (100, "Super Chat".into(), "m6".into())
+        );
+        data["session"] = json!(2);
+        assert!(draw(&mut spine, &data, 60101).tickets.is_empty());
+    }
+
+    #[test]
     fn ticket_tiers_and_stale_backlog_match_the_browser_contract() {
         for (price, seconds) in [
             (0., 60),
@@ -525,10 +568,11 @@ mod tests {
             ]);
             assert!(
                 draw(&mut spine, &data, seconds * 1000 - 1)
-                    .super_chat
+                    .tickets
+                    .last()
                     .is_some()
             );
-            assert!(draw(&mut spine, &data, seconds * 1000).super_chat.is_none());
+            assert!(draw(&mut spine, &data, seconds * 1000).tickets.is_empty());
         }
         let mut spine = Spine::default();
         draw(&mut spine, &snapshot(vec![]), 0);
