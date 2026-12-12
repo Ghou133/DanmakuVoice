@@ -223,7 +223,7 @@ fn preview_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> Response {
         .on_hover_text(label)
 }
 
-fn equalizer(ui: &Ui, c: Pos2, color: Color32, selected: bool, animate: bool) {
+pub(super) fn equalizer(ui: &Ui, c: Pos2, color: Color32, selected: bool, animate: bool) {
     let time = if animate && selected {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(60));
@@ -258,7 +258,10 @@ fn voice_row(ui: &mut Ui, row: &Row, state: VoiceListState, animate: bool) -> Op
         )
     });
     let service = row.service.label(state.english);
-    let badge = if row.selected {
+    let recovery = row.recoverable();
+    let badge = if recovery {
+        row.recovery_label(state.english)
+    } else if row.selected {
         if state.english {
             "Default"
         } else {
@@ -308,8 +311,16 @@ fn voice_row(ui: &mut Ui, row: &Row, state: VoiceListState, animate: bool) -> Op
             ink.secondary,
         );
         let note = service_box.right_center() + vec2(13., 0.);
-        if row.selected || heat > 0. {
-            let color = if row.selected {
+        if recovery || row.selected || heat > 0. {
+            let color = if recovery && row.status == Status::Unknown {
+                if row.selected {
+                    ink.accent
+                } else {
+                    ink.secondary
+                }
+            } else if recovery {
+                ink.rose
+            } else if row.selected {
                 ink.accent
             } else {
                 ink.accent.gamma_multiply(heat)
@@ -336,7 +347,19 @@ fn voice_row(ui: &mut Ui, row: &Row, state: VoiceListState, animate: bool) -> Op
         if state.english { "Preview" } else { "试听" },
         state.enabled,
     );
-    if state.enabled && preview.clicked() {
+    if state.enabled && recovery && choice.clicked() {
+        let goal = if row.selected {
+            recovery::Goal::Wake
+        } else {
+            recovery::Goal::Select
+        };
+        Some(VoiceAction::Recover(row.id.clone(), goal))
+    } else if state.enabled && preview.clicked() && recovery && row.status != Status::Unknown {
+        Some(VoiceAction::Recover(
+            row.id.clone(),
+            recovery::Goal::Preview,
+        ))
+    } else if state.enabled && preview.clicked() {
         Some(VoiceAction::Audition(
             danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
         ))

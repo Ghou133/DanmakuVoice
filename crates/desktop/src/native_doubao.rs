@@ -292,7 +292,13 @@ mod tests {
         let cancel = CancellationToken::new();
         let first = profile.doubao_web_login(rev, &cancel).unwrap();
         assert_eq!(
-            profile.app.lock().unwrap().doubao_web_connection.as_deref(),
+            profile
+                .app
+                .lock()
+                .unwrap()
+                .doubao_web_connection
+                .as_ref()
+                .map(|target| target.id.as_str()),
             Some("a")
         );
         let (auth, server) = fixture(&[]).await;
@@ -317,9 +323,10 @@ mod tests {
     async fn targeted_doubao_sign_in_updates_only_the_requested_connection_after_confirmation() {
         let parent = tempfile::tempdir().unwrap();
         let profile = two_connections(&parent);
-        let rev = profile.snapshot_since(None).unwrap()["config_revision"]
-            .as_u64()
-            .unwrap();
+        let before = profile.snapshot_since(None).unwrap();
+        assert_eq!(before["presets"], json!([]));
+        assert!(before["rules"]["default_preset_id"].is_null());
+        let rev = before["config_revision"].as_u64().unwrap();
         let check_sessions = |second: &str| {
             let state = profile.app.lock().unwrap();
             for (id, expected) in [("a", "sessionid=synthetic"), ("b", second)] {
@@ -372,14 +379,49 @@ mod tests {
                 .doubao_web_login_for(rev, Some("b"), &CancellationToken::new())
                 .is_err()
         );
-        let current = profile.snapshot_since(None).unwrap()["config_revision"]
-            .as_u64()
-            .unwrap();
+        let scanned = profile.snapshot_since(None).unwrap();
+        assert_eq!(scanned["presets"], before["presets"]);
+        assert_eq!(scanned["rules"], before["rules"]);
+        let current = scanned["config_revision"].as_u64().unwrap();
         let login = profile
             .doubao_web_login_for(current, Some("b"), &CancellationToken::new())
             .unwrap();
         assert!(login.confirm(b"sessionid=official-window-fixture").unwrap());
         check_sessions("sessionid=official-window-fixture");
+        let authorized = profile.snapshot_since(None).unwrap();
+        assert_eq!(authorized["presets"], before["presets"]);
+        assert_eq!(authorized["rules"], before["rules"]);
+    }
+
+    #[test]
+    fn targeted_doubao_web_does_not_fill_a_missing_default_for_an_existing_voice() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = two_connections(&parent);
+        let cancel = CancellationToken::new();
+        let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let setup = profile.doubao_web_login(revision, &cancel).unwrap();
+        assert!(setup.confirm(b"sessionid=official-window-fixture").unwrap());
+        drop(setup);
+        {
+            let mut state = profile.app.lock().unwrap();
+            let mut rules = state.store.load_rules().unwrap();
+            assert!(rules.default_preset_id.take().is_some());
+            rules.preferred_presets.clear();
+            rules.default_preset_explicitly_cleared = false;
+            state.store.save_rules(&rules).unwrap();
+            state.config_snapshot = None;
+        }
+        let before = profile.snapshot_since(None).unwrap();
+        let current = before["config_revision"].as_u64().unwrap();
+        let login = profile
+            .doubao_web_login_for(current, Some("a"), &cancel)
+            .unwrap();
+        assert!(login.confirm(b"sessionid=synthetic").unwrap());
+        let after = profile.snapshot_since(None).unwrap();
+        assert_eq!(after["presets"], before["presets"]);
+        assert_eq!(after["rules"], before["rules"]);
     }
 
     #[tokio::test]

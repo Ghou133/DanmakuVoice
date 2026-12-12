@@ -226,6 +226,50 @@ struct DoubaoWebLoginView {
     message: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoiceLoginPurpose {
+    Setup,
+    Reauthorize,
+}
+
+// Bind setup policy to the reserved attempt. A native re-login can be for
+// audition alone, so only the caller may subsequently select a default.
+#[derive(Clone)]
+struct DoubaoLoginTarget {
+    id: String,
+    purpose: VoiceLoginPurpose,
+}
+
+impl DoubaoLoginTarget {
+    fn resolve(
+        store: &DataStore,
+        requested_id: Option<&str>,
+        native: bool,
+    ) -> Result<Self, String> {
+        let connections = store.connections().map_err(display)?;
+        let mut doubao = connections
+            .iter()
+            .filter(|c| c.settings.provider() == Provider::Doubao);
+        let id = match requested_id {
+            Some(id) => doubao
+                .find(|c| c.id == id)
+                .ok_or("豆包连接不存在")?
+                .id
+                .clone(),
+            None => doubao
+                .next()
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        };
+        let purpose = if native && requested_id.is_some() {
+            VoiceLoginPurpose::Reauthorize
+        } else {
+            VoiceLoginPurpose::Setup
+        };
+        Ok(Self { id, purpose })
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct DesktopPaths {
@@ -267,9 +311,9 @@ struct Controller {
     bili_qr: Option<Arc<AsyncMutex<QrChallenge>>>,
     native_bili_qr: Option<NativeAttemptState>,
     doubao_qr: Option<Arc<AsyncMutex<DoubaoSession>>>,
-    doubao_connection: Option<String>,
+    doubao_connection: Option<DoubaoLoginTarget>,
     doubao_web_login: DoubaoWebLoginView,
-    doubao_web_connection: Option<String>,
+    doubao_web_connection: Option<DoubaoLoginTarget>,
     doubao_web_generation: u64,
     doubao_web_cancel: CancellationToken,
     live: Option<Arc<LiveController>>,
@@ -2496,6 +2540,39 @@ impl Controller {
         Ok(())
     }
 
+    fn confirm_doubao_login(
+        &mut self,
+        target: &DoubaoLoginTarget,
+        cookie: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<bool, String> {
+        let connection = match target.purpose {
+            VoiceLoginPurpose::Setup => doubao_connection_for_login(&self.store, &target.id)?,
+            VoiceLoginPurpose::Reauthorize => self
+                .store
+                .connections()
+                .map_err(display)?
+                .into_iter()
+                .find(|c| c.id == target.id && c.settings.provider() == Provider::Doubao)
+                .ok_or("豆包连接不存在")?,
+        };
+        if !save_confirmed_doubao_credential(
+            &mut self.store,
+            &connection,
+            cookie,
+            cancel,
+            dobao::DoubaoClient::resume_after_confirmed_login,
+        )? {
+            return Ok(false);
+        }
+        self.config_snapshot = None;
+        if target.purpose == VoiceLoginPurpose::Setup {
+            self.store.load_or_create_dobao_device().map_err(display)?;
+            self.ensure_doubao_default(&target.id)?;
+        }
+        Ok(true)
+    }
+
     fn ensure_doubao_default(&mut self, connection_id: &str) -> Result<(), String> {
         self.config_snapshot = None;
         self.store
@@ -3137,27 +3214,13 @@ impl Application {
         {
             return Err("当前档案或声音设置已变更 / Profile or settings unavailable".into());
         }
-        let connections = state.store.connections().map_err(display)?;
-        let id = if let Some(id) = requested_id {
-            if !connections
-                .iter()
-                .any(|c| c.id == id && c.settings.provider() == Provider::Doubao)
-            {
-                return Err("豆包连接不存在".into());
-            }
-            id.to_owned()
-        } else {
-            connections
-                .iter()
-                .find(|c| c.settings.provider() == Provider::Doubao)
-                .map(|c| c.id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string())
-        };
+        let target =
+            DoubaoLoginTarget::resolve(&state.store, requested_id, native_request.is_some())?;
         let (generation, _) = state.begin_qr("doubao");
         if let Some((_, cancel)) = native_request {
             state.qr_cancel = cancel.child_token();
         }
-        state.doubao_connection = Some(id);
+        state.doubao_connection = Some(target);
         Ok((generation, state.qr_cancel.clone()))
     }
 
@@ -3258,23 +3321,14 @@ impl Application {
                 state.doubao_qr = None;
             }
             Ok(QrStatus::Confirmed) => {
-                let id = state
+                let target = state
                     .doubao_connection
                     .clone()
                     .ok_or("豆包连接已更改，请重新扫码")?;
-                let connection = doubao_connection_for_login(&state.store, &id)?;
                 let cookie = cookie.ok_or("扫码尚未确认")?;
-                if !save_confirmed_doubao_credential(
-                    &mut state.store,
-                    &connection,
-                    cookie.as_bytes(),
-                    &cancel,
-                    dobao::DoubaoClient::resume_after_confirmed_login,
-                )? {
+                if !state.confirm_doubao_login(&target, cookie.as_bytes(), &cancel)? {
                     return Ok(());
                 }
-                state.store.load_or_create_dobao_device().map_err(display)?;
-                state.ensure_doubao_default(&id)?;
                 state.qr.status = "complete";
                 state.qr.message = "豆包已连接".into();
                 state.qr.image_data_url = None;
@@ -3318,29 +3372,14 @@ impl Application {
         if state.reconfiguring {
             return Err("正在应用设置，请稍候".into());
         }
-        let connections = state.store.connections().map_err(display)?;
-        let id = if let Some(id) = requested_id {
-            if !connections
-                .iter()
-                .any(|c| c.id == id && c.settings.provider() == Provider::Doubao)
-            {
-                return Err("豆包连接不存在".into());
-            }
-            id.to_owned()
-        } else {
-            connections
-                .iter()
-                .find(|c| c.settings.provider() == Provider::Doubao)
-                .map(|c| c.id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string())
-        };
+        let target = DoubaoLoginTarget::resolve(&state.store, requested_id, native.is_some())?;
         state.cancel_qr();
         state.doubao_web_cancel.cancel();
         state.doubao_web_generation = state.doubao_web_generation.wrapping_add(1).max(1);
         let generation = state.doubao_web_generation;
         let cancel = native.map_or_else(CancellationToken::new, |(_, c)| c.child_token());
         state.doubao_web_cancel = cancel.clone();
-        state.doubao_web_connection = Some(id);
+        state.doubao_web_connection = Some(target);
         state.doubao_web_login = DoubaoWebLoginView {
             active: true,
             status: "waiting",
@@ -3376,23 +3415,14 @@ impl Application {
         {
             return Ok(false);
         }
-        let id = state
+        let target = state
             .doubao_web_connection
             .clone()
             .ok_or("豆包连接已更改，请重新打开登录窗口")?;
-        let connection = doubao_connection_for_login(&state.store, &id)?;
         let cancel = state.doubao_web_cancel.clone();
-        if !save_confirmed_doubao_credential(
-            &mut state.store,
-            &connection,
-            cookie,
-            &cancel,
-            dobao::DoubaoClient::resume_after_confirmed_login,
-        )? {
+        if !state.confirm_doubao_login(&target, cookie, &cancel)? {
             return Ok(false);
         }
-        state.store.load_or_create_dobao_device().map_err(display)?;
-        state.ensure_doubao_default(&id)?;
         state.doubao_web_cancel.cancel();
         state.doubao_web_connection = None;
         state.doubao_web_login = DoubaoWebLoginView {
@@ -4500,7 +4530,7 @@ impl Application {
     async fn store_verified_fish<F, Fut>(
         &self,
         payload: &mut Value,
-        revision: Option<u64>,
+        native: Option<(u64, VoiceLoginPurpose)>,
         verify: F,
     ) -> Result<Value, String>
     where
@@ -4514,16 +4544,31 @@ impl Application {
         if secret.trim() != secret.as_str() {
             return Err("API Key 前后不能包含空格".into());
         }
-        let generation = self.lock()?.generation;
-        verify(secret.clone()).await?;
         let requested_id = payload.get("connection_id").and_then(Value::as_str);
+        let reauthorize = matches!(native, Some((_, VoiceLoginPurpose::Reauthorize)));
+        let generation = {
+            let state = self.lock()?;
+            if let Some((rev, _)) = native {
+                native_fish::check(&state, rev)?;
+            }
+            if reauthorize
+                && !state.store.connections().map_err(display)?.iter().any(|c| {
+                    Some(c.id.as_str()) == requested_id
+                        && c.settings.provider() == Provider::FishAudio
+                })
+            {
+                return Err("Fish Audio 连接不存在".into());
+            }
+            state.generation
+        };
+        verify(secret.clone()).await?;
         let mut state = self.lock()?;
         // Stop All is also the boundary used by clear-data, credential removal
         // and migration. Their completed changes must win over a late login.
         if state.generation != generation || state.reconfiguring || state.stopping {
             return Err("Fish Audio 登录已取消，请重新连接账号".into());
         }
-        if let Some(rev) = revision {
+        if let Some((rev, _)) = native {
             native_fish::check(&state, rev)?;
         }
         let existing = state
@@ -4547,6 +4592,9 @@ impl Application {
             .store
             .with_savepoint(|store| {
                 store.save_connection_with_credential(&connection, Some(secret.as_bytes()))?;
+                if reauthorize {
+                    return Ok(());
+                }
                 if first_connection {
                     store.restore_builtin_fish_voices(&connection.id)?;
                 }

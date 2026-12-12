@@ -8,6 +8,7 @@ mod catalog;
 mod inventory;
 mod local;
 mod picker;
+pub(crate) mod recovery;
 mod review;
 #[cfg(test)]
 mod service_tests;
@@ -73,6 +74,7 @@ struct Row {
     id: String,
     name: String,
     service: Service,
+    connection: Option<String>,
     status: Status,
     selected: bool,
     model_reference: bool,
@@ -131,6 +133,7 @@ pub enum VoiceAction {
     ClearDirectory(u64, LocalServiceKind),
     AddConnection(u64, LocalServiceKind),
     Default(DefaultPresetEdit),
+    Recover(String, recovery::Goal),
 }
 
 pub(crate) fn audition_status(ui: &mut egui::Ui, bridge: &crate::bridge::Bridge, english: bool) {
@@ -452,6 +455,10 @@ impl VoicePanel {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 service,
+                connection: connection
+                    .filter(|_| s["native_doubao_sign_in"] == true)
+                    .and_then(|entry| entry["id"].as_str())
+                    .map(str::to_owned),
                 status,
                 selected: selected == Some(id),
                 model_reference: service == Service::Sovits

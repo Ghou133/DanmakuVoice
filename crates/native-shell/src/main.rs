@@ -2559,6 +2559,10 @@ impl eframe::App for App {
             if !self.voice_open {
                 if let Some(b) = &mut self.bridge {
                     b.fish = None;
+                    if b.recovery.is_some() {
+                        b.cancel_recovery();
+                        ctx.data_mut(|d| d.remove::<bool>("drawer-edit-key".into()));
+                    }
                     b.doubao_scan.retire();
                 }
                 if let Some(cancel) = self
@@ -2658,11 +2662,37 @@ impl eframe::App for App {
                 let feedback =
                     b.error.is_some() || b.lake_cancel.is_some() || b.lake_result.is_some();
                 let live = b.room.as_deref().filter(|room| room.running);
-                let bounds = voices::picker_rect(r, v.voices.count(), feedback, live.is_some());
+                let recovering = b.recovery.is_some();
+                let mut bounds = voices::picker_rect(r, v.voices.count(), feedback, live.is_some());
+                let morph = if self.reduced || !active || !picker_open {
+                    0.
+                } else {
+                    0.17
+                };
+                let progress = ctx.animate_bool_with_time(
+                    ui.id().with("voice-service-sheet"),
+                    recovering,
+                    morph,
+                );
+                let target_height = b.recovery.as_ref().map_or(bounds.height(), |target| {
+                    let rows = target.rows(&v.voices, b.doubao_scan.active(), b.error.is_some());
+                    voices::picker_rect(r, rows, false, false).height()
+                });
+                let height = ctx.animate_value_with_time(
+                    ui.id().with("voice-service-height"),
+                    target_height,
+                    if recovering || progress > 0. {
+                        morph
+                    } else {
+                        0.
+                    },
+                );
+                bounds.min.y = bounds.bottom() - height.min((r.height() - 186.).max(1.));
                 let panel = Rect::from_center_size(
                     bounds.center() + picker.shift,
                     bounds.size() * picker.scale,
                 );
+                let mut exit_recovery = false;
                 if picker_open {
                     // A newly opened or reopened menu must own the very next outside press.
                     // Keep the dock available to toggle it closed and operate the waterline.
@@ -2681,11 +2711,13 @@ impl eframe::App for App {
                                 .interact_pos()
                                 .is_some_and(|p| !panel.contains(p) && !voice_button.contains(p))
                     });
-                    if outside
-                        || pointer_close
-                        || ctx
-                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-                    {
+                    let escape = if recovering {
+                        settings_ui::back_key(ui)
+                    } else {
+                        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    };
+                    exit_recovery = escape && recovering;
+                    if outside || pointer_close || escape && !recovering {
                         self.voice_open = false;
                         ctx.memory_mut(|m| m.request_focus(ui.id().with("voice-switch")));
                         ctx.request_repaint();
@@ -2707,7 +2739,8 @@ impl eframe::App for App {
                 if !active || self.reduced {
                     child.style_mut().animation_time = 0.;
                 }
-                child.set_opacity(amount.clamp(0., 1.));
+                let entering = if recovering { progress } else { 1. - progress };
+                child.set_opacity((amount * (0.60 + 0.40 * entering)).clamp(0., 1.));
                 if !self.voice_open {
                     child.disable();
                 }
@@ -2718,35 +2751,60 @@ impl eframe::App for App {
                         Sense::click() - Sense::focusable_noninteractive(),
                     );
                 }
-                voices::audition_status(&mut child, b, english);
-                let action = v.voices.picker(
-                    &mut child,
-                    voices::VoiceListState {
-                        english,
-                        enabled: !b.pending && b.lake_cancel.is_none(),
-                        speech: v.speech,
-                        revision: v.revision,
-                    },
-                    live,
-                    &mut b.picker_queue,
-                    !self.reduced && active && picker_open,
-                );
-                if self.voice_open {
-                    match action {
-                        Some(voices::VoiceAction::Manage) => {
-                            self.drawer_page = drawer::Page::Voices
+                if recovering {
+                    if exit_recovery {
+                        b.cancel_recovery();
+                        ctx.request_repaint();
+                    } else if picker_open && self.voice_open {
+                        b.recover_picker(&mut child, self.audition_text.as_deref(), || {
+                            sound_file::choose_directory(frame)
+                        });
+                    }
+                    let editor = b.recovery.is_some() && ctx.output(|o| o.ime.is_some());
+                    ctx.data_mut(|d| d.insert_temp("drawer-edit-key".into(), editor));
+                    if b.recovery.is_none() && picker_open && self.voice_open {
+                        ctx.request_discard("return to the voice list without a blank frame");
+                    }
+                } else {
+                    voices::audition_status(&mut child, b, english);
+                    let action = v.voices.picker(
+                        &mut child,
+                        voices::VoiceListState {
+                            english,
+                            enabled: !b.pending && b.lake_cancel.is_none(),
+                            speech: v.speech,
+                            revision: v.revision,
+                        },
+                        live,
+                        &mut b.picker_queue,
+                        !self.reduced && active && picker_open,
+                    );
+                    if self.voice_open {
+                        match action {
+                            Some(voices::VoiceAction::Manage) => {
+                                self.drawer_page = drawer::Page::Voices
+                            }
+                            Some(voices::VoiceAction::Add) => {
+                                self.drawer_page = drawer::Page::AddVoice
+                            }
+                            Some(voices::VoiceAction::Audition(target)) => b
+                                .audition_lake_with_text(
+                                    target,
+                                    v.revision,
+                                    self.audition_text.as_deref(),
+                                ),
+                            Some(voices::VoiceAction::Speech(value)) => {
+                                b.submit(danmakuvoice::PreviewAction::Speech(value))
+                            }
+                            Some(voices::VoiceAction::Default(edit)) => {
+                                b.select_default_preset(edit)
+                            }
+                            Some(voices::VoiceAction::Recover(id, goal)) => {
+                                b.begin_recovery(id, goal);
+                                ctx.request_repaint();
+                            }
+                            _ => {}
                         }
-                        Some(voices::VoiceAction::Add) => self.drawer_page = drawer::Page::AddVoice,
-                        Some(voices::VoiceAction::Audition(target)) => b.audition_lake_with_text(
-                            target,
-                            v.revision,
-                            self.audition_text.as_deref(),
-                        ),
-                        Some(voices::VoiceAction::Speech(value)) => {
-                            b.submit(danmakuvoice::PreviewAction::Speech(value))
-                        }
-                        Some(voices::VoiceAction::Default(edit)) => b.select_default_preset(edit),
-                        _ => {}
                     }
                 }
             }
@@ -3098,6 +3156,11 @@ impl eframe::App for App {
                             }
                             Some(voices::VoiceAction::Default(edit)) => {
                                 b.select_default_preset(edit)
+                            }
+                            Some(voices::VoiceAction::Recover(id, goal)) => {
+                                self.drawer_page = drawer::Page::Home;
+                                b.begin_recovery(id, goal);
+                                ctx.request_repaint();
                             }
                             Some(voices::VoiceAction::Edit(id)) => {
                                 self.editing_preset =

@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 mod account_settings;
 mod owner;
+mod recovery;
 
 #[derive(Clone, Debug)]
 pub struct View {
@@ -115,11 +116,16 @@ fn retain_backup(
 }
 
 use danmakuvoice::preview_models::{ModelPair, ModelSelection, ModelVoice};
+enum FishHost {
+    Form,
+    Picker,
+}
 enum Command {
     Fish(
         u64,
         danmakuvoice::native_fish::Request,
         tokio::sync::oneshot::Receiver<()>,
+        FishHost,
     ),
     #[cfg(windows)]
     Startup(u64, Option<danmakuvoice::NativeStartup>),
@@ -340,6 +346,7 @@ pub struct Bridge {
     output_source: Arc<std::sync::OnceLock<danmakuvoice::preview_obs::NativeOverlaySource>>,
     pub version_row: crate::version_row::VersionRow,
     pub fish: Option<crate::fish_form::Form>,
+    pub(crate) recovery: Option<crate::voices::recovery::Recovery>,
     pub chat: crate::chat::Composer,
     pub(super) room_edit: Option<account_settings::RoomNumberEdit>,
     pub(super) room_qr: Option<crate::native_login_trial_view::NativeLoginTrialView>,
@@ -886,8 +893,8 @@ impl Bridge {
                             .block_on(controller.save_model_voice(*edit))
                             .and_then(View::read),
                     )),
-                    Command::Fish(revision, request, cancel) => send(Reply::Fish(
-                        runtime
+                    Command::Fish(revision, request, cancel, host) => {
+                        let result = runtime
                             .block_on(async {
                                 tokio::select! {
                                     biased;
@@ -895,8 +902,12 @@ impl Bridge {
                                     result = controller.fish_request(revision, request) => result,
                                 }
                             })
-                            .and_then(|(view, title)| Ok((View::read(view)?, title))),
-                    )),
+                            .and_then(|(view, title)| Ok((View::read(view)?, title)));
+                        send(match host {
+                            FishHost::Form => Reply::Fish(result),
+                            FishHost::Picker => Reply::View(result.map(|(view, _)| view)),
+                        });
+                    }
                     Command::ScanModels(revision, id) => send(Reply::Models(
                         revision,
                         controller.scan_models(revision, &id),
@@ -1178,6 +1189,7 @@ impl Bridge {
             selected_model: None,
             saved_model: None,
             fish: None,
+            recovery: None,
             models: None,
             dots_reply: None,
             reference_reply: None,
@@ -1898,7 +1910,12 @@ impl Bridge {
             ui.label(tr("将删除本档案中的设置、登录信息、历史、托管素材和备份。","Settings, sign-in details, history, managed assets and backups in this profile will be deleted."));
             ui.colored_label(ink.rose, tr("清除后无法撤销。", "This cannot be undone."));
             ui.add_space(16.);
-            let cancelled = ui.add_sized(eframe::egui::vec2(96., 34.), ink.primary(tr("取消", "Cancel"))).clicked()
+            let cancelled = ui
+                .add_sized(
+                    eframe::egui::vec2(96., 34.),
+                    ink.primary(tr("取消", "Cancel")),
+                )
+                .clicked()
                 || ui.input_mut(|i| {
                     i.focused
                         && i.consume_key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Escape)
@@ -2394,7 +2411,7 @@ impl Bridge {
             view.voices.fish_connection.clone(),
             view.revision,
         ));
-        self.queue_change(Command::Fish(revision, request, cancel));
+        self.queue_change(Command::Fish(revision, request, cancel, FishHost::Form));
         if !self.pending
             && let Some(form) = &mut self.fish
         {

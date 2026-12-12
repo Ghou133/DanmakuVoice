@@ -220,3 +220,139 @@ fn empty_service_choice_and_local_commands_do_not_start_audio() {
     assert!(matches!(click(&ctx, "Check", draw).action,
         Some(VoiceAction::Service(11, LocalServiceKind::GptSovits, id, LocalServiceAction::Check)) if id == "local"));
 }
+
+fn waiting_voice(service: Service, status: super::Status, selected: bool) -> VoicePanel {
+    VoicePanel {
+        rows: vec![super::Row {
+            id: "mist".into(),
+            name: "映月".into(),
+            service,
+            connection: Some("one".into()),
+            status,
+            selected,
+            model_reference: false,
+            fields: None,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn blocked_picker_preview_and_current_voice_recovery_keep_distinct_goals() {
+    use super::{Status, VoiceListState, recovery::Goal};
+    let ctx = Context::default();
+    crate::fonts::install(&ctx, true).unwrap();
+    let panel = waiting_voice(Service::Doubao, Status::LoginExpired, true);
+    let draw = |ui: &mut Ui| {
+        panel.picker(
+            ui,
+            VoiceListState {
+                english: false,
+                enabled: true,
+                speech: true,
+                revision: 9,
+            },
+            None,
+            &mut false,
+            false,
+        )
+    };
+    let idle = frame(&ctx, vec![], draw);
+    let center = idle.labels.iter().find(|(s, _)| s == "映月").unwrap().1;
+    let point = egui::pos2(305. - 28., center.y + 10.);
+    let p = |pressed| {
+        vec![
+            Event::PointerMoved(point),
+            Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    assert!(frame(&ctx, p(true), draw).action.is_none());
+    assert!(
+        matches!(frame(&ctx,p(false),draw).action,Some(VoiceAction::Recover(id,Goal::Preview)) if id=="mist")
+    );
+    assert!(
+        matches!(click(&ctx,"映月",draw).action,Some(VoiceAction::Recover(id,Goal::Wake)) if id=="mist")
+    );
+    assert!(panel.rows[0].selected);
+}
+
+#[test]
+fn recovery_uses_the_original_room_connection_and_default_even_after_a_ready_reply() {
+    use super::{
+        Status,
+        recovery::{Action, Goal, Recovery},
+    };
+    use danmakuvoice::native_console::ConsoleScope;
+    let ctx = Context::default();
+    crate::fonts::install(&ctx, true).unwrap();
+    let mut original = ConsoleScope::default();
+    original.selected = Some(77);
+    let mut scan = Default::default();
+    for (service, status, label, web) in [
+        (Service::Doubao, Status::LoginExpired, "扫码登录", false),
+        (
+            Service::Doubao,
+            Status::Unconfigured,
+            "使用官方授权窗口",
+            true,
+        ),
+        (Service::Dots, Status::Unavailable, "检查服务", false),
+    ] {
+        for goal in [Goal::Select, Goal::Preview, Goal::Wake] {
+            let mut panel = waiting_voice(service, status, goal == Goal::Wake);
+            let mut target = Recovery::new(&panel, "mist".into(), goal, original, None).unwrap();
+            let action = click(&ctx, label, |ui| {
+                target.show(ui, &panel, &mut scan, false, None, false)
+            })
+            .action;
+            if service == Service::Doubao {
+                assert!(matches!(action,Some(Action::Login(mode)) if mode==web));
+            } else {
+                assert!(matches!(
+                    action,
+                    Some(Action::Local(
+                        LocalServiceKind::Dots,
+                        LocalServiceAction::Check
+                    ))
+                ));
+            }
+            target.begin();
+            panel.rows[0].status = if service == Service::Doubao {
+                Status::Configured
+            } else {
+                Status::LocalReady
+            };
+            assert!(
+                frame(&ctx, vec![], |ui| target
+                    .show(ui, &panel, &mut scan, true, None, false))
+                .action
+                .is_none()
+            );
+            assert!(target.valid(&panel, original, None));
+            let mut changed = original;
+            changed.selected = Some(78);
+            assert!(!target.valid(&panel, changed, None));
+            let mut invalid = panel.clone();
+            invalid.rows[0].connection = Some("other".into());
+            assert!(!target.valid(&invalid, original, None));
+            invalid.rows[0].connection = Some("one".into());
+            invalid.rows[0].selected = !invalid.rows[0].selected;
+            assert!(!target.valid(&invalid, original, None));
+            invalid.rows.clear();
+            assert!(!target.valid(&invalid, original, None));
+            assert!(matches!(
+                frame(&ctx, vec![], |ui| target
+                    .show(ui, &panel, &mut scan, false, None, false))
+                .action,
+                Some(Action::Finish)
+            ));
+            assert_eq!(target.goal, goal);
+            assert_eq!(panel.rows[0].selected, goal == Goal::Wake);
+        }
+    }
+}

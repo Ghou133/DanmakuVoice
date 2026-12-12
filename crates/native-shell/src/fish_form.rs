@@ -61,11 +61,11 @@ impl Form {
         self.looking_up = false;
     }
 
-    fn key_field(
+    pub(crate) fn key_field(
         &mut self,
         ui: &mut egui::Ui,
-        connection: Option<&str>,
         english: bool,
+        submit: impl FnOnce(String) -> Request,
     ) -> Option<Request> {
         let tr = |zh, en| if english { en } else { zh };
         let ink = Ink::new(ui);
@@ -92,10 +92,7 @@ impl Form {
                 )
                 .clicked()
             {
-                action = Some(Request::Verify(
-                    connection.map(str::to_owned),
-                    std::mem::take(&mut self.key).into(),
-                ));
+                action = Some(submit(std::mem::take(&mut self.key)));
             }
             ui.hyperlink_to(
                 tr("打开密钥页面", "Open API keys"),
@@ -254,7 +251,7 @@ impl Form {
                         "Create a Fish Audio key and verify it to add voices.",
                     ),
                 );
-                action = self.key_field(ui, None, english);
+                action = self.key_field(ui, english, |key| Request::Verify(None, key.into()));
             }
         });
         if self.request.is_none() && revision == self.revision && action.is_none() {
@@ -300,7 +297,11 @@ impl Form {
                         tr("未保存", "Unsaved")
                     },
                     |ui| {
-                        action = self.key_field(ui, connection, english).or(action.take());
+                        action = self
+                            .key_field(ui, english, |key| {
+                                Request::Verify(connection.map(str::to_owned), key.into())
+                            })
+                            .or(action.take());
                     },
                 );
             });
