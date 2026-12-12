@@ -69,6 +69,12 @@ $ErrorActionPreference='Stop'
     if([math]::Abs([int]$script:turnFrame.alpha0-$empty) -gt 256) {
         throw 'Article did not return to the waiting state'
     }
+    # A second consumer of the same tray window must see the same final
+    # state, without any input, focus change or another data wake.
+    Get-Turn settled 650 1
+    if([math]::Abs([int]$script:turnFrame.alpha0-$empty) -gt 256) {
+        throw 'A fresh capture session still sees expired content'
+    }
     Send-LakeTray 1
     Set-LakeFront
     # Both the root preview and the output animate continuously here.

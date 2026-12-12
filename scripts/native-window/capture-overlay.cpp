@@ -64,7 +64,7 @@ int wmain(int argc, wchar_t** argv) try {
     auto ready = std::make_shared<winrt::handle>(CreateEventW(nullptr,FALSE,FALSE,nullptr));
     if (!*ready) return 6;
     winrt::event_token notification{};
-    if (cadence) notification = pool.FrameArrived([ready](auto const&,auto const&){
+    notification = pool.FrameArrived([ready](auto const&,auto const&){
         SetEvent(ready->get());
     });
     session.StartCapture();
@@ -72,11 +72,19 @@ int wmain(int argc, wchar_t** argv) try {
     unsigned saved = 0;
     std::vector<uint8_t> previous;
     com_ptr<ID3D11Texture2D> staging;
+    // Keep the same raw-file budget. Every frame still gets a row and
+    // an alpha check. Reserve the last file for the real final image even
+    // when a high-refresh display delivers more than 80 distinct frames.
+    const auto saveRaw = [&] {
+        std::ofstream file(root / (std::to_wstring(saved) + L".bgra"), std::ios::binary);
+        file.write(reinterpret_cast<char const*>(previous.data()), previous.size());
+        return file.good();
+    };
     while (steady_clock::now() - start < milliseconds(duration)) {
         if (!matches()) return 5;
         auto frame = pool.TryGetNextFrame();
         if (!frame) {
-            if (cadence) WaitForSingleObject(ready->get(),40); else Sleep(12);
+            WaitForSingleObject(ready->get(),40);
             continue;
         }
         auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
@@ -118,6 +126,11 @@ int wmain(int argc, wchar_t** argv) try {
         for (uint32_t y=0; y<desc.Height; ++y)
             memcpy(bytes.data()+y*stride, static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch, stride);
         ctx->Unmap(staging.get(), 0);
+        // The two-slot pool must be able to receive the end of a fade
+        // while we check pixels and write files. Never sleep with a frame.
+        access = nullptr;
+        source = nullptr;
+        frame.Close();
         size_t counts[256]{};
         size_t invalid = 0, corner = 0;
         for (size_t i=3; i<bytes.size(); i+=4) {
@@ -127,22 +140,21 @@ int wmain(int argc, wchar_t** argv) try {
             if (std::max({bytes[i-1],bytes[i-2],bytes[i-3]}) > bytes[i]+4) ++invalid;
             if (i % stride >= stride-32 && (bytes[i] || bytes[i-1] || bytes[i-2] || bytes[i-3])) ++corner;
         }
-        if (previous != bytes && saved < 80) {
-            std::ofstream file(root / (std::to_wstring(++saved) + L".bgra"), std::ios::binary);
-            file.write(reinterpret_cast<char*>(bytes.data()), bytes.size());
-            if (!file) return 7;
+        if (previous != bytes) {
+            ++saved;
             previous.swap(bytes);
+            if (saved < 80 && !saveRaw()) return 7;
         }
         log << duration_cast<milliseconds>(steady_clock::now()-start).count() << ','
             << desc.Width << ',' << desc.Height << ',' << counts[0] << ','
             << desc.Width*desc.Height-counts[0]-counts[255] << ',' << counts[255] << ',' << saved
             << ',' << invalid << ',' << corner << std::endl;
-        Sleep(70);
     }
-    if (cadence) pool.FrameArrived(notification);
+    pool.FrameArrived(notification);
     session.Close();
     pool.Close();
-    std::cout << (cadence ? "distinct WGC frames: " : "distinct consecutive frames saved: ") << saved << '\n';
+    if (!cadence && saved >= 80 && !saveRaw()) return 7;
+    std::cout << (cadence ? "distinct WGC frames: " : "distinct consecutive frames: ") << saved << '\n';
     return saved ? 0 : 8;
 } catch (hresult_error const& error) {
     std::wcerr << error.message().c_str() << '\n';
