@@ -1,5 +1,6 @@
 // Windows Graphics Capture probe. Only accepts the overlay of a QA-launched PID.
 // Caller passes PID, HWND, new output directory, milliseconds. No desktop frames.
+// Optional --cadence logs WGC time and pixel changes without saving the frames.
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <vector>
 
 using namespace winrt;
@@ -22,7 +24,8 @@ using namespace winrt::Windows::Graphics::DirectX;
 using namespace std::chrono;
 
 int wmain(int argc, wchar_t** argv) try {
-    if (argc != 5) return 2;
+    const bool cadence = argc == 6 && std::wstring_view(argv[5]) == L"--cadence";
+    if (argc != 5 && !cadence) return 2;
     init_apartment(apartment_type::multi_threaded);
     auto window = reinterpret_cast<HWND>(std::stoull(argv[2]));
     const auto pid = std::stoul(argv[1]);
@@ -55,7 +58,15 @@ int wmain(int argc, wchar_t** argv) try {
     session.IsCursorCaptureEnabled(false);
     if (!matches()) return 4;
     std::ofstream log(root / "frames.csv");
-    log << "ms,width,height,alpha0,partial,opaque,frame,invalidAlpha,cornerInk\n";
+    if (!log) return 6;
+    log << (cadence ? "ms,width,height,time100ns,changed,frame\n"
+                    : "ms,width,height,alpha0,partial,opaque,frame,invalidAlpha,cornerInk\n");
+    auto ready = std::make_shared<winrt::handle>(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    if (!*ready) return 6;
+    winrt::event_token notification{};
+    if (cadence) notification = pool.FrameArrived([ready](auto const&,auto const&){
+        SetEvent(ready->get());
+    });
     session.StartCapture();
     const auto start = steady_clock::now();
     unsigned saved = 0;
@@ -64,7 +75,10 @@ int wmain(int argc, wchar_t** argv) try {
     while (steady_clock::now() - start < milliseconds(duration)) {
         if (!matches()) return 5;
         auto frame = pool.TryGetNextFrame();
-        if (!frame) { Sleep(12); continue; }
+        if (!frame) {
+            if (cadence) WaitForSingleObject(ready->get(),40); else Sleep(12);
+            continue;
+        }
         auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         com_ptr<ID3D11Texture2D> source;
         check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D), source.put_void()));
@@ -81,6 +95,25 @@ int wmain(int argc, wchar_t** argv) try {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         check_hresult(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
         const size_t stride = 4ULL * desc.Width;
+        if (cadence) {
+            // Independent quality run. Do not record GPU costs while reading back.
+            bool changed = previous.size() != stride*desc.Height;
+            if (changed) previous.resize(stride*desc.Height);
+            for (uint32_t y=0; y<desc.Height; ++y) {
+                const auto line = static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch;
+                auto dest = previous.data()+y*stride;
+                if (changed || memcmp(dest,line,stride)) {
+                    changed = true;
+                    memcpy(dest,line,stride);
+                }
+            }
+            ctx->Unmap(staging.get(),0);
+            if (changed) ++saved;
+            log << duration_cast<milliseconds>(steady_clock::now()-start).count() << ','
+                << desc.Width << ',' << desc.Height << ',' << frame.SystemRelativeTime().count()
+                << ',' << changed << ',' << saved << '\n';
+            continue;
+        }
         std::vector<uint8_t> bytes(stride * desc.Height);
         for (uint32_t y=0; y<desc.Height; ++y)
             memcpy(bytes.data()+y*stride, static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch, stride);
@@ -106,9 +139,10 @@ int wmain(int argc, wchar_t** argv) try {
             << ',' << invalid << ',' << corner << std::endl;
         Sleep(70);
     }
+    if (cadence) pool.FrameArrived(notification);
     session.Close();
     pool.Close();
-    std::cout << "distinct consecutive frames saved: " << saved << '\n';
+    std::cout << (cadence ? "distinct WGC frames: " : "distinct consecutive frames saved: ") << saved << '\n';
     return saved ? 0 : 8;
 } catch (hresult_error const& error) {
     std::wcerr << error.message().c_str() << '\n';
