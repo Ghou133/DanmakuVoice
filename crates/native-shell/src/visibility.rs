@@ -22,6 +22,23 @@ const RESUME_FROM_TRAY: u32 = WM_APP + 204;
 pub(crate) struct Resume(Arc<AtomicIsize>);
 
 impl Resume {
+    /// Only used on the GUI thread if a previously registered tray icon
+    /// vanished. Keep the game in front and restore a taskbar entry.
+    pub(crate) fn recover_taskbar(&self) {
+        let hwnd = self.0.load(Ordering::Acquire) as HWND;
+        if !hwnd.is_null() {
+            unsafe {
+                let mut pid = 0;
+                if GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                    && pid == std::process::id()
+                    && IsWindowVisible(hwnd) == 0
+                {
+                    ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                }
+            }
+        }
+    }
+
     pub(crate) fn notify(&self) {
         let hwnd = self.0.load(Ordering::Acquire) as HWND;
         if hwnd.is_null() {

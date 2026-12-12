@@ -471,6 +471,15 @@ impl App {
             }
             Page::General => {
                 self.backup_open = true;
+                #[cfg(windows)]
+                if self.tray.as_ref().is_some_and(|t| !t.registered())
+                    && !self.backup_pane.reviewing()
+                {
+                    ui.weak(tr(
+                        "系统托盘暂不可用，可从任务栏还原窗口。",
+                        "System tray unavailable. Restore the window from the taskbar.",
+                    ));
+                }
                 if settings::general(
                     ui,
                     b,

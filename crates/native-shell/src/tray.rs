@@ -36,6 +36,8 @@ struct Public {
     resume: crate::visibility::Resume,
     pending: AtomicU8,
     english: AtomicBool,
+    registered: AtomicBool,
+    recover_taskbar: AtomicBool,
 }
 impl Public {
     fn notify(&self, intent: u8) {
@@ -56,6 +58,16 @@ impl Public {
         }
     }
 
+    fn registration(&self, ready: bool) {
+        if self.registered.swap(ready, Ordering::AcqRel) == ready {
+            return;
+        }
+        if !ready {
+            self.recover_taskbar.store(true, Ordering::Release);
+        }
+        self.ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+
     fn set_language(&self, english: bool) -> bool {
         self.english.swap(english, Ordering::AcqRel) != english
     }
@@ -65,7 +77,7 @@ impl Public {
     fn take(&self) -> Option<TrayAction> {
         match self.pending.swap(0, Ordering::AcqRel) {
             SHOW => Some(TrayAction::Show),
-            HIDE => Some(TrayAction::Hide),
+            HIDE if self.registered.load(Ordering::Acquire) => Some(TrayAction::Hide),
             QUIT => Some(TrayAction::Quit),
             _ => None,
         }
@@ -100,6 +112,8 @@ impl Tray {
             resume: Default::default(),
             pending: AtomicU8::new(0),
             english: AtomicBool::new(english),
+            registered: AtomicBool::new(false),
+            recover_taskbar: AtomicBool::new(false),
         });
         let shared = public.clone();
         let (tx, rx) = mpsc::sync_channel(1);
@@ -123,8 +137,18 @@ impl Tray {
             }
         }
     }
+    pub fn registered(&self) -> bool {
+        self.public.registered.load(Ordering::Acquire)
+    }
     pub fn try_recv(&self) -> Option<TrayAction> {
-        self.public.take()
+        let action = self.public.take();
+        if self.public.recover_taskbar.swap(false, Ordering::AcqRel)
+            && action.is_none()
+            && !self.registered()
+        {
+            self.public.resume.recover_taskbar();
+        }
+        action
     }
     pub fn set_english(&self, english: bool) {
         if self.public.set_language(english) {
@@ -220,16 +244,16 @@ fn data(hwnd: HWND, ui: &Ui) -> NOTIFYICONDATAW {
     }
     d
 }
-fn install(hwnd: HWND, ui: &Ui) -> bool {
+fn install(hwnd: HWND, ui: &Ui) {
     let mut d = data(hwnd, ui);
     unsafe {
-        if Shell_NotifyIconW(NIM_ADD, &d) == 0 {
-            return false;
-        }
+        // A duplicate TaskbarCreated may arrive while the icon still exists.
+        let ready = Shell_NotifyIconW(NIM_ADD, &d) != 0 || Shell_NotifyIconW(NIM_MODIFY, &d) != 0;
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        ui.v4.set(Shell_NotifyIconW(NIM_SETVERSION, &d) != 0);
+        ui.v4
+            .set(ready && Shell_NotifyIconW(NIM_SETVERSION, &d) != 0);
+        ui.public.registration(ready);
     }
-    true
 }
 fn popup(hwnd: HWND, ui: &Ui, pos: Option<POINT>) {
     let (_, show, exit, hide) = ui.public.labels();
@@ -302,7 +326,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 if ui.menu_open.get() {
                     EndMenu();
                 }
-                Shell_NotifyIconW(NIM_MODIFY, &data(hwnd, ui));
+                if Shell_NotifyIconW(NIM_MODIFY, &data(hwnd, ui)) == 0 {
+                    install(hwnd, ui);
+                }
             },
             STOP => unsafe {
                 if ui.menu_open.get() {
@@ -390,22 +416,23 @@ fn run(public: Arc<Public>, ready: mpsc::SyncSender<Result<(usize, u32), String>
                 v4: Cell::new(false),
                 menu_open: Cell::new(false),
             });
-            if !install(hwnd, ui) {
-                let _ = ready.send(Err("Explorer did not accept the notification icon".into()));
-            } else {
-                if ready
-                    .send(Ok((
-                        hwnd as usize,
-                        GetWindowThreadProcessId(hwnd, null_mut()),
-                    )))
-                    .is_ok()
-                {
-                    let mut message = MSG::default();
-                    while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-                        TranslateMessage(&message);
-                        DispatchMessageW(&message);
-                    }
+            // The shell can still be starting at sign-in. Keep this receiver
+            // alive for TaskbarCreated without polling or blocking the lake.
+            install(hwnd, ui);
+            if ready
+                .send(Ok((
+                    hwnd as usize,
+                    GetWindowThreadProcessId(hwnd, null_mut()),
+                )))
+                .is_ok()
+            {
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
                 }
+            }
+            if ui.public.registered.load(Ordering::Acquire) {
                 Shell_NotifyIconW(NIM_DELETE, &data(hwnd, ui));
             }
             DestroyWindow(hwnd);
@@ -434,6 +461,8 @@ mod tests {
             resume: Default::default(),
             pending: AtomicU8::new(0),
             english: AtomicBool::new(false),
+            registered: AtomicBool::new(true),
+            recover_taskbar: AtomicBool::new(false),
         };
         public
             .ctx
@@ -468,10 +497,37 @@ mod tests {
         }
     }
     #[test]
+    fn an_unavailable_tray_cannot_strand_the_window_or_discard_a_pending_quit() {
+        let public = Public {
+            ctx: Default::default(),
+            resume: Default::default(),
+            pending: AtomicU8::new(0),
+            english: AtomicBool::new(false),
+            registered: AtomicBool::new(false),
+            recover_taskbar: AtomicBool::new(false),
+        };
+        public.registration(false);
+        public.notify(HIDE);
+        assert_eq!(public.take(), None);
+        assert!(!public.recover_taskbar.load(Ordering::Relaxed));
+        public.registration(true);
+        public.notify(HIDE);
+        assert_eq!(public.take(), Some(TrayAction::Hide));
+        public.notify(HIDE);
+        public.registration(false);
+        assert!(public.recover_taskbar.load(Ordering::Relaxed));
+        assert_eq!(public.take(), None);
+        public.notify(QUIT);
+        public.registration(true);
+        public.notify(HIDE);
+        assert_eq!(public.take(), Some(TrayAction::Quit));
+    }
+    #[test]
     #[ignore = "creates a temporary Explorer tray icon; requires an interactive Windows test desktop"]
     fn interactive_registration_commands_and_teardown() {
         for english in [false, true] {
             let tray = Tray::start(Default::default(), english).unwrap();
+            assert!(tray.registered());
             tray.set_english(!english);
             // 0x102's low BYTE is QUIT, but its full command ID is unknown.
             // Posted FIFO before SHOW: a spurious QUIT would win the mailbox.
