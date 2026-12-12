@@ -27,6 +27,7 @@ struct PanelView<'a> {
     english: bool,
     enabled: bool,
     connected: bool,
+    has_password: bool,
     can_connect: bool,
 }
 
@@ -43,6 +44,7 @@ struct Draft {
     target: String,
     pending: Option<ObsAction>,
     open_preview: bool,
+    tested_input: bool,
     feedback: String,
     failed: bool,
     reveal_feedback: bool,
@@ -63,6 +65,7 @@ impl Draft {
             target: String::new(),
             pending: None,
             open_preview: false,
+            tested_input: false,
             feedback: String::new(),
             failed: false,
             reveal_feedback: false,
@@ -93,6 +96,11 @@ impl Draft {
             return;
         };
         self.failed = receipt.result.is_err();
+        self.tested_input = !self.password.is_empty()
+            && matches!(
+                receipt.result,
+                Ok(ObsObservation::Connection(_) | ObsObservation::Launched(..))
+            );
         self.reveal_feedback = true;
         self.feedback = match receipt.result {
             Ok(ObsObservation::PasswordStored) => {
@@ -209,6 +217,8 @@ impl ObsPane {
         {
             let enter_preview = std::mem::take(&mut draft.open_preview)
                 && draft.pending == Some(ObsAction::Probe)
+                && draft.password.is_empty()
+                && view.overlay.obs_connected
                 && receipt.revision == view.revision
                 && matches!(receipt.result, Ok(ObsObservation::Connection(_)));
             draft.accept(receipt, english);
@@ -229,6 +239,7 @@ impl ObsPane {
                 english,
                 enabled,
                 connected: view.overlay.obs_connected,
+                has_password: view.obs_has_password,
                 can_connect,
             },
         )
@@ -251,6 +262,7 @@ impl ObsPane {
                 english,
                 enabled,
                 connected: false,
+                has_password: false,
                 can_connect: false,
             },
         ) {
@@ -266,6 +278,7 @@ impl ObsPane {
             english,
             enabled,
             connected,
+            has_password,
             can_connect,
         } = view;
         let tr = |en, zh| if english { en } else { zh };
@@ -443,7 +456,7 @@ impl ObsPane {
                 if !can_connect {
                     return None;
                 }
-                draft.controls(ui, english, enabled, clean, self.advanced)
+                draft.controls(ui, english, enabled, clean, self.advanced, has_password)
             })
             .inner
     }
@@ -605,6 +618,7 @@ mod tests {
                                     english,
                                     enabled: true,
                                     connected: false,
+                                    has_password: false,
                                     can_connect: true
                                 }
                             )

@@ -321,6 +321,9 @@ fn connect_opens_the_preview_without_adding_a_source_or_enabling_the_feed() {
     w.frame(vec![]);
     assert!(w.bridge.overlay_pane.is_open());
     assert!(w.locate("waiting for the first word…").is_some());
+    assert!(w.bridge.view.as_ref().unwrap().overlay.obs_connected);
+    w.visible_overlay("已连接 OBS");
+    w.visible_overlay("＋  添加到 OBS");
     assert!(!w.bridge.pending && !w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(
         server
@@ -329,6 +332,65 @@ fn connect_opens_the_preview_without_adding_a_source_or_enabling_the_feed() {
             .iter()
             .all(|(kind, _)| kind.starts_with("Get"))
     );
+    w.finish();
+}
+
+#[test]
+fn one_time_password_requires_explicit_storage_before_the_preview_can_link() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        serve(
+            listener,
+            vec![Exchange::PasswordProbe, Exchange::PasswordProbe],
+        )
+    });
+    let mut w = Window::open(port);
+    assert!(!w.bridge.view.as_ref().unwrap().obs_has_password);
+    assert!(w.locate("Remove saved OBS password").is_none());
+    w.click("Advanced");
+    w.frame(vec![]);
+    let field = w
+        .context
+        .read_response(egui::Id::new("obs-websocket-password"))
+        .unwrap();
+    w.click_at(field.rect.center());
+    w.frame(vec![Event::Text("fixture-password".into())]);
+    assert!(!w.pane.draft.as_ref().unwrap().password.is_empty());
+    w.run("Connect");
+    assert!(w.pane.is_open());
+    assert!(
+        w.locate("Test passed. Save this password and reconnect to link OBS.")
+            .is_some()
+    );
+    let v = w.bridge.view.as_ref().unwrap();
+    assert!(!v.obs_has_password && !v.overlay.obs_connected);
+    w.run("Save password for OBS link");
+    assert!(w.bridge.view.as_ref().unwrap().obs_has_password);
+    assert!(w.pane.draft.as_ref().unwrap().password.is_empty());
+    w.click("Connect");
+    w.wait();
+    w.frame(vec![]);
+    assert!(!w.pane.is_open());
+    assert!(w.bridge.view.as_ref().unwrap().overlay.obs_connected);
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|(kind, _)| kind.starts_with("Get"))
+    );
+    w.click("OBS settings");
+    w.click("Advanced");
+    w.click("Remove saved OBS password");
+    w.click("Cancel");
+    assert!(w.bridge.view.as_ref().unwrap().obs_has_password);
+    assert!(w.locate("Remove password").is_none());
+    w.click("Remove saved OBS password");
+    w.run("Remove password");
+    let v = w.bridge.view.as_ref().unwrap();
+    assert!(!v.obs_has_password && !v.overlay.obs_connected);
+    assert!(w.locate("Remove saved OBS password").is_none());
     w.finish();
 }
 

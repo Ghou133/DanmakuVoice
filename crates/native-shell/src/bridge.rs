@@ -32,6 +32,7 @@ pub struct View {
     pub console: crate::broadcast_console::ConsoleView,
     pub overlay: crate::overlay_settings::OverlayView,
     pub obs_settings: danmakuvoice::preview_obs::ObsSettings,
+    pub obs_has_password: bool,
     pub voices: crate::voices::VoicePanel,
     #[cfg(feature = "qa-fixtures")]
     pub demo_preset: Option<crate::voice_edit::Fields>,
@@ -81,6 +82,7 @@ impl View {
             rule_toggles: crate::rule_toggles::RuleToggles::read(&v)?,
             console: crate::broadcast_console::ConsoleView::read(&v)?,
             overlay: crate::overlay_settings::OverlayView::read(&v)?,
+            obs_has_password: v["obs"]["has_password"] == true,
             obs_settings: serde_json::from_value(v["obs"]["settings"].clone())
                 .map_err(|_| "无 OBS 设置字段")?,
             revision: v["config_revision"].as_u64().ok_or("无配置修订字段")?,
@@ -293,7 +295,7 @@ enum Reply {
         Result<Box<View>, String>,
     ),
     Overlay(Result<Box<View>, String>, Option<String>),
-    ObsControl(crate::obs_settings::Receipt),
+    ObsControl(crate::obs_settings::Receipt, Option<Box<View>>),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
     Rules(Result<(Box<View>, RuleReceipt), String>),
@@ -804,10 +806,15 @@ impl Bridge {
                         send(Reply::Overlay(snapshot.and_then(View::read), error));
                     }
                     Command::ObsControl(request) => {
-                        send(Reply::ObsControl(crate::obs_settings::Receipt {
-                            revision: request.revision,
-                            result: runtime.block_on(controller.run_obs_control(request)),
-                        }))
+                        let revision = request.revision;
+                        let result = runtime.block_on(controller.run_obs_control(request));
+                        // A read-only probe and a password change both update
+                        // OBS state without bumping the configuration revision.
+                        let updated = controller.snapshot_since(None).and_then(View::read).ok();
+                        send(Reply::ObsControl(
+                            crate::obs_settings::Receipt { revision, result },
+                            updated,
+                        ))
                     }
                     Command::Obs(edit) => send(Reply::View(
                         runtime
@@ -1420,7 +1427,15 @@ impl Bridge {
                 self.overlay_pane.error = error;
                 view
             }
-            Reply::ObsControl(receipt) => {
+            Reply::ObsControl(receipt, updated) => {
+                if let (Some(current), Some(updated)) = (self.view.as_mut(), updated)
+                    && current.revision == receipt.revision
+                    && updated.revision == receipt.revision
+                    && updated.obs_settings == current.obs_settings
+                {
+                    current.obs_has_password = updated.obs_has_password;
+                    current.overlay = updated.overlay;
+                }
                 self.obs_reply = Some(receipt);
                 return None;
             }

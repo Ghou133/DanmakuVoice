@@ -517,6 +517,7 @@ mod tests {
             console: Default::default(),
             overlay: Default::default(),
             obs_settings: Default::default(),
+            obs_has_password: false,
             voices: Default::default(),
             rule_toggles: Default::default(),
             readings: Default::default(),

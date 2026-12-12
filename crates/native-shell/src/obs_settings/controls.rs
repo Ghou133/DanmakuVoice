@@ -14,6 +14,7 @@ impl Draft {
 
     fn clear_observation(&mut self) {
         self.forget = false;
+        self.tested_input = false;
         self.bitrate = None;
         self.target.clear();
         self.feedback.clear();
@@ -27,6 +28,7 @@ impl Draft {
         enabled: bool,
         clean: bool,
         advanced: bool,
+        has_password: bool,
     ) -> Option<PaneAction> {
         let tr = |en, zh| if english { en } else { zh };
         let ink = Ink::new(ui);
@@ -43,7 +45,7 @@ impl Draft {
             );
         }
 
-        if !advanced {
+        if !advanced || !has_password {
             self.forget = false;
         }
         if !enabled || !ui.input(|i| i.focused) {
@@ -52,8 +54,8 @@ impl Draft {
 
         let action = ui
             .add_enabled_ui(enabled && clean, |ui| {
-                self.password_field(ui, english);
-                let mut action = if advanced {
+                self.password_field(ui, english, has_password);
+                let mut action = if advanced && (has_password || !self.password.is_empty()) {
                     self.password_actions(ui, english)
                 } else {
                     None
@@ -88,6 +90,18 @@ impl Draft {
                 });
                 if !local {
                     skin::hint(ui, remote);
+                }
+                if self.tested_input {
+                    skin::hint(
+                        ui,
+                        tr(
+                            "Test passed. Save this password and reconnect to link OBS.",
+                            "测试通过。要联动 OBS，请保存密码后再连接。",
+                        ),
+                    );
+                    if !advanced && let Some(store) = self.password_actions(ui, english) {
+                        action = Some(store);
+                    }
                 }
                 if advanced {
                     ui.add_space(3.);
@@ -125,7 +139,7 @@ impl Draft {
         None
     }
 
-    fn password_field(&mut self, ui: &mut Ui, english: bool) {
+    fn password_field(&mut self, ui: &mut Ui, english: bool, has_password: bool) {
         let tr = |en, zh| if english { en } else { zh };
         let caption = tr(
             "WebSocket password · not saved on connect",
@@ -147,10 +161,11 @@ impl Draft {
                 egui::TextEdit::singleline(&mut *self.password)
                     .id(id)
                     .password(!self.show_password)
-                    .hint_text(tr(
-                        "Use saved password if available",
-                        "留空则使用已保存的密码（如有）",
-                    ))
+                    .hint_text(if has_password {
+                        tr("Leave blank to use saved password", "留空使用已保存的密码")
+                    } else {
+                        tr("Optional if OBS has no password", "OBS 未设置密码时可留空")
+                    })
                     .char_limit(256),
             )
             .changed()

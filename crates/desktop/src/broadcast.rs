@@ -208,6 +208,7 @@ impl ManualObsOperation {
 
 struct ObsRequest {
     native_revision: Option<u64>,
+    temporary_password: bool,
     epoch: u64,
     number: u64,
     cancel: CancellationToken,
@@ -729,6 +730,7 @@ impl Application {
         state.obs_activity.probe_request = state.obs_activity.probe_request.wrapping_add(1);
         ObsRequest {
             native_revision: None,
+            temporary_password: false,
             epoch: state.obs_activity.epoch,
             number: state.obs_activity.probe_request,
             cancel: state.obs_activity.cancel.clone(),
@@ -754,6 +756,12 @@ impl Application {
             if request.native_revision.is_some() {
                 return Err(OBS_ACTIVITY_CANCELLED.into());
             }
+            return Ok(());
+        }
+        // A one-off test or launch may use different credentials. It says
+        // nothing about whether adding or syncing a source can use the saved
+        // connection. Only the requesting panel receives that observation.
+        if request.temporary_password {
             return Ok(());
         }
         let overlay_sync = state.obs_status.get("overlay_sync").cloned();
@@ -914,6 +922,7 @@ impl Application {
             }
             let (mut request, (settings, saved)) = Self::begin_obs_probe_in(&mut state)?;
             request.native_revision = revision;
+            request.temporary_password = native.as_ref().is_some_and(|(_, p)| p.is_some());
             let password = native.and_then(|(_, password)| password).or(saved);
             let started = (state.obs_activity.process.0)(&settings);
             (request, settings, password, started)
@@ -938,7 +947,7 @@ impl Application {
             result = operation => result,
         };
         self.record_probe_for(&request, result.as_ref().map(|(_, found)| found))?;
-        if result.is_ok() && !request.cancel.is_cancelled() {
+        if result.is_ok() && !request.temporary_password && !request.cancel.is_cancelled() {
             self.schedule_existing_obs_overlay();
         }
         result.map_err(display)
@@ -1151,6 +1160,7 @@ impl Application {
                     return Err("开播管理正在处理请求，请稍候 [DV-B10]".into());
                 }
             }
+            let temporary_password = native.as_ref().is_some_and(|(_, p)| p.is_some());
             let password = match native.and_then(|(_, input)| input) {
                 Some(input) => Some(input),
                 None if state.obs_has_password => {
@@ -1166,6 +1176,7 @@ impl Application {
                 ObsAction::Probe => {
                     let mut ticket = Self::next_obs_probe(&mut state);
                     ticket.native_revision = revision;
+                    ticket.temporary_password = temporary_password;
                     ManualObsOperation::Probe(ticket)
                 }
                 ObsAction::ReadBitrate => ManualObsOperation::Read,
