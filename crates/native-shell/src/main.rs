@@ -415,6 +415,7 @@ struct App {
     model_form: Option<sovits_form::Form>,
     model_connection: Option<String>,
     dots_form: Option<dots_form::Form>,
+    voice_review: Option<voices::Review>,
     reference: Option<reference_edit::Editor>,
     aliases: viewer_alias::Editor,
     voice_editor: crate::voice_edit::Editor,
@@ -2492,6 +2493,7 @@ impl eframe::App for App {
                     cancel.cancel();
                 }
                 self.voice_editor.cancel_removal();
+                self.voice_review = None;
                 self.awaiting_reference = None;
                 self.model_form = None;
                 self.model_connection = None;
@@ -2511,7 +2513,8 @@ impl eframe::App for App {
                 });
             let incoming_page = self.drawer_page;
             let depth = u8::from(self.drawer_page != drawer::Page::Home)
-                + u8::from(self.nested_drawer_editor());
+                + u8::from(self.nested_drawer_editor())
+                + u8::from(self.voice_review.is_some());
             let wide = self.drawer
                 && self.drawer_page == drawer::Page::Obs
                 && !self.obs_pane.is_open()
@@ -2687,18 +2690,25 @@ impl eframe::App for App {
                         .id_salt(("voices", page))
                         .max_rect(content),
                 );
-                let header_action = {
+                let mut header_action = {
                     let ink = drawer::style(&mut child, scene.night);
                     let can_leave = !((self.model_form.is_some()
                         || self.dots_form.is_some()
                         || self.reference.is_some())
                         && b.pending);
+                    let nested_voice = self.dots_form.is_some()
+                        || self.reference.is_some()
+                        || self.model_form.is_some()
+                        || b.fish.is_some()
+                        || self.voice_review.is_some();
+                    let back = can_leave && nested_voice && settings_ui::back_key(&child);
                     child
                         .add_enabled_ui(can_leave, |ui| {
                             drawer::heading(ui, page, true, english, ink, pose, false)
                         })
                         .inner
                         .or((can_leave && close_voice).then_some(Nav::CloseDrawer))
+                        .or(back.then_some(Nav::Back))
                         .or(escape.filter(|_| can_leave))
                 };
                 let mut page_body = drawer::page_body(&mut child, pose);
@@ -2726,7 +2736,8 @@ impl eframe::App for App {
                     {
                         b.fish = None;
                     }
-                    let provider = if page == drawer::Page::AddVoice {
+                    let provider = if page == drawer::Page::AddVoice && self.voice_review.is_none()
+                    {
                         let can_switch = !b.pending
                             && b.lake_cancel.is_none()
                             && !self
@@ -2738,9 +2749,7 @@ impl eframe::App for App {
                                 .as_ref()
                                 .is_some_and(sovits_form::Form::has_draft)
                             && !b.doubao_scan.active()
-                            && b.fish.as_ref().is_none_or(|f| {
-                                f.key.is_empty() && f.model.is_empty() && f.name.is_empty()
-                            });
+                            && b.fish.as_ref().is_none_or(|f| !f.has_draft());
                         let (provider, changed) = v.voices.tabs(child, english, can_switch);
                         if changed {
                             b.fish = None;
@@ -2761,7 +2770,21 @@ impl eframe::App for App {
                     };
                     let show_scan = b.doubao_scan.active();
                     b.doubao_scan.show(child, english);
-                    if show_scan {
+                    let reviewing = self.voice_review.is_some();
+                    if let Some(review) = &mut self.voice_review {
+                        match review.show(child, english, header_action.is_some()) {
+                            voices::Decision::Waiting => return,
+                            voices::Decision::Keep => {
+                                self.voice_review = None;
+                                child.ctx().request_repaint();
+                                return;
+                            }
+                            voices::Decision::Discard(destination) => {
+                                self.voice_review = None;
+                                header_action = Some(destination);
+                            }
+                        }
+                    } else if show_scan {
                         // The challenge and cancel action occupy the voice sheet.
                     } else if let Some(form) = &mut b.fish {
                         let rev = v.revision;
@@ -2773,11 +2796,6 @@ impl eframe::App for App {
                             english,
                         );
                         let preview = form.preview.take();
-                        if form.confirm_back
-                            && child.button(tr("继续编辑", "Keep editing")).clicked()
-                        {
-                            form.confirm_back = false;
-                        }
                         if let Some(cancel) = &b.lake_cancel {
                             if child.button(tr("取消试听", "Cancel preview")).clicked() {
                                 cancel.cancel();
@@ -2797,18 +2815,9 @@ impl eframe::App for App {
                                 ),
                             });
                         }
-                        if child
-                            .button(if form.confirm_back {
-                                tr("放弃草稿并返回", "Discard draft and return")
-                            } else {
-                                tr("返回声音列表", "Back to voices")
-                            })
-                            .clicked()
+                        if settings_ui::back_link(child, tr("返回声音列表", "Back to voices"))
                         {
-                            if form.back() {
-                                b.fish = None;
-                                self.drawer_page = drawer::Page::Voices;
-                            }
+                            header_action = Some(Nav::Back);
                         } else if let Some(request) = action {
                             b.fish_request(rev, request);
                         } else if let Some((connection, model)) = preview {
@@ -2841,7 +2850,7 @@ impl eframe::App for App {
                                 }
                             }
                             Some(sovits_form::Action::Save(edit)) => b.save_model(*edit),
-                            Some(sovits_form::Action::Back) => self.model_form = None,
+                            Some(sovits_form::Action::Back) => header_action = Some(Nav::Back),
                             None => {}
                         }
                     } else if let Some(connection) = self.model_connection.as_deref() {
@@ -2890,7 +2899,7 @@ impl eframe::App for App {
                             })
                             .inner;
                         if settings {
-                            self.dots_form = None;
+                            header_action = Some(Nav::Back);
                         } else if let Some(edit) =
                             form.show(child, v.revision, english, !b.pending, || {
                                 sound_file::choose_reference(frame)
@@ -3030,9 +3039,24 @@ impl eframe::App for App {
                         }
                     }
                     let header_action = self.voice_editor.leave_when_saved(header_action);
-                    if header_action == Some(Nav::Back)
-                        && b.fish.as_mut().is_some_and(|form| !form.back())
+                    if let Some(dest) = header_action
+                        && !reviewing
+                        && (b.fish.as_ref().is_some_and(fish_form::Form::has_draft)
+                            || self
+                                .dots_form
+                                .as_ref()
+                                .is_some_and(dots_form::Form::has_draft)
+                            || self
+                                .model_form
+                                .as_ref()
+                                .is_some_and(sovits_form::Form::has_draft)
+                            || self
+                                .reference
+                                .as_ref()
+                                .is_some_and(reference_edit::Editor::has_draft))
                     {
+                        self.voice_review = Some(voices::Review::new(dest));
+                        child.ctx().request_repaint();
                         return;
                     }
                     if header_action.is_some() {
@@ -3731,6 +3755,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 model_form: None,
                 model_connection: None,
                 dots_form: None,
+                voice_review: None,
                 reference: None,
                 aliases: Default::default(),
                 voice_editor: Default::default(),
@@ -3824,6 +3849,7 @@ mod navigation_tests {
             model_form: None,
             model_connection: None,
             dots_form: None,
+            voice_review: None,
             reference: None,
             aliases: Default::default(),
             voice_editor: Default::default(),

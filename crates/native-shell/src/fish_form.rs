@@ -4,7 +4,7 @@ use eframe::egui;
 #[derive(Default)]
 pub struct Form {
     pub binding: Option<(danmakuvoice::native_console::ConsoleScope, Option<String>)>,
-    pub confirm_back: bool,
+    pub(crate) saving_voice: bool,
     pub preview: Option<(String, String)>,
     pub revision: u64,
     pub(crate) key: String,
@@ -22,17 +22,15 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn back(&mut self) -> bool {
-        if self.confirm_back
-            || (self.key.is_empty() && self.model.is_empty() && self.name.is_empty())
-        {
-            return true;
-        }
-        self.confirm_back = true;
-        false
+    pub fn has_draft(&self) -> bool {
+        !self.key.is_empty() || !self.model.is_empty() || !self.name.is_empty()
     }
     pub fn settle(&mut self, revision: u64, title: Option<String>) {
         self.revision = revision;
+        if std::mem::take(&mut self.saving_voice) {
+            self.name.clear();
+            self.model.clear();
+        }
         self.failed = false;
         self.saved = title.is_none();
         if let Some(title) = title {

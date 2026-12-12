@@ -33,6 +33,12 @@ impl Editor {
             Err(error) => self.error = Some(error),
         }
     }
+    pub fn has_draft(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| {
+            self.path.as_deref() != source.path() || self.text != source.text()
+        })
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

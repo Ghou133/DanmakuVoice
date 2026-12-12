@@ -2327,6 +2327,7 @@ impl Bridge {
             return;
         };
         let (send, cancel) = tokio::sync::oneshot::channel();
+        form.saving_voice = matches!(&request, danmakuvoice::native_fish::Request::Save(..));
         form.request = Some((
             send,
             view.console.scope,
@@ -2607,6 +2608,7 @@ mod tests {
         let store = DataStore::open(path).unwrap();
         assert!(!store.presets().unwrap().iter().any(|v| v.voice_id == model));
         submit(&mut bridge, "Save voice");
+        assert!(!bridge.fish.as_ref().unwrap().has_draft());
         assert!(
             store
                 .presets()
