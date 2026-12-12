@@ -1,5 +1,14 @@
 # 唯一进度记录
 
+## 2026-12-12 · 字体层级、通用页与常驻内存
+
+本轮证据仍在 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。以下实窗包含开发构建和专用注入构建，只有标出普通入口的操作来自无参数启动。交付包验收单列。
+
+- **设置与文字**　`151a39f`、`f697226` 重排首屏、礼物连送等待时间、空声音和试听、编辑、默认的热区。`type6.log` 117 项通过。先前的文案断言、边界偏差和旧时序失效保留在 `type1..5.log`、`art/option-regress0`。普通入口空档案的规则保存、写失败、重试、撤销和重开见 `art/type6-rule`、`art/option-c1`。声音用合成配置实窗核对，见 `art/type-v2-sound`。`06faa46` 修复全角标点在字幕和倒影中单独领行，见 `typo0..2.log`、`bench/poem-before`、`bench/poem-after`，两次均为 12 条消息、历史、内存 PCM。
+- **通用和关于**　`bc3db27` 将导出与恢复并排，旧版导入收进标题行，取消清除为安全焦点。「关于」使用页头箭头，返回通用。首次窄窗的 Esc 前失去焦点，见 `art/general-type1..2`。增加前台记录与按键前核对后，`art/general-type7`、`art/general-type8` 分别覆盖离线临时档案的确认清除与普通启动取消后重开。箭头双边点击、语言、主题、确认热区与焦点实测通过。标准窗口版本行从底部被截断改为全部可见，见 `art/general-t7.png` 和 `art/option-t7`，右侧热区与左侧都点击核对。隔离选择器导出恢复见 `art/backup-type3`。严格 Clippy 和 `general-type7.log` 101 项定向测试通过。
+- **启动和恢复**　`12dc0c3` 修复首读失败后一直显示加载的情况，`art/load1` 为脚本失败，`art/load2` 为损坏临时库重试和修复后回读，`load1.log` 41 项通过。`87b89dc` 在托盘不可用时保留任务栏恢复路径。隔离桌面未注册图标的失败留于 `bench/hidden-check1`，修复后 `bench/hidden-check3` 仅证明无托盘时窗口可用。实际项目窗口的托盘恢复见 `bench/tray-shell-real1`、`tray-windows2.log`。未操作系统任务栏或进程。
+- **性能定位**　`4334c59` 增加采样核对。`c6b5d3d`、`392e3db` 减少湖面重复网格和透明窗提交。`50af600`、`0a2b064`、`ab0f050` 测量和改造历史保存，完整十万条私有提交中位数 41.453 → 28.312 MiB，同房换场保留 8 条时 31.594 → 2.129 MiB。此为隔离测试宿主，时间和回收取舍见[性能记录](docs/NATIVE-PERFORMANCE.md)。初试 `perf/pilot10`、`pilot10b`、`pilot10c` 有点击或失去前台导致的中断，不能用于三对正式比较。
+
 ## 2026-12-12 · 设置细节、开播与声音恢复
 
 本轮证据仍在 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。开发窗口、合成边界和普通 MSVC Release 分开记录。
