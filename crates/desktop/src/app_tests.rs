@@ -5921,6 +5921,57 @@ async fn diagnostics_report_returns_sanitized_summary_without_secrets() {
 }
 
 #[test]
+fn native_account_diagnostics_show_the_authentication_or_service_pause_without_claiming_offline() {
+    use dobao::DoubaoPauseReason::{AccountBlocked, Authentication, RateLimited};
+
+    let parent = tempfile::tempdir().unwrap();
+    let profile = crate::OfflinePreview::open_account_profile(Some(parent.path())).unwrap();
+    let dir = profile.app.data_dir().unwrap();
+    let before = profile.snapshot_since(None).unwrap();
+    assert_eq!(before["network_disabled"], true);
+    assert_eq!(before["native_doubao_sign_in"], true);
+    let report = profile.diagnostics_report().unwrap();
+    assert!(report.contains("Profile Mode: Account"));
+    assert!(report.contains("Account Signed In: false"));
+    assert!(!report.contains("Network Disabled:"));
+    assert!(!report.contains(dir.to_string_lossy().as_ref()));
+
+    {
+        let state = profile.app.lock().unwrap();
+        for (reason, expired, name) in [
+            (None, false, "none"),
+            (Some(Authentication), true, "authentication"),
+            (Some(AccountBlocked), false, "account_blocked"),
+            (Some(RateLimited), false, "rate_limited"),
+        ] {
+            let report = build_diagnostics_report(&state, || reason);
+            assert!(report.contains(&format!("doubao_expired={expired} doubao_pause={name} ")));
+        }
+    }
+    let after = profile.snapshot_since(None).unwrap();
+    assert_eq!(after["config_revision"], before["config_revision"]);
+    assert_eq!(after["network_disabled"], true);
+    assert!(!dir.join("logs/current.jsonl").exists());
+}
+
+#[test]
+fn native_offline_diagnostics_never_read_the_process_doubao_status() {
+    let parent = tempfile::tempdir().unwrap();
+    for profile in [
+        crate::OfflinePreview::open().unwrap(),
+        crate::OfflinePreview::open_saved(Some(parent.path())).unwrap(),
+    ] {
+        let state = profile.app.lock().unwrap();
+        let report =
+            build_diagnostics_report(&state, || panic!("offline profile read process pause"));
+        assert!(report.contains("Network Disabled: true"));
+        assert!(!report.contains("Profile Mode: Account"));
+        assert!(report.contains("doubao_expired=false doubao_pause=none "));
+        assert!(!state.store.data_dir().join("logs/current.jsonl").exists());
+    }
+}
+
+#[test]
 fn isolated_diagnostics_report_projects_only_status_codes() {
     let preview = crate::OfflinePreview::open().unwrap();
     let dir = preview.app.data_dir().unwrap();

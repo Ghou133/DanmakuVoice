@@ -1222,7 +1222,8 @@ impl Application {
         } else {
             state.status.clone()
         };
-        let show_doubao_status = !state.isolated_preview || state.saved_account_qr;
+        let (doubao_expired, doubao_pause) =
+            state.doubao_status(dobao::DoubaoClient::process_pause_reason);
         let dynamic = json!({
             "live_history": state.live_history.stats(),
             "config_revision": state.config_revision,
@@ -1243,11 +1244,8 @@ impl Application {
             // The saved Doubao login still exists but the service rejected or paused it;
             // settings offer a new QR login or manual resume until resolved.
             "native_doubao_sign_in": state.saved_account_qr,
-            "doubao_login_expired": show_doubao_status && dobao::DoubaoClient::login_rejected(),
-            "doubao_pause_reason": show_doubao_status
-                .then(dobao::DoubaoClient::process_pause_reason)
-                .flatten()
-                .map(dobao::DoubaoPauseReason::as_str),
+            "doubao_login_expired": doubao_expired,
+            "doubao_pause_reason": doubao_pause,
             "doubao_web_login": state.doubao_web_login,
             "overlay":state.overlay_view(),
             "obs":{"settings":state.obs_settings,"has_password":state.obs_has_password,"status":state.obs_view_status(),"detected":state.obs_detected,"local":state.obs_settings.is_local()}
@@ -1983,7 +1981,8 @@ impl Application {
                 return Ok(json!({"path":path}));
             }
             "diagnostics.report" => {
-                let text = build_diagnostics_report(&state);
+                let text =
+                    build_diagnostics_report(&state, dobao::DoubaoClient::process_pause_reason);
                 return Ok(json!({"text": text}));
             }
             "migration.preview" => {
@@ -2091,6 +2090,21 @@ impl Application {
 }
 
 impl Controller {
+    // Native account mode uses the isolated controller but can use Doubao.
+    // Offline profiles must never read another profile's process-wide pause.
+    fn doubao_status(
+        &self,
+        read_pause: impl FnOnce() -> Option<dobao::DoubaoPauseReason>,
+    ) -> (bool, Option<&'static str>) {
+        let pause = (!self.isolated_preview || self.saved_account_qr)
+            .then(read_pause)
+            .flatten();
+        (
+            pause == Some(dobao::DoubaoPauseReason::Authentication),
+            pause.map(dobao::DoubaoPauseReason::as_str),
+        )
+    }
+
     fn restore_configuration(&mut self, export: &ConfigurationExport) -> Result<PathBuf, String> {
         let rollback = self.store.backup_before_legacy_import().map_err(display)?;
         self.store.import_configuration(export).map_err(display)?;
@@ -5415,11 +5429,17 @@ impl crate::OfflinePreview {
         if !state.isolated_preview || !state.network_disabled {
             return Err("诊断报告需要隔离离线档案".into());
         }
-        Ok(build_diagnostics_report(&state))
+        Ok(build_diagnostics_report(
+            &state,
+            dobao::DoubaoClient::process_pause_reason,
+        ))
     }
 }
 
-fn build_diagnostics_report(state: &Controller) -> String {
+fn build_diagnostics_report(
+    state: &Controller,
+    read_pause: impl FnOnce() -> Option<dobao::DoubaoPauseReason>,
+) -> String {
     let install_mode = match crate::package::installed_root() {
         Ok(Some(_)) => "Microsoft Store (MSIX)",
         Ok(None) => "Portable / Local",
@@ -5490,17 +5510,18 @@ fn build_diagnostics_report(state: &Controller) -> String {
         audio::OutputSelection::Default => "default",
         audio::OutputSelection::Named(_) => "custom",
     };
-    let pause_reason = (!state.isolated_preview)
-        .then(dobao::DoubaoClient::process_pause_reason)
-        .flatten()
-        .map(dobao::DoubaoPauseReason::as_str)
-        .unwrap_or("none");
+    let (doubao_expired, doubao_pause) = state.doubao_status(read_pause);
     let mut lines = vec![
         "DanmakuVoice Diagnostics (no credentials, cookies, usernames or room IDs)".to_owned(),
         format!("App Version: {}", env!("CARGO_PKG_VERSION")),
         format!("OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
         format!("Install Mode: {install_mode}"),
-        format!("Network Disabled: {}", state.network_disabled),
+        if state.saved_account_qr {
+            // The shared command gate does not describe native account connectivity.
+            "Profile Mode: Account".to_owned()
+        } else {
+            format!("Network Disabled: {}", state.network_disabled)
+        },
         format!(
             "Account Signed In: {} | Onboarding Done: {}",
             state.bili_user_id.is_some(),
@@ -5525,8 +5546,8 @@ fn build_diagnostics_report(state: &Controller) -> String {
             "TTS: enabled={} default_provider={} doubao_expired={} doubao_pause={} doubao_web={}",
             state.prefs.tts_enabled,
             default_provider,
-            !state.isolated_preview && dobao::DoubaoClient::login_rejected(),
-            pause_reason,
+            doubao_expired,
+            doubao_pause.unwrap_or("none"),
             state.doubao_web_login.status
         ),
         format!(

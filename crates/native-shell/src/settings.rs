@@ -382,9 +382,9 @@ pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, englis
     );
     ui.label(
         egui::RichText::new(if english {
-            "Version, status and errors only. No sign-in or messages."
+            "No credentials or chat messages."
         } else {
-            "仅复制版本、运行状态和错误码，不包含登录信息和弹幕。"
+            "不含登录凭据和弹幕内容。"
         })
         .color(Ink::new(ui).secondary)
         .size(12.5),
