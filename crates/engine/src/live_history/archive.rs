@@ -7,9 +7,17 @@ use crate::model::{EventKind, LiveEmote, LiveEvent};
 // and a new broadcast with few survivors can return complete pages.
 pub(super) const PAGE: usize = 256;
 
+// An upper bound is enough to retire a whole page. During partial
+// compaction it may include newer timestamps from the same source page,
+// which can only cause another scan, never an erroneous eviction.
+struct Page {
+    rows: Vec<Record>,
+    upper_ms: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Archive {
-    pages: Vec<Vec<Record>>,
+    pages: Vec<Page>,
     len: usize,
 }
 
@@ -20,43 +28,57 @@ impl Archive {
 
     pub(super) fn push(&mut self, event: Record) {
         if self.len.is_multiple_of(PAGE) {
-            self.pages.push(Vec::with_capacity(PAGE));
+            self.pages.push(Page {
+                rows: Vec::with_capacity(PAGE),
+                upper_ms: 0,
+            });
         }
-        self.pages.last_mut().unwrap().push(event);
+        let page = self.pages.last_mut().unwrap();
+        page.upper_ms = page.upper_ms.max(event.observed_at_ms);
+        page.rows.push(event);
         self.len += 1;
     }
 
     pub(super) fn get(&self, position: usize) -> Option<&Record> {
-        self.pages.get(position / PAGE)?.get(position % PAGE)
+        self.pages.get(position / PAGE)?.rows.get(position % PAGE)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Record> {
-        self.pages.iter().flatten()
+        self.pages.iter().flat_map(|p| &p.rows)
     }
 
-    pub(super) fn retain_since(&mut self, since_ms: u64) {
+    /// Return fully expired pages to the caller to drop outside the lock.
+    pub(super) fn retain_since(&mut self, since_ms: u64) -> Self {
         // Arrival order need not match the event clocks. Fill gaps from
         // the next nonempty page, keeping the same order as Vec::retain.
         let mut live = Self::default();
+        let mut retired = Self::default();
         for mut page in self.pages.drain(..) {
-            page.retain(|e| e.observed_at_ms >= since_ms);
-            live.len += page.len();
-            if let Some(tail) = live.pages.last_mut()
-                && tail.len() < PAGE
-            {
-                let take = (PAGE - tail.len()).min(page.len());
-                tail.extend(page.drain(..take));
+            if page.upper_ms < since_ms {
+                retired.len += page.rows.len();
+                retired.pages.push(page);
+                continue;
             }
-            if !page.is_empty() {
+            page.rows.retain(|e| e.observed_at_ms >= since_ms);
+            live.len += page.rows.len();
+            if let Some(tail) = live.pages.last_mut()
+                && tail.rows.len() < PAGE
+            {
+                let take = (PAGE - tail.rows.len()).min(page.rows.len());
+                tail.rows.extend(page.rows.drain(..take));
+                tail.upper_ms = tail.upper_ms.max(page.upper_ms);
+            }
+            if !page.rows.is_empty() {
                 live.pages.push(page);
             }
         }
         *self = live;
+        retired
     }
 
     #[cfg(test)]
     pub(super) fn capacity(&self) -> usize {
-        self.pages.iter().map(Vec::capacity).sum()
+        self.pages.iter().map(|p| p.rows.capacity()).sum()
     }
 }
 

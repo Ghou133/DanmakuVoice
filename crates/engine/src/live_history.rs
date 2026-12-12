@@ -214,41 +214,38 @@ impl LiveHistory {
     /// Rotate on an observed new broadcast while retaining any packets already
     /// received after its real start. Audio reconnects do not call this method.
     pub fn begin_broadcast(&self, since_ms: u64) {
-        let retired = {
-            let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
-            history.session_id = Uuid::new_v4().to_string();
-            history.started_at_ms = history.started_at_ms.max(since_ms);
-            let Some((earliest, latest)) = history.event_times else {
-                return;
-            };
-            if earliest >= since_ms {
-                // All rows keep their sequence and viewer positions. Only
-                // their session changes, so former cursors remain invalid.
-                return;
-            }
-            if latest < since_ms {
-                history.event_times = None;
-                (
-                    Some(std::mem::take(&mut history.events)),
-                    std::mem::take(&mut history.viewers),
-                )
-            } else {
-                history.events.retain_since(since_ms);
-                // Partial rotation renumbers rows in their original receive
-                // order. Recompute the earliest stamp; the latest one survived.
-                let mut earliest = latest;
-                let mut viewers = ViewerIndex::default();
-                for (position, event) in history.events.iter().enumerate() {
-                    earliest = earliest.min(event.observed_at_ms);
-                    viewers.record(position, event);
-                }
-                history.event_times = Some((earliest, latest));
-                (None, std::mem::replace(&mut history.viewers, viewers))
-            }
-        };
-        // Disposal does not block publication or ingestion into the new
-        // archive, and never needs a worker or a deferred-drop queue.
-        drop(retired);
+        // Dispose of entire retired pages and the old viewer index after
+        // publishing the new session. No worker or delayed finalizer.
+        drop(self.rotate(since_ms));
+    }
+
+    fn rotate(&self, since_ms: u64) -> Option<(Archive, ViewerIndex)> {
+        let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        history.session_id = Uuid::new_v4().to_string();
+        history.started_at_ms = history.started_at_ms.max(since_ms);
+        let (earliest, latest) = history.event_times?;
+        if earliest >= since_ms {
+            // All rows keep their sequence and viewer positions. Only
+            // their session changes, so former cursors remain invalid.
+            return None;
+        }
+        if latest < since_ms {
+            history.event_times = None;
+            return Some((
+                std::mem::take(&mut history.events),
+                std::mem::take(&mut history.viewers),
+            ));
+        }
+
+        let retired = history.events.retain_since(since_ms);
+        let mut earliest = latest;
+        let mut viewers = ViewerIndex::default();
+        for (position, event) in history.events.iter().enumerate() {
+            earliest = earliest.min(event.observed_at_ms);
+            viewers.record(position, event);
+        }
+        history.event_times = Some((earliest, latest));
+        Some((retired, std::mem::replace(&mut history.viewers, viewers)))
     }
 
     pub(crate) fn set_emote_catalog(
@@ -504,7 +501,10 @@ mod tests {
         assert_eq!(total, 100_000);
         checkpoint("paged", 100_000, t.elapsed());
         let t = std::time::Instant::now();
-        history.begin_broadcast(99_992);
+        let retired = history.rotate(99_992);
+        let publish = t.elapsed();
+        assert_eq!(retired.as_ref().unwrap().0.len(), 99_840);
+        drop(retired);
         assert!(history.page(&id, None, 100, None).is_err());
         let id = history.stats().session_id;
         let page = history.page(&id, None, 100, None).unwrap();
@@ -513,7 +513,9 @@ mod tests {
             assert_eq!(item.event, event(99_999 - i as u64));
         }
         drop(page);
-        checkpoint("rotated", 8, t.elapsed());
+        let rotation = t.elapsed();
+        println!("DV_PUBLICATION_US {}", publish.as_micros());
+        checkpoint("rotated", 8, rotation);
         let t = std::time::Instant::now();
         history.begin_room(8);
         assert!(history.page(&id, None, 100, None).is_err());
