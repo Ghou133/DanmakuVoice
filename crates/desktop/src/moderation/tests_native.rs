@@ -57,7 +57,7 @@ async fn with_target(test: impl AsyncFnOnce(&OfflinePreview, &ViewerTarget)) {
         session: frame.session,
         account: 42,
         uid: 77,
-        sequence: 1,
+        origin: crate::ViewerOrigin::History(1),
         history: frame.history.session_id,
     };
     test(&profile, &target).await;

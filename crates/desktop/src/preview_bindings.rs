@@ -1,5 +1,6 @@
-//! Viewer edits use the event that opened the card. UI input contains no identity fields.
-use super::{LiveEvent, Value, VoiceBinding, display};
+//! Viewer edits resolve the original event or a still-current public ranking.
+use super::audience_viewer::{ViewerOrigin, ViewerRef};
+use super::{Value, VoiceBinding, display};
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::storage::BindingRecord;
 
@@ -7,7 +8,7 @@ pub use danmakuvoice_engine::storage::BindingRecord;
 pub struct ViewerVoiceEdit {
     pub revision: u64,
     pub session: String,
-    pub sequence: u64,
+    pub origin: ViewerOrigin,
     pub preset: Option<String>,
 }
 
@@ -38,12 +39,12 @@ impl ViewerVoiceChange {
 }
 
 /// An absent alias leaves the reading intact. An empty one removes it.
-/// Both fields use the identity from one received event and one revision.
+/// Both fields use the same verified identity and one configuration revision.
 #[derive(Clone, Debug)]
 pub struct ViewerCardEdit {
     pub revision: u64,
     pub session: String,
-    pub sequence: u64,
+    pub origin: ViewerOrigin,
     pub alias: Option<String>,
     pub voice: ViewerVoiceChange,
 }
@@ -53,7 +54,7 @@ impl From<ViewerVoiceEdit> for ViewerCardEdit {
         Self {
             revision: edit.revision,
             session: edit.session,
-            sequence: edit.sequence,
+            origin: edit.origin,
             alias: None,
             voice: edit
                 .preset
@@ -135,7 +136,7 @@ impl OfflinePreview {
         self.edit_viewer_card(ViewerCardEdit {
             revision: edit.revision,
             session: edit.session,
-            sequence: edit.sequence,
+            origin: ViewerOrigin::History(edit.sequence),
             alias: Some(edit.alias),
             voice: ViewerVoiceChange::Keep,
         })
@@ -146,10 +147,10 @@ impl OfflinePreview {
         self.edit_viewer(
             edit.revision,
             &edit.session,
-            edit.sequence,
-            |store, event| {
-                let name = &event.user_name;
-                let uid = event.user_id.filter(|id| *id > 0);
+            edit.origin,
+            |store, viewer| {
+                let name = viewer.name;
+                let uid = viewer.uid.filter(|id| *id > 0);
                 if name.trim().is_empty() && (edit.alias.is_some() || uid.is_none()) {
                     return Err("这条消息没有可用的观众名".into());
                 }
@@ -166,7 +167,7 @@ impl OfflinePreview {
                             let mut rules = store.load_rules()?;
                             let replacement = (!alias.is_empty() && alias != name).then(|| {
                                 danmakuvoice_engine::rules::Replacement {
-                                    from: name.clone(),
+                                    from: name.to_owned(),
                                     to: alias.into(),
                                 }
                             });
@@ -177,15 +178,15 @@ impl OfflinePreview {
                                     rules.viewer_readings.remove(&uid);
                                 }
                             } else {
-                                rules.user_words.retain(|row| &row.from != name);
+                                rules.user_words.retain(|row| row.from != name);
                                 rules.user_words.extend(replacement);
                             }
                             store.save_rules(&rules)?;
                         }
                         match edit.voice {
                             ViewerVoiceChange::Keep => Ok(()),
-                            ViewerVoiceChange::Follow => set_binding(store, event, None),
-                            ViewerVoiceChange::Preset(id) => set_binding(store, event, Some(id)),
+                            ViewerVoiceChange::Follow => set_binding(store, viewer, None),
+                            ViewerVoiceChange::Preset(id) => set_binding(store, viewer, Some(id)),
                         }
                     })
                     .map_err(display)
@@ -198,8 +199,8 @@ impl OfflinePreview {
         &self,
         revision: u64,
         session: &str,
-        sequence: u64,
-        apply: impl FnOnce(&mut super::DataStore, &LiveEvent) -> Result<(), String>,
+        origin: ViewerOrigin,
+        apply: impl FnOnce(&mut super::DataStore, ViewerRef<'_>) -> Result<(), String>,
     ) -> Result<Value, String> {
         let _serialize = self.changes.lock().await;
         {
@@ -210,10 +211,7 @@ impl OfflinePreview {
             if state.config_snapshot.is_none() || state.config_revision != revision {
                 return Err("声音设置已更新，请核对后重试".into());
             }
-            let archive = state.live_history.clone();
-            archive
-                .with_event(session, sequence, |event| apply(&mut state.store, event))
-                .map_err(str::to_owned)??;
+            origin.with_viewer(&mut state, self.instance_id, session, apply)?;
             state.config_snapshot = None;
         }
         self.app.snapshot()
@@ -222,14 +220,14 @@ impl OfflinePreview {
 
 fn set_binding(
     store: &mut super::DataStore,
-    event: &LiveEvent,
+    viewer: ViewerRef<'_>,
     preset: Option<String>,
 ) -> Result<(), danmakuvoice_engine::storage::StorageError> {
-    let uid = event.user_id.filter(|id| *id > 0);
+    let uid = viewer.uid.filter(|id| *id > 0);
     let records = store.binding_records()?;
     // A name rule can supply the current voice, but editing one
     // confirmed viewer must never promote or delete that shared rule.
-    let old = viewer_record(&records, uid, &event.user_name).filter(|r| r.binding.user_id == uid);
+    let old = viewer_record(&records, uid, viewer.name).filter(|r| r.binding.user_id == uid);
     if let Some(preset_id) = preset {
         let id = old
             .map(|r| r.id.clone())
@@ -239,11 +237,9 @@ fn set_binding(
             &VoiceBinding {
                 platform: "bilibili".into(),
                 user_id: uid,
-                user_name: uid.is_none().then(|| event.user_name.clone()),
+                user_name: uid.is_none().then(|| viewer.name.to_owned()),
                 legacy_user_name: uid
-                    .and_then(|_| {
-                        (!event.user_name.trim().is_empty()).then(|| event.user_name.clone())
-                    })
+                    .and_then(|_| (!viewer.name.trim().is_empty()).then(|| viewer.name.to_owned()))
                     .or_else(|| old.and_then(|r| r.binding.legacy_user_name.clone())),
                 preset_id,
                 enabled: true,
@@ -258,6 +254,7 @@ fn set_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LiveEvent;
     use crate::preview_presets::DEMO_PRESET_ID;
     use danmakuvoice_engine::{live_history::LiveHistory, storage::DataStore};
 
@@ -437,7 +434,7 @@ mod tests {
         let view = preview.ensure_demo_preset().await.unwrap();
         let mut edit = ViewerCardEdit {
             session: history.stats().session_id,
-            sequence: 2,
+            origin: ViewerOrigin::History(2),
             revision: view["config_revision"].as_u64().unwrap(),
             alias: Some("小星".into()),
             voice: ViewerVoiceChange::Preset("missing".into()),
@@ -476,7 +473,7 @@ mod tests {
         let edit = |view: &Value, sequence, preset: Option<&str>| ViewerVoiceEdit {
             revision: view["config_revision"].as_u64().unwrap(),
             session: history.stats().session_id,
-            sequence,
+            origin: ViewerOrigin::History(sequence),
             preset: preset.map(str::to_owned),
         };
         for sequence in [0, 4, u64::MAX] {

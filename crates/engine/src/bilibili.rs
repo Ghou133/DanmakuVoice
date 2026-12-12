@@ -836,6 +836,30 @@ pub struct FixtureDial {
     pub disconnect: CancellationToken,
 }
 
+// One opt-in resident peer. The weak handle cannot extend the driver's
+// lifetime or enable rankings on unrelated memory transports.
+#[cfg(feature = "qa-fixtures")]
+static RANK_PEER: std::sync::Mutex<Option<mpsc::WeakUnboundedSender<FixtureDial>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "qa-fixtures")]
+impl FixtureDial {
+    /// Configure the driver's next connection, before the bridge subscribes.
+    pub fn set_rank_fixture(peer: &mpsc::WeakUnboundedSender<Self>, enabled: bool) {
+        let mut slot = RANK_PEER.lock().unwrap();
+        *slot = enabled.then(|| peer.clone());
+    }
+
+    fn ranked(peer: &mpsc::UnboundedSender<Self>) -> bool {
+        RANK_PEER
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(mpsc::WeakUnboundedSender::upgrade)
+            .is_some_and(|current| current.same_channel(peer))
+    }
+}
+
 impl BiliRoomClient {
     #[cfg(feature = "qa-fixtures")]
     pub(crate) async fn start_fixture(
@@ -844,37 +868,69 @@ impl BiliRoomClient {
         events: mpsc::Sender<LiveEvent>,
         dials: mpsc::UnboundedSender<FixtureDial>,
     ) -> Result<(), BiliError> {
-        self.start_task(room_id, move |cancel, state| {
-            tokio::spawn(async move {
-                let result = retry_room(room_id, &events, &cancel, &state, false, || async {
-                    let (feed, mut inbound) = mpsc::channel(32);
-                    let disconnect = CancellationToken::new();
-                    if dials
-                        .send(FixtureDial {
-                            events: feed,
-                            disconnect: disconnect.clone(),
-                        })
-                        .is_err()
-                    {
-                        return ConnectionEnd::Cancelled;
+        let ranked = FixtureDial::ranked(&dials);
+        let receive = move |cancel: CancellationToken, state: watch::Sender<RoomState>| async move {
+            let result = retry_room(room_id, &events, &cancel, &state, false, || async {
+                let (feed, mut inbound) = mpsc::channel(32);
+                let disconnect = CancellationToken::new();
+                if dials
+                    .send(FixtureDial {
+                        events: feed,
+                        disconnect: disconnect.clone(),
+                    })
+                    .is_err()
+                {
+                    return ConnectionEnd::Cancelled;
+                }
+                state.send_replace(RoomState::Connected { room_id });
+                while let Some(event) = tokio::select! {
+                    biased;
+                    _ = disconnect.cancelled() => None,
+                    event = inbound.recv() => event,
+                } {
+                    if events.send(event).await.is_err() {
+                        return ConnectionEnd::ReceiverClosed;
                     }
-                    state.send_replace(RoomState::Connected { room_id });
-                    while let Some(event) = tokio::select! {
-                        biased;
-                        _ = disconnect.cancelled() => None,
-                        event = inbound.recv() => event,
-                    } {
-                        if events.send(event).await.is_err() {
-                            return ConnectionEnd::ReceiverClosed;
-                        }
-                    }
-                    ConnectionEnd::Failed(ConnectionFailureStage::Stream)
+                }
+                ConnectionEnd::Failed(ConnectionFailureStage::Stream)
+            })
+            .await;
+            state.send_replace(result);
+        };
+        if !ranked {
+            return self
+                .start_task(room_id, move |cancel, state| {
+                    tokio::spawn(receive(cancel, state))
                 })
                 .await;
-                state.send_replace(result);
+        }
+        let mut slot = self.audience_requests.lock().await;
+        let (requests, mut incoming) = mpsc::channel(4);
+        let audience = self.audience_tx.clone();
+        self.start_task(room_id, move |cancel, state| {
+            audience.send_replace(AudienceSnapshot::resident_fixture(room_id));
+            tokio::spawn(async move {
+                let receive = receive(cancel, state);
+                tokio::pin!(receive);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut receive => break,
+                        request = incoming.recv() => match request {
+                            Some(false) => {
+                                audience.send_replace(AudienceSnapshot::resident_fixture(room_id));
+                            }
+                            Some(true) => {} // all rows are on page one
+                            None => break,
+                        },
+                    }
+                }
+                audience.send_replace(AudienceSnapshot::default());
             })
         })
-        .await
+        .await?;
+        *slot = Some(requests);
+        Ok(())
     }
 
     pub fn new() -> Result<Self, BiliError> {
@@ -2164,6 +2220,62 @@ mod tests {
     use futures_util::stream;
     use reqwest::header::HeaderValue;
     use std::io::Write;
+
+    #[cfg(feature = "qa-fixtures")]
+    #[tokio::test]
+    async fn resident_rank_fixture_is_opt_in_and_retires_with_its_room() {
+        let room = BiliRoomClient::new().unwrap();
+        let (events, mut received) = mpsc::channel(4);
+        let (dials, _peer) = mpsc::unbounded_channel();
+        let handle = dials.downgrade();
+        room.start_fixture(77, events.clone(), dials.clone())
+            .await
+            .unwrap();
+        assert!(room.audience_feed().await.is_none());
+        room.stop().await;
+
+        FixtureDial::set_rank_fixture(&handle, true);
+        let (other, _other_peer) = mpsc::unbounded_channel();
+        assert!(!FixtureDial::ranked(&other));
+        room.start_fixture(77, events.clone(), dials.clone())
+            .await
+            .unwrap();
+        let mut feed = room.audience_feed().await.unwrap();
+        let first = room.audience_snapshot();
+        assert_eq!(*feed.snapshot().unwrap(), first);
+        assert_eq!(first.public_viewer(7701).unwrap().user_name, "静默观众 77");
+        assert_eq!(
+            first.public_viewer(7702).unwrap().user_name,
+            first.public_viewer(7703).unwrap().user_name
+        );
+        assert!(first.public_viewer(7704).is_none());
+        assert!(first.users[3].mystery);
+        assert_eq!(first.users[4].user_id, None);
+        assert!(first.public_viewer(1001).is_some());
+        feed.request(false).unwrap();
+        assert!(
+            timeout(Duration::from_secs(2), feed.changed())
+                .await
+                .unwrap()
+        );
+        assert_ne!(room.audience_snapshot().rank_revision, first.rank_revision);
+        room.stop().await;
+
+        room.start_fixture(78, events.clone(), dials.clone())
+            .await
+            .unwrap();
+        let next = room.audience_snapshot();
+        assert!(next.public_viewer(7801).is_some());
+        assert!(next.public_viewer(7701).is_none());
+        assert!(feed.snapshot().is_none());
+        assert!(feed.request(false).is_err());
+        assert!(received.try_recv().is_err());
+        room.stop().await;
+        FixtureDial::set_rank_fixture(&handle, false);
+        room.start_fixture(77, events, dials).await.unwrap();
+        assert!(room.audience_feed().await.is_none());
+        room.stop().await;
+    }
 
     #[test]
     fn watched_packets_update_audience_without_becoming_speech_events() {

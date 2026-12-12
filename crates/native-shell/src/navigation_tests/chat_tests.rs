@@ -274,7 +274,11 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
         .unwrap()
         .history
         .session();
-    let alias = egui::Id::new((session, "viewer-alias", 2_u64));
+    let alias = egui::Id::new((
+        session,
+        "viewer-alias",
+        danmakuvoice::ViewerOrigin::History(2),
+    ));
     click_control(&mut app, &ctx, alias, true);
     scene_frame(&mut app, &ctx, vec![Event::Text("小星".into())]);
     assert!(app.aliases.has_drafts());

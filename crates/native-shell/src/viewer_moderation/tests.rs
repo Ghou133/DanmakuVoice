@@ -21,7 +21,7 @@ impl Panel {
             target: ViewerTarget {
                 session: danmakuvoice::NativeRoomSession::fixture(1),
                 history: "archive".into(),
-                sequence: 3,
+                origin: danmakuvoice::ViewerOrigin::History(3),
                 account: 10,
                 uid: 20,
             },

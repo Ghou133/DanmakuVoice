@@ -357,7 +357,7 @@ pub struct Bridge {
     pub audition_cancel: Option<CancellationToken>,
     lake_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     pub lake_cancel: Option<CancellationToken>,
-    pub viewer_playback: Option<(String, u64)>,
+    pub viewer_playback: Option<(String, danmakuvoice::ViewerOrigin)>,
     pub lake_result: Option<Result<(), String>>,
     pub audition_result: Option<Result<(), String>>,
     pub view: Option<View>,
@@ -2303,7 +2303,7 @@ impl Bridge {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = CancellationToken::new();
         self.viewer_playback = match &target {
-            LakeAudition::Viewer { session, sequence } => Some((session.clone(), *sequence)),
+            LakeAudition::Viewer { session, origin } => Some((session.clone(), *origin)),
             _ => None,
         };
         self.lake_result = None;
@@ -3288,7 +3288,13 @@ mod tests {
                     },
                     |ui| {
                         if open {
-                            editor.show(ui, view, 2, Some(u64::MAX), "同名");
+                            editor.show(
+                                ui,
+                                view,
+                                danmakuvoice::ViewerOrigin::History(2),
+                                Some(u64::MAX),
+                                "同名",
+                            );
                         }
                         action = editor.due(&ctx, view, true);
                     },
@@ -3302,7 +3308,7 @@ mod tests {
             m.request_focus(egui::Id::new((
                 view.history.session(),
                 "viewer-alias",
-                2_u64,
+                danmakuvoice::ViewerOrigin::History(2),
             )))
         });
         assert!(
@@ -3352,7 +3358,13 @@ mod tests {
         assert!(frame(&mut editor, view, 2.0, vec![], false).is_none());
         assert_eq!(view.readings.viewer_alias(Some(u64::MAX), "同名"), "");
         let retry = click(&ctx, "重试保存", |ui| {
-            editor.show(ui, view, 2, Some(u64::MAX), "同名");
+            editor.show(
+                ui,
+                view,
+                danmakuvoice::ViewerOrigin::History(2),
+                Some(u64::MAX),
+                "同名",
+            );
             editor.due(&ctx, view, true)
         })
         .expect("explicit retry");
@@ -3369,7 +3381,7 @@ mod tests {
             m.request_focus(egui::Id::new((
                 view.history.session(),
                 "viewer-alias",
-                2_u64,
+                danmakuvoice::ViewerOrigin::History(2),
             )))
         });
         assert!(frame(&mut editor, view, 3., vec![Event::Text("辰".into())], true).is_none());
@@ -3486,7 +3498,11 @@ mod tests {
         pane.accept(bridge.history_reply.take().unwrap());
         assert_eq!(
             pane.alias_target(&bridge.view.as_ref().unwrap().history),
-            Some((2, Some(u64::MAX), "同名"))
+            Some((
+                danmakuvoice::ViewerOrigin::History(2),
+                Some(u64::MAX),
+                "同名"
+            ))
         );
         for (open, choice, should_bind) in [
             ("跟随默认", "离线测试音色", true),
@@ -3500,7 +3516,7 @@ mod tests {
             };
             assert!(click(&ctx, open, &mut draw).is_none());
             let edit = click(&ctx, choice, draw).unwrap();
-            assert_eq!(edit.sequence, 2);
+            assert_eq!(edit.origin, danmakuvoice::ViewerOrigin::History(2));
             assert_eq!(edit.preset.is_some(), should_bind);
             assert!(bridge.edit_viewer_card(edit.into()));
             await_reply(&mut bridge);

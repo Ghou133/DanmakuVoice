@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::bilibili::{BiliError, bili_image_url, read_json, require_api_ok};
 
@@ -24,6 +25,10 @@ pub struct AudienceSnapshot {
     pub rank_count_text: Option<String>,
     pub watched_count: Option<u64>,
     pub updated_at_ms: Option<u64>,
+    /// Identity of the currently usable ranking. Count-only notifications and
+    /// identical polls keep it. It is local to the process and never part of IPC.
+    #[serde(skip)]
+    pub rank_revision: Uuid,
     pub users: Vec<AudienceUser>,
     pub page: usize,
     pub has_more: bool,
@@ -44,6 +49,59 @@ pub struct AudienceUser {
 }
 
 impl AudienceSnapshot {
+    /// Single-page local data for an explicitly enabled memory room. Each
+    /// request creates a separate selection lifetime, including manual refresh.
+    #[cfg(feature = "qa-fixtures")]
+    pub(crate) fn resident_fixture(room: u64) -> Self {
+        let base = room
+            .checked_mul(100)
+            .filter(|n| (1200..=u64::MAX - 4).contains(n))
+            .unwrap_or(9900);
+        let rank = serde_json::json!({"code":0, "data":{
+            "onlineNum":7,
+            "OnlineRankItem":[
+                {"userRank":1,"uid":base + 1,"name":format!("静默观众 {room}")},
+                {"userRank":2,"uid":base + 2,"name":"同名观众"},
+                {"userRank":3,"uid":base + 3,"name":"同名观众"},
+                {"userRank":4,"uid":base + 4,"name":"神秘观众","is_mystery":1},
+                {"userRank":5,"name":format!("无编号观众 {room}")},
+                {"userRank":6,"uid":1001,"name":"拾光 1001"},
+                {"userRank":7,"uid":42,"name":"本人"}
+            ]
+        }});
+        let mut data = Self {
+            active: true,
+            ..Default::default()
+        };
+        data.apply_room_page(
+            1,
+            AudiencePage {
+                live_status: 1,
+                rank: Some(rank),
+            },
+            crate::bilibili::now_ms(),
+        )
+        .expect("valid resident ranking");
+        data
+    }
+
+    /// Only a unique public row can authorize a viewer card. An error may leave
+    /// old rows visible while a refresh is retried.
+    pub fn public_viewer(&self, uid: u64) -> Option<&AudienceUser> {
+        if uid == 0
+            || !self.active
+            || self.live_status != Some(1)
+            || self.error.is_some()
+            || self.rank_revision.is_nil()
+        {
+            return None;
+        }
+        let mut matches = self.users.iter().filter(|user| user.user_id == Some(uid));
+        let row = matches.next()?;
+        (!row.mystery && !row.user_name.trim().is_empty() && matches.next().is_none())
+            .then_some(row)
+    }
+
     fn apply_room_page(
         &mut self,
         page: usize,
@@ -57,6 +115,7 @@ impl AudienceSnapshot {
             self.rank_count = Some(0);
             self.rank_count_text = Some("0".to_owned());
             self.users.clear();
+            self.rank_revision = Uuid::nil();
             self.page = 1;
             self.has_more = false;
             self.limit_reached = false;
@@ -104,15 +163,18 @@ impl AudienceSnapshot {
     fn apply_page(&mut self, page: usize, value: &Value, now_ms: u64) -> Result<(), BiliError> {
         let rank = parse_rank_page(value)?;
         // Validate the whole envelope before discarding a previous successful page.
-        if page == 1 {
-            self.users.clear();
-        }
+        let previous = (page == 1).then(|| std::mem::take(&mut self.users));
+        let old_len = self.users.len();
         for user in rank.users {
             if user.user_id.is_none() || !self.users.iter().any(|old| old.user_id == user.user_id) {
                 self.users.push(user);
             }
         }
         self.users.truncate(MAX_USERS);
+        let changed = previous.map_or(old_len != self.users.len(), |old| old != self.users);
+        if changed || self.rank_revision.is_nil() {
+            self.rank_revision = Uuid::new_v4();
+        }
         self.rank_count = Some(rank.count);
         self.rank_count_text = Some(rank.text);
         self.page = page;
@@ -177,10 +239,47 @@ fn positive(value: Option<&Value>) -> Option<u64> {
 }
 
 fn parse_user(value: &Value) -> Option<AudienceUser> {
-    let mystery = value
-        .get("is_mystery")
-        .is_some_and(|flag| flag.as_bool() == Some(true) || flag.as_u64().is_some_and(|n| n > 0));
-    let user_name = text(value.get("name")).or_else(|| text(value.pointer("/uinfo/base/name")))?;
+    // The platform can mark the nested public profile independently of the
+    // outer row. Never fall through a masked profile to an original UID/face.
+    let base = value.pointer("/uinfo/base");
+    let risk = value.pointer("/uinfo/base/risk_ctrl_info").filter(|mask| {
+        ["name", "face"].iter().any(|key| {
+            mask.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    });
+    let mystery = risk.is_some()
+        || [
+            value.get("is_mystery"),
+            value.pointer("/uinfo/base/is_mystery"),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|flag| {
+            !flag.is_null()
+                && flag.as_bool() != Some(false)
+                && flag.as_u64() != Some(0)
+                && !matches!(flag.as_str(), Some("0" | "false"))
+        });
+    let (user_id, user_name, avatar_url) = if mystery {
+        let public = risk.or(base);
+        (
+            None,
+            text(public.and_then(|p| p.get("name"))).unwrap_or_else(|| "神秘观众".into()),
+            bili_image_url(public.and_then(|p| p.get("face"))),
+        )
+    } else {
+        let uid = positive(value.get("uid"));
+        let nested = positive(value.pointer("/uinfo/uid"));
+        let ambiguous = matches!((uid, nested), (Some(a), Some(b)) if a != b);
+        (
+            uid.or(nested).filter(|_| !ambiguous),
+            text(value.get("name")).or_else(|| text(value.pointer("/uinfo/base/name")))?,
+            bili_image_url(value.get("face"))
+                .or_else(|| bili_image_url(value.pointer("/uinfo/base/face"))),
+        )
+    };
     let score = text(value.get("score")).or_else(|| {
         value
             .get("score")
@@ -188,14 +287,9 @@ fn parse_user(value: &Value) -> Option<AudienceUser> {
             .map(|score| score.to_string())
     });
     Some(AudienceUser {
-        user_id: if mystery {
-            None
-        } else {
-            positive(value.get("uid")).or_else(|| positive(value.pointer("/uinfo/uid")))
-        },
+        user_id,
         user_name,
-        avatar_url: bili_image_url(value.get("face"))
-            .or_else(|| bili_image_url(value.pointer("/uinfo/base/face"))),
+        avatar_url,
         rank: positive(value.get("userRank")),
         score,
         guard_level: positive(value.get("guard_level"))
@@ -381,6 +475,11 @@ async fn run_audience_with<F, Fut>(
                 retry_page = page > 1 && result.is_err();
             }
             if let Err(error) = result {
+                // Even a later recovery with identical rows cannot revive a
+                // selection that predates an error.
+                if state.error.is_none() && !state.rank_revision.is_nil() {
+                    state.rank_revision = Uuid::new_v4();
+                }
                 state.error = Some(error.to_string());
             }
             state.loading = false;
@@ -451,6 +550,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn only_current_public_rows_authorize_viewers_independently_of_counts_and_clock() {
+        let mut state = AudienceSnapshot {
+            active: true,
+            live_status: Some(1),
+            ..Default::default()
+        };
+        let page = |uid| {
+            json!({"code":0,"data":{"onlineNum":5,"OnlineRankItem":[
+                {"uid":uid,"name":"同名"}, {"uid":2,"name":"同名"},
+                {"uid":3,"name":"神秘人","is_mystery":1}, {"uid":0,"name":"访客"}
+            ]}})
+        };
+        state.apply_page(1, &page(u64::MAX), 5).unwrap();
+        let first = state.rank_revision;
+        assert!(!first.is_nil());
+        assert!(
+            serde_json::to_value(&state)
+                .unwrap()
+                .get("rank_revision")
+                .is_none()
+        );
+        assert_eq!(state.public_viewer(u64::MAX).unwrap().user_name, "同名");
+        assert_eq!(state.public_viewer(2).unwrap().user_name, "同名");
+        state.users[2].user_id = Some(3);
+        for uid in [0, 1, 3] {
+            assert!(state.public_viewer(uid).is_none());
+        }
+        state.users[2].user_id = None;
+        state.apply_packet(&json!({"cmd":"WATCHED_CHANGE","data":{"num":11}}));
+        state.apply_page(1, &page(u64::MAX), 5).unwrap();
+        assert_eq!(state.rank_revision, first);
+        state.apply_page(1, &page(1), 5).unwrap();
+        assert_ne!(state.rank_revision, first);
+        assert!(state.public_viewer(u64::MAX).is_none());
+        let second = state.rank_revision;
+        state.apply_page(2, &page(4), 5).unwrap();
+        assert_ne!(state.rank_revision, second);
+        assert!(state.public_viewer(4).is_some());
+        state.error = Some("offline".into());
+        assert!(state.public_viewer(4).is_none());
+        state.error = None;
+        state.active = false;
+        assert!(state.public_viewer(4).is_none());
+    }
+
+    #[test]
     fn counts_keep_caps_and_watched_is_separate_from_popularity() {
         let mut state = AudienceSnapshot::default();
         state.apply_page(1, &json!({"code":0,"data":{"onlineNum":9999,"onlineNumText":"9999+","OnlineRankItem":[]}}), 5).unwrap();
@@ -486,6 +631,7 @@ mod tests {
             assert_eq!(state.live_status, Some(status));
             assert_eq!(state.rank_count_text.as_deref(), Some("0"));
             assert!(state.users.is_empty());
+            assert!(state.rank_revision.is_nil());
             assert!(!state.has_more);
         }
         assert!(room_live_status(&json!({"data":{}})).is_err());
@@ -524,6 +670,22 @@ mod tests {
         let user = parse_user(&json!({"uid":42,"name":"神秘人","is_mystery":1})).unwrap();
         assert_eq!(user.user_id, None);
         assert!(user.mystery);
+        for base in [
+            json!({"is_mystery": true, "name": "匿名"}),
+            json!({"is_mystery": "1", "name": "匿名"}),
+            json!({"name": "原名", "risk_ctrl_info": {"name": "匿名"}}),
+        ] {
+            let row = parse_user(&json!({
+                "uid":42, "name":"原名", "is_mystery":false,
+                "uinfo":{"uid":42, "base":base}
+            }))
+            .unwrap();
+            assert!(row.mystery);
+            assert_eq!(row.user_id, None);
+            assert_eq!(row.user_name, "匿名");
+        }
+        let ambiguous = parse_user(&json!({"uid":42,"name":"同名","uinfo":{"uid":43}})).unwrap();
+        assert_eq!(ambiguous.user_id, None);
         assert!(parse_user(&json!({"uid":42,"name":"bad\nname"})).is_none());
     }
 
@@ -580,10 +742,12 @@ mod tests {
         ));
         state.changed().await.unwrap();
         let rows = state.borrow_and_update().users.clone();
+        let revision = state.borrow().rank_revision;
         assert_eq!(rows.len(), 1);
         requests.send(true).await.unwrap();
         state.changed().await.unwrap();
         assert!(state.borrow_and_update().error.is_some());
+        assert_ne!(state.borrow().rank_revision, revision);
         assert_eq!(state.borrow().users, rows);
         state.changed().await.unwrap();
         assert!(
@@ -595,6 +759,7 @@ mod tests {
         let result = state.borrow().clone();
         assert_eq!(result.page, 2);
         assert_eq!(result.users, rows);
+        assert_ne!(result.rank_revision, revision);
         assert!(!result.has_more && result.error.is_none());
         cancel.cancel();
         task.await.unwrap();

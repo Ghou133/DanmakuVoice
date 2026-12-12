@@ -237,7 +237,11 @@ fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
         .session();
     let alias = lake
         .ctx
-        .read_response(egui::Id::new((session, "viewer-alias", 2_u64)))
+        .read_response(egui::Id::new((
+            session,
+            "viewer-alias",
+            danmakuvoice::ViewerOrigin::History(2),
+        )))
         .unwrap();
     lake.click(alias.interact_rect.center());
     lake.frame(vec![Event::Text("小星".into())]);

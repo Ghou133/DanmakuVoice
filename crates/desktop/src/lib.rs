@@ -19,6 +19,7 @@ pub mod updates;
 pub use startup::NativeStartup;
 mod system_page;
 
+pub use app::audience_viewer::{AudienceTarget, ViewerOrigin};
 #[cfg(feature = "native-login-trial")]
 pub use app::native_bili_qr::NativeLoginTrial;
 pub use app::native_bili_qr::{

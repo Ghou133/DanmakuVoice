@@ -192,10 +192,18 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
         assert_eq!(
             app.history.alias_target(head),
-            Some((2, Some(u64::MAX), "同名"))
+            Some((
+                danmakuvoice::ViewerOrigin::History(2),
+                Some(u64::MAX),
+                "同名"
+            ))
         );
         if edit_alias {
-            let id = egui::Id::new((head.session(), "viewer-alias", 2_u64));
+            let id = egui::Id::new((
+                head.session(),
+                "viewer-alias",
+                danmakuvoice::ViewerOrigin::History(2),
+            ));
             scene_frame(&mut app, &ctx, vec![]);
             ctx.memory_mut(|memory| memory.request_focus(id));
             scene_frame(&mut app, &ctx, vec![egui::Event::Text("星岸".into())]);
@@ -282,7 +290,7 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
         assert_eq!(
             app.history.alias_target(head),
-            Some((2, Some(42), "另一位"))
+            Some((danmakuvoice::ViewerOrigin::History(2), Some(42), "另一位"))
         );
         sql.as_ref()
             .unwrap()

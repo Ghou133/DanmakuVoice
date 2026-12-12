@@ -1,5 +1,6 @@
 //! Identity-scoped pronunciation drafts survive switching cards within a session.
 use crate::bridge::View;
+use danmakuvoice::ViewerOrigin;
 use danmakuvoice::preview_bindings::{ViewerCardEdit, ViewerVoiceChange, ViewerVoiceEdit};
 use eframe::egui;
 use std::time::Duration;
@@ -20,7 +21,7 @@ impl Viewer {
 #[derive(Clone)]
 struct Draft {
     viewer: Viewer,
-    sequence: u64,
+    origin: ViewerOrigin,
     revision: u64,
     value: Option<String>,
     voice: ViewerVoiceChange,
@@ -51,7 +52,7 @@ impl Editor {
         &mut self,
         ui: &mut egui::Ui,
         view: &View,
-        sequence: u64,
+        origin: ViewerOrigin,
         uid: Option<u64>,
         name: &str,
     ) {
@@ -89,7 +90,7 @@ impl Editor {
             !name.trim().is_empty(),
             crate::pacing::text(
                 egui::TextEdit::singleline(&mut value)
-                    .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
+                    .id(egui::Id::new((&self.session, "viewer-alias", origin)))
                     .desired_width(ui.available_width())
                     .margin(egui::Margin::symmetric(11, 8))
                     .hint_text(name)
@@ -118,13 +119,16 @@ impl Editor {
         let now = ui.input(|i| i.time);
         if (response.changed() || ime) && value != base {
             if let Some(d) = draft {
+                // An old selection cannot authorize a new save. Rebind only
+                // when the viewer explicitly edits or retries on the new card.
+                d.origin = origin;
                 d.value = Some(value);
                 d.due = now + 0.6;
                 d.error = None;
             } else {
                 self.drafts.push(Draft {
                     viewer: viewer.clone(),
-                    sequence,
+                    origin,
                     revision: view.revision,
                     value: Some(value),
                     voice: ViewerVoiceChange::Keep,
@@ -158,6 +162,7 @@ impl Editor {
                     .horizontal_wrapped(|ui| {
                         if ui.add(ink.primary(tr("重试保存", "Retry save"))).clicked() {
                             d.revision = view.revision;
+                            d.origin = origin;
                             d.error = None;
                             d.due = now;
                         }
@@ -189,12 +194,13 @@ impl Editor {
         let viewer = Viewer::key(uid, name);
         let voice = ViewerCardEdit::from(edit);
         if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == viewer) {
+            d.origin = voice.origin;
             d.voice = voice.voice;
             d.due = 0.;
         } else {
             self.drafts.push(Draft {
                 viewer,
-                sequence: voice.sequence,
+                origin: voice.origin,
                 revision: voice.revision,
                 value: None,
                 voice: voice.voice,
@@ -202,6 +208,19 @@ impl Editor {
                 error: None,
             });
         }
+    }
+
+    pub fn retire_target(&mut self, target: danmakuvoice::AudienceTarget, english: bool) {
+        for draft in &mut self.drafts {
+            if draft.origin == ViewerOrigin::Audience(target) {
+                draft.error = Some(if english {
+                    "Audience changed. Reopen this viewer and review your draft.".into()
+                } else {
+                    "观众榜已更新，请重新打开这位观众的卡片核对草稿。".into()
+                });
+            }
+        }
+        self.preedit = None;
     }
 
     pub fn has_drafts(&self) -> bool {
@@ -304,7 +323,7 @@ impl Editor {
             self.sent = Some(d.clone());
             return Some(ViewerCardEdit {
                 session: self.session.clone(),
-                sequence: d.sequence,
+                origin: d.origin,
                 revision: d.revision,
                 alias: d.value.clone(),
                 voice: d.voice.clone(),
@@ -323,7 +342,7 @@ impl Editor {
                     if d.revision == sent.revision {
                         d.revision = revision;
                     }
-                    if d.viewer == sent.viewer {
+                    if d.viewer == sent.viewer && d.origin == sent.origin {
                         if d.value == sent.value {
                             d.value = None;
                         }
@@ -335,7 +354,11 @@ impl Editor {
                 });
             }
             Err(error) => {
-                if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == sent.viewer) {
+                if let Some(d) = self
+                    .drafts
+                    .iter_mut()
+                    .find(|d| d.viewer == sent.viewer && d.origin == sent.origin)
+                {
                     d.error = Some(error);
                 }
             }

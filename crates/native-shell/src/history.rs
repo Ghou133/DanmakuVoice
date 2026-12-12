@@ -2,7 +2,9 @@
 //! arrivals don't shift row indices while the viewer is reading. This layer
 //! holds up to four 64-item pages; the archive remains the source of truth.
 use danmaku_native_scene::{COMPACT_ROW_HEIGHT, HistoryEntry, compact_history_entry};
-use danmakuvoice::{EventKind, HistoryItem, HistoryPage, OfflinePreview};
+use danmakuvoice::{
+    AudienceTarget, EventKind, HistoryItem, HistoryPage, OfflinePreview, ViewerOrigin,
+};
 use eframe::egui;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
@@ -197,6 +199,7 @@ impl HistoryHead {
 enum Key {
     Feed(u64),
     Viewer(String),
+    Audience(AudienceTarget),
 }
 
 #[derive(Clone)]
@@ -207,26 +210,37 @@ pub struct HistoryRead {
 }
 pub struct HistoryReply {
     request: HistoryRead,
+    confirmed_name: Option<String>,
     result: Result<HistoryPage, String>,
 }
 
 impl HistoryRead {
     /// Call only on the existing OfflinePreview controller thread.
     pub fn execute(self, controller: &OfflinePreview) -> HistoryReply {
-        let result = match &self.key {
-            Key::Feed(upper) => {
-                controller.history_page(&self.session, upper.checked_add(1), PAGE, None)
-            }
-            Key::Viewer(key) => controller.history_page(&self.session, None, 3, Some(key)),
-        };
+        let mut confirmed_name = None;
+        let result =
+            match &self.key {
+                Key::Feed(upper) => {
+                    controller.history_page(&self.session, upper.checked_add(1), PAGE, None)
+                }
+                Key::Viewer(key) => controller.history_page(&self.session, None, 3, Some(key)),
+                Key::Audience(target) => controller
+                    .audience_viewer_page(&self.session, *target)
+                    .map(|(name, page)| {
+                        confirmed_name = Some(name);
+                        page
+                    }),
+            };
         HistoryReply {
             request: self,
+            confirmed_name,
             result,
         }
     }
     pub fn fail(self, reason: String) -> HistoryReply {
         HistoryReply {
             request: self,
+            confirmed_name: None,
             result: Err(reason),
         }
     }
@@ -241,7 +255,7 @@ struct ViewerCard {
     identity: Option<(Option<u64>, String)>,
     key: String,
     page: Option<HistoryPage>,
-    origin_sequence: u64,
+    origin: ViewerOrigin,
     focus_back: bool,
     scroll_initialized: bool,
 }
@@ -291,7 +305,10 @@ impl HistoryPane {
     }
 
     pub(super) fn dismiss(&mut self) {
-        self.return_focus = self.viewer.as_ref().map(|card| card.origin_sequence);
+        self.return_focus = self.viewer.as_ref().and_then(|card| match card.origin {
+            ViewerOrigin::History(n) => Some(n),
+            ViewerOrigin::Audience(_) => None,
+        });
         self.close_viewer();
     }
 
@@ -392,8 +409,18 @@ impl HistoryPane {
                     self.pages.pop_front();
                 }
             }
+            Key::Audience(target) => {
+                if let Some(card) = &mut self.viewer
+                    && card.origin == ViewerOrigin::Audience(target)
+                    && let Some(name) = reply.confirmed_name
+                {
+                    card.identity = Some((Some(target.uid()), name));
+                    card.page = Some(page);
+                }
+            }
             Key::Viewer(key) => {
                 if let Some(card) = &mut self.viewer
+                    && matches!(card.origin, ViewerOrigin::History(_))
                     && card.key == key
                 {
                     card.page = Some(page);
@@ -422,6 +449,32 @@ impl HistoryPane {
             .flat_map(|(_, page)| &page.items)
             .find(|i| i.sequence == origin_sequence)
             .map(|i| (i.event.user_id, i.event.user_name.clone()));
+        self.start_card(key, ViewerOrigin::History(origin_sequence), identity);
+    }
+
+    pub(crate) fn open_audience(&mut self, head: &HistoryHead, target: AudienceTarget) {
+        self.observe(head);
+        self.reopen_archive(head);
+        self.start_card(
+            format!("uid:{}", target.uid()),
+            ViewerOrigin::Audience(target),
+            None,
+        );
+    }
+
+    pub(crate) fn audience_target(&self) -> Option<AudienceTarget> {
+        match self.viewer.as_ref()?.origin {
+            ViewerOrigin::Audience(target) => Some(target),
+            ViewerOrigin::History(_) => None,
+        }
+    }
+
+    fn start_card(
+        &mut self,
+        key: String,
+        origin: ViewerOrigin,
+        identity: Option<(Option<u64>, String)>,
+    ) {
         self.viewer = Some(ViewerCard {
             settings_requested: false,
             voice_action: None,
@@ -431,7 +484,7 @@ impl HistoryPane {
             identity,
             key,
             page: None,
-            origin_sequence,
+            origin,
             focus_back: true,
             scroll_initialized: false,
         });
@@ -439,18 +492,18 @@ impl HistoryPane {
         self.pending = None;
         self.error = None;
     }
-    pub fn alias_target(&self, head: &HistoryHead) -> Option<(u64, Option<u64>, &str)> {
+    pub fn alias_target(&self, head: &HistoryHead) -> Option<(ViewerOrigin, Option<u64>, &str)> {
         self.viewer_target(head)
             .filter(|(_, _, name)| !name.trim().is_empty())
     }
-    pub fn viewer_target(&self, head: &HistoryHead) -> Option<(u64, Option<u64>, &str)> {
+    pub fn viewer_target(&self, head: &HistoryHead) -> Option<(ViewerOrigin, Option<u64>, &str)> {
         let card = self.viewer.as_ref()?;
         if self.session != head.session || self.revision != head.revision {
             return None;
         }
         let (uid, name) = card.identity.as_ref()?;
         (!name.trim().is_empty() || uid.is_some_and(|id| id != 0)).then_some((
-            card.origin_sequence,
+            card.origin,
             *uid,
             name,
         ))
@@ -492,7 +545,7 @@ impl HistoryPane {
         let target = danmakuvoice::app::ViewerTarget {
             session: frame.session,
             history: self.session.clone(),
-            sequence: card.origin_sequence,
+            origin: card.origin,
             account: frame.account_uid,
             uid: uid.unwrap_or(0),
         };
@@ -528,10 +581,10 @@ impl HistoryPane {
         }
     }
 
-    pub fn voice_scope(&self, head: &HistoryHead) -> Option<(String, u64)> {
+    pub fn voice_scope(&self, head: &HistoryHead) -> Option<(String, ViewerOrigin)> {
         let card = self.viewer.as_ref()?;
         (card.identity.is_some() && self.session == head.session)
-            .then(|| (self.session.clone(), card.origin_sequence))
+            .then(|| (self.session.clone(), card.origin))
     }
 
     pub fn voice_control(
@@ -649,7 +702,7 @@ impl HistoryPane {
         }
         let (uid, name) = card.identity.as_ref()?;
         let choice = ui
-            .push_id((&self.session, card.origin_sequence), |ui| {
+            .push_id((&self.session, card.origin), |ui| {
                 ui.vertical(|ui| {
                     let tone = crate::settings_ui::Ink::new(ui);
                     let tr = |zh, en| if view.english { en } else { zh };
@@ -672,7 +725,7 @@ impl HistoryPane {
             .inner?;
         Some(danmakuvoice::preview_bindings::ViewerVoiceEdit {
             session: self.session.clone(),
-            sequence: card.origin_sequence,
+            origin: card.origin,
             revision: view.revision,
             preset: choice,
         })
@@ -689,14 +742,18 @@ impl HistoryPane {
         let tr = |zh, en| if english { en } else { zh };
         let back = ui
             .push_id(("history-viewer-back", &self.session), |ui| {
-                crate::settings_ui::back_response(ui, tr("返回本场历史", "Back to this session"))
+                let label = match card.origin {
+                    ViewerOrigin::History(_) => tr("返回本场历史", "Back to this session"),
+                    ViewerOrigin::Audience(_) => tr("返回观众榜", "Back to audience"),
+                };
+                crate::settings_ui::back_response(ui, label)
             })
             .inner;
         if std::mem::take(&mut card.focus_back) {
             back.request_focus();
             egui::scroll_area::State::default().store(ui.ctx(), body);
         }
-        let editor = egui::Id::new((&self.session, "viewer-alias", card.origin_sequence));
+        let editor = egui::Id::new((&self.session, "viewer-alias", card.origin));
         let escape = ui.is_enabled()
             && ui.memory(|m| {
                 m.allows_interaction(ui.layer_id())
@@ -784,8 +841,11 @@ impl HistoryPane {
                     "Reading this viewer’s messages…",
                 ));
                 if ready {
-                    let key = card.key.clone();
-                    return self.fetch(Key::Viewer(key));
+                    let key = match card.origin {
+                        ViewerOrigin::Audience(target) => Key::Audience(target),
+                        ViewerOrigin::History(_) => Key::Viewer(card.key.clone()),
+                    };
+                    return self.fetch(key);
                 }
             }
             return None;
@@ -1288,7 +1348,7 @@ mod tests {
             assert!(pane.open_peek(&head, &item(seq, uid)));
             let card = pane.viewer.as_ref().unwrap();
             assert_eq!(card.key, format!("uid:{uid}"));
-            assert_eq!(card.origin_sequence, seq);
+            assert_eq!(card.origin, ViewerOrigin::History(seq));
             assert_eq!(card.identity.as_ref().unwrap().0, Some(uid));
         }
     }
@@ -1302,6 +1362,7 @@ mod tests {
         let before = seq.last().map(|x| x.sequence);
         HistoryReply {
             request: r,
+            confirmed_name: None,
             result: Ok(HistoryPage {
                 stats: HistoryStats {
                     session_id: key,
@@ -1697,6 +1758,7 @@ mod tests {
             assert_eq!(page.items.len(), count as usize);
             pane.accept(HistoryReply {
                 request: req,
+                confirmed_name: None,
                 result: Ok(page),
             });
             for (size, english) in [([780., 580.], true), ([1040., 740.], false)] {

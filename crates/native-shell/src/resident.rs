@@ -261,6 +261,9 @@ fn seed(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
 struct Command {
     id: u64,
     chat: Option<chat_peer::Mode>,
+    // Applied to subsequent connections. Ordinary performance runs keep
+    // exactly the original message-only memory transport.
+    rank_fixture: Option<bool>,
     reset: bool,
     dump: bool,
     // Relative milliseconds, burst size, PCM duration in milliseconds.
@@ -345,6 +348,7 @@ pub(crate) fn open(
     });
     let _feed = profile.start_memory_feed(writer.clone())?;
     let (dials, rx) = tokio::sync::mpsc::unbounded_channel::<FixtureDial>();
+    let rank_peer = dials.downgrade();
     let weak = Arc::downgrade(&profile);
     let bridge = Bridge::memory_worker(
         ctx.clone(),
@@ -358,7 +362,7 @@ pub(crate) fn open(
     let dir = dir.to_owned();
     std::thread::Builder::new()
         .name("resident-stdin".into())
-        .spawn(move || drive(rt, weak, scheduler, rx, &dir))
+        .spawn(move || drive(rt, weak, scheduler, rx, rank_peer, &dir))
         .map_err(|e| e.to_string())?;
     Ok(bridge)
 }
@@ -368,6 +372,7 @@ fn drive(
     weak: std::sync::Weak<OfflinePreview>,
     scheduler: scheduler::SchedulerHandle,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<FixtureDial>,
+    rank_peer: tokio::sync::mpsc::WeakUnboundedSender<FixtureDial>,
     dir: &Path,
 ) {
     let mut current: Option<FixtureDial> = None;
@@ -424,6 +429,10 @@ fn drive(
         }
         if cmd.chat.is_some() {
             result["posts"] = json!(chat_peer::sent());
+        }
+        if let Some(enabled) = cmd.rank_fixture {
+            FixtureDial::set_rank_fixture(&rank_peer, enabled);
+            result["rank_fixture_next_room"] = json!(enabled);
         }
         let temp = dir.join(format!("{}.tmp", cmd.id));
         let dest = dir.join(format!("{}.json", cmd.id));

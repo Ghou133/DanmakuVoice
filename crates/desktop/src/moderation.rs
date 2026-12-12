@@ -1,5 +1,6 @@
 //! Transient moderation context: freeze the room and viewer at confirmation,
 //! cancel on account changes, and never persist moderation credentials/state.
+use super::audience_viewer::ViewerOrigin;
 use super::chat_send::{CHECK_LIMIT, checked_write};
 use super::{Application, Controller, confirmed, display};
 use danmakuvoice_engine::{
@@ -98,12 +99,12 @@ struct Operation {
     cancel: CancellationToken,
 }
 
-/// A card is bound to one received event, account and connection generation.
+/// A card is bound to one event or rank selection, account and connection generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerTarget {
     pub session: super::native_room::NativeRoomSession,
     pub history: String,
-    pub sequence: u64,
+    pub origin: ViewerOrigin,
     pub account: u64,
     pub uid: u64,
 }
@@ -144,6 +145,15 @@ impl ViewerTarget {
         {
             return Err("接收会话或账号已变化，请重新打开观众卡".into());
         }
+        let sequence = match self.origin {
+            ViewerOrigin::History(sequence) => sequence,
+            ViewerOrigin::Audience(target) => {
+                if target.uid() != self.uid {
+                    return Err("原观众已变化，请重新打开观众卡".into());
+                }
+                return target.resolve(state, profile, &self.history).map(|_| ());
+            }
+        };
         let room = state
             .live
             .as_ref()
@@ -154,7 +164,7 @@ impl ViewerTarget {
             .ok_or("请先进入当前账号的接收房间")?;
         let valid = state
             .live_history
-            .with_event(&self.history, self.sequence, |event| {
+            .with_event(&self.history, sequence, |event| {
                 event.room_id == room && event.user_id == Some(self.uid)
             })
             .map_err(str::to_owned)?;

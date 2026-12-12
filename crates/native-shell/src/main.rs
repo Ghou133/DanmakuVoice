@@ -968,6 +968,10 @@ impl App {
                     |ui| self.show_history_contents(ui, settings_modal, english, night),
                 );
                 if (outside || back) && self.history.viewer_open() {
+                    if let Some(target) = self.history.audience_target() {
+                        self.options.deep = false;
+                        self.audience.restore_after_card(target.uid(), false);
+                    }
                     self.history.dismiss();
                 }
                 if !self.history.viewer_open() {
@@ -1004,9 +1008,9 @@ impl App {
         let Some(v) = b.view.as_ref() else { return };
         child.add_space(8.);
         child.separator();
-        if let Some((seq, uid, name)) = self.history.viewer_target(&v.history) {
+        if let Some((origin, uid, name)) = self.history.viewer_target(&v.history) {
             child.add_space(4.);
-            self.aliases.show(child, v, seq, uid, name);
+            self.aliases.show(child, v, origin, uid, name);
         }
         child.add_space(5.);
         let pending_voice = self
@@ -1065,10 +1069,10 @@ impl App {
             self.voice_open = true;
             child.ctx().request_repaint();
         } else if action == Some(VoiceAction::Play)
-            && let Some((session, sequence)) = scope
+            && let Some((session, origin)) = scope
         {
             b.audition_lake(
-                danmakuvoice::preview_sounds::LakeAudition::Viewer { session, sequence },
+                danmakuvoice::preview_sounds::LakeAudition::Viewer { session, origin },
                 v.revision,
             );
         } else if let Some(req) = moderation {
@@ -1273,6 +1277,31 @@ impl eframe::App for App {
                 self.controller_status = format!("已读取隔离引擎快照 · 配置修订 {}", v.revision);
             }
             b.refresh_room();
+            if let Some(target) = self.history.audience_target()
+                && !b
+                    .room
+                    .as_deref()
+                    .zip(b.audience.as_ref())
+                    .is_some_and(|(room, feed)| {
+                        feed.snapshot()
+                            .is_some_and(|data| target.is_current(room, &data))
+                    })
+            {
+                self.aliases
+                    .retire_target(target, b.view.as_ref().is_some_and(|v| v.english));
+                self.history.dismiss();
+                self.history.clear_moderation();
+                self.options.deep = false;
+                if b.room
+                    .as_deref()
+                    .is_some_and(|room| target.same_reception(room))
+                {
+                    self.audience.restore_after_card(target.uid(), true);
+                } else {
+                    self.audience.clear();
+                }
+                ctx.request_repaint();
+            }
             self.history.observe_moderation_scope(
                 b.view
                     .as_ref()
@@ -1797,18 +1826,29 @@ impl eframe::App for App {
                 };
                 self.audience.animated = !self.reduced && active;
                 self.audience.glass = self.glass.clone();
-                self.audience.show_feed(
+                let selected = self.audience.show_feed(
                     &mut panel,
                     Rect::from_min_size(
                         header_area.right_center() + vec2(10. * sx, -12. * sy),
                         vec2(100. * sx, 24. * sy),
                     ),
-                    &room.history.session_id,
-                    room.account_uid,
+                    (&room.history.session_id, room.account_uid),
                     feed,
                     english,
+                    Some(audience::Access {
+                        room,
+                        assets: &mut self.history.assets,
+                    }),
                 );
-            } else {
+                if let Some(target) = selected
+                    && let Some(view) = self.bridge.as_ref().and_then(|b| b.view.as_ref())
+                    && view.history.session() == room.history.session_id
+                {
+                    self.history.open_audience(&view.history, target);
+                    self.options.deep = true;
+                    ctx.request_repaint();
+                }
+            } else if self.history.audience_target().is_none() {
                 self.audience.clear();
             }
             let foot_width = lake_peek::footer_width(r.width());

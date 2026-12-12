@@ -444,7 +444,16 @@ pub fn validate_template(template: &str) -> Result<(), RuleError> {
 
 impl RuleSet {
     pub fn spoken_viewer_name(&self, event: &LiveEvent) -> Result<String, RuleError> {
-        if let Some(id) = event.user_id.filter(|uid| *uid > 0)
+        self.spoken_viewer_identity(event.user_id, &event.user_name)
+    }
+
+    /// A publicly ranked viewer may have no archived message yet.
+    pub fn spoken_viewer_identity(
+        &self,
+        uid: Option<u64>,
+        name: &str,
+    ) -> Result<String, RuleError> {
+        if let Some(id) = uid.filter(|uid| *uid > 0)
             && let Some(row) = self.viewer_readings.get(&id)
         {
             if row.to.len() > MAX_REPLACEMENT_BYTES {
@@ -452,7 +461,7 @@ impl RuleSet {
             }
             return Ok(row.to.clone());
         }
-        replace_words_bounded(&event.user_name, &self.user_words, MAX_PLAN_BYTES)
+        replace_words_bounded(name, &self.user_words, MAX_PLAN_BYTES)
     }
 
     fn validate_lengths(&self) -> Result<(), RuleError> {
@@ -773,6 +782,36 @@ mod tests {
             rules.filter_reason(&LiveEvent::danmaku(1, Some(7), "普通观众", "你好")),
             None
         );
+    }
+
+    #[test]
+    fn viewer_identity_readings_use_uid_first_without_an_event() {
+        let mut rules = RuleSet {
+            user_words: vec![Replacement {
+                from: "同名".into(),
+                to: "普通读音".into(),
+            }],
+            ..Default::default()
+        };
+        rules.viewer_readings.insert(
+            u64::MAX,
+            Replacement {
+                from: "同名".into(),
+                to: "专用读音".into(),
+            },
+        );
+        assert_eq!(
+            rules
+                .spoken_viewer_identity(Some(u64::MAX), "同名")
+                .unwrap(),
+            "专用读音"
+        );
+        for uid in [None, Some(0), Some(1)] {
+            assert_eq!(
+                rules.spoken_viewer_identity(uid, "同名").unwrap(),
+                "普通读音"
+            );
+        }
     }
 
     #[test]

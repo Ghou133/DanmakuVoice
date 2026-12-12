@@ -1,5 +1,5 @@
 //! Public audience ranking for the currently receiving account room.
-use danmakuvoice::{AudienceSnapshot, AudienceUser};
+use danmakuvoice::{AudienceSnapshot, AudienceTarget, AudienceUser, NativeRoomFrame};
 use eframe::egui;
 
 fn is_self(user: &AudienceUser, uid: Option<u64>) -> bool {
@@ -48,9 +48,10 @@ fn visible<'a>(data: &'a AudienceSnapshot, uid: Option<u64>, query: &str) -> Vec
         .collect()
 }
 
-fn header(ui: &mut egui::Ui, width: f32, total: &str, unit: &str, night: bool) {
+fn header(ui: &mut egui::Ui, width: f32, total: &str, english: bool) {
     use egui::{Align2, FontFamily, FontId, vec2};
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 52.), egui::Sense::hover());
+    let unit = if english { "watching" } else { "人在看" };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 42.), egui::Sense::hover());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, false, format!("{total} {unit}"))
     });
@@ -61,36 +62,184 @@ fn header(ui: &mut egui::Ui, width: f32, total: &str, unit: &str, night: bool) {
         FontFamily::Proportional
     };
     let p = ui.painter();
+    let ink = crate::settings_ui::Ink::new(ui);
+    let center = rect.left_center() + vec2(14., 0.);
+    p.circle_filled(center, 12., ink.accent.gamma_multiply(0.12));
+    for (offset, radius) in [((-3., -1.), 3.), ((3., 2.), 2.), ((3., -5.), 1.)] {
+        p.circle_filled(center + vec2(offset.0, offset.1), radius, ink.accent);
+    }
     p.text(
-        rect.left_top(),
-        Align2::LEFT_TOP,
-        "WATCHING NOW",
-        FontId::new(11.5, family.clone()),
-        ui.visuals().weak_text_color(),
+        rect.left_center() + vec2(36., 0.),
+        Align2::LEFT_CENTER,
+        if english { "Audience" } else { "观众榜" },
+        FontId::proportional(18.),
+        ink.text,
     );
     let unit = p.text(
-        rect.right_bottom(),
-        Align2::RIGHT_BOTTOM,
+        rect.right_center() - vec2(6., -4.),
+        Align2::RIGHT_CENTER,
         unit,
-        FontId::proportional(15.),
-        ui.visuals().text_color(),
+        FontId::proportional(13.),
+        ink.secondary,
     );
-    let ink = if night {
-        egui::Color32::from_rgb(242, 167, 195)
-    } else {
-        egui::Color32::from_rgb(184, 74, 122)
-    };
+    let size = if total.chars().count() > 5 { 25. } else { 35. };
     p.text(
-        unit.left_bottom() - vec2(8., 0.),
-        Align2::RIGHT_BOTTOM,
+        egui::pos2(unit.left() - 8., rect.center().y - 2.),
+        Align2::RIGHT_CENTER,
         total,
-        FontId::new(52., family),
-        ink,
+        FontId::new(size, family),
+        ink.rose,
     );
+}
+
+/// Only a verified, public account gets a button. The hit identity includes
+/// both the connection and the exact ranking, even across pointer down/up.
+fn viewer_row(
+    ui: &mut egui::Ui,
+    user: &AudienceUser,
+    target: Option<AudienceTarget>,
+    texture: Option<egui::TextureId>,
+    height: f32,
+    english: bool,
+) -> Option<egui::Response> {
+    use egui::{Align2, FontId, Sense, Stroke, vec2};
+    let tr = |zh, en| if english { en } else { zh };
+    let ink = crate::settings_ui::Ink::new(ui);
+    let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let uid = user.user_id.filter(|&id| id > 0 && !user.mystery);
+    let name = &user.user_name;
+    let p = ui.painter();
+    let hit = target.map(|viewer| {
+        let action = ui.interact(rect, ui.id().with(("rank-user", viewer)), Sense::click());
+        let id = viewer.uid();
+        let label = if english {
+            format!("Viewer card · {name} · UID {id}")
+        } else {
+            format!("观众卡片 · {name} · UID {id}")
+        };
+        action.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+        if action.hovered() || action.has_focus() {
+            p.rect_filled(rect, 11., ink.accent.gamma_multiply(0.12));
+            if action.has_focus() {
+                p.rect_stroke(
+                    rect,
+                    11.,
+                    Stroke::new(1., ink.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        action.on_hover_cursor(egui::CursorIcon::PointingHand)
+    });
+    if hit.is_none() {
+        base.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, false, name));
+    }
+    let center = rect.left_center();
+    if let Some(rank) = user.rank {
+        p.text(
+            center + vec2(13., 0.),
+            Align2::CENTER_CENTER,
+            rank.to_string(),
+            FontId::proportional(11.),
+            ink.quiet,
+        );
+    }
+    danmaku_native_scene::lake_avatar(
+        ui,
+        center + vec2(44., 0.),
+        15.,
+        texture,
+        crate::history::avatar_fallback_color(uid, name),
+        1.,
+    );
+    let mut details = Vec::new();
+    if let Some(level) = user.guard_level.filter(|_| !user.mystery) {
+        match level {
+            1 => details.push(tr("总督", "Governor").to_owned()),
+            2 => details.push(tr("提督", "Admiral").to_owned()),
+            3 => details.push(tr("舰长", "Captain").to_owned()),
+            _ => (),
+        }
+    }
+    if let Some(medal) = user.medal_name.as_ref().filter(|_| !user.mystery) {
+        details.push(
+            user.medal_level
+                .map_or_else(|| medal.clone(), |level| format!("{medal} {level}")),
+        );
+    }
+    let mut right = rect.right() - 5.;
+    if hit.is_some() {
+        let end = rect.right_center() - vec2(10., 0.);
+        for dy in [-4., 4.] {
+            p.line_segment(
+                [end - vec2(2., dy), end + vec2(2., 0.)],
+                Stroke::new(1.2, ink.accent),
+            );
+        }
+        right -= 17.;
+    }
+    let left = center.x + 70.;
+    let text = |value: &str, size: f32, color: egui::Color32, width: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            value.to_owned(),
+            FontId::proportional(size),
+            color,
+        );
+        job.wrap.max_width = width.max(1.);
+        job.wrap.max_rows = 1;
+        p.layout_job(job)
+    };
+    if let Some(tag) = details.first() {
+        let tag = text(tag, 11.5, ink.accent, (right - left) * 0.32);
+        let badge = Align2::RIGHT_CENTER
+            .anchor_size(egui::pos2(right, center.y), tag.size() + vec2(12., 6.));
+        p.rect_filled(badge, 10., ink.accent.gamma_multiply(0.1));
+        p.galley(badge.min + vec2(6., 3.), tag, ink.accent);
+        right = badge.left() - 6.;
+    }
+    let available = right - left;
+    let label = text(name, 14., ink.text, available);
+    let mut pos = egui::pos2(left, center.y);
+    if let Some(id) = uid {
+        let line = format!("UID {id}");
+        pos.y -= 8.;
+        let sub = text(&line, 11.5, ink.secondary, rect.right() - left - 18.);
+        p.galley(
+            Align2::LEFT_CENTER
+                .anchor_size(pos + vec2(0., 17.), sub.size())
+                .min,
+            sub,
+            ink.secondary,
+        );
+        details.insert(0, line);
+    }
+    p.galley(
+        Align2::LEFT_CENTER.anchor_size(pos, label.size()).min,
+        label,
+        ink.text,
+    );
+    if let Some(score) = user.score.as_ref().filter(|_| !user.mystery) {
+        details.push(format!("{} {score}", tr("贡献", "Contribution")));
+    }
+    hit.map(|response| {
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(300.);
+            ui.strong(name);
+            ui.label(details.join(" · "));
+        })
+    })
+}
+
+pub(crate) struct Access<'a> {
+    pub room: &'a NativeRoomFrame,
+    pub assets: &'a mut crate::emote_assets::Assets,
 }
 
 #[derive(Default)]
 pub struct Pane {
+    selected: Option<AudienceTarget>,
+    restore: Option<u64>,
+    refreshed: bool,
     session: Option<String>,
     query: String,
     last_requested: Option<usize>,
@@ -117,24 +266,39 @@ impl Pane {
         self.session.is_some()
     }
 
+    pub fn restore_after_card(&mut self, uid: u64, refreshed: bool) {
+        self.pinned = true;
+        self.restore = Some(uid);
+        self.refreshed = refreshed;
+        self.leave_at = None;
+    }
+
     pub fn show_feed(
         &mut self,
         ui: &mut egui::Ui,
         anchor: egui::Rect,
-        session: &str,
-        uid: u64,
+        owner: (&str, u64),
         feed: &danmakuvoice::AudienceFeed,
         english: bool,
-    ) {
+        access: Option<Access<'_>>,
+    ) -> Option<AudienceTarget> {
         let Some(data) = feed.snapshot() else {
             self.clear();
-            return;
+            return None;
         };
-        let request = self.show(ui, anchor, session, Some(uid), &data, english);
+        self.selected = None;
+        let request = self.show(ui, anchor, (owner.0, Some(owner.1)), &data, english, access);
         drop(data);
+        if let Some(target) = self.selected.take() {
+            self.session = None;
+            self.exit = None;
+            self.refreshed = false;
+            return Some(target);
+        }
         if let Some(more) = request {
             self.error = feed.request(more).is_err();
         }
+        None
     }
 
     /// Return true for a subsequent page and false for an explicit refresh.
@@ -142,10 +306,10 @@ impl Pane {
         &mut self,
         ui: &mut egui::Ui,
         anchor: egui::Rect,
-        session: &str,
-        uid: Option<u64>,
+        (session, uid): (&str, Option<u64>),
         data: &AudienceSnapshot,
         english: bool,
+        mut access: Option<Access<'_>>,
     ) -> Option<bool> {
         let tr = |zh, en| if english { en } else { zh };
         if self.session.as_deref().is_some_and(|id| id != session)
@@ -167,6 +331,10 @@ impl Pane {
         let hovered = button.hovered();
         let entered = hovered && !self.anchor_hovered;
         self.anchor_hovered = hovered;
+        if self.restore.is_some() {
+            self.session = Some(session.to_owned());
+            self.exit = None;
+        }
         let toggle_close = button.clicked() && self.pinned;
         if !toggle_close && (button.clicked() || entered) {
             if !self.open() {
@@ -208,6 +376,7 @@ impl Pane {
             return None;
         }
         let mut close = toggle_close;
+        let mut search_editing = false;
         let style = ui.style().clone();
         let mut request = None;
         let bounds = ctx.content_rect();
@@ -255,14 +424,9 @@ impl Pane {
                     })
                     .show(area, |ui| {
                         ui.set_style(style);
+                        crate::settings_ui::apply(ui);
                         ui.set_width(width);
-                        header(
-                            ui,
-                            width,
-                            total.as_deref().unwrap_or("—"),
-                            tr("人在看", "watching"),
-                            night,
-                        );
+                        header(ui, width, total.as_deref().unwrap_or("—"), english);
                         if data.error.is_some() || self.error {
                             ui.label(tr("观众数据获取失败", "Could not fetch audience data"));
                             if data.updated_at_ms.is_some() {
@@ -282,16 +446,59 @@ impl Pane {
                         } else if data.live_status.is_none() {
                             ui.label(tr("正在获取直播状态…", "Checking live status…"));
                         }
+                        if self.refreshed {
+                            ui.weak(tr(
+                                "观众榜已更新，请重新选择。",
+                                "Audience updated. Select a viewer again.",
+                            ));
+                        }
                         let response = ui
                             .horizontal(|ui| {
-                                let response = ui.add(crate::pacing::text(
-                                    egui::TextEdit::singleline(&mut self.query)
-                                        .id_salt(("audience-search", session))
-                                        .desired_width((width - 78.).max(1.))
-                                        .char_limit(100)
-                                        .hint_text(tr("搜索用户名或 UID", "Search name or UID")),
-                                ));
-                                close |= ui.small_button(tr("关闭", "Close")).clicked();
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                let buttons = if english { (70., 55.) } else { (48., 48.) };
+                                let width = (width - buttons.0 - buttons.1 - 14.).max(40.);
+                                let label = tr("搜索用户名或 UID", "Search name or UID");
+                                let response = ui.add_sized(
+                                    [width, 34.],
+                                    crate::pacing::text(
+                                        egui::TextEdit::singleline(&mut self.query)
+                                            .id_salt(("audience-search", session))
+                                            .margin(egui::Margin::symmetric(10, 4))
+                                            .vertical_align(egui::Align::Center)
+                                            .desired_width((width - 20.).max(1.))
+                                            .char_limit(100)
+                                            .hint_text(label),
+                                    ),
+                                );
+                                search_editing = response.has_focus() || response.lost_focus();
+                                response.ctx.accesskit_node_builder(response.id, |node| {
+                                    node.set_label(label)
+                                });
+                                ui.spacing_mut().button_padding.x = 5.;
+                                if ui
+                                    .add_enabled_ui(!data.loading, |ui| {
+                                        ui.add_sized(
+                                            [buttons.0, 32.],
+                                            egui::Button::new(tr("刷新", "Refresh"))
+                                                .corner_radius(16.),
+                                        )
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    self.last_requested = None;
+                                    self.error = false;
+                                    self.refreshed = false;
+                                    request = Some(false);
+                                }
+                                close |= ui
+                                    .add_sized(
+                                        [buttons.1, 32.],
+                                        egui::Button::new(tr("收起", "Hide"))
+                                            .frame_when_inactive(false)
+                                            .corner_radius(16.),
+                                    )
+                                    .clicked();
                                 response
                             })
                             .inner;
@@ -306,72 +513,45 @@ impl Pane {
                                 tr("暂时没有公开的在线观众", "No public viewers yet")
                             });
                         }
-                        let row_height = 40.;
+                        ui.add_space(2.);
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        let row_height = 42.;
                         let scroll = egui::ScrollArea::vertical()
                             .id_salt(("audience-list", session))
                             .max_height((bounds.bottom() - pos.y - 195.).clamp(36., 265.))
                             .show_rows(ui, row_height, users.len(), |ui, range| {
                                 for user in &users[range] {
-                                    ui.horizontal(|ui| {
-                                        ui.set_min_height(row_height);
-                                        if let Some(rank) = user.rank {
-                                            ui.add_sized(
-                                                [22., row_height],
-                                                egui::Label::new(
-                                                    egui::RichText::new(rank.to_string()).italics(),
-                                                ),
-                                            );
-                                        }
-                                        let (avatar, _) = ui.allocate_exact_size(
-                                            egui::Vec2::splat(30.),
-                                            egui::Sense::hover(),
-                                        );
-                                        let uid = user.user_id.filter(|_| !user.mystery);
-                                        danmaku_native_scene::fallback_avatar(
-                                            ui.painter(),
-                                            avatar.center(),
-                                            15.,
-                                            crate::history::avatar_fallback_color(
-                                                uid,
-                                                &user.user_name,
-                                            ),
-                                            1.,
-                                        );
-                                        let name =
-                                            ui.add(egui::Label::new(&user.user_name).truncate());
-                                        if !user.mystery
-                                            && let Some(id) = user.user_id
-                                        {
-                                            name.on_hover_text(format!("UID {id}"));
-                                        }
-                                        let tag = match user.guard_level {
-                                            Some(1) => Some(tr("总督", "Governor")),
-                                            Some(2) => Some(tr("提督", "Admiral")),
-                                            Some(3) => Some(tr("舰长", "Captain")),
-                                            _ => user.medal_name.as_deref(),
-                                        };
-                                        if let Some(tag) = tag {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    let ink = ui.visuals().weak_text_color();
-                                                    egui::Frame::NONE
-                                                        .corner_radius(9)
-                                                        .stroke((1., ink.gamma_multiply(0.55)))
-                                                        .inner_margin(egui::Margin::symmetric(6, 1))
-                                                        .show(ui, |ui| {
-                                                            ui.label(
-                                                                egui::RichText::new(tag)
-                                                                    .size(11.)
-                                                                    .color(ink),
-                                                            )
-                                                        });
-                                                },
-                                            );
-                                        }
+                                    let target = access.as_ref().and_then(|source| {
+                                        let id = user.user_id.filter(|_| !user.mystery)?;
+                                        AudienceTarget::select(source.room, data, id)
                                     });
+                                    let texture = (!user.mystery && data.error.is_none())
+                                        .then(|| {
+                                            access
+                                                .as_mut()?
+                                                .assets
+                                                .texture(ui.ctx(), user.avatar_url.as_deref()?)
+                                        })
+                                        .flatten();
+                                    let restore =
+                                        target.is_some_and(|t| self.restore == Some(t.uid()));
+                                    if let Some(row) =
+                                        viewer_row(ui, user, target, texture, row_height, english)
+                                    {
+                                        if restore {
+                                            row.request_focus();
+                                            row.scroll_to_me(None);
+                                            self.restore = None;
+                                        }
+                                        if row.clicked() {
+                                            self.selected = target;
+                                        }
+                                    }
                                 }
                             });
+                        if self.restore.take().is_some() {
+                            response.request_focus();
+                        }
                         if scroll.content_size.y
                             - scroll.state.offset.y
                             - scroll.inner_rect.height()
@@ -380,12 +560,15 @@ impl Pane {
                             && data.has_more
                             && !data.loading
                             && data.error.is_none()
+                            && request.is_none()
                             && self.last_requested != Some(data.page)
                         {
                             self.last_requested = Some(data.page);
                             request = Some(true);
                         }
+                        ui.add_space(3.);
                         ui.separator();
+                        ui.add_space(3.);
                         ui.vertical_centered(|ui| {
                             ui.weak(if data.limit_reached {
                                 tr("仅显示前 1000 位", "Showing the first 1,000")
@@ -403,7 +586,22 @@ impl Pane {
         let hover = ctx
             .pointer_hover_pos()
             .is_some_and(|pos| anchor.contains(pos) || (pose.transform(rect) * rect).contains(pos));
-        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let escape = !search_editing
+            && ctx.input_mut(|i| {
+                i.focused
+                    && !i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Ime(_)
+                                | egui::Event::Key {
+                                    key: egui::Key::Escape,
+                                    repeat: true,
+                                    ..
+                                }
+                        )
+                    })
+                    && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            });
         let outside = ctx.input(|i| i.pointer.any_pressed()) && !hover;
         if self.pinned || hover {
             self.leave_at = None;
@@ -521,10 +719,10 @@ mod tests {
                     request = self.pane.show(
                         ui,
                         Rect::from_min_size(egui::pos2(30., 25.), vec2(144., 28.)),
-                        session,
-                        Some(12),
+                        (session, Some(12)),
                         data,
                         false,
+                        None,
                     );
                 },
             );
@@ -586,7 +784,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    pane.show_feed(ui, anchor, "A", 12, &feed, true);
+                    pane.show_feed(ui, anchor, ("A", 12), &feed, true, None);
                 },
             );
             out.textures_delta.clear();

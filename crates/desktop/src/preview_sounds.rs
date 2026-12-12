@@ -1,4 +1,5 @@
 //! Keyword sound settings backed by the real temporary profile.
+use super::audience_viewer::{ViewerOrigin, ViewerRef};
 use super::display;
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::rules::SoundRule;
@@ -55,39 +56,53 @@ pub enum AuditionOutput {
 }
 
 pub enum LakeAudition {
-    Catalog { connection: String, voice: String },
-    FishDraft { connection: String, model: String },
+    Catalog {
+        connection: String,
+        voice: String,
+    },
+    FishDraft {
+        connection: String,
+        model: String,
+    },
     Tone,
     Preset(String),
-    PresetText { id: String, text: String },
-    Viewer { session: String, sequence: u64 },
+    PresetText {
+        id: String,
+        text: String,
+    },
+    Viewer {
+        session: String,
+        origin: ViewerOrigin,
+    },
 }
 
 fn viewer_sample(
-    event: &danmakuvoice_engine::model::LiveEvent,
+    viewer: ViewerRef<'_>,
     rules: &danmakuvoice_engine::rules::RuleSet,
     records: &[crate::preview_bindings::BindingRecord],
 ) -> Result<(String, String), String> {
     let id = records
         .iter()
-        .find(|r| r.binding.matches_confirmed_user(event.user_id))
+        .find(|r| r.binding.matches_confirmed_user(viewer.uid))
         .or_else(|| {
             records
                 .iter()
-                .find(|r| r.binding.matches_explicit_name(&event.user_name))
+                .find(|r| r.binding.matches_explicit_name(viewer.name))
         })
         .map(|record| record.binding.preset_id.clone())
         .or_else(|| rules.default_preset_id.clone())
         .ok_or("请先添加一个声音预设")?;
-    let spoken = rules.spoken_viewer_name(event).map_err(display)?;
+    let spoken = rules
+        .spoken_viewer_identity(viewer.uid, viewer.name)
+        .map_err(display)?;
     let spoken = if spoken.is_empty() {
         "访客"
     } else {
         spoken.as_str()
     };
     use danmakuvoice_engine::model::EventKind;
-    let message = match event.kind {
-        EventKind::Gift => format!(
+    let message = match viewer.event {
+        Some(event) if event.kind == EventKind::Gift => format!(
             "送出 {}{}",
             if event.gift_name.is_empty() {
                 "礼物"
@@ -100,7 +115,7 @@ fn viewer_sample(
                 String::new()
             }
         ),
-        EventKind::Guard => format!(
+        Some(event) if event.kind == EventKind::Guard => format!(
             "开通了{}",
             if event.guard_name.is_empty() {
                 "大航海"
@@ -108,8 +123,8 @@ fn viewer_sample(
                 &event.guard_name
             }
         ),
-        _ if event.message.is_empty() => "你好，欢迎来到直播间。".into(),
-        _ => event.message.clone(),
+        Some(event) if !event.message.is_empty() => event.message.clone(),
+        _ => "你好，欢迎来到直播间。".into(),
     };
     Ok::<_, String>((id, format!("{spoken}：{message}")))
 }
@@ -147,12 +162,12 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
     }];
     let selected = LiveEvent::danmaku(77, Some(2), "同名", "选中的消息");
     assert_eq!(
-        viewer_sample(&selected, &rules, &records).unwrap(),
+        viewer_sample((&selected).into(), &rules, &records).unwrap(),
         ("special".into(), "小星：选中的消息".into())
     );
     let other = LiveEvent::danmaku(77, Some(1), "同名", "");
     assert_eq!(
-        viewer_sample(&other, &rules, &records).unwrap(),
+        viewer_sample((&other).into(), &rules, &records).unwrap(),
         ("default".into(), "小星：你好，欢迎来到直播间。".into())
     );
     let mut scoped = rules.clone();
@@ -164,16 +179,27 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
         },
     );
     assert_eq!(
-        viewer_sample(&selected, &scoped, &records).unwrap(),
+        viewer_sample((&selected).into(), &scoped, &records).unwrap(),
         ("special".into(), "星辰：选中的消息".into())
     );
     assert_eq!(
-        viewer_sample(&other, &scoped, &records).unwrap(),
+        viewer_sample((&other).into(), &scoped, &records).unwrap(),
         ("default".into(), "小星：你好，欢迎来到直播间。".into())
+    );
+    let ranked = ViewerRef {
+        uid: Some(2),
+        name: "同名",
+        event: None,
+    };
+    assert_eq!(
+        viewer_sample(ranked, &scoped, &records).unwrap(),
+        ("special".into(), "星辰：你好，欢迎来到直播间。".into())
     );
     records[0].binding.enabled = false;
     assert_eq!(
-        viewer_sample(&selected, &rules, &records).unwrap().0,
+        viewer_sample((&selected).into(), &rules, &records)
+            .unwrap()
+            .0,
         "default"
     );
 }
@@ -320,6 +346,13 @@ impl OfflinePreview {
     ) -> Result<(), String> {
         let (scheduler, id) = {
             let _change = self.changes.lock().await;
+            let audience = match &target {
+                Target::Lake(LakeAudition::Viewer {
+                    session,
+                    origin: ViewerOrigin::Audience(target),
+                }) => Some((session.clone(), *target)),
+                _ => None,
+            };
             let (scheduler, preview, plan) = {
                 let mut state = self.app.lock()?;
                 if !state.isolated_preview
@@ -450,15 +483,15 @@ impl OfflinePreview {
                     Target::Lake(LakeAudition::PresetText { id, text }) => {
                         state.prepare_preset_sample(&id, &text, output)?
                     }
-                    Target::Lake(LakeAudition::Viewer { session, sequence }) => {
+                    Target::Lake(LakeAudition::Viewer { session, origin }) => {
                         let rules = state.store.load_rules().map_err(display)?;
                         let records = state.store.binding_records().map_err(display)?;
-                        let (id, text) = state
-                            .live_history
-                            .with_event(&session, sequence, |event| {
-                                viewer_sample(event, &rules, &records)
-                            })
-                            .map_err(str::to_owned)??;
+                        let (id, text) = origin.with_viewer(
+                            &mut state,
+                            self.instance_id,
+                            &session,
+                            |_, viewer| viewer_sample(viewer, &rules, &records),
+                        )?;
                         state.prepare_preset_sample(&id, &text, output)?
                     }
                 };
@@ -490,6 +523,13 @@ impl OfflinePreview {
                 (scheduler, preview, plan)
             };
             scheduler.start().await?;
+            if let Some((history, target)) = audience {
+                if cancel.is_cancelled() {
+                    return Err("试听已取消 / Preview cancelled".into());
+                }
+                let state = self.app.lock()?;
+                target.resolve(&state, self.instance_id, &history)?;
+            }
             let id = scheduler
                 .submit_prepared(preview, JobOrigin::Audition, plan)
                 .await
