@@ -60,9 +60,9 @@ impl Composer {
                     "Open emoticons to retry loading",
                 )
             } else if error.contains("平台拦截") {
-                tr("弹幕被平台拦截，未确认发送", "Blocked by the platform")
+                tr("弹幕被平台拦截", "Blocked by the platform")
             } else if error.contains("直播间屏蔽") {
-                tr("弹幕被直播间屏蔽，未确认发送", "Blocked by the room")
+                tr("弹幕被直播间屏蔽", "Blocked by the room")
             } else {
                 tr(
                     "发送未确认，请先核对直播间",

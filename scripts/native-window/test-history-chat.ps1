@@ -102,7 +102,8 @@ $size=if($Narrow){@{Width=780;Height=580}}else{@{Width=1040;Height=740}}
     Assert-Composer 'ab'
     $err=if($Morning){'Blocked by the platform'}else{'弹幕被平台拦截'}
     $note=@(Get-LakeEntries|Where-Object {$_.kind -eq 'Text' -and $_.name.StartsWith($err)})
-    if($note.Count -ne 1 -or $note[0].off -or $note[0].box[1]+$note[0].box[3] -gt $client.h){
+    if($note.Count -ne 1 -or $note[0].off -or $note[0].name -cne "$err  [DV-B05]" -or
+       $note[0].box[0]+$note[0].box[2] -gt $client.w -or $note[0].box[1]+$note[0].box[3] -gt $client.h){
         throw 'The refusal must be visible under the draft'
     }
     Save-LakePage blocked
