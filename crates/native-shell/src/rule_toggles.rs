@@ -351,12 +351,10 @@ impl RuleToggles {
                             |_, _| {},
                         )
                         .map(RulePaneAction::Sample),
-                        Section::Sounds => {
-                            sound_status(ui);
-                            self.sounds
-                                .show(ui, revision, english, enabled)
-                                .map(RulePaneAction::Sound)
-                        }
+                        Section::Sounds => self
+                            .sounds
+                            .show(ui, revision, english, enabled, &mut sound_status)
+                            .map(RulePaneAction::Sound),
                     })
                     .inner;
                 crate::panel_motion::fade(ui, first, opacity);

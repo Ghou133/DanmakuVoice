@@ -63,11 +63,10 @@ fn empty_library(ui: &mut Ui, english: bool, enabled: bool) -> bool {
     super::index::mark(&clip, c, super::Section::Sounds, ink);
     let clicked = ui
         .vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new(tr("为关键词配上音效", "Give a keyword a sound"))
-                    .size(16.)
-                    .color(ink.text),
-            );
+            ui.label(settings_ui::section_text(
+                ui,
+                tr("为关键词配上音效", "Give a keyword a sound"),
+            ));
             settings_ui::hint(
                 ui,
                 tr(
@@ -85,6 +84,33 @@ fn empty_library(ui: &mut Ui, english: bool, enabled: bool) -> bool {
         .inner;
     ui.add_space(14.);
     clicked
+}
+
+// Both rows keep the same height during save, play, cancel and completion.
+// Long names never share the command row or push a removal into a new line.
+fn sound_header(
+    ui: &mut Ui,
+    status: impl FnMut(&mut Ui),
+    enabled: bool,
+    action: Option<egui::Button<'_>>,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2((ui.available_width() - 146.).max(64.), 34.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            status,
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            action.is_some_and(|button| ui.add_enabled(enabled, button).clicked())
+        })
+        .inner
+    })
+    .inner
+}
+
+fn quiet_button(ink: Ink, text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).size(13.).color(ink.secondary))
+        .frame_when_inactive(false)
 }
 
 impl SoundSettings {
@@ -119,8 +145,9 @@ impl SoundSettings {
         revision: u64,
         english: bool,
         enabled: bool,
+        status: impl FnMut(&mut Ui),
     ) -> Option<Action> {
-        self.draw(ui, revision, english, enabled, |_, _| {})
+        self.draw(ui, revision, english, enabled, status, |_, _| {})
     }
 
     fn draw(
@@ -129,6 +156,7 @@ impl SoundSettings {
         revision: u64,
         english: bool,
         enabled: bool,
+        status: impl FnMut(&mut Ui),
         mut witness: impl FnMut(FormControl, &egui::Response),
     ) -> Option<Action> {
         let tr = |zh, en| if english { en } else { zh };
@@ -139,7 +167,6 @@ impl SoundSettings {
         let mut confirm = ui
             .data(|d| d.get_temp::<(u64, String)>(confirm_id))
             .filter(|(rev, _)| *rev == revision);
-        let receipt = draft_id.with("saved");
         if let Some(d) = &draft
             && d.submitted
             && d.revision != revision
@@ -149,12 +176,8 @@ impl SoundSettings {
                 .is_some_and(|r| r.trigger == d.trigger.trim() && r.asset_id == d.asset)
         {
             draft = None;
-            ui.data_mut(|data| data.insert_temp(receipt, revision));
         }
-        if draft.is_none() && ui.data(|data| data.get_temp::<u64>(receipt)) == Some(revision) {
-            ui.weak(tr("关键词规则已保存。", "Keyword rule saved."));
-        }
-
+        // The drawer caption owns the save receipt and its scoped undo.
         let mut action = None;
         let ink = Ink::new(ui);
         let browse = enabled && draft.is_none() && confirm.is_none();
@@ -165,15 +188,30 @@ impl SoundSettings {
                 replace: None,
             });
         }
+        let add = sound_header(
+            ui,
+            status,
+            browse && !self.assets.is_empty(),
+            draft
+                .is_none()
+                .then(|| ink.primary(tr("添加关键词", "Add keyword"))),
+        );
         let audition = |ui: &mut Ui, asset: &Asset, allowed: bool| {
-            ui.add_enabled(allowed, egui::Button::new(tr("试听音效", "Play sound")))
-                .clicked()
-                .then(|| {
-                    Action::Audition(AssetAudition {
-                        revision,
-                        asset_id: asset.id.clone(),
-                    })
+            ui.add_enabled(
+                allowed,
+                egui::Button::new(
+                    egui::RichText::new(tr("试听音效", "Play sound")).color(ink.accent),
+                )
+                .corner_radius(16.)
+                .min_size(egui::vec2(84., 31.)),
+            )
+            .clicked()
+            .then(|| {
+                Action::Audition(AssetAudition {
+                    revision,
+                    asset_id: asset.id.clone(),
                 })
+            })
         };
         if self.assets.is_empty() {
             ui.weak(tr(
@@ -184,7 +222,28 @@ impl SoundSettings {
         let mut editor = |ui: &mut Ui, d: &mut Draft| {
             let mut intent_out = None;
             let current = d.revision == revision;
-            let label = ui.label(tr("关键词", "Keyword"));
+            let label = ui
+                .horizontal(|ui| {
+                    let label = ui.label(
+                        egui::RichText::new(tr("关键词", "Keyword"))
+                            .size(13.)
+                            .color(ink.secondary),
+                    );
+                    if current && !d.composing && d.trigger.trim().is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    "填写后即可保存",
+                                    "Enter a keyword to save",
+                                ))
+                                .size(12.5)
+                                .color(ink.quiet),
+                            );
+                        });
+                    }
+                    label
+                })
+                .inner;
             let text = ui
                 .horizontal_wrapped(|ui| {
                     let width = ((ui.available_width() - 48.) / 2.).clamp(40., 180.);
@@ -234,12 +293,6 @@ impl SoundSettings {
             }
             let ime_frame = super::ime_state(ui, &text, &mut d.composing);
             witness(FormControl::Keyword, &text);
-            if current && !d.composing && d.trigger.trim().is_empty() {
-                ui.weak(tr(
-                    "填写关键词后即可保存。",
-                    "Enter a keyword to save this rule.",
-                ));
-            }
             let discard = ui
                 .horizontal_wrapped(|ui| {
                     if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
@@ -291,25 +344,40 @@ impl SoundSettings {
                     discard |= cancel;
                     return;
                 }
-                ui.add_space(4.);
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&rule.trigger).color(ink.rose))
-                            .truncate(),
-                    )
-                    .on_hover_text(&rule.trigger);
-                    if let Some(asset) = self.assets.iter().find(|a| a.id == rule.asset_id) {
+                let asset = self.assets.iter().find(|a| a.id == rule.asset_id);
+                ui.add_space(3.);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() * 0.4;
+                    ui.allocate_ui(egui::vec2(width, 22.), |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("→ {}", asset.name))
+                                egui::RichText::new(&rule.trigger)
+                                    .font(settings_ui::section_font(ui, 15.))
+                                    .color(ink.rose),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&rule.trigger);
+                    });
+                    if let Some(asset) = asset {
+                        ui.weak("→");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&asset.name)
+                                    .size(13.)
                                     .color(ink.secondary),
                             )
                             .truncate(),
                         )
                         .on_hover_text(&asset.name);
-                        if let Some(intent) = audition(ui, asset, browse) {
-                            action = Some(intent);
-                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 8.;
+                    if let Some(asset) = asset
+                        && let Some(intent) = audition(ui, asset, browse)
+                    {
+                        action = Some(intent);
                     }
                     if ui
                         .add_enabled(browse, egui::Button::new(tr("编辑", "Edit")))
@@ -325,7 +393,13 @@ impl SoundSettings {
                         });
                     }
                     if ui
-                        .add_enabled(browse, egui::Button::new(tr("移除此规则", "Remove rule")))
+                        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_enabled(
+                                browse,
+                                quiet_button(ink, tr("移除此规则", "Remove rule")),
+                            )
+                        })
+                        .inner
                         .clicked()
                     {
                         action = Some(edit(SoundChange::RemoveRule(index)));
@@ -333,13 +407,7 @@ impl SoundSettings {
                 });
             });
         }
-        if ui
-            .add_enabled(
-                browse && !self.assets.is_empty(),
-                ink.primary(tr("添加关键词", "Add keyword")),
-            )
-            .clicked()
-        {
+        if add {
             draft = Some(Draft {
                 revision,
                 row: None,
@@ -363,13 +431,33 @@ impl SoundSettings {
             draft = None;
         }
 
+        ui.add_space(4.);
         ui.separator();
-        ui.label(egui::RichText::new(tr("音效库", "Sound library")).size(15.));
+        if sound_header(
+            ui,
+            |ui| {
+                ui.label(settings_ui::section_text(ui, tr("音效库", "Sound library")));
+            },
+            browse,
+            Some(
+                egui::Button::new(
+                    egui::RichText::new(tr("从电脑选择音频", "Choose audio file"))
+                        .color(ink.accent),
+                )
+                .frame_when_inactive(false),
+            ),
+        ) {
+            action = Some(Action::ChooseFile {
+                revision,
+                replace: None,
+            });
+        }
         for asset in &self.assets {
             ui.push_id(&asset.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::Label::new(&asset.name).truncate())
-                        .on_hover_text(&asset.name);
+                ui.add(egui::Label::new(egui::RichText::new(&asset.name).size(13.5)).truncate())
+                    .on_hover_text(&asset.name);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 8.;
                     if confirm.as_ref().is_some_and(|(_, id)| id == &asset.id) {
                         if ui
                             .add_enabled(
@@ -399,28 +487,28 @@ impl SoundSettings {
                         }
                         let used = self.rules.iter().any(|r| r.asset_id == asset.id);
                         if ui
-                            .add_enabled(
-                                browse && !used,
-                                egui::Button::new(tr("移除素材", "Remove asset")),
-                            )
+                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let button = ui.add_enabled(
+                                    browse && !used,
+                                    quiet_button(ink, tr("移除素材", "Remove asset")),
+                                );
+                                if used {
+                                    button.on_disabled_hover_text(tr(
+                                        "先移除使用它的关键词规则",
+                                        "Remove the linked rules first",
+                                    ))
+                                } else {
+                                    button
+                                }
+                            })
+                            .inner
                             .clicked()
                         {
                             confirm = Some((revision, asset.id.clone()));
                         }
                     }
                 });
-            });
-        }
-        if ui
-            .add_enabled(
-                browse,
-                egui::Button::new(tr("从电脑选择音频", "Choose audio file")),
-            )
-            .clicked()
-        {
-            action = Some(Action::ChooseFile {
-                revision,
-                replace: None,
+                ui.add_space(4.);
             });
         }
         super::mark_draft(ui, super::DraftField::Sound, draft.is_some());
@@ -588,7 +676,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        action = model.show(ui, revision, true, true);
+                        action = model.show(ui, revision, true, true, |_| {});
                     },
                 );
                 if pressed.is_none() {
@@ -699,62 +787,65 @@ mod tests {
         let context = egui::Context::default();
         let mut field = None;
         let mut save_position = egui::Pos2::ZERO;
-        let mut run =
-            |revision, events: Vec<Event>, click: Option<bool>, focus| {
-                let mut events = events;
-                if focus {
-                    context.memory_mut(|memory| memory.request_focus(field.unwrap()));
-                }
-                if let Some(pressed) = click {
-                    events.extend([
-                        Event::PointerMoved(save_position),
-                        Event::PointerButton {
-                            pos: save_position,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ]);
-                }
-                let mut action = None;
-                let mut output =
-                    context.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(520., 440.),
-                            )),
-                            events,
-                            ..Default::default()
-                        },
-                        |ui| {
-                            let id = ui.make_persistent_id("keyword-sound-draft");
-                            if field.is_none() {
-                                ui.data_mut(|data| {
-                                    data.insert_temp(
-                                        id,
-                                        Draft {
-                                            revision: 9,
-                                            row: None,
-                                            trigger: String::new(),
-                                            asset: "sound-1".into(),
-                                            composing: false,
-                                            submitted: false,
-                                        },
-                                    )
-                                });
-                            }
-                            action = model.draw(ui, revision, true, true, |control, response| {
-                                match control {
-                                    FormControl::Keyword => field = Some(response.id),
-                                    FormControl::Save => save_position = response.rect.center(),
-                                }
-                            });
+        let mut run = |revision, events: Vec<Event>, click: Option<bool>, focus| {
+            let mut events = events;
+            if focus {
+                context.memory_mut(|memory| memory.request_focus(field.unwrap()));
+            }
+            if let Some(pressed) = click {
+                events.extend([
+                    Event::PointerMoved(save_position),
+                    Event::PointerButton {
+                        pos: save_position,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let mut action = None;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520., 440.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let id = ui.make_persistent_id("keyword-sound-draft");
+                    if field.is_none() {
+                        ui.data_mut(|data| {
+                            data.insert_temp(
+                                id,
+                                Draft {
+                                    revision: 9,
+                                    row: None,
+                                    trigger: String::new(),
+                                    asset: "sound-1".into(),
+                                    composing: false,
+                                    submitted: false,
+                                },
+                            )
+                        });
+                    }
+                    action = model.draw(
+                        ui,
+                        revision,
+                        true,
+                        true,
+                        |_| {},
+                        |control, response| match control {
+                            FormControl::Keyword => field = Some(response.id),
+                            FormControl::Save => save_position = response.rect.center(),
                         },
                     );
-                output.textures_delta.clear();
-                action
-            };
+                },
+            );
+            output.textures_delta.clear();
+            action
+        };
         assert!(run(9, vec![], None, false).is_none());
         assert!(run(9, vec![Event::Text("水花".into())], None, true).is_none());
         assert!(run(9, vec![], Some(true), false).is_none());

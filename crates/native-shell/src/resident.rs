@@ -134,6 +134,23 @@ impl Drop for Frame {
     }
 }
 
+// Only the picker test uses this sink. The timed room renderer drives its
+// own writer and must never share a consumer with the preview measurement.
+static PREVIEW_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+async fn consume_preview(writer: AudioWriter) {
+    let mut clock = tokio::time::interval(Duration::from_millis(10));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        clock.tick().await;
+        let mut block = [0.; 240];
+        writer.fill_fixture_output(&mut block);
+        let n = block.iter().filter(|v| v.abs() > 0.001).count() as u64;
+        PREVIEW_SAMPLES.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
 struct Pcm(AudioWriter);
 #[async_trait::async_trait]
 impl JobExecutor for Pcm {
@@ -307,6 +324,7 @@ struct Command {
     rank_fixture: Option<bool>,
     owner_live: Option<bool>,
     owner_report: bool,
+    audio_report: bool,
     reset: bool,
     dump: bool,
     // Relative milliseconds, burst size, PCM duration in milliseconds.
@@ -394,6 +412,14 @@ pub(crate) fn open(
     let (dials, rx) = tokio::sync::mpsc::unbounded_channel::<FixtureDial>();
     let rank_peer = dials.downgrade();
     let weak = Arc::downgrade(&profile);
+    #[cfg(windows)]
+    let writer = if crate::sound_file::resident_audio_path()?.is_some() {
+        let sink = AudioWriter::memory_fixture(24000, 4096);
+        rt.spawn(consume_preview(sink.clone()));
+        sink
+    } else {
+        writer
+    };
     let bridge = Bridge::memory_worker(
         ctx.clone(),
         cleanup,
@@ -479,6 +505,9 @@ fn drive(
         let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"ui":ui_read,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
         if cmd.dump {
             result["samples"] = json!(counters);
+        }
+        if cmd.audio_report {
+            result["nonzero_samples"] = json!(PREVIEW_SAMPLES.load(Ordering::Relaxed));
         }
         if cmd.owner_report {
             result["owner"] = json!({"reads":OWNER_READS.load(Ordering::Acquire),

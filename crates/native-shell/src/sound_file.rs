@@ -10,6 +10,10 @@ pub fn choose_reference(frame: &eframe::Frame) -> Result<Option<PathBuf>, String
 }
 
 pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
+    #[cfg(all(windows, feature = "qa-resident"))]
+    if let Some(path) = resident_audio_path()? {
+        return Ok(Some(path));
+    }
     choose_path(
         frame,
         "Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a)\0*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a\0\0",
@@ -32,7 +36,15 @@ pub fn save_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
 /// caller cannot choose a filename or redirect it away from that process's
 /// isolated, newly seeded profile. Any invalid opt-in fails without a dialog.
 #[cfg(all(windows, feature = "qa-resident"))]
-fn resident_backup_path() -> Result<Option<PathBuf>, String> {
+pub(crate) fn resident_audio_path() -> Result<Option<PathBuf>, String> {
+    resident_picker_path(
+        "DV_QA_AUDIO_RESIDENT_ROOT_V1",
+        "Silver moon over the lake · 漂浮在星河里的小水滴.wav",
+    )
+}
+
+#[cfg(all(windows, feature = "qa-resident"))]
+fn resident_picker_path(gate: &str, file_name: &str) -> Result<Option<PathBuf>, String> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -40,10 +52,10 @@ fn resident_backup_path() -> Result<Option<PathBuf>, String> {
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--qa-resident")) {
         return Ok(None);
     }
-    let Some(opt_in) = std::env::var_os("DV_QA_BACKUP_RESIDENT_ROOT_V1") else {
+    let Some(opt_in) = std::env::var_os(gate) else {
         return Ok(None);
     };
-    let invalid = "无效的隔离备份测试路径";
+    let invalid = "无效的隔离测试文件路径";
     let root = PathBuf::from(args.next().ok_or(invalid)?);
     if args.next().is_some() || !root.is_absolute() || root.as_os_str() != opt_in.as_os_str() {
         return Err(invalid.into());
@@ -52,7 +64,7 @@ fn resident_backup_path() -> Result<Option<PathBuf>, String> {
     if !dir.is_dir() || dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(invalid.into());
     }
-    let file = root.join("qa-backup-roundtrip.json");
+    let file = root.join(file_name);
     match file.symlink_metadata() {
         Ok(meta)
             if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
@@ -74,7 +86,10 @@ fn file_dialog(frame: &eframe::Frame, filter: &str, save: bool) -> Result<Option
 
         let backup = filter == BACKUP_FILTER;
         #[cfg(feature = "qa-resident")]
-        if backup && let Some(path) = resident_backup_path()? {
+        if backup
+            && let Some(path) =
+                resident_picker_path("DV_QA_BACKUP_RESIDENT_ROOT_V1", "qa-backup-roundtrip.json")?
+        {
             return Ok(Some(path));
         }
         let handle = frame

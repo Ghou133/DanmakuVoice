@@ -2257,7 +2257,11 @@ impl Bridge {
         if self.pending {
             return;
         }
-        self.queue_change(match edit.into() {
+        let edit = edit.into();
+        if matches!(edit, RulePaneAction::Sound(_)) {
+            self.audition_result = None;
+        }
+        self.queue_change(match edit {
             RulePaneAction::Edit(e) => Command::Rules(RuleChange::Panel(e)),
             RulePaneAction::Sample(r) => Command::RuleSample(r),
             RulePaneAction::Sound(SoundAction::Audition(request)) => {
@@ -2265,7 +2269,6 @@ impl Bridge {
                 self.queue_change(Command::Audition(request, cancel.clone()));
                 if self.pending {
                     self.audition_cancel = Some(cancel);
-                    self.audition_result = None;
                 }
                 return;
             }

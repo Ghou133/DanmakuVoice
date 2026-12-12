@@ -503,12 +503,28 @@ impl App {
                                         cancel.cancel();
                                     }
                                 } else if let Some(result) = &b.audition_result {
-                                    match result {
+                                    let ink = crate::settings_ui::Ink::new(ui);
+                                    let (text, tint) = match result {
                                         Ok(()) => {
-                                            ui.label(tr("试听完成", "Sound preview finished"))
+                                            (tr("试听完成", "Sound preview finished"), ink.live)
                                         }
-                                        Err(err) => ui.label(err),
+                                        Err(err) if err == "试听已取消 / Preview cancelled" => {
+                                            (tr("已停止试听", "Preview stopped"), ink.secondary)
+                                        }
+                                        Err(err) => (err.as_str(), ink.rose),
                                     };
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(text).color(tint).size(13.),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(text);
+                                } else {
+                                    ui.label(crate::settings_ui::section_text(
+                                        ui,
+                                        tr("触发规则", "Triggers"),
+                                    ));
                                 }
                             })
                     })
