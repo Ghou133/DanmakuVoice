@@ -1,5 +1,13 @@
 # 唯一进度记录
 
+## 2026-12-13 · 原生来源一键添加与采集修正
+
+证据根沿用 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。只连接本次启动的回环测试端，不连接真实 OBS。
+
+- `6b92725`、`e8f7c79`、`7356dfb` 打通普通设置和预览的一键添加。原生窗按需打开，使用本机已保存的连接，在当前节目场景核对目标、创建或复用来源。高级选项仍保留网页来源。测试记录 `obs-attach-eng1.log`、`obs-attach-desk2.log`、`obs-attach-ui1.log`。最初控件类型及指针比较问题留在 `art/add-scene1`、`art/add-scene2`，修正后见 `art/add-scene3`、`art/add-scene4`。
+- 显示环境变化后复现原生窗空白，旧二进制与初步性能对照两端均能重现。见 `art/obs-attach-prior2`、`art/obs-attach-man13*`、`art/gvis3-base`。GL 有画面，Windows 采集为全透明白色。未用 PrintWindow、改变显卡设置或让主播看到叠加层来绕过。原初测 `perf/matrix13` 不作为透明窗开启时的交付性能。
+- `1b7a73a` 提交真实预乘画面后才报告就绪。开发构建 `art/layer2-accept` 三项均通过，含宽窄窗真实点击、模拟 OBS、普通弹幕和醒目留言出画与过期。Win32 采集 `art/layer-first-rel` 由干净导出 x64 MSVC Release（qa-resident）运行。主窗、重新开启、最小化及托盘的 1920×1080 采集帧均有 24 万以上半透明像素，预乘错误为零。还需重测成本、普通成品 ZIP 和独立重建。本人试用真实 OBS 步骤见[采集窗](docs/NATIVE-CAPTURE-WINDOW.md)。
+
 ## 2026-12-13 · 恢复后，草稿焦点、湖底输入与小控件
 
 用户允许继续实窗测量。分支 `next/native-rust`，原始工作树 `main@ff2747b` 仍只读。证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。不触碰真实账号、直播、音频设备、OBS、游戏、系统设置或安装版。
