@@ -298,6 +298,7 @@ pub struct OverlayPane {
 
 #[derive(Default)]
 struct CanvasEdit {
+    english: bool,
     landscape: Option<(f32, egui::TextureHandle)>,
     gesture: Option<Gesture>,
     text: Option<(bool, String)>,
@@ -504,6 +505,7 @@ impl OverlayPane {
                 }
                 // The binding row and its margins reserve 68 points above the canvas.
                 ui.add_space((binding_top + binding_space - ui.next_widget_position().y).max(0.));
+                self.canvas_edit.english = view.english;
                 placement_editor(
                     ui,
                     draft,
@@ -835,7 +837,7 @@ fn preview_footer(
         Align2::LEFT_CENTER,
         tr(
             "拖动摆放，拖右下角缩放，靠近四角会自动贴合",
-            "Drag to position; resize from the lower-right corner; snap near any corner",
+            "Drag to move or snap. Resize from the lower right.",
         ),
         FontId::proportional(12.),
         palette.dim,
@@ -1112,13 +1114,21 @@ fn light_words(
     }
 }
 
+fn scale_grip(stage: Rect, block: Rect) -> Rect {
+    // The handle belongs to the editor, so its hit area must stay inside
+    // the canvas even when the source is snapped to the lower right.
+    let side = stage.width().min(stage.height()).min(24.);
+    let inset = stage.shrink(side * 0.5);
+    Rect::from_center_size(inset.clamp(block.max + vec2(8., 8.)), vec2(side, side))
+}
+
 fn paint_artwork(
     ui: &mut egui::Ui,
     draft: &mut OverlaySettings,
     feed: &PreviewFeed,
     stage: Rect,
     ratio: f32,
-    edit: Option<&mut CanvasEdit>,
+    mut edit: Option<&mut CanvasEdit>,
 ) {
     if !stage.is_positive() || !ratio.is_finite() || ratio <= 0. {
         return;
@@ -1202,6 +1212,26 @@ fn paint_artwork(
         origin + egui::vec2(draft.offset_x as f32, draft.offset_y as f32) * ratio,
         size,
     );
+    if let Some(edit) = edit.as_deref_mut()
+        && !stage.intersects(block)
+        && edit.gesture.is_none()
+    {
+        let label = if edit.english {
+            "Bring overlay back into view"
+        } else {
+            "让叠加层回到画面"
+        };
+        let space = Rect::from_center_size(stage.center(), vec2(stage.width().min(224.), 36.));
+        if ui
+            .put(space, egui::Button::new(label).corner_radius(18.))
+            .clicked()
+        {
+            draft.offset_x = 0;
+            draft.offset_y = 0;
+            edit.placement_due = Some(0.);
+        }
+        return;
+    }
     let controls = edit.map(|edit| {
         if edit
             .gesture
@@ -1242,14 +1272,42 @@ fn paint_artwork(
             ui.id().with("overlay-block"),
             egui::Sense::click_and_drag(),
         );
-        let handle = Rect::from_center_size(block.max + vec2(8., 8.), vec2(20., 20.));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                if edit.english {
+                    "Move overlay"
+                } else {
+                    "移动叠加层"
+                },
+            )
+        });
+        let handle = scale_grip(stage, block);
         let resize = ui
             .interact(
-                stage.intersect(handle),
+                handle,
                 ui.id().with("overlay-scale"),
                 egui::Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        let label = if edit.english {
+            "Overlay scale"
+        } else {
+            "叠加层缩放"
+        };
+        let percent = (draft.scale * 100.).round();
+        resize.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), percent.into(), label));
+        resize.ctx.accesskit_node_builder(resize.id, |n| {
+            n.set_min_numeric_value(50.);
+            n.set_max_numeric_value(200.);
+            n.set_numeric_value_step(5.);
+            n.set_description(if edit.english {
+                "Drag or use arrow keys"
+            } else {
+                "拖动或按方向键调整"
+            });
+        });
         if ui.input(|i| i.pointer.primary_pressed()) {
             if resize.is_pointer_button_down_on() {
                 resize.request_focus();
@@ -1512,8 +1570,39 @@ fn paint_artwork(
     let Some((edit, response, resize, handle)) = controls else {
         return;
     };
-    painter.circle_filled(handle.center(), 10., Color32::from_white_alpha(41));
-    painter.circle_filled(handle.center(), 6., Color32::WHITE);
+    let center = handle.center();
+    let hot = resize.dragged() || resize.hovered() || resize.has_focus();
+    let accent = if hot { pink } else { Color32::WHITE };
+    painter.circle_filled(
+        center,
+        10.,
+        accent.gamma_multiply(if hot { 0.30 } else { 0.16 }),
+    );
+    painter.circle_filled(center, 7., accent);
+    let grip_ink = Color32::from_rgb(54, 42, 72);
+    for (a, b) in [((-3., 1.), (1., -3.)), ((-1., 3.), (3., -1.))] {
+        painter.line_segment(
+            [center + vec2(a.0, a.1), center + vec2(b.0, b.1)],
+            Stroke::new(1.2, grip_ink),
+        );
+    }
+    if hot && stage.width() >= 48. && stage.height() >= 24. {
+        let value = format!("{:.0}%", draft.scale * 100.);
+        let badge = Rect::from_center_size(
+            stage
+                .shrink2(vec2(24., 12.))
+                .clamp(center + vec2(-2., -26.)),
+            vec2(46., 22.),
+        );
+        painter.rect_filled(badge, 11., grip_ink);
+        painter.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            value,
+            FontId::proportional(12.),
+            Color32::WHITE,
+        );
+    }
     if let Some(title) = begin {
         edit.text = Some((
             title,
@@ -1677,7 +1766,7 @@ fn paint_artwork(
             block,
             scale: draft.scale,
             right: at_right,
-            resizing: handle.contains(point),
+            resizing: resize.is_pointer_button_down_on(),
             moved: false,
         });
     }
@@ -1773,6 +1862,71 @@ pub(crate) fn install_preview_test_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_grip_is_fully_visible_and_draggable_in_every_corner() {
+        for (width, height) in [(320., 180.), (600., 337.5), (154., 270.)] {
+            for corner in [
+                OverlayCorner::TopLeft,
+                OverlayCorner::TopRight,
+                OverlayCorner::BottomLeft,
+                OverlayCorner::BottomRight,
+            ] {
+                let ctx = egui::Context::default();
+                install_preview_test_fonts(&ctx);
+                let stage = Rect::from_min_size(pos2(30., 40.), vec2(width, height));
+                let mut draft = OverlaySettings {
+                    corner,
+                    ..Default::default()
+                };
+                let initial = draft.scale;
+                let mut edit = CanvasEdit::default();
+                let feed = PreviewFeed::default();
+                let mut paint = |events| {
+                    let mut handle = None;
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            paint_artwork(
+                                ui,
+                                &mut draft,
+                                &feed,
+                                stage,
+                                width / 1920.,
+                                Some(&mut edit),
+                            );
+                            handle = ctx.read_response(ui.id().with("overlay-scale"));
+                        },
+                    );
+                    out.textures_delta.clear();
+                    let hit = handle.expect("visible resize control");
+                    assert!(stage.contains_rect(hit.rect));
+                    assert_eq!(hit.interact_rect.size(), vec2(24., 24.));
+                    hit
+                };
+                let hit = paint(vec![]);
+                let from = hit.rect.center() + vec2(10., 9.);
+                let to = from - vec2(17., 7.);
+                let press = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                assert!(
+                    paint(vec![egui::Event::PointerMoved(from), press(from, true)])
+                        .is_pointer_button_down_on()
+                );
+                paint(vec![egui::Event::PointerMoved(to)]);
+                paint(vec![press(to, false)]);
+                assert!(draft.scale < initial, "corner {corner:?}, width {width}");
+                assert_eq!(edit.placement_due, Some(0.));
+            }
+        }
+    }
 
     #[test]
     fn configured_offline_preview_stays_narrow_on_setup_errors() {

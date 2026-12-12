@@ -10,6 +10,53 @@ function Get-Level([string]$label) {
     Write-LakeTrace 'read' @{name=$label;percent=$v}
     return $v
 }
+function Test-ScaleGrip {
+    # Centre the project window on its monitor for a sustained capture.
+    # Do not move the physical cursor or inject global desktop input.
+    Assert-LakeHandle $h
+    Add-Type -AssemblyName System.Windows.Forms
+    $area=[Windows.Forms.Screen]::FromHandle($h).WorkingArea
+    $c=[LakeWin]::Client($h)
+    $left=$area.Left+[int](($area.Width-$c.w)/2)
+    $top=$area.Top+[int](($area.Height-$c.h)/2)
+    if(![LakeWin]::SetWindowPos($h,0,$left,$top,0,0,0x15)){throw 'Cannot place preview'}
+    Start-Sleep -Milliseconds 300
+    $c=[LakeWin]::Client($h)
+    $scale=[LakeWin]::GetDpiForWindow($h)/96
+    $slider=Find-LakeNode '叠加层缩放' Slider
+    $rect=$slider.Current.BoundingRectangle
+    if ($slider.Current.IsOffscreen -or [math]::Abs($rect.Width-24*$scale) -gt 1 -or
+        [math]::Abs($rect.Height-24*$scale) -gt 1 -or $rect.Left -lt $c.x -or
+        $rect.Top -lt $c.y -or $rect.Right -gt $c.x+$c.w -or $rect.Bottom -gt $c.y+$c.h) {
+        throw "Incomplete resize handle $rect"
+    }
+    $before=Get-Level '叠加层缩放'
+    $x=[int]($rect.Right-$c.x-3*$scale)
+    $y=[int]($rect.Bottom-$c.y-3*$scale)
+    $from=($y -shl 16) -bor $x
+    $to=([int]($y-10*$scale) -shl 16) -bor [int]($x-26*$scale)
+    Write-LakeTrace 'corner-scale' @{x=$x;y=$y;dpiScale=$scale;rect=$rect.ToString();from=$from;to=$to}
+    Send-LakeMessage 0x200 0 $from
+    Send-LakeMessage 0x201 1 $from
+    Start-Sleep -Milliseconds 125
+    Send-LakeMessage 0x200 1 $to
+    Start-Sleep -Milliseconds 145
+    Send-LakeMessage 0x202 0 $to
+    Start-Sleep -Milliseconds 700
+    $dragged=Get-Level '叠加层缩放'
+    if($dragged -ge $before -or $dragged -lt 50){throw "Corner drag did not shrink the source $before -> $dragged"}
+    Invoke-LakeClick '叠加层缩放' Slider
+    Send-LakeKey 39 700
+    $nudged=Get-Level '叠加层缩放'
+    if($nudged -ne $dragged+5){throw "Right key did not increase scale by 5 points $dragged -> $nudged"}
+    Save-LakePage resized
+    python -I -B -c "import json,sys,pathlib,sqlite3
+with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as c:
+    d=json.loads(c.execute('select json from settings where key=?',('overlay',)).fetchone()[0])
+    if d['corner']!='bottom_right' or d['enabled'] or round(d['scale']*100)!=int(sys.argv[2]): raise ValueError('placement mismatch')
+" $database $nudged
+    if($LASTEXITCODE){throw 'Grip change was not saved to SQLite'}
+}
 function Show-OverlayWebSwitch {
     # On a long drawer Windows may deliver a wheel notch to the nested preview
     # or its parent. Require a real, fully visible checkbox before clicking it.
@@ -68,6 +115,7 @@ function Show-OverlayWebSwitch {
     Save-LakePage connection
     Invoke-LakeClick '高级'
     Save-LakePage advanced
+    if(Get-LakeEntries|Where-Object name -ceq '清除已保存的 OBS 密码'){throw 'No saved password in this fresh profile'}
     Invoke-LakeClick '自动启动 OBS' CheckBox -Fraction 0.9
     Invoke-LakeClick '关闭设置'
     Save-LakePage leave
@@ -103,4 +151,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
     Invoke-LakeClick '高级'
     Save-LakePage more
     if((Get-LakeEntries|Where-Object name -ceq '自动启动 OBS').checked -cne 'On'){throw 'Changed connection settings on discard'}
+    Invoke-LakeClick '返回设置'
+    Invoke-LakeClick '调整画面'
+    Test-ScaleGrip
 }
