@@ -1,0 +1,110 @@
+#requires -Version 7.0
+# The normal run injects 60,000 messages across six 10k-message rooms, using
+# the real controls to open settings and toggle the capture between phases.
+# Only the qa-resident build accepts this isolated, in-memory PCM workload.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$Quick,
+    [ValidateRange(1,12)][int]$Cycles=6
+)
+$ErrorActionPreference='Stop'
+$testFolder=$PSScriptRoot
+& "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
+    . "$testFolder\resident.ps1"
+    . "$testFolder\resident-sampling.ps1"
+    $bursts=if($Quick){4}else{250}
+    $loops=if($Quick){2}else{$Cycles}
+    $seconds=if($Quick){4}else{151}
+    $rest=if($Quick){3}else{12}
+    $events=[Collections.Generic.List[object]]::new()
+    for($i=0;$i -lt $bursts;$i++){
+        $events.Add(@((150+600*$i),10,40))
+    }
+    $timeline=$events.ToArray()
+    $expected=10*$bursts
+    [IO.File]::WriteAllText("$run\events.json",(ConvertTo-Json -InputObject $timeline -Depth 4 -Compress))
+    $sha=(Get-FileHash "$run\events.json").Hash
+    $total=0
+    $started=[Diagnostics.Stopwatch]::StartNew()
+    $sampler=Start-ResidentSampler (180+$loops*($seconds*4+155))
+    function Save-RoomMark([string]$Mark,[int]$Count){
+        $phase="$Mark-$Count"
+        Set-ResidentPhase $phase
+        Start-Sleep -Seconds $rest
+        $now=Send-ResidentCommand
+        $s=Get-ResidentState
+        if(!$s.main.foreground -or $s.overlay -or $now.live.history.messages -ne $Count -or
+           $now.pending -or $now.playing -or $now.busy -or $now.old_open -or $now.live.overlay -or
+           $now.live.room -ne $room -or !$now.live.running -or $sampler.p.HasExited){
+            throw "Unexpected room at $phase. See $($now.id).json"
+        }
+        $p.Refresh()
+        $result=[ordered]@{phase=$phase;total=$total;messages=$Count;room=$room;id=$now.id;seconds=$started.Elapsed.TotalSeconds;handles=$p.HandleCount;commit=$p.PrivateMemorySize64;windows=$s}
+        Write-LakeTrace 'checkpoint' $result
+        Set-ResidentPhase 'between'
+    }
+    try{
+        Connect-ResidentRoom
+        $room=77
+        # Exercise creation/destruction before recording the empty-room plateau.
+        Set-ResidentOverlay $true
+        Set-ResidentOverlay $false
+        Save-RoomMark 'start' 0
+        foreach($cycle in 1..$loops){
+            $on=$false
+            $count=0
+            foreach($stage in 'min-off','tray-on','min-on','tray-off'){
+                $state,$display=$stage -split '-'
+                $name="room$cycle-$stage"
+                if(($display -eq 'on') -ne $on){
+                    $on=!$on
+                    Set-ResidentOverlay $on
+                }
+                if($state -eq 'tray'){Send-LakeTray 3}else{[void][LakeWin]::ShowWindow($h,6)}
+                Start-Sleep -Milliseconds 700
+                $s=Get-ResidentState
+                Write-LakeTrace 'soak-begin' @{name=$name;expected=$expected;sha256=$sha;state=$s}
+                $p.Refresh()
+                $cpu=$p.TotalProcessorTime.TotalSeconds
+                $clock=[Diagnostics.Stopwatch]::StartNew()
+                $before=Send-ResidentCommand @{reset=$true;timeline=$timeline}
+                Set-ResidentPhase $name
+                $states=[Collections.Generic.List[object]]::new()
+                $states.Add($s)
+                do{
+                    Start-Sleep -Milliseconds 500
+                    $states.Add((Get-ResidentState))
+                }until($clock.Elapsed.TotalSeconds -ge $seconds)
+                Set-ResidentPhase 'between'
+                $p.Refresh()
+                $consumed=$p.TotalProcessorTime.TotalSeconds-$cpu
+                $elapsed=$clock.Elapsed.TotalSeconds
+                $after=Send-ResidentCommand @{dump=$true}
+                $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
+                $wrong=@($states|Where-Object {$_.main.foreground -or $_.main.iconic -ne ($state -eq 'min') -or
+                    $_.main.visible -eq ($state -eq 'tray') -or [bool]$_.overlay -ne $on -or
+                    ($on -and (!$_.overlay.visible -or $_.overlay.iconic -or $_.overlay.foreground))}).Count
+                $summary=[ordered]@{name=$name;before=$before.id;after=$after.id;seconds=$elapsed;wrong=$wrong;rootCpu=100*$consumed/$elapsed;expected=$expected;feed=($after.live.feed_wakes-$before.live.feed_wakes);logic=$after.samples.logic;projections=$after.samples.projections;root=$after.samples.root.Count;child=$after.samples.child.Count;pcm=$after.samples.pcm.Count;peak=$after.samples.peak_pending}
+                Write-LakeTrace 'soak-load' $summary
+                $summary | ConvertTo-Json -Compress
+                Assert-ResidentCounts $before $after $expected
+                $total+=$expected
+                $count+=$expected
+                if($wrong -or $after.live.history.messages -ne $count -or $after.live.overlay -ne $on -or ($on -and !$summary.child)){
+                    throw "State mismatch for $name"
+                }
+                Restore-ResidentLake $name $state
+            }
+            Save-RoomMark "full$cycle" $count
+            $room=155-$room
+            Switch-ResidentRoom $room
+            Save-RoomMark "clean$cycle" 0
+        }
+        if(!$Quick -and $Cycles -ge 6 -and ($started.Elapsed.TotalSeconds -lt 3600 -or $total -ne 10000*$Cycles)){
+            throw 'Short workload'
+        }
+        Write-LakeTrace 'soak-complete' @{seconds=$started.Elapsed.TotalSeconds;messages=$total;quick=[bool]$Quick}
+    }finally{Stop-ResidentSampler}
+}
