@@ -1,5 +1,17 @@
 # 唯一进度记录
 
+## 2026-12-13 · 显示恢复与晨雾文字
+
+证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。前一阶段空图保留。以下尚非成品 ZIP 的验收。
+
+- 首次长测 `perf/soak60` 第二个房间的末段 303 次检查有 200 次失去对照窗前台，弹幕姬仍在托盘、无透明窗。已送入 20,000 条，全部有内存首段 PCM。该轮失败，不拼接后续测试。约同时显示环境变化，未判定具体原因。
+- 环境恢复后，`art/screen-aftersoak1.log` 的测试色块和 `art/main-after1` 的四页 GDI、WGC 均可见。`art/cap-pilot2` 的 60 张主窗图片通过像素检查，8 项窗口操作通过。`review/capture-recovered.html` 可核对 16 组透明窗、5 次位置、9 段动画和两种尺寸的回环 OBS 场景操作。保留失败的 `cap-pilot1`。未安装、启动或连接 OBS。
+- `review/design.html` 36 张、`review/tasks.html` 58 张、`review/density.html` 176 张主窗图复核无空白，见 `qa/images-baseline1.json`。图片检查仅拦截空白，任务细节另见报告。
+- 首轮同数据定时窗口 `review/lake-before.html`，两版 8 组共 64 张、另附下潜与上浮序列。晨雾的历史入口沿用天空文字颜色，与原版水面文字不符。回归用例先在 `mist-ink-red.log` 复现。修复 `d9e7d91` 后 `mist-ink-1.log` 19 项通过，`lint-mist-ink-1.log` 严格 Clippy 通过。配色按文字所在位置区分天空和水面，沿用已存在的晨雾水下色，不动湖面着色器、动画或布局。见 `art/mist-lettering.png`。
+- `4d81ccc` 补普通空档案成对采样。6 项短测 `perf/i14t1-*`、`perf/i15t1` 验证脚本，当前端为测试构建，不能用来估算收益。`d5fe542` 的前台渲染试跑 `perf/comp14-pilot1` 读取到 3024 × 1900、120 Hz，和早前 3840 × 2160、60 Hz 只在 DPI 上相同。`36e596d` 增加测量时当前显示模式核对。自动发现无法识别带连字符的文件名，`mode15-check1.log` 为 0 项。逐个运行的 `mode15-check2.log`、`mode15-check3.log` 各 18 项通过。快速流程 `perf/soak15q` 8 段、320 条完结，非正式采样。
+- 重新冻结本地测量对照 `711c1ab` 与 `d9e7d91`，两侧相对各自前一版的 crates 差异 patch-id 均为 `edec8c0ea828f3dd8d9253ab36cd31f063dd7f77`。参见 `qa/before-v15.patch`、`log-pair-a15.log`、`log-pair-b15.log` 及两目录中的散列。两者来自干净源码独立构建，A 为测量专用版本，恢复优化前开销。产品代码和测量用接口分开。
+- 修复后两侧从相应提交重新构建固定数据副本。`sync/same15-a`、`sync/same15-b` 的中英文、晨雾与夜幕、1040 × 740 与 780 × 580 全部完成。共 64 张项目窗口静帧，另有下潜与上浮序列。`review/lake.html` 可核对全部 381 张图片和原始时间戳，`qa/images-same15.json` 未发现空图。系统 192 DPI，不将缩放模拟当作其它实机 DPI。
+
 ## 2026-12-13 · 透明窗传输、时序和同功能对照
 
 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。以下均是自有测试窗口与合成输入。无 OBS、声卡、游戏、直播或凭据。回环 OBS 只在测试脚本，产品不连接模拟服务。
