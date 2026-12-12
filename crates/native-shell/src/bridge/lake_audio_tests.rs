@@ -436,7 +436,7 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
     // Pick the Preview button on the same row as the nondefault voice.
     let labels = lake.frame(vec![]);
     let y = labels.iter().find(|(s, _)| s == "second").unwrap().1.y;
-    let panel = crate::voices::picker_rect(lake.ctx.content_rect(), 2, false);
+    let panel = crate::voices::picker_rect(lake.ctx.content_rect(), 2, false, false);
     let pos = pos2(panel.right() - 40., y);
     lake.frame(vec![Event::PointerMoved(pos)]);
     lake.click(pos);

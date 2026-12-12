@@ -997,7 +997,7 @@ mod receive_authority_tests {
             // Exercise the normal room projection with a callback-sized memory sink.
             let writer = danmakuvoice_engine::audio::AudioWriter::memory_fixture(1000, 128);
             writer.activate(job_id);
-            let speaking = updates.frame_with_output(|_| Some(writer.progress_reader()));
+            let speaking = updates.frame_with_output(false, |_| Some(writer.progress_reader()));
             assert_eq!(speaking.featured(), Some(&first));
             assert!(speaking.caption_speaking());
             assert_eq!(speaking.caption_fraction(), None);

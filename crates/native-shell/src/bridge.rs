@@ -191,24 +191,39 @@ enum Command {
     Setting(PreviewAction),
     History(crate::history::HistoryRead),
 }
+#[derive(Clone, Copy)]
+pub(crate) struct RoomDisplay {
+    pub visible: bool,
+    pub picker: bool,
+}
+
+impl Default for RoomDisplay {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            picker: false,
+        }
+    }
+}
+
 async fn forward_room_updates(
     mut updates: danmakuvoice::NativeRoomUpdates,
     tx: tokio::sync::watch::Sender<Arc<danmakuvoice::NativeRoomFrame>>,
     mut observer: Option<danmakuvoice::AudienceFeed>,
-    mut visible: tokio::sync::watch::Receiver<bool>,
+    mut display: tokio::sync::watch::Receiver<RoomDisplay>,
     wake: eframe::egui::Context,
 ) {
     loop {
         // Only the presentation snapshot is replaceable. The independent
         // ingress, history, audience, speech and overlay streams stay live.
         // Stop polling their watches while hidden, including during bursts.
-        let painting = *visible.borrow();
+        let painting = display.borrow().visible;
         tokio::select! {
             biased;
             _ = tx.closed() => break,
-            change = visible.changed() => {
+            change = display.changed() => {
                 if change.is_err() { break; }
-                if !*visible.borrow_and_update() { continue; }
+                if !display.borrow_and_update().visible { continue; }
                 // Read current history and audio position once on restore,
                 // including a disconnect that happened while we were away.
             }
@@ -223,7 +238,7 @@ async fn forward_room_updates(
             }
         }
 
-        let frame = updates.frame();
+        let frame = updates.frame_for_picker(display.borrow().picker);
         #[cfg(feature = "qa-resident")]
         crate::resident::projected(&frame);
         let running = frame.running;
@@ -314,7 +329,9 @@ enum RuleReceipt {
 }
 
 pub struct Bridge {
-    pub(crate) root_visible: Option<tokio::sync::watch::Sender<bool>>,
+    pub(crate) root_visible: Option<tokio::sync::watch::Sender<RoomDisplay>>,
+    picker_requested: bool,
+    pub(crate) picker_queue: bool,
     output_source: Arc<std::sync::OnceLock<danmakuvoice::preview_obs::NativeOverlaySource>>,
     pub version_row: crate::version_row::VersionRow,
     pub fish: Option<crate::fish_form::Form>,
@@ -585,7 +602,7 @@ impl Bridge {
         let changed = account_changed.clone();
         let output_source = Arc::new(std::sync::OnceLock::new());
         let output_handle = output_source.clone();
-        let (root_visible, visibility) = tokio::sync::watch::channel(true);
+        let (root_visible, visibility) = tokio::sync::watch::channel(RoomDisplay::default());
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -1116,6 +1133,8 @@ impl Bridge {
             overlay_pane: Default::default(),
             output_source: Default::default(),
             root_visible: None,
+            picker_requested: false,
+            picker_queue: false,
             obs_reply: None,
             diagnostics: Default::default(),
             restore_reply: None,
@@ -1147,6 +1166,7 @@ impl Bridge {
         }
     }
     fn subscribe_room(&mut self, mut room: RoomSubscription) {
+        self.picker_queue = false;
         self.room = Some(room.frames.borrow_and_update().clone());
         self.room_frames = Some(room.frames);
         self.audience = room.audience;
@@ -1181,6 +1201,18 @@ impl Bridge {
             self.queue_change(Command::Refresh);
         }
     }
+    pub(crate) fn show_picker_queue(&mut self, open: bool) {
+        if self.picker_requested != open {
+            self.picker_requested = open;
+            if open {
+                self.picker_queue = false;
+            }
+            if let Some(tx) = &self.root_visible {
+                tx.send_modify(|display| display.picker = open);
+            }
+        }
+    }
+
     pub(crate) fn refresh_room(&mut self) {
         if let Some(rx) = &mut self.room_frames
             && rx.borrow().has_changed()

@@ -65,6 +65,15 @@ impl NativeRoomSession {
     }
 }
 
+/// Display data only, with the source text separate from the frozen speech
+/// template. No settings, provider details or audio plans leave the scheduler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeUpcomingSpeech {
+    pub viewer: String,
+    pub message: String,
+    pub spoken: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeRoomFrame {
     pub session: NativeRoomSession,
@@ -77,6 +86,7 @@ pub struct NativeRoomFrame {
     emote_urls: std::collections::HashMap<String, String>,
     speaking: Option<LiveEvent>,
     reading_text: Option<String>,
+    pub pending_live: Vec<NativeUpcomingSpeech>,
     clock: Option<(u64, danmakuvoice_engine::audio::AudioProgressReader)>,
 }
 
@@ -93,6 +103,7 @@ impl NativeRoomFrame {
             && self.latest == other.latest
             && self.speaking == other.speaking
             && self.reading_text == other.reading_text
+            && self.pending_live == other.pending_live
             && self.emote_urls == other.emote_urls
             && self.recent_history.len() == other.recent_history.len()
             && self
@@ -195,19 +206,38 @@ impl NativeRoomUpdates {
     }
 
     pub fn frame(&mut self) -> NativeRoomFrame {
-        self.frame_with_output(Self::output_reader)
+        self.frame_for_picker(false)
+    }
+
+    pub fn frame_for_picker(&mut self, include_queue: bool) -> NativeRoomFrame {
+        self.frame_with_output(include_queue, Self::output_reader)
     }
 
     pub(super) fn frame_with_output(
         &mut self,
+        include_queue: bool,
         reader: impl FnOnce(&Self) -> Option<danmakuvoice_engine::audio::AudioProgressReader>,
     ) -> NativeRoomFrame {
         if self.queue.is_none() {
             self.queue = self.source.upgrade().and_then(|live| live.playback_state());
         }
         let live = self.rx.borrow_and_update();
+        let mut pending_live = Vec::new();
         let speaking = self.queue.as_mut().and_then(|queue| {
             let snapshot = queue.borrow_and_update();
+            if include_queue && live.running {
+                pending_live.extend(snapshot.pending.iter().filter_map(|job| {
+                    let event = &job.preview.event;
+                    if job.origin != JobOrigin::Live || Some(event.room_id) != live.room_id {
+                        return None;
+                    }
+                    Some(NativeUpcomingSpeech {
+                        viewer: event.user_name.clone(),
+                        message: event.message.clone(),
+                        spoken: job.preview.final_text.clone(),
+                    })
+                }));
+            }
             let job = snapshot.current.as_ref()?;
             let event = &job.preview.event;
             (live.running && job.origin == JobOrigin::Live && live.room_id == Some(event.room_id))
@@ -259,6 +289,7 @@ impl NativeRoomUpdates {
             account_uid: self.uid,
             speaking,
             reading_text,
+            pending_live,
             clock,
             running,
             status,
@@ -762,6 +793,69 @@ impl crate::OfflinePreview {
 #[cfg(test)]
 mod reading_marker_tests {
     use super::*;
+
+    #[test]
+    fn picker_only_projects_pending_live_speech_in_the_current_room() {
+        let make = |id, room, origin, text: &str| {
+            let event = LiveEvent::danmaku(room, Some(id), "小满", text);
+            let mut preview = RuleSet::default().preview(&event, &[], &[]).unwrap();
+            preview.final_text = format!("读作 {text}");
+            SpeechJob {
+                id,
+                origin,
+                preview,
+                prepared: None,
+            }
+        };
+        let (tx, rx) = watch::channel(LiveSnapshot {
+            running: true,
+            room_id: Some(77),
+            ..Default::default()
+        });
+        let (_speech, queue) = watch::channel(QueueSnapshot {
+            current: Some(make(1, 77, JobOrigin::Live, "开头")),
+            pending: vec![
+                make(2, 77, JobOrigin::Live, "第一句"),
+                make(3, 78, JobOrigin::Live, "别的房间"),
+                make(4, 77, JobOrigin::Audition, "试听"),
+                make(5, 77, JobOrigin::Live, "第二句"),
+            ],
+            ..Default::default()
+        });
+        let mut updates = NativeRoomUpdates {
+            #[cfg(feature = "qa-audio-output")]
+            memory_clock: None,
+            session: NativeRoomSession {
+                profile: uuid::Uuid::nil(),
+                generation: 1,
+            },
+            uid: 42,
+            rx,
+            history: Default::default(),
+            source: Default::default(),
+            app: Default::default(),
+            queue: Some(queue),
+        };
+        let closed = updates.frame();
+        assert_eq!(closed.now_reading(), Some(("小满", "读作 开头")));
+        assert!(closed.pending_live.is_empty());
+        let open = updates.frame_for_picker(true);
+        assert!(!closed.same_presentation(&open));
+        assert_eq!(
+            open.pending_live,
+            ["第一句", "第二句"].map(|text| NativeUpcomingSpeech {
+                viewer: "小满".into(),
+                message: text.into(),
+                spoken: format!("读作 {text}")
+            })
+        );
+        assert!(open.same_presentation(&updates.frame_for_picker(true)));
+        assert!(updates.frame().pending_live.is_empty());
+        tx.send_modify(|snapshot| snapshot.running = false);
+        let stopped = updates.frame_for_picker(true);
+        assert!(stopped.pending_live.is_empty());
+        assert_eq!(stopped.now_reading(), None);
+    }
 
     #[test]
     fn frame_keeps_first_emote_outside_the_peek_and_drops_expired_tokens() {

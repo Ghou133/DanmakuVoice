@@ -2566,14 +2566,18 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
             let amount = picker.opacity;
-            if !settings_open
-                && (picker_open || amount > 0.)
+            let picker_visible = !settings_open && (picker_open || amount > 0.);
+            if let Some(b) = &mut self.bridge {
+                b.show_picker_queue(picker_visible);
+            }
+            if picker_visible
                 && let Some(b) = &mut self.bridge
                 && let Some(v) = &b.view
             {
                 let feedback =
                     b.error.is_some() || b.lake_cancel.is_some() || b.lake_result.is_some();
-                let bounds = voices::picker_rect(r, v.voices.count(), feedback);
+                let live = b.room.as_deref().filter(|room| room.running);
+                let bounds = voices::picker_rect(r, v.voices.count(), feedback, live.is_some());
                 let panel = Rect::from_center_size(
                     bounds.center() + picker.shift,
                     bounds.size() * picker.scale,
@@ -2617,6 +2621,11 @@ impl eframe::App for App {
                 );
                 child.set_clip_rect(panel.shrink(12.).intersect(r));
                 drawer::style(&mut child, scene.night);
+                settings_ui::apply(&mut child);
+                child.spacing_mut().item_spacing.y = 4.;
+                if !active || self.reduced {
+                    child.style_mut().animation_time = 0.;
+                }
                 child.set_opacity(amount.clamp(0., 1.));
                 if !self.voice_open {
                     child.disable();
@@ -2631,10 +2640,14 @@ impl eframe::App for App {
                 voices::audition_status(&mut child, b, english);
                 let action = v.voices.picker(
                     &mut child,
-                    english,
-                    !b.pending && b.lake_cancel.is_none(),
-                    v.speech,
-                    v.revision,
+                    voices::VoiceListState {
+                        english,
+                        enabled: !b.pending && b.lake_cancel.is_none(),
+                        speech: v.speech,
+                        revision: v.revision,
+                    },
+                    live,
+                    &mut b.picker_queue,
                     !self.reduced && active && picker_open,
                 );
                 if self.voice_open {

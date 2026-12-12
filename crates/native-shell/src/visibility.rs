@@ -1,5 +1,6 @@
 //! Win32 notifies the root even when eframe no longer runs a UI pass.
 //! The output viewport has an independent lifetime and is never observed here.
+use crate::bridge::RoomDisplay;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::{
     Arc,
@@ -39,13 +40,13 @@ impl Resume {
 }
 
 struct Listener {
-    visible: Sender<bool>,
+    visible: Sender<RoomDisplay>,
     resume: Resume,
 }
 
-fn publish(root: &Sender<bool>, shown: bool, iconic: bool) {
+fn publish(root: &Sender<RoomDisplay>, shown: bool, iconic: bool) {
     let visible = shown && !iconic;
-    root.send_if_modified(|current| std::mem::replace(current, visible) != visible);
+    root.send_if_modified(|current| std::mem::replace(&mut current.visible, visible) != visible);
 }
 
 unsafe extern "system" fn changed(
@@ -86,7 +87,11 @@ unsafe extern "system" fn changed(
     }
 }
 
-pub(crate) fn attach(cc: &eframe::CreationContext<'_>, visible: Sender<bool>, resume: Resume) {
+pub(crate) fn attach(
+    cc: &eframe::CreationContext<'_>,
+    visible: Sender<RoomDisplay>,
+    resume: Resume,
+) {
     let Ok(handle) = cc.window_handle() else {
         return;
     };
@@ -115,17 +120,21 @@ pub(crate) fn attach(cc: &eframe::CreationContext<'_>, visible: Sender<bool>, re
 
 #[test]
 fn keep_painting_on_blur_and_publish_only_edges_across_tray_and_minimize() {
-    let (tx, mut rx) = tokio::sync::watch::channel(true);
+    let (tx, mut rx) = tokio::sync::watch::channel(RoomDisplay {
+        visible: true,
+        picker: true,
+    });
     publish(&tx, true, false);
     assert!(!rx.has_changed().unwrap());
     publish(&tx, true, true);
-    assert!(rx.has_changed().unwrap() && !*rx.borrow_and_update());
+    assert!(rx.has_changed().unwrap() && !rx.borrow_and_update().visible);
     publish(&tx, false, true);
     publish(&tx, false, false);
     assert!(!rx.has_changed().unwrap());
     publish(&tx, true, false);
-    assert!(rx.has_changed().unwrap() && *rx.borrow_and_update());
+    assert!(rx.has_changed().unwrap() && rx.borrow_and_update().visible);
     publish(&tx, false, false);
     publish(&tx, true, false);
-    assert!(rx.has_changed().unwrap() && *rx.borrow_and_update());
+    assert!(rx.has_changed().unwrap() && rx.borrow_and_update().visible);
+    assert!(rx.borrow().picker);
 }
