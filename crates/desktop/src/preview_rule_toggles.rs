@@ -3,7 +3,9 @@
 use super::OfflinePreview;
 pub mod gift_group;
 pub mod sample;
-pub use danmakuvoice_engine::rules::MAX_TEMPLATE_BYTES;
+pub use danmakuvoice_engine::rules::{
+    MAX_TEMPLATE_BYTES, RuleError as TemplateError, validate_template,
+};
 pub use gift_group::{GiftGroupEdit, GiftMergeSettings, RulePanelAction};
 use serde_json::{Value, json};
 
@@ -116,7 +118,7 @@ impl RulePanelEdit {
 
 /// Validate drafts with the live grammar, without opening a service or device.
 pub fn check_rule_template(text: &str) -> Result<(), String> {
-    danmakuvoice_engine::rules::validate_template(text).map_err(|e| e.to_string())
+    validate_template(text).map_err(|e| e.to_string())
 }
 
 // Compatibility entry points for clients of the original chat-only preview.

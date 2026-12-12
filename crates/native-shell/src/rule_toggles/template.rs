@@ -1,10 +1,12 @@
 use crate::settings_ui::Ink;
-use danmakuvoice::preview_rule_toggles::{MAX_TEMPLATE_BYTES, RuleTemplate, check_rule_template};
+use danmakuvoice::preview_rule_toggles::{
+    MAX_TEMPLATE_BYTES, RuleTemplate, TemplateError, validate_template,
+};
 use eframe::egui::{
     self, Response, Ui,
     text::{CCursor, CCursorRange},
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 const MAX_DRAFT_CHARS: usize = MAX_TEMPLATE_BYTES + 1;
 
@@ -107,6 +109,48 @@ fn preview(ui: &mut Ui, text: &str, english: bool) -> Response {
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+// Give a short, local correction in the sheet. Preserve the engine's exact
+// diagnostic, including its stable support code, in the hover detail.
+fn correction(error: &TemplateError, english: bool) -> String {
+    let tr = |zh: &str, en: &str| {
+        if english {
+            en.to_owned()
+        } else {
+            zh.to_owned()
+        }
+    };
+    match error {
+        TemplateError::UnclosedField => tr(
+            "请在字段末尾补上 }，或写 {{ 表示左括号。",
+            "Close the field with } or use {{ for a literal brace.",
+        ),
+        TemplateError::UnexpectedClose => tr(
+            "请删去多余的 }，或写 }} 表示右括号。",
+            "Remove the extra } or use }} for a literal brace.",
+        ),
+        TemplateError::UnknownField(name) => {
+            let mut chars = name.chars().filter(|c| !c.is_control());
+            let mut short: String = chars.by_ref().take(14).collect();
+            if chars.next().is_some() {
+                short.push('…');
+            }
+            if english {
+                format!("Replace {{{short}}} using an Insert button.")
+            } else {
+                format!("请用插入按钮替换 {{{short}}}。")
+            }
+        }
+        TemplateError::TooLarge(_) => tr(
+            "文案太长，请缩短后保存。",
+            "Shorten the template to save it.",
+        ),
+        _ => tr(
+            "文案未保存，请检查字段。",
+            "Check the fields before saving.",
+        ),
+    }
+}
+
 #[derive(Clone)]
 struct Draft {
     text: String,
@@ -115,7 +159,7 @@ struct Draft {
     selection: Option<Range<usize>>,
     composing: bool,
     focus_on_open: bool,
-    error: Option<String>,
+    error: Option<Arc<TemplateError>>,
 }
 impl Draft {
     fn new(source: &str, revision: u64) -> Self {
@@ -258,7 +302,7 @@ pub(super) fn editor(
         draft.selection = Some(range.start.0..range.end.0);
     }
     if r.changed() && !draft.composing {
-        draft.error = check_rule_template(&draft.text).err();
+        draft.error = validate_template(&draft.text).err().map(Arc::new);
     }
     let writable = enabled && ui.input(|i| i.focused) && !stale && !draft.composing && !ime_frame;
     if r.has_focus() {
@@ -301,7 +345,7 @@ pub(super) fn editor(
             .set_char_range(Some(CCursorRange::one(CCursor::new(cursor))));
         state.store(ui.ctx(), r.id);
         r.request_focus();
-        draft.error = check_rule_template(&draft.text).err();
+        draft.error = validate_template(&draft.text).err().map(Arc::new);
         commit = true;
     }
     let dirty = draft.text != draft.base;
@@ -376,10 +420,26 @@ pub(super) fn editor(
             ui.weak(tr("这句文案已在别处更改；请先复制要保留的草稿，再弃改并重读。", "This template changed elsewhere. Copy any draft you want to keep before discarding and reloading."));
         }
     } else if let Some(error) = &draft.error {
-        ui.colored_label(
-            ink.rose,
-            format!("{} · {}", tr("文案未保存", "Template not saved"), error),
-        );
+        let message = ui
+            .label(
+                egui::RichText::new(correction(error, english))
+                    .color(ink.rose)
+                    .size(13.),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(error.to_string());
+            });
+        // Bring a new correction into view once, without fighting a deliberate
+        // scroll away, an active IME or a pointer pressing another section.
+        if r.changed()
+            && r.has_focus()
+            && !draft.composing
+            && !ime_frame
+            && message.rect.bottom() + 6. > ui.clip_rect().bottom()
+        {
+            ui.scroll_to_rect(message.rect.expand(6.), Some(egui::Align::Max));
+        }
+        ui.add_space(5.);
     }
     super::mark_draft(
         ui,
@@ -398,6 +458,31 @@ mod tests {
     use egui::{
         Context, Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
     };
+    #[test]
+    fn invalid_fields_give_bounded_local_corrections_and_keep_the_diagnostic() {
+        for bad in [
+            "{",
+            "}",
+            "{bad}",
+            "{很长很长很长很长很长很长很长很长很长很长的名字}",
+            "{a\nfield}",
+        ] {
+            let error = validate_template(bad).unwrap_err();
+            assert!(error.to_string().contains("[DV-R"));
+            for english in [false, true] {
+                let tip = correction(&error, english);
+                assert!(!tip.contains("DV-R") && !tip.contains('\n'));
+                if !bad.contains('很') {
+                    assert_eq!(tip.is_ascii(), english);
+                }
+                assert!(tip.chars().count() <= 56);
+                if bad == "{bad}" {
+                    assert!(tip.contains(bad));
+                }
+            }
+        }
+    }
+
     #[test]
     fn coloring_preserves_every_scalar_in_editor_including_unknown_and_incomplete_tokens() {
         let ctx = Context::default();

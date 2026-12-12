@@ -47,12 +47,22 @@ $ErrorActionPreference='Stop'
     Save-LakePage edited
     if((Get-Entry) -cne $before.Insert(1,'x')){throw 'Unexpected draft contents'}
     if((Find-LakeNode '保存文案' Button).Current.IsEnabled){throw 'Invalid template accepted'}
+    $note=@(Get-LakeEntries | Where-Object {$_.name -ceq '请用插入按钮替换 {xuser_name}。' -and $_.kind -eq 'Text'})
+    if($note.Count -ne 1 -or !(Test-InSheet $note[0])){throw 'The new correction must be visible beside the invalid editor'}
     Assert-Jump $false
-    Move-RuleList 1800
+    for($i=0;$i -lt 6;$i++){
+        $top=@(Get-LakeEntries|Where-Object {$_.name -ceq '播报哪些消息' -and $_.kind -eq 'Button'})
+        if($top.Count -eq 1 -and (Test-InSheet $top[0])){break}
+        Move-RuleList 720
+    }
+    if($top.Count -ne 1 -or !(Test-InSheet $top[0])){throw 'Messages heading must be completely visible'}
     Save-LakePage above
     Assert-Jump $true
     Invoke-LakeClick '播报哪些消息' -Delay 690
     Save-LakePage away
+    $other=@(Get-LakeEntries|Where-Object {$_.name -ceq '礼物最低金额（元）' -and $_.kind -eq 'Edit'})
+    if($other.Count -ne 1 -or !(Test-InSheet $other[0]) -or $other[0].value -cne '5'){throw 'Filter page did not open'}
+    if(Get-LakeEntries|Where-Object {$_.name -ceq '观众进场' -and $_.kind -eq 'Edit'}){throw 'Template still mounted'}
     Assert-Jump $true
     Invoke-LakeClick '返回草稿' -Fraction 0.92 -Delay 900
     Save-LakePage revealed
