@@ -1,5 +1,18 @@
 # 唯一进度记录
 
+## 2026-12-13 · 透明窗传输、时序和同功能对照
+
+证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。以下均是自有测试窗口与合成输入。无 OBS、声卡、游戏、直播或凭据。回环 OBS 只在测试脚本，产品不连接模拟服务。
+
+- `ed94b90` 补全从全屏预览添加、复用、拖动和阴影的真实像素检查。先前以面积平方根反推缩放会受阴影裁剪影响，失败见 `art/layer3-validation`、`art/layer4-validation`。按长宽分别核验见 `art/layer5-validation`。
+- `db517c3` 在最小化和托盘也要求整个测量段前台都是项目对照 HWND。首轮 72 秒 `perf/peeraudit1` 85 条 PCM 全部到达，主窗 0 重绘。快速两房 320 条见 `perf/peerquick1`，只用来验收流程。`51934d2` 的 `art/ime3` 只出现直接字符，真实中文输入法候选未验。
+- `7c6852b` 在保持原画布、预乘透明、阴影、过渡和逐字动效的条件下合并变化区域。专用比较副本 `art/path1-check`、`art/path1-sizecheck` 对照全幅读回，另存失败的直连合成尝试 `art/path1-direct`、`art/path1-dx-redir`，未采用。回调按合成刷新时序调度，首帧和数据唤醒不等下一轮合成。单测 `dirty-check1.log` 两项遗漏测试纹理清理，修正后 `dirty-check2.log`、`dirty-check3.log` 各 50 通过、1 忽略，含两组严格 Clippy。
+- `art/dirty1-ui/overlay-motion` 的探针持有帧等待 70 毫秒，末帧未见等待状态。`art/dirty2-obs2` 同一 HWND 未经操作重新捕获已恢复，原流停在 1,805,373 个全透明像素，新流为 1,824,325。`15b8ddd` 采集后及时归还帧，保留原到期断言并要求另一次独立采集同样恢复。对照 `art/dirty2-fast1..3`，复测 `art/dirty2-check1`、`art/dirty2-lay`。
+- `perf/matrix13` 完成 162 段有效测量，43 段拒收。早期呈现方式在系统显示变化后复现空白，留在 `review/preliminary.html` 备查。新对照使用 `pair-a14` 本地参考提交 `1f3d2dc` 与 `pair-b14` 工作分支 `7c6852b`，各自由干净导出构建，x64 MSVC Release、静态 CRT、qa-resident。两端保持相同合成时序和实际出画，A 恢复整幅传输、空闲 150 毫秒请求、后台快照等原开销。差异留在 `qa/before-v14.patch`。全部单独计量，不与原版或起点混算。
+- `art/cap-pilot1` 操作与回环一键添加通过，宽窄窗各 7 个会话、1 次创建、3 次显示。四种启动方式的 16 组 WGC、5 次布局和 9 段到期采集见 `review/capture-early.html`。A 的真实透明窗和动效在 `art/before14`。独立采集 `bench/next-clock1` 在此环境的不同画面间隔中位数 66.626 ms，与内部回调不同。不能据此推断真实 OBS 帧率。
+- `cap-pilot1` 的 60 张主窗 PrintWindow 截图全部为空，未计入主界面验收。原先有画面的同一份二进制也复现，`art/main-back1..4` 记录 WGC 与 PrintWindow，另有独立渲染图 `art/main-render1`。专用测试窗 `art/screen-r2.log` 用同色块验证，GDI 有色，D3D11 和 WGL 的系统截图均为黑，GL 后缓冲为对应彩色。只确认了采集异常，不判断用户眼前的画面。未更改显示或安全配置。需要在系统能采集时重做主窗验收。
+- `72a6d87` 便携脚本分开记录窗口动作与空白图，发生空白、缺失或序列不全不能判通过。`images-guard1.log` 空图、仅边框、隐藏、缺帧与有效图测试通过。追溯 `qa/audit-cap-pilot1.json`、`qa/audit-acceptPilot2.json`，后者窄窗收起时第 016 帧也为空，保留原始结果。
+
 ## 2026-12-13 · 原生来源一键添加与采集修正
 
 证据根沿用 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。只连接本次启动的回环测试端，不连接真实 OBS。
