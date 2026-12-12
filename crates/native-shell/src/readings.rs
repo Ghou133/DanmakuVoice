@@ -367,7 +367,10 @@ impl ReadingsPane {
         let mut command = None;
         let mut close = false;
         let saved = self.saved_until > ui.input(|i| i.time) && self.draft.is_none();
-        let hint = t("找一个名字、词或表情", "Find a name, word or emoticon");
+        let hint = t(
+            "搜名字、UID、声音、词或表情",
+            "Name, UID, voice, word or emote",
+        );
         let search_row = ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 40.),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -474,8 +477,8 @@ impl ReadingsPane {
                         };
                     let example = match group {
                         Group::Viewer => t(
-                            "按名字设置，单独指定请从观众卡进入",
-                            "By name. Use a viewer card for one person.",
+                            "同名共用。按 UID 设置请点观众弹幕",
+                            "Shared by name. For one, open their card.",
                         ),
                         Group::Word => {
                             t("例如  yyds  →  永远的神", "Example   brb  →  be right back")

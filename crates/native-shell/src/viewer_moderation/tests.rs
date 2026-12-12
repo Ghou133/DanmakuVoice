@@ -126,6 +126,42 @@ fn state(permissions: [bool; 3], active: bool) -> Value {
 }
 
 #[test]
+fn missing_status_can_be_rechecked_without_suggesting_a_retry_for_a_denied_role() {
+    let mut denied = Panel::new();
+    let mut view = state([false; 3], false);
+    view["muted"] = Value::Null;
+    view["blacklisted"] = Value::Null;
+    view["is_admin"] = Value::Null;
+    denied.inspect(view);
+    assert!(
+        denied
+            .position("No moderation actions are available for this account in this room.")
+            .is_some()
+    );
+    assert!(denied.position("Retry permission check").is_none());
+    assert!(denied.requests.is_empty());
+
+    for (grant, status) in [(0, "muted"), (1, "blacklisted"), (2, "is_admin")] {
+        let mut panel = Panel::new();
+        let mut flags = [false; 3];
+        flags[grant] = true;
+        let mut partial = state(flags, false);
+        partial[status] = Value::Null;
+        panel.inspect(partial);
+        assert!(
+            panel
+                .position("Could not read all moderation details. Some actions are unavailable.")
+                .is_some()
+        );
+        assert!(panel.requests.is_empty());
+        panel.click("Retry permission check");
+        panel.inspect(state(flags, false));
+        assert!(panel.position("Retry permission check").is_none());
+        assert!(panel.requests.is_empty());
+    }
+}
+
+#[test]
 fn one_duration_click_issues_a_write() {
     let mut p = Panel::new();
     p.inspect(state([true; 3], false));

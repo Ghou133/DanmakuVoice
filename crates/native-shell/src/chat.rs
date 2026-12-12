@@ -17,6 +17,7 @@ fn compose_button(
     label: &str,
     enabled: bool,
     selected: bool,
+    day_glass: bool,
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         ui.allocate_rect(rect, egui::Sense::hover());
@@ -29,7 +30,13 @@ fn compose_button(
                 .accesskit_node_builder(res.id, |n| n.set_expanded(selected));
         }
         let active = selected || res.hovered() || res.has_focus();
-        let ink = if active || (id == SEND_ID && enabled) {
+        let ink = if day_glass && enabled {
+            if active || id == SEND_ID {
+                egui::Color32::from_rgb(251, 249, 255)
+            } else {
+                egui::Color32::from_rgb(208, 201, 240)
+            }
+        } else if active || (id == SEND_ID && enabled) {
             egui::Color32::from_rgb(226, 205, 255)
         } else {
             ui.visuals().weak_text_color()
@@ -289,12 +296,12 @@ impl Composer {
                 let id = ui.make_persistent_id("message");
                 // The day lake is light behind the counter. Tint only the
                 // active editor and keep the resting waterline untouched.
+                let day_glass = !night
+                    && (!self.draft.is_empty() || self.picker || ui.memory(|m| m.has_focus(id)));
                 if !night {
-                    let editing =
-                        !self.draft.is_empty() || self.picker || ui.memory(|m| m.has_focus(id));
                     let t = ui.ctx().animate_bool_with_time(
                         id.with("editing"),
-                        editing,
+                        day_glass,
                         if motion { 0.16 } else { 0. },
                     );
                     if t > 0. {
@@ -302,7 +309,7 @@ impl Composer {
                         ui.painter().rect_filled(
                             backing,
                             12.,
-                            egui::Color32::from_rgba_unmultiplied(29, 25, 60, 120)
+                            egui::Color32::from_rgba_unmultiplied(29, 25, 60, 142)
                                 .gamma_multiply(t),
                         );
                     }
@@ -385,6 +392,7 @@ impl Composer {
                     tr("表情包", "Emoticons"),
                     available && !ime,
                     self.picker,
+                    day_glass,
                 )
                 .clicked()
                 {
@@ -414,6 +422,7 @@ impl Composer {
                     tr("发送", "Send"),
                     valid,
                     false,
+                    day_glass,
                 )
                 .clicked()
                     || (valid && enter)
@@ -735,6 +744,52 @@ mod tests {
         assert!(
             matches!(frame(vec![press(Key::Enter)]),Some(NativeChatAction::SendEmoticon(token)) if token=="54")
         );
+    }
+
+    #[test]
+    fn day_backing_covers_both_icons_while_picking_or_editing_only() {
+        let view = ChatView::read(json!({
+            "scope":{"uid":1,"selected_room":2,"account_epoch":0,"chat_epoch":0},
+            "account_id":1,"room_id":2,"message_limit":20,"emoticons":[],"warnings":[]
+        }))
+        .unwrap()
+        .unwrap();
+        for (night, picker, draft, tinted) in [
+            (false, false, "", false),
+            (false, true, "", true),
+            (false, true, "ab", true),
+            (false, false, "ab", true),
+            (true, false, "ab", false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut editor = Composer::default();
+            editor.observe(view.scope);
+            editor.picker = picker;
+            editor.draft = draft.into();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(780., 580.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(editor.show(ui, &view, true, true, night, false).is_none());
+                },
+            );
+            out.textures_delta.clear();
+            let open = ctx.read_response(egui::Id::new(EMOTICONS_ID)).unwrap();
+            let send = ctx.read_response(egui::Id::new(SEND_ID)).unwrap();
+            assert_eq!(send.enabled(), !draft.is_empty());
+            let covered = out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if (140..255).contains(&r.fill.a())
+                        && r.rect.contains_rect(open.rect)
+                        && r.rect.contains_rect(send.rect))
+            });
+            assert_eq!(covered, tinted);
+        }
     }
 
     #[test]

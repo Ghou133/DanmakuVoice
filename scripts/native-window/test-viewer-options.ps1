@@ -36,7 +36,7 @@ $folder=$PSScriptRoot
     foreach($name in '10 minutes','1 hour','1 day','Block','Moderator'){
         if((Find-LakeNode $name).Current.IsEnabled){throw "$name enabled without permission"}
     }
-    [void](Find-LakeNode 'This account has no moderation access here or permissions could not be verified.' Text)
+    [void](Find-LakeNode 'No moderation actions are available for this account in this room.' Text)
     Send-LakeWheel 1440 ($r.w-310) ($r.h-245)
     Invoke-LakeClick 'Pronounce as' Edit
     Send-LakeKey 82 70

@@ -171,17 +171,14 @@ impl Controls {
             && self.error.is_none();
         let enabled = public && ready && self.pending.is_none() && v["room_id"].as_u64().is_some();
         let mut next = auto.then_some(Action::Inspect);
+        let mut retry = false;
         if let Some(error) = &self.error {
+            ui.colored_label(
+                crate::settings_ui::Ink::new(ui).rose,
+                tr("管理请求失败", "Moderation request failed"),
+            );
             ui.label(error);
-            if ui
-                .add_enabled(
-                    public && ready,
-                    egui::Button::new(tr("重新检查权限", "Retry permission check")),
-                )
-                .clicked()
-            {
-                next = Some(Action::Inspect);
-            }
+            retry = true;
         } else if !public {
             ui.weak(if target.uid == 0 {
                 tr(
@@ -198,23 +195,59 @@ impl Controls {
             });
         } else if auto || self.pending.is_some() {
             ui.weak(tr("正在读取管理权限…", "Reading moderation permissions…"));
-        } else if !["can_moderate", "can_blacklist", "can_manage_admins"]
-            .iter()
-            .any(|k| v[k] == true)
+        } else if self.view.is_none() {
+            ui.weak(tr("等待检查管理权限…", "Waiting to check permissions…"));
+        } else {
+            let checks = [
+                ("can_moderate", "muted"),
+                ("can_blacklist", "blacklisted"),
+                ("can_manage_admins", "is_admin"),
+            ];
+            if v["room_id"].as_u64().is_none()
+                || checks.iter().any(|&(grant, _)| !v[grant].is_boolean())
+            {
+                ui.weak(tr(
+                    "未能核实管理权限。",
+                    "Could not verify moderation access.",
+                ));
+                retry = true;
+            } else if !checks.iter().any(|&(grant, _)| v[grant] == true) {
+                // The service also reports all false when the permission list is
+                // unavailable. Describe the usable controls, not the account's role.
+                ui.weak(tr(
+                    "当前账号在本房间没有可用的管理权限。",
+                    "No moderation actions are available for this account in this room.",
+                ));
+            } else if checks
+                .iter()
+                .any(|&(grant, status)| v[grant] == true && !v[status].is_boolean())
+            {
+                ui.weak(tr(
+                    "未能读取该观众的部分管理状态，相关操作暂不可用。",
+                    "Could not read all moderation details. Some actions are unavailable.",
+                ));
+                retry = true;
+            }
+        }
+        if retry
+            && ui
+                .add_enabled(
+                    public && ready,
+                    egui::Button::new(tr("重新检查权限", "Retry permission check")),
+                )
+                .clicked()
         {
-            ui.weak(if english {
-                "This account has no moderation access here or permissions could not be verified."
-            } else {
-                v["message"]
-                    .as_str()
-                    .unwrap_or("仅主播或获授权的房管可操作")
-            });
+            next = Some(Action::Inspect);
         }
         let permitted = enabled && v["can_moderate"] == true;
         let muted = v["muted"] == true;
         ui.horizontal(|ui| {
             ui.strong(tr("禁言", "Mute"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Reserve the scrollbar edge even for the longer English durations.
+                ui.add_space(6.);
+                ui.spacing_mut().button_padding.x = 8.;
+                ui.spacing_mut().item_spacing.x = 6.;
                 if muted {
                     if ui
                         .add_enabled(permitted, egui::Button::new(tr("解除禁言", "Unmute")))
@@ -256,6 +289,7 @@ impl Controls {
         ui.horizontal(|ui| {
             ui.strong(tr("直播间拉黑", "Block in room"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.);
                 let label = if blocked {
                     tr("解除拉黑", "Unblock")
                 } else if self.block_armed {
@@ -285,7 +319,10 @@ impl Controls {
         } else if self.block_armed {
             tr("再点一次确认", "Select again to confirm")
         } else {
-            tr("不能再进入你的直播间", "Cannot enter your live room again")
+            tr(
+                "拉黑后将无法再进入直播间",
+                "Blocking prevents re-entry to this room.",
+            )
         });
         ui.separator();
         let admin = v["is_admin"] == true;

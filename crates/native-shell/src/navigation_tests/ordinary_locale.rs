@@ -419,7 +419,11 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
         ("直播间", drawer::Page::Room, "查看首次引导"),
         ("声音", drawer::Page::Voices, "语音播报总开关"),
         ("OBS 叠加层", drawer::Page::Obs, "OBS 设置"),
-        ("观众与读法", drawer::Page::Readings, "找一个名字、词或表情"),
+        (
+            "观众与读法",
+            drawer::Page::Readings,
+            "搜名字、UID、声音、词或表情",
+        ),
         ("通用", drawer::Page::General, "导出备份"),
         ("播报规则", drawer::Page::Advanced, "播报哪些消息"),
     ] {
@@ -608,7 +612,7 @@ fn moving_readings_keeps_keyboard_focus_and_waits_for_pending_close() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "找一个名字、词或表情" => {
+            egui::Shape::Text(t) if t.galley.text() == "搜名字、UID、声音、词或表情" => {
                 Some(t.pos + t.galley.size() * 0.5)
             }
             _ => None,
