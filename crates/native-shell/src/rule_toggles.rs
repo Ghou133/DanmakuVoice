@@ -598,9 +598,16 @@ pub(crate) fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
     // frame so cancellation actually removes provisional text. TextEdit
     // reinstates its normal filter once the composition has ended.
     if *composing && r.has_focus() {
-        ui.memory_mut(|m| {
+        lock_ime_escape(ui, r.id);
+    }
+    ime_frame
+}
+
+pub(crate) fn lock_ime_escape(ui: &Ui, id: egui::Id) {
+    ui.memory_mut(|m| {
+        if m.has_focus(id) {
             m.set_focus_lock_filter(
-                r.id,
+                id,
                 egui::EventFilter {
                     horizontal_arrows: true,
                     vertical_arrows: true,
@@ -608,9 +615,8 @@ pub(crate) fn ime_state(ui: &Ui, r: &Response, composing: &mut bool) -> bool {
                     ..Default::default()
                 },
             )
-        });
-    }
-    ime_frame
+        }
+    });
 }
 
 fn amount_control(

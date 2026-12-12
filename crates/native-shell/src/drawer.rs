@@ -209,7 +209,10 @@ impl App {
         self.rule_toggles_open = false;
         let bottom = ui.max_rect().bottom();
         let ink = style(ui, night);
-        if matches!(self.drawer_page, Page::Home | Page::Advanced) {
+        if matches!(
+            self.drawer_page,
+            Page::Home | Page::Advanced | Page::Readings
+        ) {
             crate::settings_ui::apply(ui);
         }
         if self.drawer_page == Page::Home

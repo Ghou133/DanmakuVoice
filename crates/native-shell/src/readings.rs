@@ -4,6 +4,7 @@ use danmakuvoice::preview_bindings::DictionaryTarget;
 use danmakuvoice::preview_readings::{ReadingEdit, ReadingGroup as Group, ReadingPair as Pair};
 use eframe::egui::{self, Ui};
 use serde_json::Value;
+mod illustration;
 
 const GROUPS: [Group; 3] = [Group::Viewer, Group::Word, Group::Emote];
 fn index(g: Group) -> usize {
@@ -181,6 +182,7 @@ impl ReadingsView {
 }
 struct Draft {
     viewer_id: Option<u64>,
+    inherited: Option<String>,
     binding: Option<BoundVoice>,
     choice: Option<Option<String>>,
     generation: u64,
@@ -234,6 +236,8 @@ pub enum Leave {
 #[derive(Default)]
 pub struct ReadingsPane {
     query: String,
+    query_ime: bool,
+    saved_until: f64,
     draft: Option<Draft>,
     draft_generation: u64,
     pending: Option<ReadingEdit>,
@@ -303,6 +307,7 @@ impl ReadingsPane {
         self.draft_generation = self.draft_generation.wrapping_add(1);
         self.draft = Some(Draft {
             viewer_id: None,
+            inherited: None,
             choice: None,
             binding: None,
             generation: self.draft_generation,
@@ -351,6 +356,9 @@ impl ReadingsPane {
         };
         let t = |zh, en| if english { en } else { zh };
         if enabled {
+            if self.pending.as_ref().is_some_and(|e| v.acknowledged(e)) {
+                self.saved_until = ui.input(|i| i.time) + 1.8;
+            }
             self.settle(v);
         }
 
@@ -358,6 +366,8 @@ impl ReadingsPane {
         let mut selected = None;
         let mut command = None;
         let mut close = false;
+        let saved = self.saved_until > ui.input(|i| i.time) && self.draft.is_none();
+        let hint = t("找一个名字、词或表情", "Find a name, word or emoticon");
         let search_row = ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 40.),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -371,13 +381,45 @@ impl ReadingsPane {
                     [center + egui::vec2(3., 3.), center + egui::vec2(7., 7.)],
                     stroke,
                 );
-                ui.add(
+                let clear = !self.query.is_empty();
+                let extra = if clear {
+                    32.
+                } else if saved {
+                    54.
+                } else {
+                    0.
+                };
+                let field = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text(t("找一个名字、词或表情", "Find a name, word or emoticon"))
+                        .hint_text(hint)
                         .frame(egui::Frame::NONE)
                         .margin(0)
-                        .desired_width(ui.available_width()),
-                )
+                        .desired_width((ui.available_width() - extra).max(1.)),
+                );
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label(hint));
+                crate::rule_toggles::ime_state(ui, &field, &mut self.query_ime);
+                if clear {
+                    let button = ui.add(
+                        egui::Button::new("×")
+                            .min_size(egui::vec2(22., 28.))
+                            .frame(false),
+                    );
+                    ui.ctx().accesskit_node_builder(button.id, |node| {
+                        node.set_label(t("清空搜索", "Clear search"))
+                    });
+                    if button.clicked() && !self.query_ime {
+                        self.query.clear();
+                        field.request_focus();
+                    }
+                } else if saved {
+                    ui.colored_label(crate::settings_ui::Ink::new(ui).live, t("已保存", "Saved"));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            (self.saved_until - ui.input(|i| i.time)).max(0.),
+                        ));
+                }
+                field
             },
         );
         let line = search_row.response.rect;
@@ -392,57 +434,29 @@ impl ReadingsPane {
         egui::ScrollArea::vertical()
             .id_salt("reading-rows")
             .show(ui, |ui| {
-                if v.groups.iter().all(Vec::is_empty)
-                    && v.confirmed.is_empty()
-                    && v.viewer_voices.unmatched.is_empty()
-                    && !self
-                        .draft
-                        .as_ref()
-                        .is_some_and(|draft| draft.original.is_some())
-                {
-                    ui.add_space(55.);
-                    let serif = egui::FontFamily::Name(crate::fonts::DISPLAY.into());
-                    ui.label(
-                        egui::RichText::new(t("还没有记住的读法", "No saved readings yet"))
-                            .size(23.)
-                            .family(serif.clone()),
+                let compact = ui.ctx().content_rect().height() <= 600.;
+                let empty = v.count() == 0 && self.draft.is_none() && search.is_empty();
+                let intro = ui.ctx().animate_bool_with_time(
+                    ui.id().with("book"),
+                    empty,
+                    ui.style().animation_time * 1.5,
+                );
+                if intro > 0. {
+                    let full = if compact { 146. } else { 220. };
+                    let (area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), full * intro),
+                        egui::Sense::hover(),
                     );
-                    ui.label(
-                        egui::RichText::new(t(
-                            "教它几个名字、词和表情，下次就会这样读。",
-                            "Teach it names, words and emoticons for next time.",
-                        ))
-                        .size(12.)
-                        .weak(),
-                    );
-                    ui.add_space(35.);
-                    ui.scope(|ui| {
-                        ui.multiply_opacity(0.28);
-                        let column = ((ui.available_width() - 25. - 2. * 12.) / 2.).max(1.);
-                        egui::Grid::new("reading-examples")
-                            .min_col_width(0.)
-                            .spacing([12., 18.])
-                            .show(ui, |ui| {
-                                for (source, reading) in [
-                                    ("Kinoko7", t("蘑菇七", "Mushroom Seven")),
-                                    ("yyds", t("永远的神", "The greatest")),
-                                    ("☺ doge", t("狗头", "Doge")),
-                                ] {
-                                    ui.add_sized(
-                                        [column, 0.],
-                                        egui::Label::new(source).halign(egui::Align::Min),
-                                    );
-                                    ui.add_sized(
-                                        [25., 0.],
-                                        egui::Label::new("→").halign(egui::Align::Min),
-                                    );
-                                    ui.label(egui::RichText::new(reading).family(serif.clone()));
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                    ui.add_space(60.);
+                    let mut book =
+                        ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                            area.min - egui::vec2(0., (1. - intro) * full * 0.4),
+                            egui::vec2(area.width(), full),
+                        )));
+                    book.set_clip_rect(ui.clip_rect().intersect(area));
+                    book.multiply_opacity(intro * intro);
+                    illustration::empty(&mut book, english, compact);
                 }
+                let mut matches = 0;
                 for group in GROUPS {
                     let list = &v.groups[index(group)];
                     let (label, add) = match group {
@@ -450,38 +464,39 @@ impl ReadingsPane {
                         Group::Word => (t("词", "Word"), t("添加词", "Add word")),
                         Group::Emote => (t("表情", "Emoticon"), t("添加表情", "Add emote")),
                     };
-                    ui.add_space(18. - ui.spacing().item_spacing.y);
-                    ui.horizontal(|ui| {
-                        let count = list.len()
-                            + if group == Group::Viewer {
-                                v.viewer_voices.unmatched.len() + v.confirmed.len()
-                            } else {
-                                0
-                            };
-                        ui.label(egui::RichText::new(label).size(11.).weak());
-                        ui.label(egui::RichText::new(count.to_string()).size(14.).italics());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let response = ui
-                                .add_enabled(
-                                    enabled && self.draft.is_none(),
-                                    egui::Button::new("+")
-                                        .frame(false)
-                                        .min_size(egui::vec2(24., 24.)),
-                                )
-                                .on_hover_text(add);
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    response.enabled(),
-                                    add,
-                                )
-                            });
-                            if response.clicked() {
-                                selected = Some((group, None, None, None));
-                            }
-                        });
-                    });
-                    ui.add_space(6. - ui.spacing().item_spacing.y);
+                    let count = list.len()
+                        + if group == Group::Viewer {
+                            v.viewer_voices.unmatched.len() + v.confirmed.len()
+                        } else {
+                            0
+                        };
+                    let example = match group {
+                        Group::Viewer => t(
+                            "按名字设置，单独指定请从观众卡进入",
+                            "By name. Use a viewer card for one person.",
+                        ),
+                        Group::Word => {
+                            t("例如  yyds  →  永远的神", "Example   brb  →  be right back")
+                        }
+                        Group::Emote => t("例如  [doge]  →  狗头", "Example   [doge]  →  Doge"),
+                    };
+                    let add_enabled = enabled && self.draft.is_none();
+                    let click = ui
+                        .scope(|ui| {
+                            illustration::group(
+                                ui,
+                                label,
+                                add,
+                                empty.then_some(example),
+                                count,
+                                add_enabled,
+                                compact,
+                            )
+                        })
+                        .inner;
+                    if click && add_enabled {
+                        selected = Some((group, None, None, None));
+                    }
                     // New row lives at the top. Existing edits stay in place even
                     // when their draft no longer matches the filter.
                     let new = self
@@ -577,6 +592,7 @@ impl ReadingsPane {
                         {
                             continue;
                         }
+                        matches += 1;
                         ui.push_id((group.key(), uid, label, bound.map(|b| &b.id)), |ui| {
                             let row = Row::new(ui, &p.to, voice);
                             let edit_label = format!("{}: {label}", t("编辑读法", "Edit reading"));
@@ -603,12 +619,49 @@ impl ReadingsPane {
                             if ui.is_rect_visible(row.mark) {
                                 row.mark(ui, group, label, image_for(group, label));
                             }
-                            row.text(ui, row.from, label, 12.);
+                            if let Some(uid) = uid
+                                && ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        label.into(),
+                                        egui::FontId::proportional(12.5),
+                                        ui.visuals().text_color(),
+                                    )
+                                    .size()
+                                    .x
+                                    > row.from.width()
+                            {
+                                let id = uid.to_string();
+                                let short = if id.len() > 10 {
+                                    format!("UID …{}", &id[id.len() - 8..])
+                                } else {
+                                    format!("UID {id}")
+                                };
+                                row.text(
+                                    ui,
+                                    row.from.translate(egui::vec2(0., -8.5)),
+                                    &p.from,
+                                    12.5,
+                                );
+                                row.text(ui, row.from.translate(egui::vec2(0., 8.5)), &short, 10.5);
+                            } else {
+                                row.text(ui, row.from, label, 12.5);
+                            }
+                            if uid.is_some() || label.chars().count() > 8 {
+                                edit.clone().on_hover_text(label);
+                            }
                             row.arrow(ui);
                             if edit.clicked() {
                                 selected = Some((group, Some(p.clone()), uid, bound.cloned()));
                             }
-                            let remove_label = t("删除这条读法", "Remove this reading");
+                            crate::settings_ui::Ink::new(ui).focus(ui, row.body(), &edit);
+                            let remove_label = match (bound.is_some(), p.to.is_empty()) {
+                                (true, false) => {
+                                    t("删除读法和声音绑定", "Remove reading and voice")
+                                }
+                                (true, true) => t("移除声音绑定", "Remove voice assignment"),
+                                _ => t("删除这条读法", "Remove this reading"),
+                            };
                             let remove = {
                                 let ui = &mut controls;
                                 let r = ui.interact(
@@ -675,6 +728,15 @@ impl ReadingsPane {
                         close |= x;
                     }
                 }
+                if matches == 0 && !search.is_empty() && self.draft.is_none() {
+                    ui.add_space(24.);
+                    ui.vertical_centered(|ui| {
+                        ui.weak(t("没有找到匹配的记录", "No matching entries"));
+                        if ui.button(t("显示全部", "Show all")).clicked() {
+                            self.query.clear();
+                        }
+                    });
+                }
             });
         if close {
             self.draft = None;
@@ -684,6 +746,21 @@ impl ReadingsPane {
             self.open(g, p, v.revision);
             if let Some(draft) = &mut self.draft {
                 draft.viewer_id = uid;
+                if uid.is_some() {
+                    draft.inherited = v
+                        .viewer_voices
+                        .named
+                        .get(&draft.value.from)
+                        .or_else(|| {
+                            v.viewer_voices
+                                .unmatched
+                                .iter()
+                                .map(|(_, b)| b)
+                                .find(|b| b.named && b.source == draft.value.from)
+                        })
+                        .filter(|b| b.enabled && !b.label.is_empty())
+                        .map(|b| b.label.clone());
+                }
                 draft.binding = binding;
             }
         }
@@ -919,6 +996,9 @@ impl Row {
             galley
         };
         let mut field = egui::TextEdit::singleline(value)
+            // When the empty illustration finishes folding the preceding
+            // auto-id count changes. Preserve the focused editor and IME.
+            .id(cell.make_persistent_id("reading-value"))
             .return_key(None)
             .desired_width(rect.width())
             .font(font.clone())
@@ -998,6 +1078,22 @@ fn editor_contents(
     let mut from_id = None;
     // Enter belongs to the row, not to an individual edit. If the row
     // can't save yet (or Enter confirms an IME candidate), keep focus.
+    if d.group == Group::Viewer {
+        let scope = if let Some(uid) = d.viewer_id {
+            format!("{} · UID {uid}", t("仅这位观众", "Only this viewer"))
+        } else {
+            t(
+                "按名字匹配，同名观众都会生效",
+                "Applies to viewers with the same name",
+            )
+            .to_owned()
+        };
+        ui.label(
+            egui::RichText::new(scope)
+                .size(12.)
+                .color(crate::settings_ui::Ink::new(ui).secondary),
+        );
+    }
     let row = Row::new(ui, "", "");
     let from = if d.original.is_none() {
         ""
@@ -1023,33 +1119,28 @@ fn editor_contents(
     } else {
         row.text(ui, row.from, &d.value.from, 12.);
     }
-    let mut field = row.to;
+    let field = row.to;
     let preset = d.choice.as_ref().map(Option::as_deref).unwrap_or_else(|| {
         d.binding
             .as_ref()
             .filter(|b| b.enabled)
             .map(|b| b.preset_id.as_str())
     });
-    let follow = t("跟随默认", "Use default");
-    let label = choices
-        .iter()
-        .find(|(id, _)| Some(id.as_str()) == preset)
-        .map_or(follow, |(_, name)| name.as_str());
-    let mut picker = field;
-    if d.group == Group::Viewer {
-        let width = ui
-            .painter()
-            .layout_no_wrap(
-                label.into(),
-                egui::FontId::proportional(11.),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x
-            + 13.;
-        picker.min.x = picker.right() - width.min(field.width() * 0.65);
-        field.max.x = (picker.left() - 8.).max(field.left() + 1.);
-    }
+    let inherited;
+    let follow = if let Some(name) = &d.inherited {
+        inherited = format!("{} · {name}", t("跟随同名设置", "Name rule"));
+        inherited.as_str()
+    } else {
+        t("跟随默认", "Use default")
+    };
+    let label = if choices.is_empty() {
+        t("可在「声音」中添加", "Add a voice in Voices")
+    } else {
+        choices
+            .iter()
+            .find(|(id, _)| Some(id.as_str()) == preset)
+            .map_or(follow, |(_, name)| name.as_str())
+    };
     if d.had_focus
         && ui.input(|i| {
             i.events.iter().any(|event| {
@@ -1077,7 +1168,22 @@ fn editor_contents(
     );
     let mut voice_changed = false;
     if d.group == Group::Viewer {
+        let (slot, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.), egui::Sense::hover());
+        ui.painter().text(
+            slot.left_center() + egui::vec2(24., 0.),
+            egui::Align2::LEFT_CENTER,
+            t("声音", "Voice"),
+            egui::FontId::proportional(13.),
+            crate::settings_ui::Ink::new(ui).secondary,
+        );
+        let mut picker = slot;
+        picker.min.x += 86.;
+        picker.max.x -= 12.;
         let mut child = row.cell(ui, picker, "voice");
+        if choices.is_empty() {
+            child.disable();
+        }
         child.spacing_mut().button_padding = egui::Vec2::ZERO;
         child.spacing_mut().icon_width = 9.;
         child.spacing_mut().icon_spacing = 4.;
@@ -1100,7 +1206,7 @@ fn editor_contents(
             })
             .width(picker.width())
             .truncate()
-            .selected_text(egui::RichText::new(label).size(11.).color(accent(ui)))
+            .selected_text(egui::RichText::new(label).size(13.).color(accent(ui)))
             .show_ui(&mut child, |ui| {
                 let options = std::iter::once((None, follow)).chain(
                     choices
@@ -1157,6 +1263,11 @@ fn editor_contents(
             }
         });
     }
+    if d.composing && focus {
+        for id in [from_id, Some(to.id)].into_iter().flatten() {
+            crate::rule_toggles::lock_ime_escape(ui, id);
+        }
+    }
     // A platform can end its composition without forwarding a clear
     // or commit. Preedit is already in the text buffer: never infer
     // a save from blur or guess which part of the draft was committed.
@@ -1180,6 +1291,33 @@ fn editor_contents(
             return (None, true);
         }
     }
+    let (mut cancel, mut done) = (false, false);
+    if !failed && !show_composition_discard {
+        ui.horizontal(|ui| {
+            let ready = d.command().is_some();
+            let ink = crate::settings_ui::Ink::new(ui);
+            ui.label(
+                egui::RichText::new(t("离开时自动保存", "Saves on leaving"))
+                    .size(12.)
+                    .color(ink.quiet),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save = ui.add_enabled(
+                    ready,
+                    ink.primary(t("完成", "Done"))
+                        .min_size(egui::vec2(66., 30.)),
+                );
+                let quit =
+                    ui.add(egui::Button::new(t("取消", "Cancel")).min_size(egui::vec2(58., 30.)));
+                for r in [&save, &quit] {
+                    focus |= r.is_pointer_button_down_on() || r.has_focus();
+                    input_lost |= r.lost_focus();
+                }
+                done = save.clicked();
+                cancel = quit.clicked();
+            });
+        });
+    }
     // Commit the whole row, not when tabbing between its two fields.
     if enabled
         && !ime_event
@@ -1190,9 +1328,9 @@ fn editor_contents(
     {
         let escape = (d.had_focus || focus || input_lost) && escape_key;
         let enter = (focus || input_lost) && enter_key;
-        if escape {
+        if escape || cancel {
             close = true;
-        } else if voice_changed || enter || (d.had_focus && !focus && input_lost) {
+        } else if voice_changed || enter || done || (d.had_focus && !focus && input_lost) {
             command = d.command();
             if command.is_none()
                 && (d.original.is_some()
@@ -1249,6 +1387,7 @@ mod tests {
     fn new_draft() -> Draft {
         Draft {
             viewer_id: None,
+            inherited: None,
             choice: None,
             binding: None,
             generation: 0,
@@ -1545,6 +1684,60 @@ mod tests {
                 value.contains("完成") && !value.contains("候选") && !value.contains("迟到确认")
             );
         }
+    }
+
+    #[test]
+    fn the_first_field_keeps_its_focus_after_the_book_folds() {
+        let ctx = dictionary_test_context();
+        ctx.enable_accesskit();
+        let mut pane = ReadingsPane::default();
+        let view = ReadingsView::default();
+        let mut draw = |time, events| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(330., 410.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(pane.show(ui, &view, false, true).is_none());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let out = draw(0., vec![]);
+        let bounds = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.label() == Some("添加观众") && n.role() == egui::accesskit::Role::Button)
+                    .then(|| n.bounds())
+                    .flatten()
+            })
+            .unwrap();
+        let p = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 * 0.5,
+            (bounds.y0 + bounds.y1) as f32 * 0.5,
+        );
+        assert!(p.y < 410. && bounds.x1 - bounds.x0 > 300.);
+        let _ = draw(0.40, pointer(p, true));
+        let _ = draw(0.42, pointer(p, false));
+        let _ = draw(0.44, vec![]);
+        let field = ctx.memory(|m| m.focused()).expect("new viewer field");
+        let _ = draw(0.48, vec![Event::Text("星".into())]);
+        let _ = draw(0.92, vec![Event::Text("河".into())]);
+        let _ = draw(1., vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        assert_eq!(pane.draft.as_ref().unwrap().value.from, "星河");
     }
 
     #[test]
