@@ -4314,13 +4314,41 @@ mod navigation_tests {
                         repeat: false,
                         modifiers: egui::Modifiers::NONE,
                     };
-                    // Append to the existing number, then commit from the ordinary input.
+                    // Opening the editor now selects the stored number. Keep the same
+                    // append operation and destination, moving to the end explicitly.
+                    let id = ctx.memory(|m| m.focused()).expect("room input focus");
+                    let selection = || {
+                        egui::TextEdit::load_state(&ctx, id)
+                            .unwrap()
+                            .cursor
+                            .char_range()
+                            .unwrap()
+                            .as_sorted_char_range()
+                    };
+                    assert_eq!(selection(), 0usize.into()..2usize.into());
+                    let end = egui::Event::Key {
+                        key: egui::Key::End,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    scene_frame(&mut app, &ctx, vec![end]);
+                    assert_eq!(selection(), 2usize.into()..2usize.into());
                     scene_frame(&mut app, &ctx, vec![egui::Event::Text("8".into())]);
                     scene_frame(&mut app, &ctx, vec![enter]);
                     loop {
                         let labels = scene_frame(&mut app, &ctx, vec![]).0;
                         if labels.iter().any(|s| s == "请扫码核验本账号的直播间。") {
-                            assert!(labels.iter().any(|s| s == "778"));
+                            assert!(labels.iter().any(|s| s == "778"), "{labels:?}");
+                            assert_eq!(
+                                DataStore::open(&path)
+                                    .unwrap()
+                                    .load_live_settings()
+                                    .unwrap()
+                                    .room_id,
+                                Some(778)
+                            );
                             assert!(!labels.iter().any(|s| s.starts_with("连接直播间 ")));
                             break;
                         }
