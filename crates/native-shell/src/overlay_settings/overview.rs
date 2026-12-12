@@ -109,7 +109,7 @@ impl OverlayPane {
             p.line_segment([glyph + vec2(1., -1.) * sign, q], stroke);
         }
         ink.focus(ui, area, &preview);
-        let mut edit_layout = preview.clicked() && enabled;
+        let edit_layout = preview.clicked() && enabled;
         preview.on_hover_cursor(egui::CursorIcon::PointingHand);
         if let Some(source) = output {
             ui.add_space(if compact { 1. } else { 9. });
@@ -225,36 +225,34 @@ impl OverlayPane {
             }
         }
         ui.separator();
-        if web {
+        let advanced = if web {
             let detail = if saved.running {
                 tr(
-                    "已开启 · 管理网页来源与画面",
-                    "On · Manage browser source and layout",
+                    "网页来源已开启 · 画面与地址",
+                    "Browser source on · Layout and URL",
                 )
             } else {
-                tr(
-                    "未开启 · 使用浏览器来源采集",
-                    "Off · Use an OBS browser source",
-                )
+                tr("画面细节 · 网页来源已关闭", "Layout · Browser source off")
             };
-            edit_layout |= route(
+            route(
                 ui,
                 Mark::Web,
-                tr("网页叠加层", "Web overlay"),
+                tr("兼容与高级", "Advanced & compatibility"),
                 detail,
                 enabled,
-            );
+            )
         } else {
-            edit_layout |= route(
+            route(
                 ui,
                 Mark::Layout,
-                tr("画面预览", "Preview"),
+                tr("画面细节", "Layout details"),
                 tr("调整位置、文字与消息类型", "Position, text and content"),
                 enabled,
-            );
-        }
-        if edit_layout {
+            )
+        };
+        if advanced || edit_layout {
             self.open(view);
+            self.advanced = advanced;
         }
         (self.draft.is_some(), action)
     }

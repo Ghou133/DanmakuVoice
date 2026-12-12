@@ -593,8 +593,8 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     });
     let mut w = Window::open(port);
     w.overlay = true;
-    w.click("网页叠加层");
-    w.click("高级");
+    w.click("兼容与高级");
+    assert!(w.locate("大预览").is_some());
     let view = || "启用网页叠加层";
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     w.overlay_edge(true);
@@ -731,7 +731,7 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
     for (language, entry, back, control, save, corner) in [
         (
             LanguagePreference::English,
-            "Web overlay",
+            "Advanced & compatibility",
             "Back to settings",
             "Top right",
             "Save overlay settings",
@@ -739,7 +739,7 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
         ),
         (
             LanguagePreference::Chinese,
-            "网页叠加层",
+            "兼容与高级",
             "返回设置",
             "左下",
             "保存叠加层设置",
@@ -749,11 +749,12 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
         window.bridge.submit(PreviewAction::Language(language));
         window.wait();
         window.click(entry);
-        window.click(if language == LanguagePreference::English {
-            "Advanced"
+        let preview = if language == LanguagePreference::English {
+            "Larger preview"
         } else {
-            "高级"
-        });
+            "大预览"
+        };
+        assert!(window.locate(preview).is_some());
         window.click(control);
         window.click(save);
         assert!(window.bridge.pending);
@@ -813,8 +814,8 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
 fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("网页叠加层");
-    w.click("高级");
+    w.click("兼容与高级");
+    assert!(w.locate("大预览").is_some());
     fn block(w: &mut Window) -> egui::Rect {
         w.frame(vec![])
             .shapes
@@ -1029,8 +1030,8 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
 fn retry_after_sqlite_failure_only_writes_the_failed_placement() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("网页叠加层");
-    w.click("高级");
+    w.click("兼容与高级");
+    assert!(w.locate("大预览").is_some());
     w.click("礼物");
     let db = rusqlite::Connection::open_with_flags(
         w._profile
@@ -1099,7 +1100,7 @@ fn retry_after_sqlite_failure_only_writes_the_failed_placement() {
 fn wide_readability_slider_saves_after_release_and_reopens() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("网页叠加层");
+    w.click("调整画面");
     let initial = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
     let row = w.locate("暗角深浅").expect("wide readability label");
     let position = egui::pos2(230., row.y);
@@ -1151,7 +1152,7 @@ fn wide_readability_slider_saves_after_release_and_reopens() {
             (b.x0 + b.width() * side) as f32,
             ((b.y0 + b.y1) / 2.) as f32,
         ));
-        w.click("网页叠加层");
+        w.click("调整画面");
         assert!(
             w.locate(&format!("{:.0}%", saved.vignette * 100.))
                 .is_some()
@@ -1164,7 +1165,7 @@ fn wide_readability_slider_saves_after_release_and_reopens() {
 fn canvas_keyboard_nudges_and_resize_persist_in_source_units() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("网页叠加层");
+    w.click("调整画面");
     let block = w
         .frame(vec![])
         .shapes
