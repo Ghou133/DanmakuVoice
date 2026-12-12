@@ -86,11 +86,28 @@ try {
 
         $counterSamples = @()
         $gpuError = $null
-        try {
-            $sample = Get-Counter '\GPU Engine(*)\Utilization Percentage','\GPU Process Memory(*)\Dedicated Usage','\GPU Process Memory(*)\Shared Usage' -ErrorAction Stop
-            $counterSamples = @($sample.CounterSamples)
-        } catch {
-            $gpuError = $_.Exception.Message
+        # A transient PDH failure can arrive while other GPU contexts are
+        # disappearing. In dense runs allow one fresh read. Keep both times
+        # and the original failure. Never copy a previous value or fill zero.
+        $gpuRetry = $null
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $started = $clock.Elapsed.TotalSeconds
+            try {
+                $sample = Get-Counter '\GPU Engine(*)\Utilization Percentage','\GPU Process Memory(*)\Dedicated Usage','\GPU Process Memory(*)\Shared Usage' -ErrorAction Stop
+                $counterSamples = @($sample.CounterSamples)
+                break
+            } catch {
+                if ($Dense -and $attempt -eq 0) {
+                    $gpuRetry = [pscustomobject]@{
+                        firstError = $_.Exception.Message
+                        beganSeconds = $started
+                        retrySeconds = $clock.Elapsed.TotalSeconds
+                    }
+                    continue
+                }
+                $gpuError = $_.Exception.Message
+                break
+            }
         }
 
         $processes = [Collections.Generic.List[object]]::new()
@@ -139,6 +156,7 @@ try {
             processes = $processes
             gpu = $gpu
             gpuError = $gpuError
+            gpuRetry = $gpuRetry
             privateWorkingSetSampleUtc = $privateWorkingSetSampleUtc
             privateWorkingSetCoverage = [pscustomobject]@{observedProcesses = $privateObserved; expectedProcesses = $tree.Count}
         }

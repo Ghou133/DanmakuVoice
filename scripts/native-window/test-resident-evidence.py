@@ -1,4 +1,5 @@
 """Small offline negative controls. Run with python -B test-resident-evidence.py."""
+import json
 import runpy
 import unittest
 from pathlib import Path
@@ -64,8 +65,17 @@ class ResidentChecks(unittest.TestCase):
                     iconic=False, dpi=96, client=[0, 0, 1040, 740])
         overlay = dict(pid=1, hwnd=20, foreground=False, visible=True,
                        iconic=False, dpi=96, client=[500, 0, 1920, 1080])
-        states = [dict(main=main, overlay=overlay.copy(), ms=t, peer=False) for t in range(0, 3001, 500)]
+        states = [dict(main=main, overlay=overlay.copy(), ms=t, peer=True,
+                       placement={"hwnd": 30}) for t in range(0, 3001, 500)]
         ev.states_ok(states, "tray", True, 1, 3)
+        states[1]["peer"] = False
+        with self.assertRaises(ValueError):
+            ev.states_ok(states, "tray", True, 1, 3)
+        states[1]["peer"] = True
+        states[3]["placement"]["hwnd"] = 31
+        with self.assertRaises(ValueError):
+            ev.states_ok(states, "tray", True, 1, 3)
+        states[3]["placement"]["hwnd"] = 30
         states[2]["overlay"]["client"] = [500, 0, 960, 540]
         with self.assertRaises(ValueError):
             ev.states_ok(states, "tray", True, 1, 3)
@@ -96,6 +106,25 @@ class IsolatedScenarioChecks(unittest.TestCase):
         self.assertFalse(retry([dict(kind="forced-test-cleanup")] + trace, scene))
         trace[1]["details"] = "PCM sequence mismatch"
         self.assertFalse(retry(trace, scene))
+
+    def test_initial_state_retry_distinguishes_ownership_from_an_overlay_failure(self):
+        scene = "min-stream-on"
+        data = dict(main=dict(foreground=False, visible=True, iconic=True), peer=False,
+                    overlay=dict(foreground=False, visible=True, iconic=False))
+
+        def retry():
+            msg = f"Initial window state incorrect for {scene}. {json.dumps(data)}"
+            return self.runner["lost_focus"]([dict(kind="failed", details=msg),
+                                              dict(kind="exit", details=0)], scene)
+
+        self.assertTrue(retry())
+        data["main"]["foreground"] = True
+        self.assertFalse(retry())
+        data["main"]["foreground"] = False
+        data["overlay"]["visible"] = False
+        self.assertFalse(retry())
+        data["overlay"] = None
+        self.assertFalse(retry())
 
     def test_matrix_requires_order_and_common_binaries(self):
         matrix, validate = [], self.runner["validate_matrix"]

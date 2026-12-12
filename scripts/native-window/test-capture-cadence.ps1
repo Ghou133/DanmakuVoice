@@ -29,17 +29,13 @@ function Get-CaptureClock {
     $overlay=Get-LakeWindow 'DanmakuVoice · Overlay'
     $peer=[LakePeer]::new()
     try {
-        switch($State) {
-            'tray' {Send-LakeTray 3}
-            'min' {[void][LakeWin]::ShowWindow($h,6)}
-            'beside' {Show-ResidentPeer $false}
-        }
+        Enter-ResidentBackground $State
         Start-Sleep -Milliseconds 740
         function Assert-CaptureLane {
             $s=Get-ResidentState
             if($s.main.foreground -or $s.overlay.foreground -or !$s.overlay.visible -or $s.overlay.iconic -or
                $s.main.visible -eq ($State -eq 'tray') -or $s.main.iconic -ne ($State -eq 'min') -or
-               $s.peer -ne ($State -eq 'beside')){throw "Capture state invalid for $State"}
+               !$s.peer){throw "Capture state invalid for $State"}
             Write-LakeTrace 'capture-lane' $s
             $lanes.Add($s)
         }
@@ -103,7 +99,7 @@ function Get-CaptureClock {
         $row|ConvertTo-Json -Compress
         if($State -eq 'tray'){Send-LakeTray 1}
         if($State -eq 'min'){[void][LakeWin]::ShowWindow($h,9)}
-        if($State -eq 'beside'){Hide-ResidentPeer}
+        Hide-ResidentPeer
         Set-LakeFront
         Set-ResidentOverlay $false
     } finally {$peer.Dispose()}

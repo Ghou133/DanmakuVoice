@@ -83,9 +83,11 @@ function Get-ResidentState {
     $peerInFront=$null -ne $peer -and $front -eq $peer.Handle
     $placement=if($peerInFront){
         if([LakeWin]::Owner($front) -ne $PID){throw 'Peer process changed'}
+        if(![LakeWin]::IsWindowVisible($front) -or [LakeWin]::IsIconic($front)){throw 'Foreground peer not visible'}
         $b=[LakeWin]::Client($front)
         $x,$y,$w,$heightPx=$main.client
         [ordered]@{
+            hwnd=$front.ToInt64()
             bounds=@($b.x,$b.y,$b.w,$b.h)
             covered=($b.x -le $x -and $b.y -le $y -and ($b.x+$b.w) -ge ($x+$w) -and ($b.y+$b.h) -ge ($y+$heightPx))
             beside=($b.x -ge ($x+$w))
@@ -110,6 +112,15 @@ function Assert-ResidentView($Snapshot,$History,[long]$Since=0){
     }
 }
 
+function Enter-ResidentBackground([ValidateSet('min','tray','covered','beside')][string]$State) {
+    # Minimize without activation only after our own peer has foreground.
+    # SW_MINIMIZE can leave an iconic HWND in front, or activate an unrelated
+    # application. Never reclaim focus or retry during measurement.
+    Show-ResidentPeer ($State -eq 'covered')
+    if($State -eq 'min'){[void][LakeWin]::ShowWindow($h,7)}
+    if($State -eq 'tray'){Send-LakeTray 3}
+}
+
 function Restore-ResidentLake([string]$Name,[string]$State,[int]$ExpectedHistory=-1,$History=$null){
     if($State -notin 'min','tray','covered','beside'){return}
     $before=Send-ResidentCommand @{reset=$true}
@@ -117,8 +128,8 @@ function Restore-ResidentLake([string]$Name,[string]$State,[int]$ExpectedHistory
     switch($State){
         'min' {[void][LakeWin]::ShowWindow($h,9)}
         'tray' {Send-LakeTray 1}
-        default {Hide-ResidentPeer}
     }
+    if($null -ne $peer){Hide-ResidentPeer}
     Set-LakeFront
     Start-Sleep -Milliseconds 740
     $after=Send-ResidentCommand @{dump=$true}
@@ -146,10 +157,7 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
     $hash=(Get-FileHash -LiteralPath $timelineFile).Hash
     switch($State){
         'editor' {Invoke-ResidentControl '设置';Invoke-ResidentControl '播报规则';Invoke-ResidentControl '播报哪些消息';Invoke-ResidentControl '礼物最低金额（元）' Edit}
-        'min' {[void][LakeWin]::ShowWindow($h,6)}
-        'tray' {Send-LakeTray 3}
-        'beside' {Show-ResidentPeer $false}
-        'covered' {Show-ResidentPeer $true}
+        {$_ -in 'min','tray','beside','covered'} {Enter-ResidentBackground $State}
         'lake' {Set-LakeFront}
         default {throw "Unknown condition $State"}
     }
@@ -162,7 +170,7 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
     if($sampler.p.HasExited){throw 'Sampler exited too early'}
     $s=Get-ResidentState
     if(($s.main.iconic -ne ($State -eq 'min')) -or ($s.main.visible -eq ($State -eq 'tray')) -or
-       ($s.peer -ne ($State -in 'beside','covered')) -or ($s.main.foreground -ne ($State -in 'editor','lake')) -or
+       ($s.peer -ne ($State -in 'min','tray','beside','covered')) -or ($s.main.foreground -ne ($State -in 'editor','lake')) -or
        ($null -ne $s.overlay) -ne $Overlay -or $s.overlay.foreground){throw "Initial window state incorrect for $name. $($s|ConvertTo-Json -Depth 4 -Compress)"}
     Write-LakeTrace 'begin' @{name=$name;expected=$expected;sha256=$hash;state=$s}
     $states=[Collections.Generic.List[object]]::new()
@@ -190,7 +198,7 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
         # A foreground transfer invalidates the complete isolated trial. Do
         # not reclaim focus or silently discard intervals during recording.
         if($abortOnTransfer -and (($sample.main.foreground -ne ($State -in 'editor','lake')) -or
-           ($sample.peer -ne ($State -in 'beside','covered')))){
+           ($sample.peer -ne ($State -in 'min','tray','beside','covered')))){
             Set-ResidentPhase 'between'
             $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
             Write-LakeTrace 'interrupted' @{name=$name;state=$sample}

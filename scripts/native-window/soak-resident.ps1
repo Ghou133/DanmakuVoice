@@ -13,6 +13,7 @@ $ErrorActionPreference='Stop'
 $testFolder=$PSScriptRoot
 & "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
     . "$testFolder\resident.ps1"
+    . "$testFolder\foreground-peer.ps1"
     $residentAccessibleSetup=$true
     . "$testFolder\resident-sampling.ps1"
     $bursts=if($Quick){4}else{250}
@@ -50,6 +51,7 @@ $testFolder=$PSScriptRoot
         Write-LakeTrace 'checkpoint' $result
         Set-ResidentPhase 'between'
     }
+    $peer=[LakePeer]::new()
     try{
         Connect-ResidentRoom
         $room=77
@@ -67,7 +69,7 @@ $testFolder=$PSScriptRoot
                     $on=!$on
                     Set-ResidentOverlay $on
                 }
-                if($state -eq 'tray'){Send-LakeTray 3}else{[void][LakeWin]::ShowWindow($h,6)}
+                Enter-ResidentBackground $state
                 Start-Sleep -Milliseconds 700
                 $s=Get-ResidentState
                 Write-LakeTrace 'soak-begin' @{name=$name;expected=$expected;sha256=$sha;state=$s}
@@ -88,7 +90,7 @@ $testFolder=$PSScriptRoot
                 $elapsed=$clock.Elapsed.TotalSeconds
                 $after=Send-ResidentCommand @{dump=$true}
                 $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
-                $wrong=@($states|Where-Object {$_.main.foreground -or $_.main.iconic -ne ($state -eq 'min') -or
+                $wrong=@($states|Where-Object {!$_.peer -or $_.main.foreground -or $_.main.iconic -ne ($state -eq 'min') -or
                     $_.main.visible -eq ($state -eq 'tray') -or [bool]$_.overlay -ne $on -or
                     ($on -and (!$_.overlay.visible -or $_.overlay.iconic -or $_.overlay.foreground))}).Count
                 $summary=[ordered]@{name=$name;before=$before.id;after=$after.id;seconds=$elapsed;wrong=$wrong;rootCpu=100*$consumed/$elapsed;expected=$expected;feed=($after.live.feed_wakes-$before.live.feed_wakes);logic=$after.samples.logic;projections=$after.samples.projections;root=$after.samples.root.Count;child=$after.samples.child.Count;pcm=$after.samples.pcm.Count;peak=$after.samples.peak_pending}
@@ -111,5 +113,5 @@ $testFolder=$PSScriptRoot
             throw 'Short workload'
         }
         Write-LakeTrace 'soak-complete' @{seconds=$started.Elapsed.TotalSeconds;messages=$total;quick=[bool]$Quick}
-    }finally{Stop-ResidentSampler}
+    }finally{try{$peer.Dispose()}finally{Stop-ResidentSampler}}
 }

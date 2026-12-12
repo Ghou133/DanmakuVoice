@@ -39,6 +39,14 @@ function Get-CimInstance {
 function Get-Counter {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string[]]$Counter)
+    if ($state.TestRetry -and $state.Index -eq 2) {
+        $state.Calls++
+        if ($state.Calls -eq 1) { throw 'transient PDH error' }
+        return [pscustomobject]@{ CounterSamples = @(
+            [pscustomobject]@{InstanceName='pid_11_luid_a';Path='\GPU Engine()\Utilization Percentage';CookedValue=3.25}
+            [pscustomobject]@{InstanceName='pid_22_luid_a';Path='\GPU Engine()\Utilization Percentage';CookedValue=12}
+        )}
+    }
     if ($state.Collision) { [IO.File]::WriteAllText($state.Output, 'untouched') }
     if ($state.Index -eq 1) { throw "fictional first line`r`nfictional second line" }
     [pscustomobject]@{ CounterSamples = @() }
@@ -66,8 +74,7 @@ function Start-Sleep {
     $body = [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
     Assert-Sampler ($body.StartsWith($state.Prefix, [StringComparison]::Ordinal)) 'The old evidence prefix was modified'
     $delta = $body.Substring($state.Prefix.Length)
-    Assert-Sampler (([regex]::Matches($delta, '
-')).Count -eq 1) 'Sampler did not flush exactly one new line before next wait'
+    Assert-Sampler (([regex]::Matches($delta, '\n')).Count -eq 1) 'Sampler did not flush exactly one new line before next wait'
     $row = ConvertFrom-Json -InputObject $delta
     Assert-Sampler ($row.phase -ceq $label -and $row.processes.Count -eq 1) 'JSONL lost Unicode phase or nested schema'
     $state.Prefix = $body
@@ -83,6 +90,7 @@ $json = Join-Path $testRoot 'legacy.json'
 $jsonl = Join-Path $testRoot 'observations.jsonl'
 $collision = Join-Path $testRoot 'collision.jsonl'
 $noRoot = Join-Path $testRoot 'no-root.jsonl'
+$dense = Join-Path $testRoot 'dense.jsonl'
 $phase = Join-Path $testRoot 'phase.txt'
 try {
     Set-Content -LiteralPath $phase -Value $label -Encoding UTF8
@@ -110,6 +118,22 @@ try {
         $null -eq $observations[1].processes[0].privateWorkingSetBytes) 'Missing input and measured zero were conflated'
 
     $state.Index = 0
+    $state.Calls = 0
+    $state.Prefix = ''
+    $state.TestRetry = $true
+    $state.Output = $dense
+    & $sampler @params -Output $dense -JsonLines -Dense
+    $rows = @(Get-Content -LiteralPath $dense | ConvertFrom-Json)
+    Assert-Sampler ($rows.Count -eq 4 -and $state.Calls -eq 2) 'Retry skipped or taken more than once'
+    Assert-Sampler ($rows[1].gpu.Count -eq 0 -and $rows[1].gpuError -and
+        $rows[1].gpuRetry.firstError -ceq $rows[1].gpuError) 'Unrecovered reading should remain missing'
+    Assert-Sampler (!$rows[2].gpuError -and $rows[2].gpuRetry.firstError -ceq 'transient PDH error' -and
+        $rows[2].gpuRetry.beganSeconds -le $rows[2].gpuRetry.retrySeconds -and
+        $rows[2].gpu.Count -eq 1 -and $rows[2].gpu[0].value -eq 3.25 -and
+        !$rows[3].gpuRetry) 'Only a new measurement on the selected process is admissible'
+
+    $state.TestRetry = $false
+    $state.Index = 0
     $state.Collision = $true
     $state.Output = $collision
     $failed = $false
@@ -121,7 +145,7 @@ try {
     & $sampler @params -Output $noRoot -JsonLines
     Assert-Sampler (!(Test-Path -LiteralPath $noRoot)) 'A run without an admitted row created misleading evidence'
 } finally {
-    foreach ($file in @($json,$jsonl,$collision,$noRoot,$phase)) {
+    foreach ($file in @($json,$jsonl,$collision,$noRoot,$phase,$dense)) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }
     Remove-Item -LiteralPath $testRoot

@@ -67,9 +67,17 @@ def lost_focus(trace, scene):
                                    "The lake must be in front before transferring")):
         return True
     if "Initial window state incorrect for " + scene in cause:
-        state = scene.split("-")[0]
-        return (state in ("beside", "covered") and '"peer":false' in cause
-                or state in ("editor", "lake") and '"foreground":false' in cause)
+        state, _, output = scene.split("-")
+        try:
+            details = json.loads(cause[cause.index("{"):])
+            main = details["main"]
+            child = details["overlay"]
+            return (main["foreground"] is False and details["peer"] is False
+                    and main["iconic"] is (state == "min") and main["visible"] is (state != "tray")
+                    and bool(child) == (output == "on")
+                    and (not child or (child["visible"] and not child["iconic"] and not child["foreground"])))
+        except (KeyError, ValueError, TypeError):
+            return False
     return False
 
 

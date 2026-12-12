@@ -150,8 +150,9 @@ def analyze(run):
         result["state_gap_ms"] = max((b["ms"] - a["ms"] for a, b in zip(states, states[1:])), default=None)
         result["wrong"] = sum(
             s["main"]["iconic"] != (state == "min") or s["main"]["visible"] == (state == "tray")
-            or s["peer"] != (state in ("beside", "covered"))
-            or (s["peer"] and "placement" in s and not (s.get("placement") or {}).get(state, False))
+            or s["peer"] != (state in ("beside", "covered", "min", "tray"))
+            or (s["peer"] and not (s.get("placement") or {}).get("hwnd"))
+            or (state in ("beside", "covered") and not (s.get("placement") or {}).get(state, False))
             or s["main"]["foreground"] != (state in ("lake", "editor"))
             or bool(s["overlay"]) != (display == "on")
             or bool(s["overlay"] and (not s["overlay"]["visible"] or
