@@ -27,26 +27,32 @@ public sealed class LakePeer : IDisposable {
     readonly ManualResetEventSlim ready=new ManualResetEventSlim(false);
     uint tid;
     public IntPtr Handle { get; private set; }
-    public bool FromLake(IntPtr lake,int process) {
-        if(GetForegroundWindow()!=lake)return false;
+    bool returnToLake;
+    public bool FromLake(IntPtr lake,int process) => Transfer(lake,process,false);
+    public bool ToLake(IntPtr lake,int process) => Transfer(lake,process,true);
+    bool Transfer(IntPtr lake,int process,bool returning) {
+        if(GetForegroundWindow()!=(returning ? Handle : lake))return false;
         lock(sourceLock){
             sourceWindow=lake;
             sourceProcess=process;
+            returnToLake=returning;
         }
         return PostThreadMessageW(tid,Activate,IntPtr.Zero,IntPtr.Zero);
     }
-    void ActivateFromLake(IntPtr lake,int process) {
+    void TransferForeground(IntPtr lake,int process,bool returning) {
         // Only the two isolated test windows may participate. Stop if a
         // different application came to the foreground between phases.
-        if(GetForegroundWindow()!=lake) return;
+        IntPtr source=returning ? Handle : lake;
+        IntPtr target=returning ? lake : Handle;
+        if(GetForegroundWindow()!=source)return;
         uint previous=GetWindowThreadProcessId(lake,out int owner);
         uint caller=GetCurrentThreadId();
         if(owner!=process || previous==0 || previous==caller) return;
         bool connected=AttachThreadInput(caller,previous,true);
         try {
-            if(GetForegroundWindow()==lake){
-                BringWindowToTop(Handle);
-                SetForegroundWindow(Handle);
+            if(GetForegroundWindow()==source){
+                BringWindowToTop(target);
+                SetForegroundWindow(target);
             }
         }
         finally { if(connected) AttachThreadInput(caller,previous,false); }
@@ -68,12 +74,14 @@ public sealed class LakePeer : IDisposable {
                 if(Marshal.ReadIntPtr(msg)==IntPtr.Zero && Marshal.ReadInt32(msg,IntPtr.Size)==Activate) {
                     IntPtr lake;
                     int owner;
+                    bool returning;
                     lock(sourceLock){
                         lake=sourceWindow;
                         owner=sourceProcess;
+                        returning=returnToLake;
                         sourceWindow=IntPtr.Zero;
                     }
-                    if(lake!=IntPtr.Zero) ActivateFromLake(lake,owner);
+                    if(lake!=IntPtr.Zero) TransferForeground(lake,owner,returning);
                 } else DispatchMessageW(msg);
             }
         }
@@ -120,5 +128,19 @@ function Show-ResidentPeer([bool]$Cover){
 
 function Hide-ResidentPeer {
     if([LakeWin]::Owner($peer.Handle) -ne $PID){throw 'Unknown test peer'}
+    # SW_HIDE alone can leave the now-hidden test HWND in the foreground.
+    # Hand control back while this process still owns the foreground. Only
+    # address the verified app HWND, never another program or its input queue.
+    Assert-LakeHandle $h
+    if([LakeWin]::GetForegroundWindow() -eq $peer.Handle){
+        $sent=$peer.ToLake($h,$p.Id)
+        $until=[Diagnostics.Stopwatch]::StartNew()
+        while([LakeWin]::GetForegroundWindow() -ne $h -and $until.ElapsedMilliseconds -lt 120){
+            Start-Sleep -Milliseconds 5
+        }
+        $current=[LakeWin]::GetForegroundWindow()
+        Write-LakeTrace 'peer-return' @{sent=$sent;main=$current -eq $h;peer=$current -eq $peer.Handle;ms=$until.ElapsedMilliseconds}
+        if($current -ne $h){throw 'Test peer did not return foreground to the app'}
+    }
     [void][LakeWin]::ShowWindow($peer.Handle,0)
 }
