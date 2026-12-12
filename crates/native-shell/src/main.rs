@@ -1689,6 +1689,18 @@ impl eframe::App for App {
             {
                 b.lake_editor = None;
             }
+            if let Some(b) = &mut self.bridge {
+                b.poll_owner(
+                    &ctx,
+                    active
+                        && !scene.deep
+                        && !settings_modal
+                        && !self.options.setup
+                        && !self.voice_open
+                        && !self.audience.open(),
+                    now,
+                );
+            }
             let editing_title = self
                 .bridge
                 .as_ref()
@@ -2009,61 +2021,73 @@ impl eframe::App for App {
                     title_clicked =
                         broadcast_console::edit_gesture(ui, header_area, "lake-title", english);
                 }
+                let reception = if self.options.controller_qa() {
+                    #[cfg(feature = "qa-fixtures")]
+                    let label = controller_login_frame.as_ref().map_or_else(
+                        || {
+                            if self.options.qa_controller_receive {
+                                controller_transport_view::View::new(
+                                    controller_transport_view::Phase::Unauthorized,
+                                    None,
+                                )
+                                .label(english)
+                            } else {
+                                controller_receive_view::View::from_stage(false, None, None)
+                                    .label(english)
+                            }
+                        },
+                        |frame| frame.label,
+                    );
+                    #[cfg(not(feature = "qa-fixtures"))]
+                    let label = tr("NATIVE PREVIEW · 本地预览", "NATIVE PREVIEW · Offline");
+                    label
+                } else if self.options.synthetic_feed {
+                    #[cfg(feature = "qa-fixtures")]
+                    let label = self.core_flow.as_ref().map_or_else(
+                        || match self
+                            .synthetic_feed
+                            .as_ref()
+                            .map(live_fixture::LiveFixture::status)
+                        {
+                            Some(live_fixture::Status::Ready) => {
+                                core_flow_status::Stage::Received.label(english)
+                            }
+                            Some(live_fixture::Status::Failed(_)) => {
+                                core_flow_status::Stage::FeedFailed.label(english)
+                            }
+                            Some(live_fixture::Status::Closed) => {
+                                core_flow_status::Stage::Closed.label(english)
+                            }
+                            _ => core_flow_status::Stage::Receiving.label(english),
+                        },
+                        |host| host.stage().label(english),
+                    );
+                    #[cfg(not(feature = "qa-fixtures"))]
+                    let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
+                    label
+                } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_deref()) {
+                    room_status(room, english)
+                } else if self.options.fixture {
+                    tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
+                } else {
+                    tr("未连接直播间", "No room connected")
+                };
+                let on_air = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .and_then(|v| {
+                        v.console.on_air_label(
+                            &ctx,
+                            active && !settings_modal && !self.voice_open,
+                            reception,
+                            english,
+                        )
+                    });
                 p.text(
                     rect(96., 177., 1., 1.).min,
                     Align2::LEFT_TOP,
-                    if self.options.controller_qa() {
-                        #[cfg(feature = "qa-fixtures")]
-                        let label = controller_login_frame.as_ref().map_or_else(
-                            || {
-                                if self.options.qa_controller_receive {
-                                    controller_transport_view::View::new(
-                                        controller_transport_view::Phase::Unauthorized,
-                                        None,
-                                    )
-                                    .label(english)
-                                } else {
-                                    controller_receive_view::View::from_stage(false, None, None)
-                                        .label(english)
-                                }
-                            },
-                            |frame| frame.label,
-                        );
-                        #[cfg(not(feature = "qa-fixtures"))]
-                        let label = tr("NATIVE PREVIEW · 本地预览", "NATIVE PREVIEW · Offline");
-                        label
-                    } else if self.options.synthetic_feed {
-                        #[cfg(feature = "qa-fixtures")]
-                        let label = self.core_flow.as_ref().map_or_else(
-                            || match self
-                                .synthetic_feed
-                                .as_ref()
-                                .map(live_fixture::LiveFixture::status)
-                            {
-                                Some(live_fixture::Status::Ready) => {
-                                    core_flow_status::Stage::Received.label(english)
-                                }
-                                Some(live_fixture::Status::Failed(_)) => {
-                                    core_flow_status::Stage::FeedFailed.label(english)
-                                }
-                                Some(live_fixture::Status::Closed) => {
-                                    core_flow_status::Stage::Closed.label(english)
-                                }
-                                _ => core_flow_status::Stage::Receiving.label(english),
-                            },
-                            |host| host.stage().label(english),
-                        );
-                        #[cfg(not(feature = "qa-fixtures"))]
-                        let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
-                        label
-                    } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_deref())
-                    {
-                        room_status(room, english)
-                    } else if self.options.fixture {
-                        tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
-                    } else {
-                        tr("未连接直播间", "No room connected")
-                    },
+                    on_air.as_deref().unwrap_or(reception),
                     body(12.),
                     muted,
                 );

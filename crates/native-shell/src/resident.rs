@@ -56,6 +56,9 @@ struct Meter {
     index: AtomicU64,
 }
 static METER: OnceLock<Meter> = OnceLock::new();
+pub(crate) fn using_owner_peer() -> bool {
+    METER.get().is_some()
+}
 fn meter() -> &'static Meter {
     METER.get().expect("resident measurement initialized")
 }
@@ -155,6 +158,9 @@ impl JobExecutor for Pcm {
 
 // The test server sleeps in accept, with no periodic idle poll. It reads only
 // a request line. Unknown routes are refused and request data is never logged.
+static OWNER_SINCE: AtomicU64 = AtomicU64::new(0);
+static OWNER_READS: AtomicU64 = AtomicU64::new(0);
+static AREA_READS: AtomicU64 = AtomicU64::new(0);
 async fn serve(listener: TcpListener) {
     while let Ok((socket, _)) = listener.accept().await {
         tokio::spawn(async move {
@@ -176,11 +182,16 @@ async fn serve(listener: TcpListener) {
                     "sub_url":"https://fixture.invalid/11111111111111111111111111111111.png"
                 }}})
             } else if route.starts_with("/room/v2/Room/room_id_by_uid") {
+                OWNER_READS.fetch_add(1, Ordering::Release);
                 json!({"code":0,"data":{"room_id":77}})
             } else if route.starts_with("/room/v1/Room/get_info") {
-                json!({"code":0,"data":{"room_id":77,"uid":42,"live_status":0,
-                        "title":"湖边听雨 · 一起看星星","parent_area_id":2,"area_id":86}})
+                let since = OWNER_SINCE.load(Ordering::Acquire);
+                let start = chrono::DateTime::from_timestamp(since as i64, 0)
+                    .map(|dt| (dt + chrono::Duration::hours(8)).format("%Y-%m-%d %H:%M:%S").to_string());
+                json!({"code":0,"data":{"room_id":77,"uid":42,"live_status": u8::from(since > 0),
+                        "live_time":start,"title":"湖边听雨 · 一起看星星","parent_area_id":2,"area_id":86}})
             } else if route.starts_with("/room/v1/Area/getList") {
+                AREA_READS.fetch_add(1, Ordering::Release);
                 json!({"code":0,"data":[
                     {"id":"2","name":"音乐","list":[
                         {"id":"86","name":"弹唱","lock_status":"0"},
@@ -264,6 +275,8 @@ struct Command {
     // Applied to subsequent connections. Ordinary performance runs keep
     // exactly the original message-only memory transport.
     rank_fixture: Option<bool>,
+    owner_live: Option<bool>,
+    owner_report: bool,
     reset: bool,
     dump: bool,
     // Relative milliseconds, burst size, PCM duration in milliseconds.
@@ -382,6 +395,14 @@ fn drive(
         let Ok(cmd) = serde_json::from_str::<Command>(line.trim_start_matches('\u{feff}')) else {
             break;
         };
+        if let Some(live) = cmd.owner_live {
+            let since = if live {
+                (chrono::Utc::now().timestamp() - 120).max(0) as u64
+            } else {
+                0
+            };
+            OWNER_SINCE.store(since, Ordering::Release);
+        }
         if let Some(mode) = cmd.chat {
             chat_peer::set(mode);
         }
@@ -426,6 +447,10 @@ fn drive(
         let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
         if cmd.dump {
             result["samples"] = json!(counters);
+        }
+        if cmd.owner_report {
+            result["owner"] = json!({"reads":OWNER_READS.load(Ordering::Acquire),
+                "areas":AREA_READS.load(Ordering::Acquire),"since":OWNER_SINCE.load(Ordering::Acquire)});
         }
         if cmd.chat.is_some() {
             result["posts"] = json!(chat_peer::sent());

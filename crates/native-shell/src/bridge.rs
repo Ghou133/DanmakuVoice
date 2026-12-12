@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 mod account_settings;
+mod owner;
 
 #[derive(Clone, Debug)]
 pub struct View {
@@ -331,6 +332,7 @@ enum RuleReceipt {
 }
 
 pub struct Bridge {
+    owner: owner::Monitor,
     pub(crate) root_visible: Option<tokio::sync::watch::Sender<RoomDisplay>>,
     picker_requested: bool,
     pub(crate) picker_queue: bool,
@@ -605,6 +607,10 @@ impl Bridge {
         let output_source = Arc::new(std::sync::OnceLock::new());
         let output_handle = output_source.clone();
         let (root_visible, visibility) = tokio::sync::watch::channel(RoomDisplay::default());
+        let (observe, observations) = mpsc::channel(1);
+        let observe_account = account;
+        #[cfg(feature = "qa-resident")]
+        let observe_account = observe_account || crate::resident::using_owner_peer();
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -654,6 +660,14 @@ impl Bridge {
                     return;
                 }
             }
+            let owner_task = observe_account.then(|| {
+                runtime.spawn(owner::run(
+                    observations,
+                    controller.clone(),
+                    ctx.clone(),
+                    visibility.clone(),
+                ))
+            });
             let update_task = runtime.spawn({
                 let controller = controller.clone();
                 let wake = ctx.clone();
@@ -1071,6 +1085,9 @@ impl Bridge {
                 };
             }
             update_task.abort();
+            if let Some(task) = owner_task {
+                task.abort();
+            }
             if let Some(task) = overlay_feed {
                 task.abort();
                 let _ = runtime.block_on(task);
@@ -1088,6 +1105,7 @@ impl Bridge {
         let mut bridge = Self::connected(version_row, tx, login, account_changed, result, stop);
         bridge.output_source = output_source;
         bridge.root_visible = Some(root_visible);
+        bridge.owner.tx = observe_account.then_some(observe);
         bridge
     }
 
@@ -1140,6 +1158,7 @@ impl Bridge {
             overlay_pane: Default::default(),
             output_source: Default::default(),
             root_visible: None,
+            owner: Default::default(),
             picker_requested: false,
             picker_queue: false,
             obs_reply: None,
@@ -2401,6 +2420,9 @@ impl Bridge {
     fn queue_change(&mut self, a: Command) {
         if self.pending || (self.view.is_none() && !matches!(a, Command::Refresh)) {
             return;
+        }
+        if matches!(a, Command::Console(..)) {
+            self.owner.manual_action();
         }
         let rules = matches!(a, Command::Rules(_));
         if self.tx.as_ref().is_some_and(|tx| tx.try_send(a).is_ok()) {

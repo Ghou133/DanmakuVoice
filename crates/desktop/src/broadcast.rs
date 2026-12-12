@@ -34,6 +34,8 @@ pub(super) struct BroadcastState {
     native_private_scope: Option<ConsoleScope>,
     face_challenge: Option<FaceChallenge>,
     busy: bool,
+    // Newer manual actions always win over a slow read of the same room.
+    observation: u64,
     epoch: u64,
     cancel: CancellationToken,
 }
@@ -330,6 +332,22 @@ impl Application {
         self.broadcast_scoped(action, payload, None).await
     }
 
+    fn broadcast_client(
+        &self,
+        device: danmakuvoice_engine::broadcast::LivehimeDevice,
+        _scope: Option<ConsoleScope>,
+        _uid: u64,
+    ) -> Result<BroadcastClient, String> {
+        #[cfg(feature = "qa-broadcast")]
+        if let Some((port, epoch)) = self.lock()?.broadcast_fixture {
+            if !_scope.is_some_and(|s| s.fixture_owner(epoch)) || _uid != 42 {
+                return Err("合成开播会话已变更".into());
+            }
+            return BroadcastClient::loopback_fixture(port, device).map_err(display);
+        }
+        BroadcastClient::new(device).map_err(display)
+    }
+
     async fn broadcast_scoped(
         &self,
         action: &str,
@@ -451,6 +469,7 @@ impl Application {
                 state.broadcast.face_challenge = None;
             }
             state.broadcast.busy = true;
+            state.broadcast.observation = state.broadcast.observation.wrapping_add(1);
             (
                 session,
                 device,
@@ -464,19 +483,9 @@ impl Application {
         let expected = scope
             .and_then(|s| s.room)
             .filter(|_| action != "bili.broadcast.refresh");
-        #[cfg(feature = "qa-broadcast")]
-        let client = match self.lock()?.broadcast_fixture {
-            Some((port, epoch))
-                if scope.is_some_and(|s| s.fixture_owner(epoch)) && session.user_id() == 42 =>
-            {
-                BroadcastClient::loopback_fixture(port, device)
-            }
-            Some(_) => return Err("合成开播会话已变更".into()),
-            None => BroadcastClient::new(device),
-        };
-        #[cfg(not(feature = "qa-broadcast"))]
-        let client = BroadcastClient::new(device);
-        let client = client.map_err(display)?.for_room(expected);
+        let client = self
+            .broadcast_client(device, scope, session.user_id())?
+            .for_room(expected);
         // End the OBS stream first so OBS does not keep pushing into a closed room.
         // A failure here is reported but never blocks closing the room.
         let obs_stop = if action == "bili.broadcast.stop" {

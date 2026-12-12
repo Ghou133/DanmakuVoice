@@ -1,5 +1,8 @@
 mod lake_editor;
 mod panel;
+mod session;
+#[cfg(test)]
+mod session_tests;
 use danmakuvoice::native_console::{ConsoleAction, ConsoleScope};
 use danmakuvoice::native_console::{ConsoleOutcome, FaceTicket, StreamField};
 use eframe::egui;
@@ -21,6 +24,10 @@ pub struct ConsoleView {
     area: u64,
     areas: Vec<AreaGroup>,
     live: bool,
+    replay: bool,
+    live_since: Option<u64>,
+    last_session: Option<session::LastSession>,
+    auto_refresh: bool,
     has_key: bool,
 }
 impl ConsoleView {
@@ -82,6 +89,23 @@ impl ConsoleView {
                 ..Default::default()
             });
         };
+        let scope: ConsoleScope =
+            serde_json::from_value(scope.clone()).map_err(|e| e.to_string())?;
+        // The room receiving chat can differ from the broadcaster's own room.
+        // Only the account-scoped room supplies broadcast stats and refreshes.
+        let account = scope
+            .uid
+            .is_some_and(|uid| uid > 0 && view["account"]["user_id"] == uid);
+        let discover = account
+            && scope.room.is_none()
+            && v["room"].is_null()
+            && view["live"]["running"] == true;
+        let own_room = account
+            && scope
+                .room
+                .is_some_and(|room| room > 0 && v["room"]["room_id"] == room);
+        let live = v["room"]["live_status"] == 1;
+        let replay = v["room"]["live_status"] == 2;
         let mut areas = vec![];
         for parent in v["areas"].as_array().into_iter().flatten() {
             let children: Vec<_> = parent["children"]
@@ -101,13 +125,56 @@ impl ConsoleView {
         }
         Ok(Self {
             lake_room,
-            scope: serde_json::from_value(scope.clone()).map_err(|e| e.to_string())?,
+            scope,
             title: v["room"]["title"].as_str().unwrap_or_default().into(),
             area: v["room"]["area_id"].as_u64().unwrap_or(0),
-            live: v["room"]["live_status"] == 1,
+            live,
+            replay,
+            live_since: v["room"]["live_since"]
+                .as_u64()
+                .filter(|&s| own_room && live && s > 0),
+            last_session: if own_room
+                && (replay || v["room"]["live_status"] == 0)
+                && v["session_active"] != true
+            {
+                session::LastSession::read(&v["last_session"])
+            } else {
+                None
+            },
+            auto_refresh: (own_room || discover)
+                && view["preferences"]["broadcast_console"] == true
+                && v["busy"] == false
+                && v["face_image"].is_null()
+                && v["face_kind"].is_null()
+                && v["face_waits"] != true,
             has_key: v["has_stream_key"] == true,
             areas,
         })
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Submitted {
+    #[default]
+    Other,
+    Load,
+    Save,
+    Start,
+    Stop,
+}
+impl Submitted {
+    fn by_form(self) -> bool {
+        matches!(self, Self::Load | Self::Save)
+    }
+
+    fn success(self) -> Status {
+        match self {
+            Self::Load => Status::localized("已读取本人直播间", "Your room is up to date."),
+            Self::Save => Status::localized("已保存标题与分区", "Title and category saved."),
+            Self::Start => Status::localized("已开播", "You’re live."),
+            Self::Stop => Status::localized("已下播", "Broadcast ended."),
+            Self::Other => Status::localized("已更新开播台", "Broadcast console updated"),
+        }
     }
 }
 
@@ -115,8 +182,34 @@ impl ConsoleView {
 struct Status {
     original: String,
     english: Option<String>,
+    failed: bool,
 }
 impl Status {
+    fn error(original: String) -> Self {
+        let english = match original.as_str() {
+            "网络请求失败 [DV-B03]" => Some("Network request failed. [DV-B03]".into()),
+            "此账号没有可用的直播间 [DV-B08]" => {
+                Some("No broadcast room is available for this account. [DV-B08]".into())
+            }
+            "B站登录已失效，请重新扫码 [DV-B09]" => Some(
+                "Bilibili sign-in expired. Scan a new code on the account page. [DV-B09]".into(),
+            ),
+            "请求已发出，但没有及时收到 B站确认，结果未知；请核对后再操作 [DV-B11]" => {
+                Some(
+                    "No confirmation from Bilibili. Check your room before trying again. [DV-B11]"
+                        .into(),
+                )
+            }
+            _ => original
+                .strip_prefix("B站接口返回错误码 ")
+                .map(|code| format!("Bilibili returned error {code}")),
+        };
+        Self {
+            original,
+            english,
+            failed: true,
+        }
+    }
     fn timeout() -> Self {
         Self::localized(
             "验证等待已超时，请重新开播。",
@@ -127,6 +220,7 @@ impl Status {
         Self {
             original: original.into(),
             english: Some(english.into()),
+            failed: false,
         }
     }
     fn text(&self, english: bool) -> &str {
@@ -141,11 +235,7 @@ impl Status {
             return;
         }
         let ink = crate::settings_ui::Ink::new(ui);
-        let color = if self.english.is_none() {
-            ink.rose
-        } else {
-            ink.secondary
-        };
+        let color = if self.failed { ink.rose } else { ink.secondary };
         ui.add_space(3.);
         ui.label(
             egui::RichText::new(self.text(english))
@@ -163,6 +253,7 @@ pub struct ConsolePane {
     forget_face: bool,
     draft: Option<(ConsoleScope, String, u64)>,
     title_composing: bool,
+    submitted: Submitted,
     message: Status,
     expired: bool,
     face: Option<FaceTicket>,
@@ -201,6 +292,22 @@ impl ConsolePane {
                 .as_ref()
                 .is_some_and(|draft| draft.0 == next.scope)
         {
+            return;
+        }
+        // An expired login invalidates the broadcast epoch, even for an
+        // initial load. Don't dismiss the error with the private room data.
+        if stale
+            && self.open
+            && scope.uid.is_some()
+            && scope.same_login_and_selection(next.scope)
+            && next.scope.room.is_none()
+            && let Err(error) = &result
+            && error.contains("[DV-B09]")
+        {
+            self.close();
+            self.open = true;
+            self.submitted = Submitted::Load;
+            self.message = Status::error(error.clone());
             return;
         }
         if matches!(result, Ok(ConsoleOutcome::Forgotten)) {
@@ -279,16 +386,13 @@ impl ConsolePane {
                         _ => Status::localized("已更新开播台", "Broadcast console updated"),
                     }
                 } else {
-                    Status::localized("已更新开播台", "Broadcast console updated")
+                    self.submitted.success()
                 }
             }
             Err(error) => {
                 self.clear_face();
                 self.revealed = None;
-                Status {
-                    original: error,
-                    english: None,
-                }
+                Status::error(error)
             }
         };
     }
@@ -438,32 +542,55 @@ impl ConsolePane {
             return (true, None);
         }
         if !owner || view.scope.room.is_none() {
-            panel::intro(ui, &mut self.appeared, english, owner, !enabled && owner);
-            let label = if owner {
-                tr("读取本人直播间", "Load my room")
-            } else {
-                tr("返回账号页", "Back to account")
-            };
-            let clicked = ui
-                .vertical_centered(|ui| {
-                    ui.add_enabled(
-                        enabled || !owner,
-                        ink.primary(label).min_size(egui::vec2(158., 36.)),
-                    )
-                    .clicked()
+            let action = egui::ScrollArea::vertical()
+                .id_salt("broadcast intro")
+                .show(ui, |ui| {
+                    let retry = owner && self.message.failed;
+                    panel::intro(
+                        ui,
+                        &mut self.appeared,
+                        english,
+                        owner,
+                        !enabled && owner,
+                        retry,
+                    );
+                    let label = if retry {
+                        tr("重试", "Retry")
+                    } else if owner {
+                        tr("读取本人直播间", "Load my room")
+                    } else {
+                        tr("返回账号页", "Back to account")
+                    };
+                    let clicked = ui
+                        .vertical_centered(|ui| {
+                            ui.add_enabled(
+                                enabled || !owner,
+                                ink.primary(label).min_size(egui::vec2(158., 36.)),
+                            )
+                            .clicked()
+                        })
+                        .inner;
+                    if clicked {
+                        if owner {
+                            self.submitted = Submitted::Load;
+                            self.message = Status::default();
+                            return Some(ConsoleAction::Refresh);
+                        }
+                        self.close();
+                    }
+                    if owner && !self.message.original.is_empty() {
+                        ui.add_space(10.);
+                        self.message.show(ui, english);
+                        if self.message.original.contains("[DV-B09]")
+                            && ui.button(tr("返回账号页", "Back to account")).clicked()
+                        {
+                            self.close();
+                        }
+                    }
+                    None
                 })
                 .inner;
-            if clicked {
-                if owner {
-                    return (true, Some(ConsoleAction::Refresh));
-                }
-                self.close();
-            }
-            if owner && !self.message.original.is_empty() {
-                ui.add_space(10.);
-                self.message.show(ui, english);
-            }
-            return (true, None);
+            return (true, action);
         }
         let (_, title, area) = self
             .draft
@@ -480,14 +607,26 @@ impl ConsolePane {
                             &format!(
                                 "{} {room} · {}",
                                 tr("本人直播间", "My room"),
-                                if view.live {
+                                if view.is_live() {
                                     tr("直播中", "Live")
+                                } else if view.replay {
+                                    tr("轮播中", "Replay")
                                 } else {
                                     tr("未开播", "Offline")
                                 }
                             ),
-                            view.live,
+                            view.is_live(),
+                            view.live_clock(chrono::Utc::now().timestamp().max(0) as u64),
                         );
+                        if let Some(selected) = view.scope.selected.filter(|&id| id != room) {
+                            crate::settings_ui::hint(
+                                ui,
+                                &format!(
+                                    "{} {selected}",
+                                    tr("弹幕接收房间设为", "Chat room set to")
+                                ),
+                            );
+                        }
                         ui.separator();
                         ui.add_space(5.);
                         let label = tr("直播标题", "Broadcast title");
@@ -560,7 +699,7 @@ impl ConsolePane {
                                         )),
                                     )
                                     .clicked()
-                                    || valid && enter
+                                    || enabled && valid && enter
                                 {
                                     action = Some(ConsoleAction::Update {
                                         title: title.clone(),
@@ -570,14 +709,42 @@ impl ConsolePane {
                                 {
                                     title.clone_from(&view.title);
                                     *area = view.area;
+                                    self.submitted = Submitted::Save;
                                     self.message =
                                         Status::localized("已取消更改", "Changes discarded");
                                 }
-                            } else if ui.button(tr("读取本人直播间", "Load my room")).clicked()
+                            } else if ui
+                                .button(
+                                    if self.submitted == Submitted::Load && self.message.failed {
+                                        tr("重试", "Retry")
+                                    } else {
+                                        tr("读取本人直播间", "Load my room")
+                                    },
+                                )
+                                .clicked()
                             {
                                 action = Some(ConsoleAction::Refresh);
                             }
                         });
+                        if self.submitted.by_form() {
+                            self.message.show(ui, english);
+                            if self.message.failed {
+                                crate::settings_ui::hint(
+                                    ui,
+                                    if self.submitted == Submitted::Save {
+                                        tr(
+                                            "未确认保存，已保留更改。",
+                                            "Save not confirmed. Your edits are still here.",
+                                        )
+                                    } else {
+                                        tr(
+                                            "刷新失败，显示上次读取的状态。",
+                                            "Refresh failed. Showing the last known status.",
+                                        )
+                                    },
+                                );
+                            }
+                        }
                         ui.add_space(6.);
                         ui.separator();
                         ui.add_space(5.);
@@ -643,9 +810,27 @@ impl ConsolePane {
                     {
                         action = Some(ConsoleAction::Reveal);
                     }
-                    self.message.show(ui, english);
+                    if !self.submitted.by_form() {
+                        self.message.show(ui, english);
+                    }
+                    if let Some([when, counts]) = view.last_session_lines(english) {
+                        ui.add_space(5.);
+                        ui.separator();
+                        ui.label(egui::RichText::new(when).size(13.).color(ink.secondary));
+                        ui.label(egui::RichText::new(counts).size(14.).color(ink.text));
+                    }
                 })
             });
+        if let Some(request) = &action {
+            self.submitted = match request {
+                ConsoleAction::Refresh => Submitted::Load,
+                ConsoleAction::Update { .. } => Submitted::Save,
+                ConsoleAction::Start(_) | ConsoleAction::SaveAndStart { .. } => Submitted::Start,
+                ConsoleAction::Stop => Submitted::Stop,
+                _ => Submitted::Other,
+            };
+            self.message = Status::default();
+        }
         (true, action)
     }
 }

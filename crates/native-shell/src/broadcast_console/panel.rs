@@ -1,4 +1,4 @@
-//! A short power-on animation for the broadcast console. No looping clock.
+//! Compact room status and the broadcast console's short power-on animation.
 use crate::settings_ui::Ink;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, Ui, vec2};
 
@@ -8,6 +8,7 @@ pub(super) fn intro(
     english: bool,
     account: bool,
     pending: bool,
+    failed: bool,
 ) {
     let tr = |zh, en| if english { en } else { zh };
     let ink = Ink::new(ui);
@@ -107,6 +108,8 @@ pub(super) fn intro(
         ui.add_space(3.);
         let msg = if pending {
             tr("正在读取本人直播间…", "Loading your room…")
+        } else if failed {
+            tr("读取开播状态失败", "Could not load your broadcast status.")
         } else if account {
             tr(
                 "读取标题和分区，确认后再开播。",
@@ -123,12 +126,34 @@ pub(super) fn intro(
     });
 }
 
-pub(super) fn status(ui: &mut Ui, label: &str, live: bool) {
+pub(super) fn status(ui: &mut Ui, label: &str, live: bool, clock: Option<String>) {
     let ink = Ink::new(ui);
-    let (area, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    let width = (ui.available_width() - 26.).max(1.);
+    let text = ui
+        .painter()
+        .layout(label.to_owned(), FontId::proportional(15.), ink.text, width);
+    let timer = clock.map(|time| {
+        ui.painter()
+            .layout_no_wrap(time, FontId::monospace(15.), ink.rose)
+    });
+    let stacked = timer
+        .as_ref()
+        .is_some_and(|t| t.size().x + 10. + text.size().x > width);
+    let extra = timer
+        .as_ref()
+        .filter(|_| stacked)
+        .map_or(0., |t| t.size().y + 2.);
+    let height = (text.size().y + 10.).max(34.) + extra;
+    let (area, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    response.widget_info(|| {
+        let accessible = timer
+            .as_ref()
+            .map_or_else(|| label.to_owned(), |t| format!("{label} · {}", t.text()));
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, accessible)
+    });
     let p = ui.painter();
-    let pos = area.left_center() + vec2(10., 0.);
+    let pos = area.left_center() + vec2(10., -extra / 2.);
     let color = if live { ink.rose } else { ink.secondary };
     if live {
         p.circle_filled(pos, 9., ink.rose.gamma_multiply(0.12));
@@ -139,16 +164,22 @@ pub(super) fn status(ui: &mut Ui, label: &str, live: bool) {
         if live { color } else { Color32::TRANSPARENT },
         Stroke::new(1.5, color),
     );
-    let width = area.width() - 26.;
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(label.into(), FontId::proportional(15.), ink.text);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    let text = p.layout_job(job);
     let rect = Align2::LEFT_CENTER.anchor_size(pos + vec2(15., 0.), text.size());
-    if text.elided {
-        response.on_hover_text(label);
-    }
     p.galley(rect.min, text, ink.text);
+    if let Some(timer) = timer {
+        let at = if stacked {
+            rect.left_bottom() + vec2(0., 2.)
+        } else {
+            Align2::RIGHT_CENTER
+                .anchor_size(area.right_center(), timer.size())
+                .min
+        };
+        p.galley(at, timer, ink.rose);
+        if ui.is_rect_visible(area) && ui.input(|input| input.focused) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
 }
 
 pub(super) fn area_picker(

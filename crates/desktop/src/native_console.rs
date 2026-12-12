@@ -24,11 +24,15 @@ impl ConsoleScope {
     pub(super) fn fixture_owner(self, epoch: u64) -> bool {
         self.account_epoch == epoch && self.uid == Some(42)
     }
-    pub fn same_account_room(self, other: Self) -> bool {
+    /// Session expiry clears the own room and advances the console epoch.
+    /// Only the expiry notice may survive that transition, never room data.
+    pub fn same_login_and_selection(self, other: Self) -> bool {
         self.uid == other.uid
             && self.account_epoch == other.account_epoch
             && self.selected == other.selected
-            && self.epoch == other.epoch
+    }
+    pub fn same_account_room(self, other: Self) -> bool {
+        self.same_login_and_selection(other) && self.epoch == other.epoch
     }
     pub(super) fn check(self, state: &crate::app::Controller) -> Result<(), String> {
         if !state.saved_account_qr
@@ -77,6 +81,81 @@ pub enum ConsoleAction {
     Stop,
 }
 impl OfflinePreview {
+    /// A background observation must not hold the changes lock, suspend
+    /// reception or take the busy slot for explicit broadcast commands.
+    /// False means a newer operation or a changed account superseded it.
+    pub async fn observe_own_room(&self, scope: ConsoleScope) -> Result<bool, String> {
+        let allowed = |state: &crate::app::Controller| {
+            let b = &state.broadcast;
+            state.prefs.broadcast_console
+                && !b.busy
+                && b.native_face.is_none()
+                && b.face_challenge.is_none()
+                && b.face_image.is_none()
+                && scope.check(state).is_ok()
+        };
+        let (session, device, request, cancel, need_areas) = {
+            let mut state = self.app.lock()?;
+            if !allowed(&state) {
+                return Ok(false);
+            }
+            let Some(session) = state
+                .store
+                .load_bili_session()
+                .map_err(display)?
+                .filter(|session| Some(session.user_id()) == scope.uid)
+            else {
+                return Ok(false);
+            };
+            let device = state
+                .store
+                .load_or_create_livehime_device()
+                .map_err(display)?;
+            let b = &mut state.broadcast;
+            b.observation = b.observation.wrapping_add(1);
+            (
+                session,
+                device,
+                b.observation,
+                b.cancel.clone(),
+                b.areas.is_empty(),
+            )
+        };
+        let client = self
+            .app
+            .broadcast_client(device, Some(scope), session.user_id())?
+            .for_room(scope.room);
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(false),
+            result = async {
+                let room = client.own_room(&session).await?;
+                let areas = if need_areas { Some(client.areas().await?) } else { None };
+                Ok::<_, BiliError>((room, areas))
+            } => result,
+        };
+        let mut state = self.app.lock()?;
+        if state.broadcast.observation != request || !allowed(&state) {
+            return Ok(false);
+        }
+        let (room, areas) = result.map_err(|error| {
+            if matches!(error, BiliError::SessionExpired) {
+                state.broadcast.invalidate();
+            }
+            display(error)
+        })?;
+        if room.live_status != 1 {
+            state.broadcast.credentials = None;
+            state.broadcast.native_private_scope = None;
+        }
+        state.broadcast.room = Some(room);
+        if let Some(areas) = areas {
+            state.broadcast.areas = areas;
+        }
+        state.observe_broadcast_room(crate::app::broadcast_sessions::observed_now())?;
+        Ok(true)
+    }
+
     pub async fn console_action(
         &self,
         scope: ConsoleScope,
@@ -239,6 +318,75 @@ impl OfflinePreview {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[tokio::test]
+    async fn passive_owner_reads_do_not_block_writes_and_retire_stale_replies() {
+        for change in ["same", "logout", "room", "manual", "disabled", "expired"] {
+            let dir = tempfile::tempdir().unwrap();
+            let preview = OfflinePreview::open_account_profile(Some(dir.path())).unwrap();
+            let server = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            preview
+                .seed_broadcast_fixture(server.local_addr().unwrap().port())
+                .unwrap();
+            let scope = ConsoleScope::new(&preview.app.lock().unwrap(), None);
+            let peer = async {
+                let fresh = json!({"code":0,"data":{"uid":42,"room_id":123,"title":"fixture","parent_area_id":2,"area_id":3,"live_status":1}});
+                let responses = if change == "expired" {
+                    vec![json!({"code":-101})]
+                } else {
+                    vec![
+                        json!({"code":0,"data":{"room_id":123}}),
+                        fresh,
+                        json!({"code":0,"data":[{"id":"2","name":"group","list":[{"id":"3","name":"fixture","lock_status":"0"}]}]}),
+                    ]
+                };
+                for (step, response) in responses.into_iter().enumerate() {
+                    let (mut socket, _) = server.accept().await.unwrap();
+                    let mut bytes = [0; 4096];
+                    let n = socket.read(&mut bytes).await.unwrap();
+                    assert!(bytes[..n].starts_with(b"GET "));
+                    assert!(preview.changes.try_lock().is_ok());
+                    if step == 1 {
+                        let mut state = preview.app.lock().unwrap();
+                        assert!(!state.broadcast.busy);
+                        match change {
+                            "logout" => state.bili_profile_epoch += 1,
+                            "room" => {
+                                let mut live = state.store.load_live_settings().unwrap();
+                                live.room_id = Some(999);
+                                state.store.save_live_settings(&live).unwrap();
+                            }
+                            "manual" => state.broadcast.observation += 1,
+                            "disabled" => state.prefs.broadcast_console = false,
+                            _ => {}
+                        }
+                    }
+                    let body = response.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(preview.observe_own_room(scope), peer)
+            })
+            .await
+            .unwrap();
+            let state = preview.app.lock().unwrap();
+            if change == "expired" {
+                assert!(result.unwrap_err().contains("[DV-B09]"));
+                assert!(!scope.same_account_room(ConsoleScope::new(&state, None)));
+            } else {
+                assert_eq!(result.unwrap(), change == "same", "{change}");
+            }
+            assert_eq!(state.broadcast.room.is_some(), change == "same", "{change}");
+            if change == "same" {
+                assert_eq!(state.broadcast.room.as_ref().unwrap().room_id, 123);
+                assert!(state.broadcast_session.active(Some(42), Some(123)));
+                assert_eq!(state.broadcast.areas.len(), 1);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn stopping_the_platform_keeps_the_existing_receive_worker_delivering() {
         let dir = tempfile::tempdir().unwrap();
