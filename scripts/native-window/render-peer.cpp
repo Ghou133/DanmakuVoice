@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <d3dcompiler.h>
 #include <dxgi1_3.h>
 #include <array>
@@ -81,6 +82,31 @@ static ComPtr<ID3DBlob> compile(const char* entry,const char* model) {
     check(hr);
     return blob;
 }
+// Read the current test window's conditions outside the measured interval.
+// A 120-step shader time base does not imply a 120 Hz display. Do not
+// infer scan-out from the desktop refresh setting or Present return times.
+static void recordDisplay(HWND hwnd, std::ofstream& log) {
+    RECT bounds{};
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    if(!GetWindowRect(hwnd,&bounds) ||
+       !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL),&monitor) ||
+       !(monitor.dwFlags&MONITORINFOF_PRIMARY) ||
+       bounds.left<monitor.rcMonitor.left || bounds.right>monitor.rcMonitor.right ||
+       bounds.top<monitor.rcMonitor.top || bounds.bottom>monitor.rcMonitor.bottom)
+        throw std::runtime_error("foreground test surface outside primary display");
+    DEVMODEW mode{};
+    mode.dmSize=sizeof(mode);
+    if(!EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode))
+        throw std::runtime_error("no active display mode");
+    DWM_TIMING_INFO t{};
+    t.cbSize=sizeof(t);
+    const auto hr=DwmGetCompositionTimingInfo(nullptr,&t);
+    log<<ticks()<<' '<<GetDpiForWindow(hwnd)<<' '<<mode.dmPelsWidth<<' '<<mode.dmPelsHeight<<' '
+       <<mode.dmDisplayFrequency<<' '<<hr<<' '<<t.rateRefresh.uiNumerator<<' '
+       <<t.rateRefresh.uiDenominator<<' '<<t.cRefresh<<' '<<t.cFrame<<' '<<t.cFramesDisplayed<<std::endl;
+    if(!log) throw std::runtime_error("cannot write display diagnostics");
+}
+
 struct Sample {
     int64_t before, after;
     UINT number;
@@ -172,6 +198,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             if(ticks()>until) throw std::runtime_error("no start");
             pump();Sleep(5);
         }
+        std::ofstream display(root/"display.txt");
+        recordDisplay(hwnd,display);
         INT64 start=ticks();
         auto end=start+(seconds+warmup)*hz;
         UINT frame=0;
@@ -194,6 +222,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             s.result=swap->GetFrameStatistics(&s.stats);
             samples.push_back(s);
         }
+        recordDisplay(hwnd,display);
         CloseHandle(ready);
         RECT client{};
         GetClientRect(hwnd,&client);
