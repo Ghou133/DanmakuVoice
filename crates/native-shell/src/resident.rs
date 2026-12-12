@@ -35,6 +35,7 @@ use tokio::{
 struct Counts {
     logic: u64,
     projections: u64,
+    unchanged: u64,
     projected_messages: u64,
     root: Vec<[u64; 2]>,
     child: Vec<[u64; 2]>,
@@ -68,6 +69,9 @@ fn record(f: impl FnOnce(&mut Counts)) {
 }
 pub(crate) fn wake() {
     record(|c| c.logic += 1)
+}
+pub(crate) fn unchanged() {
+    record(|c| c.unchanged += 1)
 }
 pub(crate) fn projected(frame: &NativeRoomFrame) {
     record(|c| {

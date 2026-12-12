@@ -1003,7 +1003,7 @@ impl App {
             self.history.moderation_controls(
                 child,
                 b.room
-                    .as_ref()
+                    .as_deref()
                     .filter(|r| Some(r.account_uid) == v.console.scope.uid),
                 english,
                 !b.pending && action.is_none() && binding.is_none(),
@@ -1343,7 +1343,7 @@ impl eframe::App for App {
         let asset_room = self
             .bridge
             .as_ref()
-            .and_then(|b| b.room.as_ref())
+            .and_then(|b| b.room.as_deref())
             .filter(|room| {
                 room.running && self.options.account_profile && !self.options.controller_qa()
             });
@@ -1441,7 +1441,7 @@ impl eframe::App for App {
                 || self
                     .bridge
                     .as_ref()
-                    .and_then(|b| b.room.as_ref())
+                    .and_then(|b| b.room.as_deref())
                     .is_some_and(|r| r.caption_speaking()),
             night: !self.options.day,
             deep: self.options.deep,
@@ -1450,7 +1450,7 @@ impl eframe::App for App {
             reduced_motion: self.reduced,
             ..Default::default()
         };
-        let room = self.bridge.as_ref().and_then(|b| b.room.as_ref());
+        let room = self.bridge.as_ref().and_then(|b| b.room.as_deref());
         let identity =
             room.and_then(|r| r.featured().map(|event| lake_caption::identity(r, event)));
         let age = self.caption.observe(
@@ -1722,7 +1722,7 @@ impl eframe::App for App {
             if let Some((room, feed)) = self
                 .bridge
                 .as_ref()
-                .and_then(|b| b.room.as_ref().zip(b.audience.as_ref()))
+                .and_then(|b| b.room.as_deref().zip(b.audience.as_ref()))
                 && room.running
                 && !scene.deep
                 && !settings_modal
@@ -1947,7 +1947,8 @@ impl eframe::App for App {
                         #[cfg(not(feature = "qa-fixtures"))]
                         let label = tr("NATIVE PREVIEW · 离线预览", "NATIVE PREVIEW · Offline");
                         label
-                    } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_ref()) {
+                    } else if let Some(room) = self.bridge.as_ref().and_then(|b| b.room.as_deref())
+                    {
                         room_status(room, english)
                     } else if self.options.fixture {
                         tr("QA 场景 · 虚构数据", "QA scene · synthetic data")
@@ -1959,7 +1960,10 @@ impl eframe::App for App {
                 );
             }
             if !scene.deep {
-                let room = self.bridge.as_ref().and_then(|bridge| bridge.room.as_ref());
+                let room = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|bridge| bridge.room.as_deref());
                 let featured = room.and_then(|room| room.featured());
                 let caption_progress = room
                     .filter(|room| !self.options.fixture && room.caption_speaking())
@@ -2239,7 +2243,7 @@ impl eframe::App for App {
                 if let Some((name, text)) = self
                     .bridge
                     .as_ref()
-                    .and_then(|b| b.room.as_ref())
+                    .and_then(|b| b.room.as_deref())
                     .and_then(|room| room.now_reading())
                 {
                     let colon = if english { ": " } else { "：" };

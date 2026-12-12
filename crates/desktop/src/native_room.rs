@@ -81,6 +81,32 @@ pub struct NativeRoomFrame {
 }
 
 impl NativeRoomFrame {
+    /// Queue notifications about pending work can leave the entire visible
+    /// projection unchanged. Never compare just the message count: metadata,
+    /// an output device change or a different speaking job can arrive alone.
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.account_uid == other.account_uid
+            && self.running == other.running
+            && self.status == other.status
+            && self.history == other.history
+            && self.latest == other.latest
+            && self.speaking == other.speaking
+            && self.reading_text == other.reading_text
+            && self.emote_urls == other.emote_urls
+            && self.recent_history.len() == other.recent_history.len()
+            && self
+                .recent_history
+                .iter()
+                .zip(&other.recent_history)
+                .all(|(a, b)| a.sequence == b.sequence && a.event == b.event)
+            && match (&self.clock, &other.clock) {
+                (None, None) => true,
+                (Some((a, x)), Some((b, y))) => a == b && x.same_clock(y),
+                _ => false,
+            }
+    }
+
     /// The lake history header follows the live scheduler, including synthesis before PCM.
     pub fn now_reading(&self) -> Option<(&str, &str)> {
         Some((
@@ -767,6 +793,26 @@ mod reading_marker_tests {
             updates.frame().emote_url("[x]"),
             Some("https://i0.hdslb.com/bfs/emote/first.png")
         );
+        let mut previous = updates.frame();
+        assert!(previous.same_presentation(&updates.frame()));
+        previous.history.metadata_revision += 1;
+        assert!(!previous.same_presentation(&updates.frame()));
+        let mut previous = updates.frame();
+        previous.emote_urls.clear();
+        assert!(!previous.same_presentation(&updates.frame()));
+        let mut previous = updates.frame();
+        previous.speaking = previous.latest.clone();
+        assert!(!previous.same_presentation(&updates.frame()));
+        let a = danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 1024);
+        let b = danmakuvoice_engine::audio::AudioWriter::memory_fixture(24000, 1024);
+        previous.clock = Some((42, a.progress_reader()));
+        let mut next = previous.clone();
+        next.clock = Some((42, a.progress_reader()));
+        assert!(previous.same_presentation(&next));
+        next.clock = Some((43, a.progress_reader()));
+        assert!(!previous.same_presentation(&next));
+        next.clock = Some((42, b.progress_reader()));
+        assert!(!previous.same_presentation(&next));
         tx.send_replace(Default::default());
         assert!(updates.frame().emote_url("[x]").is_none());
     }

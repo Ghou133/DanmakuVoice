@@ -108,7 +108,7 @@ async fn wait_room(
         if let Some(frame) = &app.bridge.as_ref().unwrap().room
             && ready(frame)
         {
-            return frame.clone();
+            return frame.as_ref().clone();
         }
         tokio::task::yield_now().await;
     }

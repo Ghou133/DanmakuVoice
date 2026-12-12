@@ -1,5 +1,14 @@
 use std::time::Duration;
 
+/// Fresh data can be drawn completely in one pass. egui 0.36 gives zero
+/// delay requests a second pass for widgets whose geometry must settle.
+/// Its shortest positive delay is due immediately after the predicted
+/// frame time is subtracted, without scheduling that extra settling pass.
+/// Never use this for input, widget layout, timers or animation clocks.
+pub fn data_ready(ctx: &eframe::egui::Context, viewport: eframe::egui::ViewportId) {
+    ctx.request_repaint_after_for(Duration::from_nanos(1), viewport);
+}
+
 /// Winit/egui draw on demand. Only schedule another frame for a visible
 /// animation. Losing focus, minimizing, reduced-motion and static frames must
 /// not create an app-driven polling/repaint loop.
@@ -15,6 +24,40 @@ pub fn next_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn data_wakes_now_once_and_preserves_animation_requests() {
+        use eframe::egui::{Context, ViewportId};
+        let ctx = Context::default();
+        let run = |animate| {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                if animate {
+                    ui.ctx().request_repaint();
+                }
+            });
+            frame.textures_delta.clear();
+            frame.viewport_output[&ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..3 {
+            run(false);
+        }
+        let due = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = due.clone();
+        ctx.set_request_repaint_callback(move |request| {
+            observed
+                .lock()
+                .unwrap()
+                .push((request.viewport_id, request.delay));
+        });
+        for _ in 0..10 {
+            data_ready(&ctx, ViewportId::ROOT);
+        }
+        assert_eq!(*due.lock().unwrap(), [(ViewportId::ROOT, Duration::ZERO)]);
+        assert_eq!(run(false), Duration::MAX);
+        data_ready(&ctx, ViewportId::ROOT);
+        assert_eq!(run(true), Duration::ZERO);
+        assert_eq!(run(false), Duration::ZERO);
+        assert_eq!(run(false), Duration::MAX);
+    }
     #[test]
     fn wake_only_visible_animation() {
         for focus in [false, true] {

@@ -378,7 +378,7 @@ impl App {
                     ui,
                     v,
                     b.overlay_open(),
-                    b.room.as_ref().is_some_and(|room| room.running),
+                    b.room.as_deref().is_some_and(|room| room.running),
                     &mut b.version_row,
                     height,
                 ) {
@@ -444,7 +444,7 @@ impl App {
             Page::Readings => {
                 if let Some(page) = &mut self.readings {
                     let ctx = ui.ctx().clone();
-                    let room = b.room.as_ref();
+                    let room = b.room.as_deref();
                     if let Some(edit) = page.show_with_artwork(
                         ui,
                         &v.readings,

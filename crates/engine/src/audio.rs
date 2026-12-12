@@ -203,6 +203,13 @@ pub struct AudioProgressReader {
 }
 
 impl AudioProgressReader {
+    /// Readers sharing the same output clock observe new samples in place.
+    pub fn same_clock(&self, other: &Self) -> bool {
+        self.shared.ptr_eq(&other.shared)
+            && self.sample_rate == other.sample_rate
+            && self.channels == other.channels
+    }
+
     pub fn fraction_for(&self, job_id: u64) -> Option<f32> {
         let writer = AudioWriter {
             shared: self.shared.upgrade()?,

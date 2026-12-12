@@ -96,6 +96,7 @@ def analyze(run):
         before, after = (read(run / "resident" / (str(result[k]) + ".json"))
                          for k in ("before", "after"))
         samples = after["samples"]
+        result["unchanged"] = samples.get("unchanged")
         first = [(row[2] - row[1]) / 1000 for row in samples["pcm"]]
         jitter = [(row[2] - row[1]) / 1000 for row in samples["input"]]
         result.update(first=q(first, .5), first95=q(first, .95), first99=q(first, .99),

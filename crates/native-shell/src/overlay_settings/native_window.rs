@@ -76,7 +76,7 @@ pub(crate) async fn wake_output(ctx: egui::Context, source: NativeOverlaySource)
         if source.is_open() {
             #[cfg(all(windows, not(test)))]
             capture_window::dirty(&ctx);
-            ctx.request_repaint_of(output_id());
+            crate::pacing::data_ready(&ctx, output_id());
         }
     }
 }

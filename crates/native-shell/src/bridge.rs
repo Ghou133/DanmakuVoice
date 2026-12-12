@@ -194,7 +194,7 @@ enum Command {
 }
 async fn forward_room_updates(
     mut updates: danmakuvoice::NativeRoomUpdates,
-    tx: tokio::sync::watch::Sender<danmakuvoice::NativeRoomFrame>,
+    tx: tokio::sync::watch::Sender<Arc<danmakuvoice::NativeRoomFrame>>,
     mut observer: Option<danmakuvoice::AudienceFeed>,
     mut visible: tokio::sync::watch::Receiver<bool>,
     wake: eframe::egui::Context,
@@ -219,7 +219,7 @@ async fn forward_room_updates(
             change = async { observer.as_mut().unwrap().changed().await },
                 if painting && observer.is_some() => {
                 if !change { observer = None; }
-                wake.request_repaint_of(ViewportId::ROOT);
+                crate::pacing::data_ready(&wake, ViewportId::ROOT);
                 continue;
             }
         }
@@ -228,10 +228,15 @@ async fn forward_room_updates(
         #[cfg(feature = "qa-resident")]
         crate::resident::projected(&frame);
         let running = frame.running;
-        if tx.send(frame).is_err() {
+        if running && tx.borrow().same_presentation(&frame) {
+            #[cfg(feature = "qa-resident")]
+            crate::resident::unchanged();
+            continue;
+        }
+        if tx.send(Arc::new(frame)).is_err() {
             break;
         }
-        wake.request_repaint_of(ViewportId::ROOT);
+        crate::pacing::data_ready(&wake, ViewportId::ROOT);
         if !running {
             break;
         }
@@ -239,7 +244,7 @@ async fn forward_room_updates(
 }
 
 struct RoomSubscription {
-    frames: tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>,
+    frames: tokio::sync::watch::Receiver<Arc<danmakuvoice::NativeRoomFrame>>,
     audience: Option<danmakuvoice::AudienceFeed>,
 }
 
@@ -320,8 +325,8 @@ pub struct Bridge {
     pub(super) logout_review: Option<danmakuvoice::NativeLogout>,
     pub(crate) login: Option<crate::native_login_trial_host::NativeLoginTrialHost>,
     pub(crate) room_cancel: Option<CancellationToken>,
-    room_frames: Option<tokio::sync::watch::Receiver<danmakuvoice::NativeRoomFrame>>,
-    pub(crate) room: Option<danmakuvoice::NativeRoomFrame>,
+    room_frames: Option<tokio::sync::watch::Receiver<Arc<danmakuvoice::NativeRoomFrame>>>,
+    pub(crate) room: Option<Arc<danmakuvoice::NativeRoomFrame>>,
     pub(crate) entered: bool,
     pub(crate) audience: Option<danmakuvoice::AudienceFeed>,
     account_changed: Arc<std::sync::atomic::AtomicBool>,
@@ -936,7 +941,8 @@ impl Bridge {
                                 if let Some(task) = room_task.take() {
                                     task.abort();
                                 }
-                                let (tx, rx) = tokio::sync::watch::channel(updates.frame());
+                                let (tx, rx) =
+                                    tokio::sync::watch::channel(Arc::new(updates.frame()));
                                 let wake = ctx.clone();
                                 let audience = runtime.block_on(updates.audience_feed());
                                 room_task = Some(runtime.spawn(forward_room_updates(
