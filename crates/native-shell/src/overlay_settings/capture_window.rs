@@ -28,10 +28,20 @@ const SHOW_DUE_FRAME: u32 = WM_APP + 203;
 struct Surface {
     hwnd: isize,
     by: Option<Instant>,
+    animation: Option<Instant>,
 }
 
 pub(super) fn forget(ctx: &Context) {
     ctx.data_mut(|d| d.remove::<Surface>(key()));
+}
+
+pub(super) fn dirty(ctx: &Context) {
+    ctx.data_mut(|d| {
+        if let Some(mut s) = d.get_temp::<Surface>(key()) {
+            s.by = Some(Instant::now());
+            d.insert_temp(key(), s);
+        }
+    });
 }
 
 pub(super) fn painted(ctx: &Context, next: Duration) {
@@ -41,9 +51,30 @@ pub(super) fn painted(ctx: &Context, next: Duration) {
         {
             // Keep an earlier data wake that raced this paint callback.
             s.by = Some(s.by.map_or(due, |previous| previous.min(due)));
+            s.animation = (next <= Duration::from_millis(16)).then(Instant::now);
             d.insert_temp(key(), s);
         }
     });
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmFlush() -> i32;
+}
+
+/// A continuous offscreen swap chain can spin the UI thread in the driver
+/// waiting for the previous present. Yield to the compositor only during
+/// consecutive animation frames. First content, standalone updates and
+/// restoration after a pause never wait for a previous animation.
+pub(super) fn pace(ctx: &Context) {
+    let last = ctx.data(|d| d.get_temp::<Surface>(key()).and_then(|s| s.animation));
+    if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+        // No hub or egui lock spans this call. Keep GL vsync enabled and
+        // normal repaint requests intact even when DWM is unavailable.
+        unsafe {
+            DwmFlush();
+        }
+    }
 }
 
 /// Windows defers low priority WM_PAINT on a WS_EX_TRANSPARENT sibling
@@ -252,6 +283,7 @@ pub(super) fn present(ctx: &Context) -> bool {
             Surface {
                 hwnd: hwnd as isize,
                 by: None,
+                animation: None,
             },
         )
     });

@@ -75,7 +75,7 @@ pub(crate) async fn wake_output(ctx: egui::Context, source: NativeOverlaySource)
     while changes.changed().await.is_ok() {
         if source.is_open() {
             #[cfg(all(windows, not(test)))]
-            capture_window::painted(&ctx, std::time::Duration::ZERO);
+            capture_window::dirty(&ctx);
             ctx.request_repaint_of(output_id());
         }
     }
@@ -124,6 +124,8 @@ impl OverlayView {
             .with_position(capture_window::origin());
         ctx.show_viewport_deferred(output_id(), viewport, move |ui, class| {
             let ctx = ui.ctx().clone();
+            #[cfg(all(windows, not(test)))]
+            capture_window::pace(&ctx);
             #[cfg(feature = "qa-resident")]
             let _frame_sample = crate::resident::Frame::begin(true);
             if class != egui::ViewportClass::Deferred
