@@ -2,7 +2,9 @@
 //! five-row placement preview. The on-air spine follows the browser source's
 //! three-row rhythm, advancing from the shared replay rather than networking.
 use super::{OverlayNames, OverlaySettings, PreviewFeed};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::VecDeque;
 
 const BACKLOG: usize = 12;
@@ -178,14 +180,14 @@ impl Spine {
         wall: i64,
     ) -> PreviewFeed {
         let session = replay["session"].as_u64().unwrap_or_default();
-        let key = (
-            replay["instance"].as_str().unwrap_or_default().to_owned(),
-            session,
-        );
-        let restore = self.key.as_ref() != Some(&key);
+        let instance = replay["instance"].as_str().unwrap_or_default();
+        let restore = self
+            .key
+            .as_ref()
+            .is_none_or(|(key, room)| key != instance || *room != session);
         if restore {
             *self = Self {
-                key: Some(key),
+                key: Some((instance.to_owned(), session)),
                 ..Default::default()
             };
         }
@@ -242,7 +244,7 @@ impl Spine {
             // The hub may reintroduce the current audio item outside the
             // twelve-row replay window, with a sequence older than latest.
             if job.is_some_and(|j| matching_job(item, j)) {
-                reading_item = Some(item.clone());
+                reading_item = Some(item);
                 continue;
             }
             if !fresh {
@@ -272,7 +274,7 @@ impl Spine {
         });
         let mut progress = None;
         if let Some(job) = job {
-            if let Some(mut active) = reading_item {
+            if let Some(active) = reading_item {
                 // A delayed reading has priority over both display-only
                 // backlog and a turn still waiting for audio.
                 if self.clock.job != Some(job)
@@ -283,6 +285,7 @@ impl Spine {
                         i["seq"].as_u64().is_some_and(|s| s > seq) && !matching_job(i, job)
                     });
                     self.rows.retain(|i| !matching_job(&i.item, job));
+                    let mut active = active.clone();
                     redact(&mut active, settings.names);
                     self.show(Turn::new(active, now, linger, None));
                 }
@@ -311,17 +314,16 @@ impl Spine {
                 self.next_turn = now.saturating_add(duration);
             }
         }
-        let mut artwork = settings.clone();
         // Spoken jobs are distinct even when the words match. Only combine
         // display-only records in the queue, never again during projection.
-        artwork.merge_duplicates = false;
-        let items: Vec<_> = self
+        // Project borrowed rows directly instead of serializing all active
+        // tickets and chat turns to a new JSON tree on each animation frame.
+        let items = self
             .rows
             .iter()
             .map(|turn| &turn.item)
-            .chain(self.tickets.iter())
-            .collect();
-        let mut feed = PreviewFeed::read(&json!({"items":items}), &artwork, english);
+            .chain(self.tickets.iter());
+        let mut feed = PreviewFeed::from_items(items, &Value::Null, settings, english, false);
         if let Some(job) = job
             && self
                 .tickets

@@ -86,10 +86,25 @@ impl PreviewFeed {
     }
 
     fn read(preview: &Value, settings: &OverlaySettings, english: bool) -> Self {
+        Self::from_items(
+            preview["items"].as_array().into_iter().flatten(),
+            &preview["reading"],
+            settings,
+            english,
+            settings.merge_duplicates,
+        )
+    }
+
+    fn from_items<'a>(
+        items: impl IntoIterator<Item = &'a Value>,
+        reading: &Value,
+        settings: &OverlaySettings,
+        english: bool,
+        merge_duplicates: bool,
+    ) -> Self {
         let mut feed = Self::default();
-        let reading = &preview["reading"];
         let mut previous: Option<&Value> = None;
-        for item in preview["items"].as_array().into_iter().flatten() {
+        for item in items {
             let kind = item["kind"].as_str().unwrap_or("danmaku");
             let visible = match kind {
                 "gift" => settings.show_gift,
@@ -108,7 +123,7 @@ impl PreviewFeed {
             } else {
                 item["name"].as_str().unwrap_or_default()
             };
-            let repeated = settings.merge_duplicates
+            let repeated = merge_duplicates
                 && kind == "danmaku"
                 && previous.is_some_and(|p| {
                     ["kind", "name", "message", "gift"]
