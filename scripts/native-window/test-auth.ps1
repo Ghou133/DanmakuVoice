@@ -1,8 +1,12 @@
 #requires -Version 7.0
 # Account flow, fresh directory, intentionally blocked network. Never signs in.
-param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory,
+      [ValidateSet('Account','Direct')][string]$Mode='Account')
 $ErrorActionPreference='Stop'
-& "$PSScriptRoot\window.ps1" -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
+& "$PSScriptRoot\window.ps1" -Exe $Exe -OutputDirectory $OutputDirectory -Mode $Mode -Visible -Test {
+    if($Mode -eq 'Direct' -and ($si.ArgumentList.Count -or $profileRoot -cne (Join-Path $root 'app'))){
+        throw 'The no-argument portable copy must keep a separate profile next to its executable'
+    }
     Set-LakeFront
     Invoke-LakeClick '进入湖面，下次直接打开'
     Invoke-LakeClick '设置'
