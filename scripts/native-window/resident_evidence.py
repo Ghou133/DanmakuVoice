@@ -53,8 +53,13 @@ def audit_run(run, trace, entry, pilot):
     plan = plans[0] if plans else None
     proof = read(run.parent / "lake-test.json")
     exe = PureWindowsPath(proof["file"]).name
-    require(proof["mode"] == "Bench" and exe.lower().endswith(".exe") and ":" not in exe,
-            f"{run}: expected isolated Bench EXE")
+    expected_mode = "Bench"
+    if entry == "measure-portable-idle.ps1":
+        route = plan["options"]["entry"] if plan else None
+        require(route in ("Direct", "StartingPoint", "Account"), f"{run}: missing portable route")
+        expected_mode = "Direct" if route == "Direct" else "Account"
+    require(proof["mode"] == expected_mode and exe.lower().endswith(".exe") and ":" not in exe,
+            f"{run}: expected isolated {expected_mode} EXE")
     binary = run.parent / "app" / exe
     warnings = []
     if binary.is_file() and binary.resolve().parent == run.parent.resolve() / "app":
