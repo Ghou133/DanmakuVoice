@@ -177,6 +177,13 @@ pub(super) fn draw(
                         anchor = field.rect;
                     }
                     ime |= super::ime_state(ui, &field, &mut d.composing[i]);
+                    if field.gained_focus()
+                        && !ime
+                        && !d.composing[i]
+                        && d.seconds[i] == d.original_text[i]
+                    {
+                        settings_ui::select_number(&field, &d.seconds[i]);
+                    }
                     lost_focus |= field.lost_focus();
                 }
             },
@@ -411,6 +418,40 @@ mod tests {
             "a lake toggle preserves untouched legacy precision"
         );
     }
+    #[test]
+    fn first_click_selects_seconds_but_a_second_click_can_position_the_caret() {
+        let source = GiftMergeSettings::default();
+        let mut f = Form::new();
+        assert!(f.click(&source, 7, true, Control::Timings).is_empty());
+        for _ in 0..24 {
+            assert!(f.frame(&source, 7, true, vec![]).is_none());
+        }
+        let selected = |f: &Form| {
+            egui::TextEdit::load_state(&f.ctx, f.field.unwrap())
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+        };
+        assert!(f.click(&source, 7, true, Control::Time(2)).is_empty());
+        assert_eq!(
+            selected(&f).as_sorted_char_range(),
+            0usize.into()..1usize.into()
+        );
+        assert!(
+            f.frame(&source, 7, true, vec![Event::Text("18".into())])
+                .is_none()
+        );
+        for _ in 0..40 {
+            assert!(f.frame(&source, 7, true, vec![]).is_none());
+        }
+        assert!(f.click(&source, 7, true, Control::Time(2)).is_empty());
+        assert!(selected(&f).is_empty());
+        let changes = f.click(&source, 7, true, Control::Toggle);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].settings.maximum_seconds, 18.);
+    }
+
     #[test]
     fn timing_validation_stale_commands_and_provisional_ime_never_persist() {
         let source = GiftMergeSettings::default();

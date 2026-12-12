@@ -76,8 +76,9 @@ $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
     if((Get-LakeEntries|Where-Object name -ceq '最长等待（秒）').value -ne '5'){throw 'Discard lost original seconds'}
     Set-LakeFront
     Invoke-LakeClick '最长等待（秒）' Edit -Fraction 0.85
-    Send-LakeKey 35 50
-    Send-LakeKey 8 50
+    $field=Get-LakeEntries|Where-Object {$_.kind -ceq 'Edit' -and $_.name -ceq '最长等待（秒）'}
+    Write-LakeTrace 'timing-selection' $field
+    if(!$field.focus -or $field.selection -notcontains '5'){throw 'First click must select the current seconds'}
     Send-LakeKey 56 90
     Set-LakeFront
     Invoke-LakeClick '合并连续赠送的礼物' CheckBox -Fraction 0.93

@@ -325,14 +325,18 @@ impl Bridge {
                 };
                 ui.colored_label(ui.visuals().error_fg_color, message);
             }
-            if edit.focus {
+            let opening = std::mem::take(&mut edit.focus);
+            if opening {
                 input.request_focus();
-                edit.focus = false;
             }
             let was_composing = edit.composing;
             let ime = crate::rule_toggles::ime_state(ui, &input, &mut edit.composing);
             let busy = ime || was_composing || edit.composing;
-            let valid = edit.number().is_some_and(|n| Some(n) != edit.original);
+            let number = edit.number();
+            if opening && !busy && number == edit.original {
+                crate::settings_ui::select_number(&input, &edit.value);
+            }
+            let valid = number.is_some_and(|n| Some(n) != edit.original);
             if !busy && !edit.value.trim().is_empty() && edit.number().is_none() {
                 ui.colored_label(
                     ink.rose,

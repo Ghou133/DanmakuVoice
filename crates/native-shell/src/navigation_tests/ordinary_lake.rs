@@ -501,12 +501,19 @@ fn ordinary_receiving_room_edit() {
             let original = wait_room(&mut app, &ctx, |r| r.history.messages == 1).await;
             click_scene_at(&mut app, &ctx, egui::pos2(881., 20.));
             click_settings_control(&mut app, &ctx, "直播间");
-            let input = |app: &mut App, value: &str| {
+            let select = || {
+                let id = ctx.memory(|m| m.focused()).expect("room editor focused");
+                egui::TextEdit::load_state(&ctx, id).unwrap().cursor.char_range().unwrap()
+            };
+            let input = |app: &mut App, n: usize, value: &str| {
                 click_settings_control(app, &ctx, "换一个");
                 scene_frame(app, &ctx, vec![]);
+                assert_eq!(select().as_sorted_char_range(), 0usize.into()..n.into());
                 scene_frame(app, &ctx, vec![egui::Event::Text(value.into())]);
+                scene_frame(app, &ctx, vec![]);
+                assert!(select().is_empty(), "typing must replace the current number once");
             };
-            input(&mut app, "8");
+            input(&mut app, 2, "778");
             click_settings_control(&mut app,&ctx,"直播间号");
             assert_eq!(calls.load(Ordering::SeqCst),0,"a blur must not switch rooms");
             assert!(app.bridge.as_ref().unwrap().room_edit.is_some());
@@ -522,8 +529,24 @@ fn ordinary_receiving_room_edit() {
                 Some(original.session)
             );
             println!("Esc discarded draft, original session still receiving");
+            // Cancel a pending conversion before treating Escape as a request
+            // to abandon the edit. A conversion may end with an empty preedit.
+            input(&mut app, 2, "778");
+            let preedit = |text: &str| egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            });
+            scene_frame(&mut app, &ctx, vec![preedit("九")]);
+            scene_frame(&mut app, &ctx, vec![preedit(""), super::depth_keys::press(egui::Key::Escape)]);
+            let labels = scene_frame(&mut app, &ctx, vec![]).0;
+            assert!(app.drawer && app.bridge.as_ref().unwrap().room_edit.is_some());
+            assert!(labels.iter().any(|label| label == "778"), "{labels:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(profile.current_account_session().unwrap(), Some(original.session));
+            scene_frame(&mut app, &ctx, vec![super::depth_keys::press(egui::Key::Escape)]);
+            assert!(app.drawer && app.bridge.as_ref().unwrap().room_edit.is_none());
             sql.execute_batch("CREATE TRIGGER reject_edit BEFORE INSERT ON settings WHEN NEW.key='live' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
-            input(&mut app, "8");
+            input(&mut app, 2, "778");
             scene_frame(
                 &mut app,
                 &ctx,
@@ -546,6 +569,7 @@ fn ordinary_receiving_room_edit() {
             println!(
                 "save failure: old feed closed, room 77 redialed, same archive, draft 778 and error visible"
             );
+            assert!(select().is_empty(), "failed draft must not be selected for replacement");
             sql.execute_batch("DROP TRIGGER reject_edit").unwrap();
             scene_frame(
                 &mut app,
@@ -581,7 +605,7 @@ fn ordinary_receiving_room_edit() {
             println!(
                 "retry Enter: canonical room 8800 receiving, displayed short number 778, account 42, no owner binding"
             );
-            input(&mut app, "9");
+            input(&mut app, 3, "7789");
             click_settings_control(&mut app,&ctx,"切换房间");
             while calls.load(Ordering::SeqCst) < 3 {
                 tokio::task::yield_now().await;
@@ -612,7 +636,7 @@ fn ordinary_receiving_room_edit() {
             }
             click_scene_at(&mut app, &ctx, egui::pos2(881.,20.));
             click_settings_control(&mut app, &ctx, "直播间");
-            input(&mut app, "5");
+            input(&mut app, 3, "7785");
             // The back chevron is beside the Room title in the ordinary drawer.
             let title = scene_frame_at(&mut app, &ctx, vec![], Some("直播间")).1;
             click_scene_at(&mut app, &ctx, title - vec2(60., 0.));

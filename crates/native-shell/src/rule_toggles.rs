@@ -749,18 +749,8 @@ fn amount_control(
     witness(Widget::Amount(idx), &r);
     let focused = ui.input(|i| i.focused);
     let ime_frame = ime_state(ui, &r, &mut draft.composing);
-    if r.gained_focus()
-        && !r.changed()
-        && !draft.composing
-        && !ime_frame
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
-    {
-        use egui::text::{CCursor, CCursorRange};
-        state.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(0),
-            CCursor::new(draft.text.chars().count()),
-        )));
-        state.store(ui.ctx(), r.id);
+    if r.gained_focus() && !draft.composing && !ime_frame {
+        crate::settings_ui::select_number(&r, &draft.text);
     }
     let value = parse_amount(&draft.text);
     let now = ui.input(|i| i.time);

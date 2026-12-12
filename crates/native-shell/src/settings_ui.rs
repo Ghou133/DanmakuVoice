@@ -12,6 +12,23 @@ use eframe::egui::{
 };
 pub(crate) use navigation::{Mark, route};
 
+/// Replace a saved number when editing begins. The caller owns the initial
+/// focus decision and excludes drafts and active IME composition.
+pub(crate) fn select_number(field: &Response, text: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    if !text.is_empty()
+        && !field.changed()
+        && field.enabled()
+        && let Some(mut state) = egui::TextEdit::load_state(&field.ctx, field.id)
+    {
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(text.chars().count()),
+        )));
+        state.store(&field.ctx, field.id);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ink {
     pub text: Color32,
