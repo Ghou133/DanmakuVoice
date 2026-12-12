@@ -181,17 +181,24 @@ impl BackupPane {
                     if let Some(room) = review.room_id {
                         ui.label(format!("{}: {room}", tr("房间", "Room")));
                     }
-                    let live = ui.checkbox(
+                    let live = crate::settings_ui::check(
+                        ui,
                         &mut options.import_live_settings,
                         tr("直播设置", "Live settings"),
                     );
                     witness("legacy-live", &live);
-                    ui.checkbox(&mut options.import_rules, tr("播报规则", "Rules"));
-                    ui.checkbox(
+                    crate::settings_ui::check(
+                        ui,
+                        &mut options.import_rules,
+                        tr("播报规则", "Rules"),
+                    );
+                    crate::settings_ui::check(
+                        ui,
                         &mut options.import_connections,
                         tr("服务连接", "Connections"),
                     );
-                    ui.checkbox(
+                    crate::settings_ui::check(
+                        ui,
                         &mut options.import_pending_bindings,
                         tr("待确认绑定", "Pending bindings"),
                     );
@@ -203,7 +210,9 @@ impl BackupPane {
                                     let mut checked = options
                                         .selected_sound_ids
                                         .contains(&sound.preview_asset_id);
-                                    if ui.checkbox(&mut checked, &sound.trigger).changed() {
+                                    if crate::settings_ui::check(ui, &mut checked, &sound.trigger)
+                                        .changed()
+                                    {
                                         if checked {
                                             options
                                                 .selected_sound_ids
@@ -224,7 +233,8 @@ impl BackupPane {
                         || options.import_connections
                         || options.import_pending_bindings;
                     if options.import_rules && rules_conflict {
-                        ui.checkbox(
+                        crate::settings_ui::check(
+                            ui,
                             &mut options.replace_existing_rules,
                             tr("覆盖现有规则", "Replace existing rules"),
                         );
@@ -233,7 +243,8 @@ impl BackupPane {
                         options.replace_existing_rules = false;
                     }
                     if options.import_live_settings && live_conflict {
-                        ui.checkbox(
+                        crate::settings_ui::check(
+                            ui,
                             &mut options.replace_existing_live_settings,
                             tr("覆盖现有直播设置", "Replace existing live settings"),
                         );

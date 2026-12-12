@@ -365,11 +365,13 @@ impl ObsPane {
                 {
                     draft.values.executable = (!path.is_empty()).then_some(path);
                 }
-                ui.checkbox(
+                crate::settings_ui::check(
+                    ui,
                     &mut draft.values.enabled,
                     tr("Sync with broadcasts", "开播联动 OBS"),
                 );
-                ui.checkbox(
+                crate::settings_ui::check(
+                    ui,
                     &mut draft.values.auto_launch,
                     tr("Automatically launch OBS", "自动启动 OBS"),
                 );
@@ -446,7 +448,11 @@ impl Draft {
                     self.feedback.clear();
                 }
                 if !self.password.is_empty() {
-                    ui.checkbox(&mut self.show_password, tr("Show password", "显示密码"));
+                    crate::settings_ui::check(
+                        ui,
+                        &mut self.show_password,
+                        tr("Show password", "显示密码"),
+                    );
                 } else {
                     self.show_password = false;
                 }

@@ -147,16 +147,15 @@ fn section_header(
     title: &str,
     detail: &str,
     expanded: bool,
-    overview: Option<(&str, Section)>,
+    section: Section,
+    caption: &str,
+    overview: f32,
 ) -> Response {
     use crate::settings_ui::{Ink, line};
     use egui::{FontId, Stroke, vec2};
     let ink = Ink::new(ui);
-    let height = if overview.is_some() {
-        ((ui.ctx().content_rect().height() - 229.) / 5.).clamp(62., 88.)
-    } else {
-        41.
-    };
+    let tall = ((ui.ctx().content_rect().height() - 229.) / 5.).clamp(62., 88.);
+    let height = 41. + (tall - 41.) * overview;
     let (row, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
     response.widget_info(|| {
@@ -174,30 +173,30 @@ fn section_header(
     );
     let c = row.right_center() - vec2(10., 0.);
     let edge = c.x - 15.;
-    let start = if let Some((caption, section)) = overview {
-        index::mark(p, row.left_center() + vec2(18., 0.), section, ink);
-        let text_start = row.left_center() + vec2(43., 11.5);
+    let inset = 14. + 4. * overview;
+    index::mark(p, row.left_center() + vec2(inset, 0.), section, ink);
+    let start = row.left_center() + vec2(33. + 10. * overview, -11.5 * overview);
+    if overview > 0.24 {
+        let text_start = start + vec2(0., 23.);
         line(
             p,
             text_start,
             edge - text_start.x,
             caption,
             FontId::proportional(12.5),
-            ink.secondary,
+            ink.secondary
+                .gamma_multiply(((overview - 0.24) / 0.76).powi(2)),
         );
         response
             .ctx
             .accesskit_node_builder(response.id, |n| n.set_description(caption));
-        text_start - vec2(0., 23.)
-    } else {
-        row.left_center() + vec2(2., 0.)
-    };
+    }
     let title_end = line(
         p,
         start,
         edge - start.x,
         title,
-        FontId::proportional(if overview.is_some() { 15.5 } else { 14.5 }),
+        FontId::proportional(15.),
         ink.text.lerp_to_gamma(ink.accent, t),
     )
     .right();
@@ -271,17 +270,22 @@ impl RuleToggles {
         let id = current_section();
         // These are optional refinements. Starting a broadcast needs none of them.
         let mut open = ui.data(|d| d.get_temp::<Option<Section>>(id)).flatten();
-        let overview = open.is_none();
+        // Fold the five headings together. The same icons stay on screen
+        // while their captions yield space to the editor. Smoothstep keeps
+        // reversals continuous without changing glyph sizes on every frame.
+        let motion = ui.style().animation_time > 0.;
+        let ctx = ui.ctx().clone();
+        let progress = |id, target, seconds| {
+            let t = ctx.animate_bool_with_time(id, target, if motion { seconds } else { 0. });
+            t * t * (3. - 2. * t)
+        };
+        let overview = progress(id.with("overview"), open.is_none(), 0.21);
         let mut action = None;
         for (section, zh, en) in [
             (Section::Events, "播报哪些消息", "Messages to announce"),
             (Section::Templates, "播报模板", "Announcement templates"),
             (Section::Sounds, "关键词音效", "Keyword sounds"),
-            (
-                Section::Group,
-                "合并连续赠送的礼物",
-                "Group consecutive gifts",
-            ),
+            (Section::Group, "礼物连送", "Gift streaks"),
             (Section::Sample, "规则预览", "Rule preview"),
         ] {
             let title = if english { en } else { zh };
@@ -312,7 +316,9 @@ impl RuleToggles {
                         title,
                         &detail,
                         expanded,
-                        overview.then(|| (index::caption(section, english), section)),
+                        section,
+                        index::caption(section, english),
+                        overview,
                     )
                 })
                 .inner;
@@ -321,7 +327,9 @@ impl RuleToggles {
                 open = (!expanded).then_some(section);
                 ui.ctx().request_repaint();
             }
+            let opacity = progress(id.with(("show", section)), open == Some(section), 0.18);
             if open == Some(section) {
+                let first = crate::panel_motion::first(ui);
                 let edit = ui
                     .push_id(("body", section), |ui| match section {
                         Section::Events => self
@@ -359,6 +367,7 @@ impl RuleToggles {
                         }
                     })
                     .inner;
+                crate::panel_motion::fade(ui, first, opacity);
                 if edit.is_some() {
                     action = edit;
                 }
@@ -391,7 +400,7 @@ impl RuleToggles {
         for kind in RuleTemplate::ALL {
             let row = ui
                 .push_id(kind.key(), |ui| {
-                    ui.set_min_height(86.);
+                    ui.set_min_height(82.);
                     let value = template::editor(
                         ui,
                         kind,

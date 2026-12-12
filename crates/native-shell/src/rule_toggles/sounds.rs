@@ -1,3 +1,4 @@
+use crate::settings_ui::{self, Ink};
 use danmakuvoice::preview_sounds::{AssetAudition, SoundChange, SoundEdit, SoundRule};
 use eframe::egui::{self, Ui};
 use serde_json::Value;
@@ -37,6 +38,53 @@ struct Draft {
 enum FormControl {
     Keyword,
     Save,
+}
+
+fn empty_library(ui: &mut Ui, english: bool, enabled: bool) -> bool {
+    use egui::{Stroke, vec2};
+    let ink = Ink::new(ui);
+    let tr = |zh, en| if english { en } else { zh };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), egui::Sense::hover());
+    let clip = ui.painter_at(rect);
+    let c = rect.center();
+    let wing = (rect.width() / 2. - 36.).clamp(26., 98.);
+    for side in [-1., 1.] {
+        for i in 0..17 {
+            let t = i as f32 / 16.;
+            let x = (25. + wing * t) * side;
+            let h = 1.3 + ((t * 9. + side).cos().abs() * 10. + 4.) * (1. - t);
+            let col = ink
+                .rose
+                .lerp_to_gamma(ink.accent, t)
+                .gamma_multiply(1. - 0.8 * t);
+            clip.line_segment([c + vec2(x, -h), c + vec2(x, h)], Stroke::new(1.65, col));
+        }
+    }
+    super::index::mark(&clip, c, super::Section::Sounds, ink);
+    let clicked = ui
+        .vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(tr("为关键词配上音效", "Give a keyword a sound"))
+                    .size(16.)
+                    .color(ink.text),
+            );
+            settings_ui::hint(
+                ui,
+                tr(
+                    "选一段音频，再填写触发它的弹幕关键词。",
+                    "Choose audio, then enter a word to listen for in chat.",
+                ),
+            );
+            ui.add_space(5.);
+            ui.add_enabled(
+                enabled,
+                ink.primary(tr("从电脑选择音频", "Choose audio file")),
+            )
+            .clicked()
+        })
+        .inner;
+    ui.add_space(14.);
+    clicked
 }
 
 impl SoundSettings {
@@ -108,7 +156,15 @@ impl SoundSettings {
         }
 
         let mut action = None;
+        let ink = Ink::new(ui);
         let browse = enabled && draft.is_none() && confirm.is_none();
+        if self.assets.is_empty() && self.rules.is_empty() && draft.is_none() {
+            super::mark_draft(ui, super::DraftField::Sound, false);
+            return empty_library(ui, english, enabled).then_some(Action::ChooseFile {
+                revision,
+                replace: None,
+            });
+        }
         let audition = |ui: &mut Ui, asset: &Asset, allowed: bool| {
             ui.add_enabled(allowed, egui::Button::new(tr("试听音效", "Play sound")))
                 .clicked()
@@ -135,7 +191,10 @@ impl SoundSettings {
                     let text = ui
                         .add_enabled(
                             enabled && current,
-                            egui::TextEdit::singleline(&mut d.trigger).desired_width(width),
+                            egui::TextEdit::singleline(&mut d.trigger)
+                                .desired_width(width)
+                                .margin(egui::Margin::symmetric(8, 6))
+                                .hint_text(tr("弹幕里出现…", "Chat contains…")),
                         )
                         .labelled_by(label.id);
                     ui.weak("→");
@@ -193,7 +252,7 @@ impl SoundSettings {
                             && !ime_frame
                             && !d.trigger.trim().is_empty()
                             && self.assets.iter().any(|a| a.id == d.asset),
-                        egui::Button::new(tr("保存规则", "Save rule")),
+                        ink.primary(tr("保存规则", "Save rule")),
                     );
                     witness(FormControl::Save, &save);
                     if save.clicked() {
@@ -206,7 +265,8 @@ impl SoundSettings {
                             },
                         }));
                     }
-                    ui.button(tr("放弃编辑", "Discard edit")).clicked()
+                    ui.add(egui::Button::new(tr("放弃编辑", "Discard")).frame_when_inactive(false))
+                        .clicked()
                 })
                 .inner;
             if !current {
@@ -230,9 +290,20 @@ impl SoundSettings {
                 }
                 ui.add_space(4.);
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&rule.trigger);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&rule.trigger).color(ink.rose))
+                            .truncate(),
+                    )
+                    .on_hover_text(&rule.trigger);
                     if let Some(asset) = self.assets.iter().find(|a| a.id == rule.asset_id) {
-                        ui.weak(format!("→ {}", asset.name));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("→ {}", asset.name))
+                                    .color(ink.secondary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&asset.name);
                         if let Some(intent) = audition(ui, asset, browse) {
                             action = Some(intent);
                         }
@@ -262,7 +333,7 @@ impl SoundSettings {
         if ui
             .add_enabled(
                 browse && !self.assets.is_empty(),
-                egui::Button::new(tr("添加关键词", "Add keyword")),
+                ink.primary(tr("添加关键词", "Add keyword")),
             )
             .clicked()
         {
@@ -290,11 +361,12 @@ impl SoundSettings {
         }
 
         ui.separator();
-        ui.strong(tr("用过的音效", "Sound library"));
+        ui.label(egui::RichText::new(tr("音效库", "Sound library")).size(15.));
         for asset in &self.assets {
             ui.push_id(&asset.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(&asset.name);
+                    ui.add(egui::Label::new(&asset.name).truncate())
+                        .on_hover_text(&asset.name);
                     if confirm.as_ref().is_some_and(|(_, id)| id == &asset.id) {
                         if ui
                             .add_enabled(

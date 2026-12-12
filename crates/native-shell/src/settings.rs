@@ -66,21 +66,29 @@ fn draw(
         });
         ui.separator();
         ui.horizontal(|ui| {
+            let width = ui.available_width();
+            let right = if state.english { 101. } else { 96. };
+            let left = (width - ui.spacing().item_spacing.x - right).max(66.);
             let mut speech = state.speech;
-            let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
+            let resp = crate::settings_ui::toggle(
+                ui,
+                &mut speech,
+                tr("播报弹幕", "Read messages aloud"),
+                left,
+            );
             widget("speech", &resp);
             if resp.changed() {
                 action = Some(PreviewAction::Speech(speech));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut muted = state.muted || state.volume == 0;
-                let resp = ui.checkbox(&mut muted, tr("静音", "Mute"));
-                widget("mute", &resp);
-                if resp.changed() {
-                    action = Some(PreviewAction::Muted(muted));
-                }
-            });
+            let mut muted = state.muted || state.volume == 0;
+            let resp = crate::settings_ui::toggle(ui, &mut muted, tr("静音", "Mute"), right);
+            widget("mute", &resp);
+            if resp.changed() {
+                action = Some(PreviewAction::Muted(muted));
+            }
         });
+        ui.visuals_mut().slider_trailing_fill = true;
+        ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
         ui.spacing_mut().slider_width = (ui.available_width() - 135.).clamp(100., 200.);
         let (response, adjustment) = volume_control(ui, state, enabled, tr("播报音量", "Volume"));
         widget("volume", &response);
@@ -185,6 +193,8 @@ pub(super) fn general(
     let Some(v) = &bridge.view else { return false };
     let revision = v.revision;
     let info = v.about.clone();
+    // Keep the version baseline inside the standard 740-point sheet.
+    ui.spacing_mut().item_spacing.y = 5.;
     let top = ui.cursor().top();
     let tr = |zh, en| if english { en } else { zh };
     let ink = Ink::new(ui);

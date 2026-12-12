@@ -91,7 +91,7 @@ Invoke-LakeClick '撤销'
 Save-LakePage textundo
 if((Get-LakeGiftText) -cne $beforeText){throw 'Template undo failed'}
 Invoke-LakeClick '播报模板'
-Invoke-LakeClick '合并连续赠送的礼物'
+Invoke-LakeClick '礼物连送'
 Save-LakePage group
 Assert-LakeGroup 'Off'
 Invoke-LakeClick '合并连续赠送的礼物' CheckBox

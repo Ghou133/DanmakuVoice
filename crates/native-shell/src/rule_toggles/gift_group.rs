@@ -1,5 +1,6 @@
 //! The lake UI toggles this policy without changing the three saved durations.
 //! The classic settings form also exposes all durations in tenths of a second.
+use crate::settings_ui::{self, Ink};
 use danmakuvoice::preview_rule_toggles::{GiftGroupEdit, GiftMergeSettings};
 use eframe::egui::{self, Response, Ui};
 
@@ -29,6 +30,44 @@ impl Draft {
     }
     fn dirty(&self) -> bool {
         self.enabled != self.base.enabled || self.seconds != self.original_text
+    }
+    fn timing_error(&self, english: bool) -> &'static str {
+        let tr = |zh, en| if english { en } else { zh };
+        let mut values = times(&self.base);
+        for (i, t) in values.iter_mut().enumerate() {
+            if self.seconds[i] != self.original_text[i] {
+                let Some(value) =
+                    super::parse_amount(&self.seconds[i]).filter(|_| self.seconds[i].len() <= 48)
+                else {
+                    return tr(
+                        "时间请填数字，最多保留一位小数。",
+                        "Use a number with at most one decimal place.",
+                    );
+                };
+                *t = value;
+            }
+        }
+        if !(0.1..=30.).contains(&values[0]) {
+            tr(
+                "初始等待应在 0.1 到 30 秒之间。",
+                "Choose an initial wait between 0.1 and 30 seconds.",
+            )
+        } else if !(0.0..=30.).contains(&values[1]) {
+            tr(
+                "每次可延长 0 到 30 秒。",
+                "Choose an extension between 0 and 30 seconds.",
+            )
+        } else if values[2] < values[0] {
+            tr(
+                "最长等待不能短于初始等待。",
+                "The maximum cannot be shorter than the initial wait.",
+            )
+        } else {
+            tr(
+                "最长等待不能超过 60 秒。",
+                "The maximum cannot exceed 60 seconds.",
+            )
+        }
     }
     fn candidate(&self) -> Option<GiftMergeSettings> {
         let mut v = times(&self.base);
@@ -80,41 +119,37 @@ pub(super) fn draw(
     }
     let stale = d.revision != revision;
     let mut out = None;
-    ui.weak(tr(
-        "每次赠送先过金额门槛。同一观众连送同种礼物，等候后合成一句。",
-        "Apply the minimum to each gift first. Then group matching gifts from the same viewer.",
-    ));
+    let ink = Ink::new(ui);
+    settings_ui::hint(
+        ui,
+        tr(
+            "同一观众连送同种礼物，逐次达标后合成一句。",
+            "Each gift must meet the minimum. Matching gifts from one viewer are then announced together.",
+        ),
+    );
     ui.add_enabled_ui(enabled, |ui| {
-        let r = ui.checkbox(
+        let r = settings_ui::toggle(
+            ui,
             &mut d.enabled,
             tr("合并连续赠送的礼物", "Group consecutive gifts"),
+            ui.available_width(),
         );
         witness(Control::Toggle, &r);
         let toggled = r.changed();
         let mut lost_focus = false;
         let mut ime = false;
         for (i, label) in [
-            tr("初始等待（秒）", "Initial wait (seconds)"),
-            tr("每次延长（秒）", "Extend by (seconds)"),
-            tr("最长等待（秒）", "Maximum wait (seconds)"),
+            tr("初始等待", "Initial wait"),
+            tr("每次延长", "Extend by"),
+            tr("最长等待", "Maximum wait"),
         ]
         .into_iter()
         .enumerate()
         {
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label(label);
-                let field = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut d.seconds[i])
-                            .id(id.with(i))
-                            .desired_width(68.)
-                            .char_limit(49),
-                    )
-                    .labelled_by(label.id);
-                witness(Control::Time(i), &field);
-                ime |= super::ime_state(ui, &field, &mut d.composing[i]);
-                lost_focus |= field.lost_focus();
-            });
+            let field = settings_ui::seconds(ui, id.with(i), &mut d.seconds[i], label, english, i);
+            witness(Control::Time(i), &field);
+            ime |= super::ime_state(ui, &field, &mut d.composing[i]);
+            lost_focus |= field.lost_focus();
         }
         let dirty = d.dirty();
         let candidate = d.candidate();
@@ -124,22 +159,28 @@ pub(super) fn draw(
         let mut save = false;
         let mut reload = false;
         let mut over_action = r.contains_pointer();
-        ui.horizontal_wrapped(|ui| {
-            let b = ui.add_enabled(
-                writable && dirty && candidate.is_some(),
-                egui::Button::new(tr("保存时间", "Save timings")),
-            );
-            witness(Control::Save, &b);
-            save = b.clicked();
-            over_action |= b.contains_pointer();
-            let b = ui.add_enabled(
-                dirty || stale || d.composing.contains(&true),
-                egui::Button::new(tr("弃改并重读", "Discard and reload")),
-            );
-            witness(Control::Reload, &b);
-            reload = b.clicked();
-            over_action |= b.contains_pointer();
-        });
+        if d.seconds != d.original_text
+            || stale
+            || d.composing.contains(&true)
+            || d.enabled != d.base.enabled && !toggled
+        {
+            ui.horizontal_wrapped(|ui| {
+                let b = ui.add_enabled(
+                    writable && dirty && candidate.is_some(),
+                    ink.primary(tr("保存时间", "Save timings")),
+                );
+                witness(Control::Save, &b);
+                save = b.clicked();
+                over_action |= b.contains_pointer();
+                let b = ui.add_enabled(
+                    dirty || stale || d.composing.contains(&true),
+                    egui::Button::new(tr("放弃修改", "Discard changes")).frame_when_inactive(false),
+                );
+                witness(Control::Reload, &b);
+                reload = b.clicked();
+                over_action |= b.contains_pointer();
+            });
+        }
         let tool_pointer =
             over_action && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
         if reload {
@@ -157,11 +198,9 @@ pub(super) fn draw(
                 "Settings changed. Reload before editing to avoid overwriting newer values.",
             ));
         } else if !reload && dirty && invalid && !d.composing.contains(&true) {
-            ui.weak(tr(
-                "初始 0.1–30 秒，延长 0–30 秒，最长不低于初始且不超过 60 秒；步长 0.1 秒。",
-                "Initial: 0.1–30 s; extension: 0–30 s; maximum: initial–60 s. Step: 0.1 s.",
-            ));
+            ui.colored_label(ink.rose, d.timing_error(english));
         }
+        ui.add_space(6.);
     });
     super::mark_draft(
         ui,

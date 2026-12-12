@@ -504,7 +504,8 @@ impl OverlayPane {
                     native_window::toggle(ui, output, view.english);
                     ui.add_enabled_ui(enabled, |ui| {
                         if web {
-                            ui.checkbox(
+                            crate::settings_ui::check(
+                                ui,
                                 &mut draft.enabled,
                                 tr("启用网页叠加层", "Enable web overlay"),
                             );
@@ -541,11 +542,28 @@ impl OverlayPane {
                             egui::Slider::new(&mut draft.scale, 0.5..=2.).text(tr("缩放", "Scale")),
                         );
                         ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut draft.show_danmaku, tr("弹幕", "Chat"));
-                            ui.checkbox(&mut draft.show_gift, tr("礼物", "Gifts"));
-                            ui.checkbox(&mut draft.show_super_chat, tr("醒目留言", "Super Chat"));
-                            ui.checkbox(&mut draft.show_guard, tr("大航海", "Memberships"));
-                            ui.checkbox(
+                            crate::settings_ui::check(
+                                ui,
+                                &mut draft.show_danmaku,
+                                tr("弹幕", "Chat"),
+                            );
+                            crate::settings_ui::check(
+                                ui,
+                                &mut draft.show_gift,
+                                tr("礼物", "Gifts"),
+                            );
+                            crate::settings_ui::check(
+                                ui,
+                                &mut draft.show_super_chat,
+                                tr("醒目留言", "Super Chat"),
+                            );
+                            crate::settings_ui::check(
+                                ui,
+                                &mut draft.show_guard,
+                                tr("大航海", "Memberships"),
+                            );
+                            crate::settings_ui::check(
+                                ui,
                                 &mut draft.merge_duplicates,
                                 tr("合并重复", "Merge duplicates"),
                             );

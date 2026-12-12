@@ -1,3 +1,4 @@
+use crate::settings_ui::Ink;
 use danmakuvoice::preview_rule_toggles::{MAX_TEMPLATE_BYTES, RuleTemplate, check_rule_template};
 use eframe::egui::{
     self, Response, Ui,
@@ -16,19 +17,19 @@ const TOKENS: [(&str, &str, &str); 6] = [
     ("{guard_name}", "舰长", "Member tier"),
 ];
 
-fn preview_text(ui: &Ui, text: &str, english: bool) -> egui::text::LayoutJob {
+// Keep every scalar in editable text. Only the read-only row substitutes
+// localized names, so keyboard selection, IME and paste use the saved syntax.
+fn token_text(ui: &Ui, text: &str, english: bool, editing: bool) -> egui::text::LayoutJob {
+    let ink = Ink::new(ui);
     let plain = egui::TextFormat {
-        font_id: egui::FontId::proportional(15.),
-        color: ui.visuals().text_color(),
+        font_id: egui::FontId::proportional(14.5),
+        color: ink.text,
         ..Default::default()
     };
-    let chip = egui::TextFormat {
-        background: plain.color.gamma_multiply(0.14),
-        font_id: egui::FontId::proportional(13.),
-        ..plain.clone()
-    };
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_rows = 2;
+    if !editing {
+        job.wrap.max_rows = 2;
+    }
     let mut start = 0;
     for (at, _) in text.match_indices('{') {
         if let Some(&(token, zh, en)) = TOKENS
@@ -36,12 +37,74 @@ fn preview_text(ui: &Ui, text: &str, english: bool) -> egui::text::LayoutJob {
             .find(|(token, _, _)| text[at..].starts_with(token))
         {
             job.append(&text[start..at], 0., plain.clone());
-            job.append(if english { en } else { zh }, 2., chip.clone());
+            let mut emphasis = plain.clone();
+            emphasis.color = token_color(ink, token);
+            if editing {
+                job.append(token, 0., emphasis);
+            } else {
+                let name = match (english, token) {
+                    (true, "{message}") => "Text",
+                    (true, "{gift_num}") => "Qty",
+                    (true, _) => en,
+                    (false, _) => zh,
+                };
+                job.append(&format!(" {name} "), 0., emphasis);
+            }
             start = at + token.len();
         }
     }
     job.append(&text[start..], 0., plain);
     job
+}
+
+fn token_color(ink: Ink, token: &str) -> egui::Color32 {
+    match token {
+        "{user_name}" => ink.rose,
+        "{gift_num}" | "{price}" => ink.live,
+        _ => ink.accent,
+    }
+}
+
+fn preview(ui: &mut Ui, text: &str, english: bool) -> Response {
+    use egui::{Sense, Shape, Stroke, vec2};
+    let ink = Ink::new(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::click());
+    let mut job = token_text(ui, text, english, false);
+    job.wrap.max_width = (rect.width() - 37.).max(1.);
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &job.text)
+    });
+    let p = ui.painter();
+    let hover = ui.ctx().animate_bool_with_time(
+        r.id.with("pen"),
+        r.hovered() || r.has_focus(),
+        ui.style().animation_time,
+    );
+    if hover > 0. {
+        p.rect_filled(rect, 10., ink.wash.gamma_multiply(hover));
+    }
+    ink.focus(ui, rect, &r);
+    let galley = p.layout_job(job);
+    p.galley(
+        rect.left_center() + vec2(4., -galley.size().y * 0.5),
+        galley,
+        ink.text,
+    );
+    let tip = rect.right_center() + vec2(-15., -hover);
+    let mark = Stroke::new(1.15, ink.quiet.lerp_to_gamma(ink.rose, hover));
+    let at = |x, y| tip + vec2(x, y);
+    p.add(Shape::closed_line(
+        vec![
+            at(-6., 6.),
+            at(-5., 2.),
+            at(3., -6.),
+            at(6., -3.),
+            at(-2., 5.),
+        ],
+        mark,
+    ));
+    p.line_segment([at(1., -4.), at(4., -1.)], mark);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[derive(Clone)]
@@ -112,6 +175,7 @@ pub(super) fn editor(
         enabled,
     } = context;
     let tr = |zh, en| if english { en } else { zh };
+    let ink = Ink::new(ui);
     let id = ui.make_persistent_id(("rule-template-draft", kind.key()));
     let mut draft = ui
         .data(|d| d.get_temp::<Draft>(id))
@@ -124,24 +188,21 @@ pub(super) fn editor(
     }
     let stale = draft.revision != revision;
     ui.add_space(8.);
-    let label = ui.weak(match kind {
-        RuleTemplate::Chat => tr("弹幕", "Chat announcement text"),
-        RuleTemplate::Gift => tr("礼物", "Gift announcement text"),
-        RuleTemplate::SuperChat => tr("醒目留言", "Super Chat announcement text"),
-        RuleTemplate::Guard => tr("大航海", "Membership announcement text"),
-        RuleTemplate::Entry => tr("观众进场", "Room entry announcement text"),
-    });
+    let label = ui.label(
+        egui::RichText::new(match kind {
+            RuleTemplate::Chat => tr("弹幕", "Chat announcement text"),
+            RuleTemplate::Gift => tr("礼物", "Gift announcement text"),
+            RuleTemplate::SuperChat => tr("醒目留言", "Super Chat announcement text"),
+            RuleTemplate::Guard => tr("大航海", "Membership announcement text"),
+            RuleTemplate::Entry => tr("观众进场", "Room entry announcement text"),
+        })
+        .size(13.)
+        .color(ink.secondary),
+    );
     let field_id = id.with("text");
     if *active != Some(kind) && draft.text == draft.base && !draft.composing {
         let preview = ui
-            .add_enabled_ui(enabled, |ui| {
-                ui.add_sized(
-                    [ui.available_width(), 36.],
-                    egui::Button::new(preview_text(ui, &draft.text, english))
-                        .right_text("")
-                        .frame_when_inactive(false),
-                )
-            })
+            .add_enabled_ui(enabled, |ui| preview(ui, &draft.text, english))
             .inner
             .labelled_by(label.id);
         witness(Control::Text, &preview);
@@ -159,17 +220,23 @@ pub(super) fn editor(
     if std::mem::take(&mut draft.focus_on_open) {
         ui.memory_mut(|m| m.request_focus(field_id));
     }
+    let mut highlight = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+        let mut job = token_text(ui, text.as_str(), english, true);
+        job.wrap.max_width = width;
+        ui.painter().layout_job(job)
+    };
     let field = ui
         .add_enabled_ui(enabled, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(id.with("scroll"))
-                .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 8.0)
+                .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 18.0)
                 .show(ui, |ui| {
                     egui::TextEdit::multiline(&mut draft.text)
                         .id(field_id)
                         // Retain one over-limit character so an oversized paste is refused
                         // rather than silently saved as an acceptable, truncated template.
-                        .frame(egui::Frame::NONE.inner_margin(3.))
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .layouter(&mut highlight)
                         .font(egui::FontId::proportional(15.))
                         .char_limit(MAX_DRAFT_CHARS)
                         .desired_rows(2)
@@ -200,9 +267,20 @@ pub(super) fn editor(
     let mut hovering_tool = false;
     if show_tools {
         ui.horizontal_wrapped(|ui| {
-            ui.weak(tr("插入", "Insert"));
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().button_padding = egui::vec2(6., 4.);
+            ui.label(
+                egui::RichText::new(tr("插入", "Insert"))
+                    .color(ink.secondary)
+                    .size(12.5),
+            );
             for (token, zh, en) in TOKENS {
-                let b = ui.add_enabled(writable, egui::Button::new(tr(zh, en)));
+                let color = token_color(ink, token);
+                let b = ui.add_enabled(
+                    writable,
+                    egui::Button::new(egui::RichText::new(tr(zh, en)).size(13.).color(color))
+                        .corner_radius(9.),
+                );
                 hovering_tool |= b.contains_pointer();
                 witness(Control::Token(token), &b);
                 if b.clicked() {
@@ -231,15 +309,12 @@ pub(super) fn editor(
         ui.horizontal_wrapped(|ui| {
             let save = ui.add_enabled(
                 writable && dirty && draft.error.is_none(),
-                egui::Button::new(tr("保存文案", "Save text")),
+                ink.primary(tr("保存文案", "Save text")),
             );
             hovering_tool |= save.contains_pointer();
             witness(Control::Save, &save);
             commit |= save.clicked();
-            let reset = ui.add_enabled(
-                writable,
-                egui::Button::new(tr("恢复这句", "Reset this template")),
-            );
+            let reset = ui.add_enabled(writable, egui::Button::new(tr("恢复这句", "Reset line")));
             hovering_tool |= reset.contains_pointer();
             witness(Control::Reset, &reset);
             if reset.clicked() {
@@ -259,12 +334,13 @@ pub(super) fn editor(
             }
             let b = ui.add_enabled(
                 enabled && (dirty || stale || draft.composing),
-                egui::Button::new(tr("弃改并重读", "Discard and reload")),
+                egui::Button::new(tr("放弃修改", "Discard")).frame_when_inactive(false),
             );
             hovering_tool |= b.contains_pointer();
             witness(Control::Reload, &b);
             reload = b.clicked();
         });
+        ui.add_space(6.);
     }
     // Escape closes a candidate list first. It is not a request to discard
     // the template that was already typed before the composition began.
@@ -298,8 +374,10 @@ pub(super) fn editor(
             ui.weak(tr("这句文案已在别处更改；请先复制要保留的草稿，再弃改并重读。", "This template changed elsewhere. Copy any draft you want to keep before discarding and reloading."));
         }
     } else if let Some(error) = &draft.error {
-        ui.label(tr("文案未保存：", "Template not saved: "));
-        ui.small(error);
+        ui.colored_label(
+            ink.rose,
+            format!("{} · {}", tr("文案未保存", "Template not saved"), error),
+        );
     }
     super::mark_draft(
         ui,
@@ -317,6 +395,28 @@ mod tests {
     use egui::{
         Context, Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
     };
+    #[test]
+    fn coloring_preserves_every_scalar_in_editor_including_unknown_and_incomplete_tokens() {
+        let ctx = Context::default();
+        let mut frame = ctx.run_ui(RawInput::default(), |ui| {
+            for english in [true, false] {
+                for source in [
+                    "{user_name}送了{gift_num}个{gift_name}",
+                    "⚓️雾{message}\n{未完成{price}{}",
+                    "{guard_name}{missing}{{user_name}",
+                    "纯文字",
+                ] {
+                    let job = token_text(ui, source, english, true);
+                    assert_eq!(job.text, source);
+                    assert_eq!(job.wrap.max_rows, usize::MAX);
+                    let read = token_text(ui, source, english, false);
+                    assert_eq!(read.wrap.max_rows, 2);
+                    assert!(!read.text.contains("{user_name}"));
+                }
+            }
+        });
+        frame.textures_delta.clear();
+    }
     struct Form {
         ctx: Context,
         kind: RuleTemplate,

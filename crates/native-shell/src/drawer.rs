@@ -252,6 +252,17 @@ impl App {
         }
         let height = (bottom - ui.next_widget_position().y).max(1.);
         let mut body = page_body(ui, pose);
+        // A floating scroll bar claims its entire expanded hit target even
+        // while drawn as a hairline. Place it in the existing glass margin
+        // so it cannot steal the right edge of switches and inline fields.
+        let content_width = body.available_width();
+        const GUTTER: f32 = 15.;
+        body.set_width(content_width + GUTTER);
+        let clip = body.clip_rect();
+        body.set_clip_rect(clip.with_max_x(clip.max.x + GUTTER));
+        body.spacing_mut().scroll.bar_width = 10.;
+        body.spacing_mut().scroll.floating_width = 2.;
+        body.spacing_mut().scroll.floating_allocated_width = 0.;
         // A short confirmation should open at the top without throwing away
         // the user's scroll position on the underlying General page.
         let review = self.drawer_page == Page::General
@@ -265,6 +276,9 @@ impl App {
             .max_height(height)
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
+                ui.set_max_width(content_width);
+                // Inner lists have no spare glass margin.
+                ui.spacing_mut().scroll.floating_allocated_width = 12.;
                 self.drawer_contents(ui, frame, english, height, now);
             });
     }
