@@ -1,6 +1,9 @@
+mod connection;
+mod controls;
+
+use crate::settings_ui::{self as skin, Ink};
 use danmakuvoice::preview_obs::{
-    OBS_MAX_BITRATE_KBPS, OBS_MIN_BITRATE_KBPS, ObsAction, ObsControl, ObsObservation, ObsPassword,
-    ObsSettings, ObsSettingsEdit,
+    ObsAction, ObsControl, ObsObservation, ObsPassword, ObsSettings, ObsSettingsEdit,
 };
 use eframe::egui;
 
@@ -11,11 +14,29 @@ pub struct ObsPane {
     discard: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum SaveState {
+    Idle,
+    Saving,
+    Saved,
+}
+
+struct PanelView<'a> {
+    saved: &'a ObsSettings,
+    revision: u64,
+    english: bool,
+    enabled: bool,
+    connected: bool,
+    can_connect: bool,
+}
+
 struct Draft {
     revision: u64,
     original: ObsSettings,
     values: ObsSettings,
+    save: SaveState,
     password: ObsPassword,
+    reset_editor: bool,
     show_password: bool,
     forget: bool,
     bitrate: Option<u32>,
@@ -23,6 +44,8 @@ struct Draft {
     pending: Option<ObsAction>,
     open_preview: bool,
     feedback: String,
+    failed: bool,
+    reveal_feedback: bool,
 }
 
 impl Draft {
@@ -31,7 +54,9 @@ impl Draft {
             revision,
             original: settings.clone(),
             values: settings.clone(),
+            save: SaveState::Idle,
             password: ObsPassword::default(),
+            reset_editor: true,
             show_password: false,
             forget: false,
             bitrate: None,
@@ -39,6 +64,8 @@ impl Draft {
             pending: None,
             open_preview: false,
             feedback: String::new(),
+            failed: false,
+            reveal_feedback: false,
         }
     }
 
@@ -65,14 +92,19 @@ impl Draft {
         let Some(action) = self.pending.take() else {
             return;
         };
+        self.failed = receipt.result.is_err();
+        self.reveal_feedback = true;
         self.feedback = match receipt.result {
             Ok(ObsObservation::PasswordStored) => {
+                let removed = self.password.is_empty();
                 self.password = ObsPassword::default();
+                self.reset_editor = true;
                 self.show_password = false;
-                if english {
-                    "Saved OBS password updated."
-                } else {
-                    "已更新联动使用的 OBS 密码。"
+                match (removed, english) {
+                    (true, true) => "Saved OBS password removed.",
+                    (true, false) => "已清除在这里保存的 OBS 密码。",
+                    (false, true) => "Saved OBS password updated.",
+                    (false, false) => "已更新联动使用的 OBS 密码。",
                 }
                 .into()
             }
@@ -126,15 +158,18 @@ impl Draft {
             Err(error) => {
                 self.bitrate = None;
                 self.target.clear();
-                let hint = match (action, english) {
+                match (action, english) {
                     (ObsAction::SaveBitrate(_), true) => {
-                        "Read the current bitrate before trying another change."
+                        format!("{error} · Read the bitrate again before retrying.")
                     }
-                    (ObsAction::SaveBitrate(_), false) => "请先重新读取当前码率，再决定是否修改。",
-                    (_, true) => "Check the WebSocket settings and password, then try again.",
-                    (_, false) => "请核对 WebSocket 设置和密码后重试。",
-                };
-                format!("{error} · {hint}")
+                    (ObsAction::SaveBitrate(_), false) => {
+                        format!("{error} · 请重新读取码率后再试。")
+                    }
+                    (_, true) => format!(
+                        "{error} · Check the WebSocket settings and password, then try again."
+                    ),
+                    (_, false) => error,
+                }
             }
         };
     }
@@ -186,31 +221,17 @@ impl ObsPane {
                 return None;
             }
         }
-        let open = self.is_open();
-        let mut render = |ui: &mut egui::Ui| {
-            if let Some(edit) = self.form(
-                ui,
-                &view.obs_settings,
-                view.revision,
+        self.form(
+            ui,
+            PanelView {
+                saved: &view.obs_settings,
+                revision: view.revision,
                 english,
                 enabled,
-                view.overlay.obs_connected,
-            ) {
-                return Some(PaneAction::Save(edit));
-            }
-            let draft = self.draft.as_mut()?;
-            let clean =
-                draft.values == draft.original && draft.matching(&view.obs_settings, view.revision);
-            draft.controls(ui, english, enabled, can_connect, clean, self.advanced)
-        };
-        if open {
-            egui::ScrollArea::vertical()
-                .id_salt("obs-settings")
-                .show(ui, render)
-                .inner
-        } else {
-            render(ui)
-        }
+                connected: view.overlay.obs_connected,
+                can_connect,
+            },
+        )
     }
 
     #[cfg(test)]
@@ -222,18 +243,31 @@ impl ObsPane {
         english: bool,
         enabled: bool,
     ) -> Option<ObsSettingsEdit> {
-        self.form(ui, saved, revision, english, enabled, false)
+        match self.form(
+            ui,
+            PanelView {
+                saved,
+                revision,
+                english,
+                enabled,
+                connected: false,
+                can_connect: false,
+            },
+        ) {
+            Some(PaneAction::Save(edit)) => Some(edit),
+            _ => None,
+        }
     }
 
-    fn form(
-        &mut self,
-        ui: &mut egui::Ui,
-        saved: &ObsSettings,
-        revision: u64,
-        english: bool,
-        enabled: bool,
-        connected: bool,
-    ) -> Option<ObsSettingsEdit> {
+    fn form(&mut self, ui: &mut egui::Ui, view: PanelView<'_>) -> Option<PaneAction> {
+        let PanelView {
+            saved,
+            revision,
+            english,
+            enabled,
+            connected,
+            can_connect,
+        } = view;
         let tr = |en, zh| if english { en } else { zh };
         let Some(draft) = &mut self.draft else {
             let status = if connected {
@@ -249,12 +283,12 @@ impl ObsPane {
                     "未连接 · 可选的 OBS 联动",
                 )
             };
-            if crate::settings_ui::route(
+            if skin::route(
                 ui,
-                crate::settings_ui::Mark::Link,
+                skin::Mark::Link,
                 tr("OBS settings", "OBS 设置"),
                 status,
-                true,
+                enabled,
             ) {
                 self.open(saved, revision);
             }
@@ -264,358 +298,154 @@ impl ObsPane {
         if !draft.matching(saved, revision)
             && (draft.values == draft.original || &draft.values == saved)
         {
+            let confirmed = draft.save == SaveState::Saving && &draft.values == saved;
             *draft = Draft::new(saved, revision);
-        }
-        if ui
-            .add_enabled(
-                enabled,
-                egui::Button::new(tr("Back to settings", "返回设置"))
-                    .corner_radius(16)
-                    .min_size(egui::vec2(78., 32.)),
-            )
-            .clicked()
-            || (enabled && crate::settings_ui::back_key(ui))
-        {
-            if draft.values == draft.original {
-                self.draft = None;
-                return None;
+            if confirmed {
+                draft.save = SaveState::Saved;
             }
-            self.discard = !self.discard;
+        } else if enabled && draft.save == SaveState::Saving {
+            // A completed command without a matching view is not evidence of a save.
+            draft.save = SaveState::Idle;
         }
-        let ink = crate::settings_ui::Ink::new(ui);
-        if draft.values == draft.original {
+
+        // Keep navigation and the leave decision in reach even at the bottom
+        // of the bitrate editor. Only the form beneath them scrolls.
+        let dirty = draft.values != draft.original;
+        if !dirty {
             self.discard = false;
         }
-        if self.discard {
-            let id = ui.id().with("show-discard");
-            let pass = ui.ctx().cumulative_pass_nr();
-            let seen = ui.data_mut(|d| {
-                let last = d.get_temp::<u64>(id);
-                d.insert_temp(id, pass);
-                last == Some(pass.saturating_sub(1))
-            });
-            if !seen {
-                ui.scroll_to_cursor(Some(egui::Align::TOP));
+        let ink = Ink::new(ui);
+        let back = ui
+            .horizontal(|ui| {
+                let back = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        skin::back_link(ui, tr("Back to settings", "返回设置"))
+                    })
+                    .inner;
+                let status = if !enabled {
+                    Some((
+                        ink.accent,
+                        if draft.pending == Some(ObsAction::StorePassword) {
+                            tr("Updating password…", "正在更新密码…")
+                        } else if draft.pending.is_some() {
+                            tr("Waiting for OBS…", "正在等待 OBS 响应…")
+                        } else if draft.save == SaveState::Saving {
+                            tr("Saving…", "正在保存…")
+                        } else {
+                            tr("Working…", "处理中…")
+                        },
+                    ))
+                } else if dirty {
+                    Some((ink.rose, tr("Unsaved changes", "未保存")))
+                } else if draft.save == SaveState::Saved {
+                    Some((ink.live, tr("Saved", "已保存")))
+                } else {
+                    None
+                };
+                if let Some((color, text)) = status {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(text).size(12.5).color(color));
+                    });
+                }
+                back
+            })
+            .inner;
+        if enabled && (back || skin::back_key(ui)) {
+            if draft.forget {
+                draft.forget = false;
+            } else if !dirty {
+                self.draft = None;
+                return None;
+            } else {
+                self.discard = !self.discard;
             }
-            crate::settings_ui::hint(
+        }
+
+        if self.discard {
+            skin::hint(
                 ui,
                 tr(
                     "Connection changes have not been saved.",
                     "新的连接设置还没有保存。",
                 ),
             );
-            let mut back = false;
+            let mut leave = false;
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("Keep editing", "继续编辑")).clicked() {
-                    self.discard = false;
-                }
+                ui.spacing_mut().button_padding.x = 8.;
                 if ui
-                    .add(egui::Button::new(
-                        egui::RichText::new(tr("Discard changes and go back", "放弃更改并返回"))
-                            .color(ink.rose),
-                    ))
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(tr("Keep editing", "继续编辑"))
+                            .corner_radius(16)
+                            .min_size(egui::vec2(82., 32.)),
+                    )
                     .clicked()
                 {
-                    back = true;
+                    self.discard = false;
                 }
+                leave = ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new(tr(
+                                "Discard changes and go back",
+                                "放弃更改并返回",
+                            ))
+                            .color(ink.rose),
+                        )
+                        .corner_radius(16)
+                        .min_size(egui::vec2(0., 32.)),
+                    )
+                    .clicked();
             });
-            if back {
+            if leave {
                 self.draft = None;
                 return None;
             }
+            ui.separator();
         }
-        let compact = ui.ctx().content_rect().height() <= 600.;
-        ui.add_space(if compact { 1. } else { 7. });
-        ui.horizontal(|ui| {
-            ui.heading(
-                egui::RichText::new(if connected {
-                    tr("Connected to OBS", "已连接 OBS")
-                } else {
-                    tr("Connect to OBS", "连接 OBS")
-                })
-                .size(19.)
-                .color(ink.text),
-            );
-            let (strip, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.), egui::Sense::hover());
-            let p = ui.painter();
-            let link = if connected { ink.live } else { ink.accent };
-            let a = strip.right_center() - egui::vec2(78., 0.);
-            let b = strip.right_center() - egui::vec2(14., 0.);
-            let offset = egui::vec2(10., 0.);
-            let stroke = egui::Stroke::new(1., link);
-            p.circle_stroke(a, 9., stroke);
-            p.circle_filled(a, 3., link);
-            if connected {
-                p.line_segment([a + offset, b - offset], stroke);
-            } else {
-                p.add(egui::Shape::dashed_line(
-                    &[a + offset, b - offset],
-                    stroke,
-                    3.,
-                    4.,
-                ));
-            }
-            p.circle_stroke(b, 9., stroke);
-            if connected {
-                p.circle_filled(b, 3., link);
-            }
-        });
-        if !connected {
-            ui.label(
-                egui::RichText::new(tr(
-                    "Enable the WebSocket server in OBS › Tools, then enter its port and password.",
-                    "打开 OBS 的「工具 › WebSocket 服务器设置」，启用服务器，填入端口和密码。",
-                ))
-                .color(ink.secondary)
-                .size(13.),
-            );
-        }
-        ui.add_space(if compact { 1. } else { 9. });
+
         if !draft.matching(saved, revision) {
-            ui.label(tr("Saved settings have changed.", "已保存的设置有变更。"));
+            ui.colored_label(
+                ink.rose,
+                tr("Saved settings have changed.", "已保存的设置有变更。"),
+            );
             if ui
-                .button(tr("Discard draft and reload", "放弃草稿并重新载入"))
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(tr("Discard draft and reload", "放弃草稿并重新载入")),
+                )
                 .clicked()
             {
                 *draft = Draft::new(saved, revision);
+                self.discard = false;
             }
         }
-        let editable = enabled && draft.matching(saved, revision);
-        ui.add_enabled_ui(editable, |ui| {
-            let width = ui.available_width();
-            ui.horizontal(|ui| {
-                let port = 78.;
-                let host = (width - port - ui.spacing().item_spacing.x).max(48.);
-                ui.vertical(|ui| {
-                    ui.set_width(host);
-                    ui.label(tr("Host", "地址"));
-                    ui.add_sized(
-                        [host, 31.],
-                        crate::pacing::text(egui::TextEdit::singleline(&mut draft.values.host)),
-                    );
+        let current = draft.matching(saved, revision);
+        egui::ScrollArea::vertical()
+            .id_salt("obs-settings")
+            .show(ui, |ui| {
+                let same_address =
+                    draft.values.host == saved.host && draft.values.port == saved.port;
+                connection::heading(ui, &view, same_address);
+                ui.add_enabled_ui(enabled && current, |ui| {
+                    draft.fields(ui, &view, &mut self.advanced);
                 });
-                ui.vertical(|ui| {
-                    ui.set_width(port);
-                    ui.label(tr("Port", "端口"));
-                    ui.add_sized(
-                        [port, 31.],
-                        egui::DragValue::new(&mut draft.values.port).range(1..=65535),
-                    );
-                });
-            });
-            ui.add_space(2.);
-            crate::settings_ui::disclosure(
-                ui,
-                &mut self.advanced,
-                tr("Advanced", "高级"),
-                tr("Startup & bitrate", "启动、联动与码率"),
-                |ui| {
-                    ui.weak(tr(
-                        "OBS executable (optional)",
-                        "OBS 可执行文件路径（可选）",
-                    ));
-                    let mut path = draft.values.executable.clone().unwrap_or_default();
-                    if ui
-                        .add_sized(
-                            [width, 31.],
-                            crate::pacing::text(egui::TextEdit::singleline(&mut path)),
-                        )
-                        .changed()
-                    {
-                        draft.values.executable = (!path.is_empty()).then_some(path);
-                    }
-                    crate::settings_ui::toggle(
-                        ui,
-                        &mut draft.values.enabled,
-                        tr("Sync with broadcasts", "开播联动 OBS"),
-                        width,
-                    );
-                    crate::settings_ui::toggle(
-                        ui,
-                        &mut draft.values.auto_launch,
-                        tr("Automatically launch OBS", "自动启动 OBS"),
-                        width,
-                    );
-                },
-            );
-        });
-        if draft.values != draft.original
-            && ui
-                .add_enabled(
-                    editable,
-                    ink.primary(tr("Save OBS settings", "保存 OBS 设置")),
-                )
-                .clicked()
-        {
-            draft.values = danmakuvoice::preview_obs::normalize_obs_settings(draft.values.clone());
-            return Some(ObsSettingsEdit {
-                revision: draft.revision,
-                settings: draft.values.clone(),
-            });
-        }
-        None
-    }
-}
-
-impl Draft {
-    fn controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        english: bool,
-        enabled: bool,
-        can_connect: bool,
-        clean: bool,
-        advanced: bool,
-    ) -> Option<PaneAction> {
-        let tr = |en, zh| if english { en } else { zh };
-        let ink = crate::settings_ui::Ink::new(ui);
-        ui.add_space(3.);
-        ui.separator();
-        ui.add_space(3.);
-        if !can_connect {
-            ui.label(tr(
-                "Offline mode. Window Capture still works without a connection.",
-                "当前为离线模式。透明窗可直接采集，无需连接。",
-            ));
-            return None;
-        }
-        if !clean {
-            // A previous endpoint's password and observations must not follow an edit.
-            self.password = ObsPassword::default();
-            self.show_password = false;
-            self.forget = false;
-            self.bitrate = None;
-            self.target.clear();
-            self.feedback.clear();
-            ui.label(tr(
-                "Save or discard your settings before connecting.",
-                "请先保存或放弃设置更改，再连接 OBS。",
-            ));
-        }
-        let action = ui
-            .add_enabled_ui(enabled && clean, |ui| {
-                ui.label(tr(
-                    "WebSocket password · not saved on connect",
-                    "WebSocket 密码 · 仅连接不会保存",
-                ));
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 31.],
-                        crate::pacing::text(egui::TextEdit::singleline(&mut *self.password)
-                            .password(!self.show_password)
-                            .char_limit(256)),
-                    )
-                    .changed()
-                {
-                    self.bitrate = None;
-                    self.target.clear();
-                    self.forget=false;
-                    self.feedback.clear();
+                let clean = current && draft.values == draft.original;
+                if !clean || !can_connect {
+                    // Passwords and observations belong to the saved endpoint only.
+                    draft.clear_connection();
                 }
-                if !self.password.is_empty() {
-                    crate::settings_ui::check(
-                        ui,
-                        &mut self.show_password,
-                        tr("Show password", "显示密码"),
-                    );
-                } else {
-                    self.show_password = false;
+                if !clean && let Some(edit) = draft.save_row(ui, english, enabled && current) {
+                    self.discard = false;
+                    return Some(PaneAction::Save(edit));
                 }
-                let mut action = None;
-                if advanced && self.password.is_empty(){
-                    if ui.add(egui::Button::new(egui::RichText::new(tr("Remove saved OBS password","清除已保存的 OBS 密码")).color(ink.secondary).size(12.5)).frame_when_inactive(false)).clicked(){
-                        self.forget=true;
-                    }
-                    if self.forget {
-                        crate::settings_ui::hint(ui,tr("Remove the password saved here? OBS itself will keep its password.","只清除这里保存的密码，OBS 端密码不会改变。"));
-                        ui.horizontal_wrapped(|ui|{
-                            if ui.button(tr("Cancel","取消")).clicked(){self.forget=false;}
-                            if ui.add(egui::Button::new(egui::RichText::new(tr("Remove password","确认清除密码")).color(ink.rose))).clicked(){
-                                self.forget=false;
-                                action=Some(ObsAction::StorePassword);
-                            }
-                        });
-                    }
-                } else if advanced && ui.button(tr("Save password for OBS link", "为 OBS 联动保存密码")).clicked(){
-                    action=Some(ObsAction::StorePassword);
+                if !can_connect {
+                    return None;
                 }
-                ui.add_space(4.);
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            self.original.is_local(),
-                            egui::Button::new(tr("Launch local OBS", "启动本机 OBS")),
-                        )
-                        .clicked()
-                    {
-                        action = Some(ObsAction::Launch);
-                    }
-                    if !self.original.is_local() {
-                        ui.label(tr(
-                            "Start OBS on the remote computer.",
-                            "请在远端电脑启动 OBS。",
-                        ));
-                    }
-                    if ui
-                        .add(ink.primary(if advanced {
-                            tr("Test connection", "测试连接")
-                        } else {
-                            tr("Connect", "连接")
-                        }))
-                        .clicked()
-                    {
-                        self.open_preview = !advanced;
-                        action = Some(ObsAction::Probe);
-                    }
-                    if advanced && ui.button(tr("Read bitrate", "读取码率")).clicked() {
-                        action = Some(ObsAction::ReadBitrate);
-                    }
-                });
-                if advanced && let Some(current) = self.bitrate {
-                    ui.label(tr("Next stream bitrate (Kbps)", "下次开播码率（Kbps）"));
-                    ui.add(crate::pacing::text(egui::TextEdit::singleline(&mut self.target)));
-                    let value = self
-                        .target
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|n| (OBS_MIN_BITRATE_KBPS..=OBS_MAX_BITRATE_KBPS).contains(n));
-                    if value.is_none() {
-                        ui.label(tr(
-                            "Enter an integer from 100 to 100000.",
-                            "请输入 100 到 100000 之间的整数。",
-                        ));
-                    }
-                    if let Some(value) = value
-                        && ui
-                            .add_enabled(
-                                value != current,
-                                egui::Button::new(tr("Save bitrate and verify", "保存码率并回读")),
-                            )
-                            .clicked()
-                    {
-                        action = Some(ObsAction::SaveBitrate(value));
-                    }
-                }
-                action
+                draft.controls(ui, english, enabled, clean, self.advanced)
             })
-            .inner;
-        if let Some(action) = action {
-            self.pending = Some(action);
-            self.feedback.clear();
-            return Some(PaneAction::Control(ObsControl {
-                action,
-                revision: self.revision,
-                password: (!self.password.is_empty()).then(|| self.password.clone()),
-            }));
-        }
-        if self.pending.is_some() && !enabled {
-            ui.label(tr("Waiting for OBS…", "正在等待 OBS 响应…"));
-        } else if !self.feedback.is_empty() {
-            ui.label(&self.feedback);
-        }
-        None
+            .inner
     }
 }
 
@@ -676,6 +506,150 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn invalid_endpoint_cannot_save_and_leave_review_preserves_or_discards_the_draft() {
+        let saved = ObsSettings::default();
+        let mut pane = ObsPane::default();
+        pane.open(&saved, 3);
+        pane.draft.as_mut().unwrap().values.host = "ws://127.0.0.1:4455".into();
+        assert!(click(&mut pane, &saved, 3, "Save OBS settings").is_none());
+        assert!(click(&mut pane, &saved, 3, "Back to settings").is_none());
+        assert!(pane.discard);
+        assert!(click(&mut pane, &saved, 3, "Keep editing").is_none());
+        assert!(!pane.discard && pane.has_draft(&saved));
+        assert!(click(&mut pane, &saved, 3, "Revert").is_none());
+        assert!(pane.is_open() && !pane.has_draft(&saved));
+        pane.draft.as_mut().unwrap().values.executable = Some("relative/obs64.exe".into());
+        assert!(click(&mut pane, &saved, 3, "Save OBS settings").is_none());
+        pane.review_leave();
+        assert!(click(&mut pane, &saved, 3, "Discard changes and go back").is_none());
+        assert!(!pane.is_open());
+    }
+
+    #[test]
+    fn offline_preferences_only_report_saved_after_the_matching_view_arrives() {
+        let context = Context::default();
+        let saved = ObsSettings::default();
+        let mut pane = ObsPane::default();
+        pane.open(&saved, 3);
+        pane.draft.as_mut().unwrap().values.port = 4460;
+        let edit = click(&mut pane, &saved, 3, "Save OBS settings").unwrap();
+        for (settings, revision, enabled, status) in [
+            (&saved, 3, false, "Saving…"),
+            (&edit.settings, 4, true, "Saved"),
+        ] {
+            let mut output = context.run_ui(Default::default(), |ui| {
+                assert!(pane.show(ui, settings, revision, true, enabled).is_none());
+            });
+            output.textures_delta.clear();
+            let painted = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| position(&s.shape, label).is_some())
+            };
+            assert!(painted(status));
+            assert!(painted(
+                "Offline mode. Window Capture still works without a connection."
+            ));
+            assert!(!painted("Connect") && !painted("Launch local OBS"));
+        }
+        assert!(!pane.has_draft(&edit.settings));
+    }
+
+    #[test]
+    fn password_eye_keeps_the_connect_button_still_and_remasks_on_focus_loss() {
+        let context = Context::default();
+        crate::overlay_settings::install_preview_test_fonts(&context);
+        let saved = ObsSettings::default();
+        for (english, size) in [
+            (true, egui::vec2(780., 580.)),
+            (false, egui::vec2(1040., 740.)),
+        ] {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let sheet =
+                danmaku_native_scene::panel_rect(window, danmaku_native_scene::Panel::Settings);
+            let top = if size.y <= 600. { 13. } else { 21. };
+            let body = egui::Rect::from_min_max(
+                sheet.min + egui::vec2(25., top + 52.),
+                sheet.max - egui::vec2(25., 19.),
+            );
+            let mut pane = ObsPane::default();
+            pane.open(&saved, 1);
+            let draw = |pane: &mut ObsPane, events: Vec<Event>, focused: bool| {
+                let mut output = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(window),
+                        events,
+                        focused,
+                        ..Default::default()
+                    },
+                    |parent| {
+                        let mut ui = parent.new_child(egui::UiBuilder::new().max_rect(body));
+                        ui.set_clip_rect(body);
+                        *ui.visuals_mut() = if english {
+                            egui::Visuals::light()
+                        } else {
+                            egui::Visuals::dark()
+                        };
+                        skin::apply(&mut ui);
+                        ui.spacing_mut().scroll.floating_allocated_width = 12.;
+                        assert!(
+                            pane.form(
+                                &mut ui,
+                                PanelView {
+                                    saved: &saved,
+                                    revision: 1,
+                                    english,
+                                    enabled: true,
+                                    connected: false,
+                                    can_connect: true
+                                }
+                            )
+                            .is_none()
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                let visible = |label| {
+                    output.shapes.iter().find_map(|s| {
+                        let point = position(&s.shape, label)?;
+                        (s.clip_rect.contains(point) && body.contains(point)).then_some(point)
+                    })
+                };
+                let connect =
+                    visible(if english { "Connect" } else { "连接" }).expect("visible action");
+                (connect, visible("fixture-input").is_some())
+            };
+            let initial = draw(&mut pane, vec![], true);
+            *pane.draft.as_mut().unwrap().password = "fixture-input".into();
+            assert_eq!(draw(&mut pane, vec![], true), (initial.0, false));
+            let field = context
+                .read_response(egui::Id::new("obs-websocket-password"))
+                .unwrap();
+            let pos = field.rect.right_center() + egui::vec2(27., 0.);
+            assert!(body.contains(pos));
+            for pressed in [true, false] {
+                draw(
+                    &mut pane,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    true,
+                );
+            }
+            assert_eq!(draw(&mut pane, vec![], true), (initial.0, true));
+            assert_eq!(draw(&mut pane, vec![], false), (initial.0, false));
+            assert!(!pane.draft.as_ref().unwrap().show_password);
+        }
     }
 
     #[test]

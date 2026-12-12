@@ -10,6 +10,24 @@ function Get-Level([string]$label) {
     Write-LakeTrace 'read' @{name=$label;percent=$v}
     return $v
 }
+function Show-OverlayWebSwitch {
+    # On a long drawer Windows may deliver a wheel notch to the nested preview
+    # or its parent. Require a real, fully visible checkbox before clicking it.
+    $r=[LakeWin]::Client($h)
+    $dpi=[LakeWin]::GetDpiForWindow($h)/96
+    for($scroll=0;$scroll -le 5;$scroll++){
+        $node=Find-LakeNode '启用网页叠加层' CheckBox
+        $rect=$node.Current.BoundingRectangle
+        $top=$rect.Top-$r.y
+        $bottom=$rect.Bottom-$r.y
+        Write-LakeTrace 'web-switch-visibility' @{top=$top;bottom=$bottom;scrolls=$scroll;off=$node.Current.IsOffscreen}
+        if(!$node.Current.IsOffscreen -and $top -ge (170*$dpi) -and $bottom -le $r.h-28*$dpi){return}
+        if($scroll -eq 5){break}
+        $delta=if($top -lt 170*$dpi){480}else{-840}
+        Send-LakeWheel $delta ($r.w-286*$dpi) ($r.h-138*$dpi) 540
+    }
+    throw 'Could not bring the entire web source switch into view using the wheel'
+}
 & "$PSScriptRoot\window.ps1" @pass -Test {
     Set-LakeFront
     Invoke-LakeClick '进入湖面，下次直接打开'
@@ -39,15 +57,20 @@ function Get-Level([string]$label) {
     Invoke-LakeClick '保存叠加层设置' -Delay 810
     [void](Find-LakeNode '已保存' Text)
     Send-LakeWheel -1820 ($client.w-328) ($client.h-270)
+    Show-OverlayWebSwitch
+    Save-LakePage web-before
     Invoke-LakeClick '启用网页叠加层' CheckBox -Fraction 0.92
     if((Get-LakeEntries|Where-Object name -ceq '启用网页叠加层').checked -cne 'On'){throw 'Toggle did not reach the draft'}
     Invoke-LakeClick '返回设置'
     Invoke-LakeClick '放弃修改并返回'
     Save-LakePage overview
     Invoke-LakeClick 'OBS 设置'
+    Save-LakePage connection
     Invoke-LakeClick '高级'
+    Save-LakePage advanced
     Invoke-LakeClick '自动启动 OBS' CheckBox -Fraction 0.9
     Invoke-LakeClick '关闭设置'
+    Save-LakePage leave
     Invoke-LakeClick '放弃更改并返回'
     [void](Find-LakeNode '调整画面' Button)
 }
@@ -64,6 +87,7 @@ function Get-Level([string]$label) {
     Send-LakeWheel -840 ($client.w-330) ($client.h-256)
     Save-LakePage position
     Send-LakeWheel -2040 ($client.w-330) ($client.h-256)
+    Show-OverlayWebSwitch
     Save-LakePage web
     if((Get-LakeEntries|Where-Object name -ceq '启用网页叠加层').checked -cne 'Off'){throw 'Discarded draft applied'}
     python -c "import json,sys,pathlib,sqlite3
@@ -75,6 +99,8 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
     Send-LakeKey 27 600
     [void](Find-LakeNode '调整画面' Button)
     Invoke-LakeClick 'OBS 设置'
+    Save-LakePage narrow
     Invoke-LakeClick '高级'
+    Save-LakePage more
     if((Get-LakeEntries|Where-Object name -ceq '自动启动 OBS').checked -cne 'On'){throw 'Changed connection settings on discard'}
 }
