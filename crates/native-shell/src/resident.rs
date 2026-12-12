@@ -190,7 +190,8 @@ async fn serve(listener: TcpListener) {
                     ]}
                 ]})
             } else if route.starts_with("/xlive/web-room/v1/index/getInfoByUser") {
-                json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":40}}}})
+                json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":40}},
+                        "badge":{"is_room_admin":false,"permissions":[]}}})
             } else if route.starts_with("/xlive/web-ucenter/v2/emoticon/GetEmoticons") {
                 json!({"code":0,"data":{"data":[]}})
             } else if route.starts_with("/x/emote/user/panel/web") {

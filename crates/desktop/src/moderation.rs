@@ -420,6 +420,22 @@ async fn perform(
     action: Action,
     operation: &Operation,
 ) -> Result<Option<ModerationView>, BiliError> {
+    #[cfg(feature = "qa-native-chat")]
+    let client = {
+        let peer = app
+            .lock()
+            .map_err(|_| BiliError::Protocol("读取测试会话失败"))?
+            .chat_fixture;
+        if let Some((port, epoch)) = peer {
+            if epoch != operation.account_epoch || operation.session.user_id() != 42 {
+                return Err(BiliError::Protocol("合成账号已变更"));
+            }
+            ModerationClient::loopback_fixture(port)?
+        } else {
+            ModerationClient::new()?
+        }
+    };
+    #[cfg(not(feature = "qa-native-chat"))]
     let client = ModerationClient::new()?;
     let session = &operation.session;
     let room = operation.watched_room;
