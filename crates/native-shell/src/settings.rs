@@ -221,10 +221,10 @@ pub(super) fn general(
     let mut about = false;
     if !reviewing {
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(tr("外观与声音", "Appearance & sound"))
-                    .size(15.)
-                    .color(ink.text),
+            crate::settings_ui::section(
+                ui,
+                crate::settings_ui::Glyph::Appearance,
+                tr("外观与声音", "Appearance & sound"),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 about = ui
@@ -269,14 +269,14 @@ pub(super) fn general(
         ui.separator();
     }
     ui.add_space(4.);
-    ui.label(
-        egui::RichText::new(if reviewing {
+    crate::settings_ui::section(
+        ui,
+        crate::settings_ui::Glyph::Archive,
+        if reviewing {
             tr("核对恢复内容", "Review restore")
         } else {
             tr("备份与迁移", "Backup and migration")
-        })
-        .size(15.)
-        .color(ink.text),
+        },
     );
     if !reviewing {
         ui.label(
@@ -326,17 +326,26 @@ pub(super) fn general(
     diagnostics(ui, bridge, english);
     ui.add_space(3.);
     ui.separator();
-    ui.collapsing(tr("档案数据", "Profile data"), |ui| {
-        ui.label(
-            egui::RichText::new(tr(
-                "清除会移除整个当前档案。只想恢复默认播报内容，请到「播报规则」。",
-                "Clears this entire profile. For default speech rules, open Speech rules.",
-            ))
-            .color(ink.secondary)
-            .size(12.5),
-        );
-        bridge.profile_clear_control(ui, english);
-    });
+    let data_id = ui.make_persistent_id("general-profile-disclosure");
+    let mut expanded = ui.data(|d| d.get_temp::<bool>(data_id).unwrap_or(false));
+    crate::settings_ui::disclosure(
+        ui,
+        &mut expanded,
+        tr("档案数据", "Profile data"),
+        tr("清空当前档案", "Clear profile"),
+        |ui| {
+            ui.label(
+                egui::RichText::new(tr(
+                    "清除会移除整个当前档案。只想恢复默认播报内容，请到「播报规则」。",
+                    "Clears this entire profile. For default speech rules, open Speech rules.",
+                ))
+                .color(ink.secondary)
+                .size(12.5),
+            );
+            bridge.profile_clear_control(ui, english);
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(data_id, expanded));
     ui.add_space((top + height - ui.cursor().top() - 40.).max(4.));
     bridge.version_row.show(ui, &info, english, true);
     about
@@ -347,13 +356,14 @@ pub(super) fn startup_switch(ui: &mut Ui, label: &str, value: bool, enabled: boo
 }
 
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
-    ui.label(
-        egui::RichText::new(if english {
+    crate::settings_ui::section(
+        ui,
+        crate::settings_ui::Glyph::Health,
+        if english {
             "Troubleshooting"
         } else {
             "故障排查"
-        })
-        .size(15.),
+        },
     );
     ui.label(
         egui::RichText::new(if english {

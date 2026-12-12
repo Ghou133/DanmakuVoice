@@ -39,6 +39,7 @@ pub struct AboutPane {
 impl AboutPane {
     pub fn open(&mut self) {
         self.channel = Some(UpdateChannel::installed());
+        self.feedback = None;
     }
     pub fn is_open(&self) -> bool {
         self.channel.is_some()
@@ -70,9 +71,8 @@ impl AboutPane {
             }
             return false;
         };
-        if ui.button(tr("返回设置", "Back to settings")).clicked()
-            || ui
-                .input_mut(|i| i.focused && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        if crate::settings_ui::back_link(ui, tr("返回设置", "Back to settings"))
+            || crate::settings_ui::back_key(ui)
         {
             *self = Self::default();
             return true;
@@ -117,7 +117,11 @@ impl AboutPane {
         ui.add_space(10.);
         ui.separator();
         ui.add_space(6.);
-        ui.label(tr("数据目录", "Data directory"));
+        crate::settings_ui::section(
+            ui,
+            crate::settings_ui::Glyph::Folder,
+            tr("数据目录", "Data directory"),
+        );
         ui.add(
             egui::Label::new(
                 egui::RichText::new(&info.data_dir)
@@ -144,13 +148,10 @@ impl AboutPane {
                     "此版本由 Microsoft Store 安装和更新。",
                     "Microsoft Store installs and updates this version.",
                 ));
-                if ui
-                    .button(tr(
-                        "打开 Microsoft Store 更新",
-                        "Open Microsoft Store updates",
-                    ))
-                    .clicked()
-                {
+                if crate::settings_ui::external(
+                    ui,
+                    tr("打开 Microsoft Store 更新", "Open Microsoft Store updates"),
+                ) {
                     requested = Some(channel.updates_page());
                 }
             }
@@ -165,15 +166,12 @@ impl AboutPane {
                         "Update checks are unavailable offline.",
                     ));
                 }
-                if ui.button(tr("发布页面", "Releases")).clicked() {
+                if crate::settings_ui::external(ui, tr("发布页面", "Releases")) {
                     requested = Some(channel.updates_page());
                 }
             }
         }
-        if ui
-            .button(tr("GitHub 项目主页", "GitHub project page"))
-            .clicked()
-        {
+        if crate::settings_ui::external(ui, tr("GitHub 项目主页", "GitHub project page")) {
             requested = Some(REPOSITORY);
         }
         if let Some(url) = requested {

@@ -1,6 +1,8 @@
 //! Shared ink, spacing and interaction states for glass settings drawers.
 //! All style changes are scoped to the drawer UI, never to the lake canvas.
 mod controls;
+mod inset;
+pub(crate) use inset::{Glyph, back_link, external, section};
 mod level;
 pub(crate) use level::{Readout, percent, speed_text};
 mod navigation;
