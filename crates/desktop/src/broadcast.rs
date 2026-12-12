@@ -1240,6 +1240,10 @@ fn launch_obs_if_needed(settings: &ObsSettings, process: ObsProcess) -> Result<b
 
 /// Installed OBS for display in settings, as a plain path string.
 pub(super) fn detect_obs() -> Option<String> {
+    #[cfg(test)]
+    if crate::isolated_unit_host() {
+        return None;
+    }
     obs_process::find_installed().map(|path| path.to_string_lossy().into_owned())
 }
 

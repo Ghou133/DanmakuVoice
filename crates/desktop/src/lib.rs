@@ -1,6 +1,14 @@
 //! Shared desktop controller; the main-window host is selected by the binary.
 //! The separate controller package has no legacy WebView feature or build script.
 
+// Opt in only inside controller test binaries. Default test commands skip
+// manual hardware tests, but legacy Application::new still enumerates the
+// installed devices and OBS for its first snapshot.
+#[cfg(test)]
+pub(crate) fn isolated_unit_host() -> bool {
+    std::env::var_os("DANMAKUVOICE_TEST_ISOLATE_HOST").is_some_and(|value| value == "1")
+}
+
 pub mod about;
 pub mod app;
 mod app_data;

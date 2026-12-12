@@ -315,6 +315,10 @@ fn command_line(exe: &Path, data_dir: &Path) -> io::Result<Vec<u16>> {
 }
 
 pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    if crate::isolated_unit_host() {
+        return Ok(false);
+    }
     if crate::package::installed_root()
         .map_err(io::Error::other)?
         .is_some()
@@ -387,6 +391,11 @@ fn read_key(key: &OpenKey, name: &str, strict: bool) -> io::Result<Option<Vec<u1
 /// Called only from the user's explicit startup setting. It touches this
 /// application's HKCU Run value and never requests administrator access.
 pub fn set_enabled(exe: &Path, data_dir: &Path, enabled: bool) -> io::Result<()> {
+    #[cfg(test)]
+    assert!(
+        !crate::isolated_unit_host(),
+        "unexpected startup write in an isolated test"
+    );
     route_preference(
         crate::package::installed_root()
             .map_err(io::Error::other)?

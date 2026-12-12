@@ -2252,6 +2252,11 @@ async fn reconnecting_unchanged_missing_output_reports_failure_and_can_be_retrie
     // A failed open leaves the action available for a later device recovery.
     let again = app.dispatch("preferences.save", retry).await.unwrap_err();
     assert!(again.contains("重新连接输出设备失败："), "{again}");
+    if crate::isolated_unit_host() {
+        let expected = display(audio::AudioError::DeviceNotFound(missing));
+        assert!(error.contains(&expected), "{error}");
+        assert!(again.contains(&expected), "{again}");
+    }
 }
 
 #[tokio::test]

@@ -192,12 +192,14 @@ function Write-Report {
 Write-Report
 $oldEnv = @{}
 foreach ($key in 'TEMP', 'TMP', 'CARGO_NET_OFFLINE', 'DANMAKUVOICE_TEST_FFMPEG',
+        'DANMAKUVOICE_TEST_ISOLATE_HOST',
         'DANMAKUVOICE_DECODER_EXIT_PROBE', 'DANMAKUVOICE_CONSOLE_PROBE_CHILD') {
     $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 Push-Location -LiteralPath $root
 try {
     $env:CARGO_NET_OFFLINE = 'true'
+    $env:DANMAKUVOICE_TEST_ISOLATE_HOST = '1'
     if ($null -eq $ffmpeg) {
         Remove-Item Env:DANMAKUVOICE_TEST_FFMPEG -ErrorAction SilentlyContinue
     } else {

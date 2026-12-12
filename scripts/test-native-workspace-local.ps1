@@ -10,7 +10,7 @@ param([Parameter(Mandatory)][string]$EvidenceDirectory)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (!$IsWindows) { throw 'Run this Windows check in PowerShell 7 on Windows.' }
-$envKeys = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','DANMAKUVOICE_TEST_FFMPEG')
+$envKeys = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','DANMAKUVOICE_TEST_FFMPEG','DANMAKUVOICE_TEST_ISOLATE_HOST','TEMP','TMP')
 $previous = @{}
 $packages = @(
     'danmakuvoice-engine'
@@ -39,11 +39,16 @@ try {
     if ($ffmpegHash -ne '8FB7ECC11F4F7A441AE7075A81C984289250B166E78DEDF51900BBEB1A96EF4D') {
         throw 'Tracked FFmpeg fixture SHA-256 is unexpected.'
     }
+    $scratch = Join-Path $absolute 'temp'
+    [void][IO.Directory]::CreateDirectory($scratch)
     foreach ($name in $envKeys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         $value = switch ($name) {
             'NO_PROXY' { '127.0.0.1,localhost,::1' }
             'DANMAKUVOICE_TEST_FFMPEG' { $ffmpeg }
+            'DANMAKUVOICE_TEST_ISOLATE_HOST' { '1' }
+            'TEMP' { $scratch }
+            'TMP' { $scratch }
             default { 'http://127.0.0.1:1' }
         }
         [Environment]::SetEnvironmentVariable($name, $value, 'Process')
@@ -72,6 +77,7 @@ try {
         toolchain = $lines
         built_for = 'Windows'
         test_package_exit_codes = $results
+        controller_unit_host = 'No audio or OBS discovery or application startup read. Named output fails against an empty inventory. Unexpected default output and startup writes panic.'
         external_http = 'Process proxy hint only; not an OS firewall'
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $absolute 'manifest.json') -Encoding utf8
     if (!$unchanged) { throw 'Commit, lock or worktree changed during tests; results cannot validate that snapshot.' }

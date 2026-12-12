@@ -747,6 +747,11 @@ impl Application {
         let Some(resume_epoch) = resume_epoch else {
             return;
         };
+        #[cfg(test)]
+        assert!(
+            !crate::isolated_unit_host(),
+            "unexpected physical output probe in an isolated test"
+        );
         if !audio::default_output_available() {
             if let Ok(mut state) = self.lock() {
                 state.status = "系统默认输出设备不可用，等待设备恢复 [DV-A01]".into();
@@ -2645,6 +2650,15 @@ impl Controller {
             return Ok(scheduler.clone());
         }
         let ffmpeg = embedded_ffmpeg::ensure(self.store.data_dir())?;
+        #[cfg(test)]
+        if crate::isolated_unit_host() {
+            // The reconnect test deliberately requests a nonexistent device.
+            // Answer from the same empty inventory as devices_json, without CPAL.
+            if let audio::OutputSelection::Named(name) = &self.prefs.output {
+                return Err(display(audio::AudioError::DeviceNotFound(name.clone())));
+            }
+            panic!("unexpected physical output in an isolated test");
+        }
         let output =
             AudioOutput::open(&self.prefs.output, self.prefs.playback_volume()).map_err(display)?;
         let executor = PlaybackExecutor::new(output.writer.clone(), &ffmpeg).map_err(display)?;
@@ -5912,6 +5926,10 @@ fn absolute_path(path: &str) -> Result<PathBuf, String> {
     }
 }
 fn devices_json() -> Value {
+    #[cfg(test)]
+    if crate::isolated_unit_host() {
+        return json!([]);
+    }
     match audio::enumerate_devices() {
         Ok(devices)=>json!(devices.into_iter().map(|d|json!({"name":d.name,"is_default":d.is_default,"selection":{"named":d.name}})).collect::<Vec<_>>()),
         Err(_)=>json!([]),
