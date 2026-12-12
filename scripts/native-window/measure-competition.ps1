@@ -35,6 +35,7 @@ public static class DanmakuRenderPeer {
 $test={
     if(!$Alone){
         . "$testFolder\resident.ps1"
+        $residentAccessibleSetup=$true
         . "$testFolder\resident-sampling.ps1"
         Connect-ResidentRoom
         if(!$NoOverlay){Set-ResidentOverlay $true}

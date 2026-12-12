@@ -15,6 +15,7 @@ $ErrorActionPreference='Stop'
 $testFolder=$PSScriptRoot
 & "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
     . "$testFolder\resident.ps1"
+    $residentAccessibleSetup=$true
     . "$testFolder\foreground-peer.ps1"
     . "$testFolder\resident-sampling.ps1"
     $phases=switch($Suite){
@@ -42,9 +43,16 @@ $testFolder=$PSScriptRoot
     }
     $peer=[LakePeer]::new()
     try{
+        Connect-ResidentRoom
         $sampler=Start-ResidentSampler (120+($Duration+$Warmup+50)*$phases.Count)
         try{
-            Connect-ResidentRoom
+            # Settle counter discovery outside warm-up and avoid racing
+            # initialization of UI Automation on the first gear click.
+            $readyAt=$watch.ElapsedMilliseconds+30000
+            while(!(Test-Path -LiteralPath "$run\processes.jsonl")){
+                if($sampler.p.HasExited -or $watch.ElapsedMilliseconds -gt $readyAt){throw 'Sampler did not initialize'}
+                Start-Sleep -Milliseconds 100
+            }
             $on=$false
             $room=77
             for($idx=0;$idx -lt $phases.Count;$idx++){

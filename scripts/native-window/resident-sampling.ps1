@@ -145,7 +145,7 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
     [IO.File]::WriteAllText($timelineFile,(ConvertTo-Json -InputObject $timeline -Compress -Depth 4))
     $hash=(Get-FileHash -LiteralPath $timelineFile).Hash
     switch($State){
-        'editor' {Invoke-LakeClick '设置';Invoke-LakeClick '播报规则';Invoke-LakeClick '播报哪些消息';Invoke-LakeClick '礼物最低金额（元）' Edit}
+        'editor' {Invoke-ResidentControl '设置';Invoke-ResidentControl '播报规则';Invoke-ResidentControl '播报哪些消息';Invoke-ResidentControl '礼物最低金额（元）' Edit}
         'min' {[void][LakeWin]::ShowWindow($h,6)}
         'tray' {Send-LakeTray 3}
         'beside' {Show-ResidentPeer $false}
@@ -202,7 +202,7 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
     if($State -eq 'editor'){
         $actual=(Get-LakeEntries | Where-Object name -eq '礼物最低金额（元）').value
         if($actual -ne [string](1+($edit-1)%8)){throw "Edit did not survive $edit changes ($actual)"}
-        Invoke-LakeClick '关闭设置'
+        Invoke-ResidentControl '关闭设置'
     }
     Restore-ResidentLake $name $State -History $after.live.history
 }

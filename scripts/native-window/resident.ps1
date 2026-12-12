@@ -21,11 +21,51 @@ function Send-ResidentCommand([hashtable]$Fields=@{}){
     return $ack
 }
 
+# Only the performance harness opts into UI Automation for preparation.
+# Keep the normal window tests on their measured pointer hit targets.
+$residentAccessibleSetup=$false
+function Invoke-ResidentControl([string]$Name,[ValidateSet('Edit','Button')][string]$Kind='Button',
+    [int]$Delay=430,[double]$Fraction=0.5){
+    if(!$residentAccessibleSetup){
+        Invoke-LakeClick $Name $Kind -Delay $Delay -Fraction $Fraction
+        return
+    }
+    $element=Find-LakeNode $Name $Kind
+    $node=$element.Current
+    $b=$node.BoundingRectangle
+    $r=[LakeWin]::Client($h)
+    Assert-LakeHandle
+    if($node.ProcessId -ne $p.Id -or !$node.IsEnabled -or $node.IsOffscreen -or
+       $b.Width -le 0 -or $b.Height -le 0 -or $b.Left -lt $r.x -or $b.Top -lt $r.y -or
+       $b.Right -gt $r.x+$r.w -or $b.Bottom -gt $r.y+$r.h -or [LakeWin]::GetForegroundWindow() -ne $h) {
+        throw "Benchmark setup requires a visible, focused project window and enabled $Name"
+    }
+    $patterns=@($element.GetSupportedPatterns() | ForEach-Object ProgrammaticName)
+    Write-LakeTrace 'uia-setup' @{label=$Name;kind=$Kind;patterns=$patterns;rect=@(($b.X-$r.x),($b.Y-$r.y),$b.Width,$b.Height)}
+    if($Kind -eq 'Edit'){
+        $element.SetFocus()
+    }elseif($patterns -contains 'InvokePatternIdentifiers.Pattern'){
+        $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }else{
+        # A disclosure has a selected state and may not advertise Invoke.
+        $element.SetFocus()
+        Start-Sleep -Milliseconds 100
+        if(!(Find-LakeNode $Name $Kind).Current.HasKeyboardFocus -or [LakeWin]::GetForegroundWindow() -ne $h){
+            throw "Cannot focus setup button $Name"
+        }
+        Send-LakeKey 32 0
+    }
+    Start-Sleep -Milliseconds $Delay
+    if($Kind -eq 'Edit' -and !(Find-LakeNode $Name $Kind).Current.HasKeyboardFocus) {
+        throw "Benchmark edit did not receive focus: $Name"
+    }
+}
+
 function Connect-ResidentRoom{
     Set-LakeFront
-    Invoke-LakeClick '设置'
-    Invoke-LakeClick '直播间'
-    Invoke-LakeClick '连接直播间 77' -Delay 880
+    Invoke-ResidentControl '设置'
+    Invoke-ResidentControl '直播间'
+    Invoke-ResidentControl '连接直播间 77' -Delay 880
     $status=Send-ResidentCommand
     if($status.live.room -ne 77 -or !$status.live.running -or $status.dials -ne 1){
         throw 'The synthetic room did not start'
@@ -35,10 +75,10 @@ function Connect-ResidentRoom{
 function Switch-ResidentRoom([ValidateSet(77,78)][int]$Number){
     $before=Send-ResidentCommand
     if($before.live.room -eq $Number){throw 'Expected a different room'}
-    Invoke-LakeClick '设置'
-    Invoke-LakeClick '直播间'
-    Invoke-LakeClick '换一个'
-    Invoke-LakeClick '直播间号' Edit -Fraction 0.87
+    Invoke-ResidentControl '设置'
+    Invoke-ResidentControl '直播间'
+    Invoke-ResidentControl '换一个'
+    Invoke-ResidentControl '直播间号' Edit -Fraction 0.87
     function Assert-RoomDraft([string]$Step,[string]$Expected) {
         $state=Get-LakeState
         $field=@(Get-LakeEntries|Where-Object {$_.name -eq '直播间号' -and $_.kind -eq 'Edit'})
@@ -55,20 +95,20 @@ function Switch-ResidentRoom([ValidateSet(77,78)][int]$Number){
     Assert-RoomDraft 'prefix' '7'
     Send-LakeKey (48+$Number%10) 120
     Assert-RoomDraft 'target' ([string]$Number)
-    Invoke-LakeClick '切换房间' -Delay 900
+    Invoke-ResidentControl '切换房间' -Delay 900
     $status=Send-ResidentCommand
     if($status.live.room -ne $Number -or !$status.live.running -or $status.dials -ne 1+$before.dials -or $status.old_open -or $status.live.history.session_id -eq $before.live.history.session_id -or $status.live.history.messages){
         throw "The synthetic switch to $Number did not isolate the room"
     }
-    if(@(Get-LakeNodes | Where-Object {$_.Current.Name -ceq '关闭设置'}).Count){Invoke-LakeClick '关闭设置'}
+    if(@(Get-LakeNodes | Where-Object {$_.Current.Name -ceq '关闭设置'}).Count){Invoke-ResidentControl '关闭设置'}
 }
 
 function Set-ResidentOverlay([bool]$Enable){
-    Invoke-LakeClick '设置'
-    Invoke-LakeClick 'OBS 叠加层'
+    Invoke-ResidentControl '设置'
+    Invoke-ResidentControl 'OBS 叠加层'
     $action=if($Enable){'打开透明窗'}else{'关闭透明窗'}
-    Invoke-LakeClick $action -Delay 750
-    Invoke-LakeClick '关闭设置'
+    Invoke-ResidentControl $action -Delay 750
+    Invoke-ResidentControl '关闭设置'
     $status=Send-ResidentCommand
     $overlay=Get-LakeWindow 'DanmakuVoice · Overlay'
     if(($overlay -ne 0) -ne $Enable -or $status.live.overlay -ne $Enable -or !(Get-LakeState).foreground){throw 'Capture window state or focus mismatch'}

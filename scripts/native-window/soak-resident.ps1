@@ -13,6 +13,7 @@ $ErrorActionPreference='Stop'
 $testFolder=$PSScriptRoot
 & "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
     . "$testFolder\resident.ps1"
+    $residentAccessibleSetup=$true
     . "$testFolder\resident-sampling.ps1"
     $bursts=if($Quick){4}else{250}
     $loops=if($Quick){2}else{$Cycles}
