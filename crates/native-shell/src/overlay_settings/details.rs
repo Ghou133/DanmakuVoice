@@ -36,12 +36,10 @@ impl Review {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.spacing_mut().button_padding.x = 8.;
             if ui
-                .add_enabled(
-                    enabled,
-                    Button::new(tr("返回设置", "Back to settings"))
-                        .min_size(vec2(78., 34.))
-                        .corner_radius(17),
-                )
+                .add_enabled_ui(enabled, |ui| {
+                    skin::back_response(ui, tr("返回设置", "Back to settings"))
+                })
+                .inner
                 .clicked()
             {
                 if dirty {
@@ -385,7 +383,7 @@ fn section(ui: &mut Ui, title: &str, note: &str) {
         row.left_center(),
         row.width(),
         title,
-        FontId::proportional(15.),
+        skin::section_font(ui, 16.),
         ink.text,
     );
     let note = p.text(

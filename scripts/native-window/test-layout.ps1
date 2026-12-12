@@ -10,6 +10,29 @@ function Get-Level([string]$label) {
     Write-LakeTrace 'read' @{name=$label;percent=$v}
     return $v
 }
+function Test-PreviewTarget {
+    # Both the thumbnail and its external caption open the same editor.
+    $bounds=(Find-LakeNode '调整画面' Button).Current.BoundingRectangle
+    $r=[LakeWin]::Client($h)
+    $dpi=[LakeWin]::GetDpiForWindow($h)/96.0
+    $compact=$r.h/$dpi -le 600
+    if($bounds.Width -lt 309*$dpi -or $bounds.Height -lt 120*$dpi -or
+       $bounds.Right -gt $r.x+$r.w -or $bounds.Bottom -gt $r.y+$r.h -or
+       $bounds.Top -le $r.y+75*$dpi) {throw 'Incomplete layout preview target'}
+    Save-LakePage 'thumbnail'
+    $x=$bounds.Right-$r.x-43*$dpi
+    $y=if($compact){$bounds.Top-$r.y+$bounds.Height/2}else{$bounds.Bottom-$r.y-12*$dpi}
+    Send-LakeClick ([int]$x) ([int]$y) '调整画面标题' 600
+    [void](Find-LakeNode '暗角深浅' Slider)
+    $back=(Find-LakeNode '返回设置' Button).Current.BoundingRectangle
+    if($back.Width -lt 68*$dpi -or $back.Height -lt 31*$dpi){throw 'Back link too small'}
+    Invoke-LakeClick '返回设置' -Fraction 0.06 -Delay 600
+    [void](Find-LakeNode '打开透明窗' Button)
+    Invoke-LakeClick '调整画面' -Fraction 0.045 -Delay 600
+    [void](Find-LakeNode '暗角深浅' Slider)
+    Invoke-LakeClick '返回设置' -Fraction 0.94 -Delay 600
+    [void](Find-LakeNode '调整画面' Button)
+}
 function Test-ScaleGrip {
     # Centre the project window on its monitor for a sustained capture.
     # Do not move the physical cursor or inject global desktop input.
@@ -80,6 +103,7 @@ function Show-OverlayWebSwitch {
     Invoke-LakeClick '进入湖面，下次直接打开'
     Invoke-LakeClick '设置'
     Invoke-LakeClick 'OBS 叠加层'
+    Test-PreviewTarget
     Invoke-LakeClick '调整画面'
     Save-LakePage preview
     Invoke-LakeClick '高级'
@@ -126,6 +150,7 @@ function Show-OverlayWebSwitch {
     Set-LakeFront
     Invoke-LakeClick '设置'
     Invoke-LakeClick 'OBS 叠加层'
+    Test-PreviewTarget
     Invoke-LakeClick '调整画面'
     Save-LakePage preview
     Invoke-LakeClick '高级'

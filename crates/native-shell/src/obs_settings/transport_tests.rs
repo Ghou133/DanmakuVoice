@@ -1130,12 +1130,33 @@ fn wide_readability_slider_saves_after_release_and_reopens() {
     );
     assert_ne!(saved.vignette, initial.vignette);
     assert_eq!(saved.history_opacity, initial.history_opacity);
-    w.click("‹");
-    w.click("网页叠加层");
-    assert!(
-        w.locate(&format!("{:.0}%", saved.vignette * 100.))
-            .is_some()
-    );
+    // The former tiny chevron is now a full back link. Use both edges
+    // of its visible hit area, and verify the saved value after each return.
+    w.context.enable_accesskit();
+    for side in [0.08, 0.92] {
+        w.locate("返回设置").expect("painted back link");
+        let tree = w.frame(vec![]).platform_output.accesskit_update.unwrap();
+        let mut targets = tree.nodes.iter().filter_map(|(_, n)| {
+            (n.role() == egui::accesskit::Role::Button
+                && n.label() == Some("返回设置")
+                && !n.is_disabled())
+            .then(|| n.bounds())
+            .flatten()
+        });
+        let b = targets.next().expect("overlay back button");
+        assert!(targets.next().is_none());
+        assert!(b.x0 >= 0. && b.x1 <= 360. && b.y0 >= 0. && b.y1 <= 860.);
+        assert!(b.width() >= 65. && b.height() >= 31.);
+        w.click_at(egui::pos2(
+            (b.x0 + b.width() * side) as f32,
+            ((b.y0 + b.y1) / 2.) as f32,
+        ));
+        w.click("网页叠加层");
+        assert!(
+            w.locate(&format!("{:.0}%", saved.vignette * 100.))
+                .is_some()
+        );
+    }
     w.finish();
 }
 

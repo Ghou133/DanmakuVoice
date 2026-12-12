@@ -669,30 +669,31 @@ fn binding_row(
         ui.set_min_height(36.);
         let back_label = tr("返回设置", "Back to settings");
         let back = ui
-            .add_enabled(settled, egui::Button::new("‹").frame(false))
-            .on_hover_text(back_label);
-        back.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, settled, back_label)
-        });
+            .add_enabled_ui(settled, |ui| {
+                crate::settings_ui::back_response(ui, back_label)
+            })
+            .inner;
         if back.clicked() {
             action = Some(HeaderAction::Back);
         }
-        let (link, _) = ui.allocate_exact_size(vec2(30., 12.), Sense::hover());
-        let pos = |x| link.left_center() + vec2(x, 0.);
-        let color = if saved.obs_connected {
-            palette.lilac
-        } else {
-            palette.dim
-        };
-        let stroke = Stroke::new(1., color);
-        ui.painter().circle_filled(pos(3.), 3., color);
-        if saved.obs_connected {
-            ui.painter().line_segment([pos(8.), pos(22.)], stroke);
-            ui.painter().circle_filled(pos(27.), 3., color);
-        } else {
-            ui.painter().line_segment([pos(8.), pos(12.)], stroke);
-            ui.painter().line_segment([pos(18.), pos(22.)], stroke);
-            ui.painter().circle_stroke(pos(27.), 2.5, stroke);
+        if !narrow {
+            let (link, _) = ui.allocate_exact_size(vec2(30., 12.), Sense::hover());
+            let pos = |x| link.left_center() + vec2(x, 0.);
+            let color = if saved.obs_connected {
+                palette.lilac
+            } else {
+                palette.dim
+            };
+            let stroke = Stroke::new(1., color);
+            ui.painter().circle_filled(pos(3.), 3., color);
+            if saved.obs_connected {
+                ui.painter().line_segment([pos(8.), pos(22.)], stroke);
+                ui.painter().circle_filled(pos(27.), 3., color);
+            } else {
+                ui.painter().line_segment([pos(8.), pos(12.)], stroke);
+                ui.painter().line_segment([pos(18.), pos(22.)], stroke);
+                ui.painter().circle_stroke(pos(27.), 2.5, stroke);
+            }
         }
         let bound = saved.obs_connected && saved.bound;
         let status = if bound {
@@ -710,7 +711,15 @@ fn binding_row(
         } else {
             tr("未连接 OBS", "OBS not connected").into()
         };
-        let budget = (ui.available_width() - if bound { 190. } else { 324. }).clamp(120., 230.);
+        let action_width = if bound {
+            0.
+        } else if narrow {
+            104.
+        } else {
+            127.
+        };
+        let reserve = if narrow { 12. } else { 160. };
+        let budget = (ui.available_width() - action_width - reserve).clamp(40., 230.);
         ui.scope(|ui| {
             ui.set_max_width(budget);
             ui.add(
@@ -740,9 +749,8 @@ fn binding_row(
         if !narrow {
             native_window::toggle(ui, output, view.english);
         }
-        let action_width = if !bound { 127. } else { 0. };
         let width = (ui.available_width() - action_width - 10.).max(1.);
-        if width >= 100. {
+        if !narrow && width >= 100. {
             ui.allocate_ui_with_layout(
                 vec2(width, 36.),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -762,14 +770,11 @@ fn binding_row(
             } else {
                 tr("OBS 设置", "OBS settings")
             };
-            let button = egui::Button::new(
-                egui::RichText::new(label)
-                    .size(13.)
-                    .color(palette.on_primary),
-            )
-            .fill(palette.ink)
-            .corner_radius(20.)
-            .min_size(vec2(action_width, 34.));
+            let button =
+                egui::Button::new(egui::RichText::new(label).size(13.).color(palette.lilac))
+                    .stroke(Stroke::new(1., palette.line))
+                    .corner_radius(20.)
+                    .min_size(vec2(action_width, 34.));
             if ui.add_enabled(settled && saved_draft, button).clicked() {
                 action = Some(if saved.obs_connected {
                     HeaderAction::Add
@@ -791,7 +796,6 @@ struct Palette {
     dim: Color32,
     line: Color32,
     lilac: Color32,
-    on_primary: Color32,
 }
 
 impl Palette {
@@ -815,11 +819,6 @@ impl Palette {
                 Color32::from_rgb(200, 182, 240)
             } else {
                 Color32::from_rgb(106, 88, 176)
-            },
-            on_primary: if dark {
-                Color32::from_rgb(20, 19, 34)
-            } else {
-                Color32::from_rgb(245, 242, 248)
             },
         }
     }
