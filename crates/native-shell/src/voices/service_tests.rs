@@ -197,7 +197,7 @@ fn empty_service_choice_and_local_commands_do_not_start_audio() {
     let ctx = Context::default();
     assert!(matches!(
         click(&ctx, "Choose a service", |ui| super::inventory::empty(
-            ui, true, true
+            ui, true, true, true
         ))
         .action,
         Some(VoiceAction::Add)

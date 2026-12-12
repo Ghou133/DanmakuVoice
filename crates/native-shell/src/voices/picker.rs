@@ -198,7 +198,7 @@ fn header(
         .then_some(VoiceAction::Speech(!state.speech))
 }
 
-fn preview_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> Response {
+pub(super) fn preview_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> Response {
     let ink = Ink::new(ui);
     let r = ui.interact(rect, ui.id().with("preview"), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled() && enabled, label));

@@ -25,11 +25,16 @@ function Assert-LakeGiftAmount([string]$expect) {
     if($node.value -cne $expect){throw "Gift amount should be $expect. Actual $($node.value)"}
 }
 function Set-LakeGiftTen {
+    # Auto-save deliberately waits for a focused editor. Check ownership
+    # before typing and again at the commit deadline, without a second edit.
+    Set-LakeFront
     Invoke-LakeClick '礼物最低金额（元）' Edit -Fraction 0.78
     Send-LakeKey 49
     Send-LakeKey 48
     Assert-LakeGiftAmount '10'
+    if(!(Get-LakeState).foreground){ throw 'Focus interrupted before the rule commit deadline' }
     Start-Sleep -Milliseconds 860
+    if(!(Get-LakeState).foreground){ throw 'Focus interrupted during the rule commit deadline' }
 }
 Assert-LakeGiftAmount '5'
 function Set-LakeRulesFailure([bool]$block) {

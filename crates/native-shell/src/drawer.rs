@@ -574,7 +574,13 @@ pub(super) fn heading(
                 egui::FontFamily::Name(crate::fonts::BLACK.into()),
             ),
             color: ink,
-            extra_letter_spacing: 1.76,
+            extra_letter_spacing: if english {
+                0.55
+            } else if page == Page::Home {
+                1.76
+            } else {
+                1.35
+            },
             ..Default::default()
         },
     );
@@ -587,6 +593,7 @@ pub(super) fn heading(
     title_painter.galley(title_rect.min, galley, ink);
     if !feedback
         && !english
+        && (page == Page::Home || ui.ctx().content_rect().height() > 600.)
         && title_rect.right()
             + 24.
             + title_painter
@@ -600,7 +607,7 @@ pub(super) fn heading(
             Align2::LEFT_CENTER,
             subtitle,
             italic(16.),
-            ink.gamma_multiply(0.55),
+            ink.gamma_multiply(if page == Page::Home { 0.55 } else { 0.46 }),
         );
     }
     if header_button(

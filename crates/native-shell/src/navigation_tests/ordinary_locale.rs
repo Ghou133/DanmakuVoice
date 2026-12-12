@@ -425,7 +425,7 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
     ctx.enable_accesskit();
     for (label, page, content) in [
         ("直播间", drawer::Page::Room, "查看首次引导"),
-        ("声音", drawer::Page::Voices, "语音播报总开关"),
+        ("声音", drawer::Page::Voices, "语音播报"),
         ("OBS 叠加层", drawer::Page::Obs, "OBS 设置"),
         (
             "观众与读法",
@@ -440,10 +440,12 @@ fn drawer_home_routes_and_returns_through_the_visible_header() {
             for label in [
                 "通用",
                 "播报规则",
-                "消息筛选、模板、连送与关键词音效",
-                "语言、外观、备份与档案、诊断",
+                "礼物筛选  ·  模板  ·  关键词音效",
+                "外观  ·  音量  ·  备份与档案",
                 "设置",
                 "观众与读法",
+                "专属声音  ·  人名读音  ·  词典",
+                "透明窗已关  ·  仅特殊消息显示昵称",
             ] {
                 assert!(labels.iter().any(|s| s == label), "{labels:?}");
             }

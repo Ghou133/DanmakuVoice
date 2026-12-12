@@ -140,7 +140,7 @@ fn lead(ui: &Ui, r: Rect, page: Page, detail: &str, english: bool, live: bool) -
             if live { ink.live } else { ink.rose },
         );
     }
-    let title_at = r.center() + vec2(-3., if compact { 5. } else { 6. });
+    let title_at = r.center() + vec2(0., if compact { 5. } else { 6. });
     let name = p.text(
         title_at,
         Align2::CENTER_CENTER,
@@ -148,7 +148,13 @@ fn lead(ui: &Ui, r: Rect, page: Page, detail: &str, english: bool, live: bool) -
         FontId::new(17., egui::FontFamily::Name(crate::fonts::BOLD.into())),
         ink.text,
     );
-    chevron(p, name.right_center() + vec2(11. + on * 2., 0.), ink.quiet);
+    if on > 0. {
+        chevron(
+            p,
+            name.right_center() + vec2(11. + on * 2., 0.),
+            ink.accent.gamma_multiply(on),
+        );
+    }
     let tone = if live { ink.live } else { ink.secondary };
     let mut job = egui::text::LayoutJob::simple_singleline(
         detail.to_owned(),
@@ -186,7 +192,7 @@ pub(super) fn show(
         .filter(|s| !s.is_empty());
     let room = if let Some(n) = view.onboarding.room_number() {
         let status = if receiving {
-            tr("接收中", "Live")
+            tr("接收中", "Connected")
         } else {
             tr("未连接", "Offline")
         };
@@ -200,14 +206,14 @@ pub(super) fn show(
     let voice_detail = match (view.speech, view.muted, voice) {
         (false, _, _) => tr("播报已关", "Speech off").into(),
         (_, true, _) => tr("已静音", "Muted").into(),
-        (_, _, None) => tr("试听并添加声音", "Preview & add a voice").into(),
-        (_, _, Some(name)) => format!("{}  {name}", tr("默认", "Default")),
+        (_, _, None) => tr("试听与添加", "Preview & add").into(),
+        (_, _, Some(name)) => format!("{} · {name}", tr("默认", "Default")),
     };
-    let obs = match (view.overlay.obs_connected, english) {
-        (true, false) => "OBS 已连接 · 昵称与画面预览",
-        (true, true) => "OBS connected · Names and layout",
-        (false, false) => "透明窗、昵称、预览与 OBS 连接",
-        (false, true) => "Capture window, names and connection",
+    use danmakuvoice::preview_obs::OverlayNames;
+    let names = match view.overlay.settings.names {
+        OverlayNames::None => tr("昵称已隐藏", "Names hidden"),
+        OverlayNames::All => tr("显示全部昵称", "All names"),
+        OverlayNames::Special => tr("仅特殊消息显示昵称", "Names on special messages"),
     };
     let count = view.readings.count();
     let total = if count == 0 {
@@ -222,27 +228,32 @@ pub(super) fn show(
     } else {
         tr("透明窗已关", "Window off")
     };
+    let obs = format!("{output_status}  ·  {names}");
     let rows = [
         (
             Page::Readings,
             tr(
-                "观众专属声音、名字、词与表情",
-                "Viewer voices, names, words and emotes",
+                "专属声音  ·  人名读音  ·  词典",
+                "Viewer voices, names and dictionary",
             ),
             total.as_str(),
             ink.quiet,
         ),
         (
             Page::Obs,
-            obs,
-            output_status,
-            if output { ink.live } else { ink.quiet },
+            &obs,
+            if view.overlay.obs_connected {
+                tr("OBS 已连接", "OBS connected")
+            } else {
+                ""
+            },
+            ink.live,
         ),
         (
             Page::Advanced,
             tr(
-                "消息筛选、模板、连送与关键词音效",
-                "Filters, templates, gift combos and sounds",
+                "礼物筛选  ·  模板  ·  关键词音效",
+                "Gift filters, templates and sounds",
             ),
             "",
             ink.quiet,
@@ -250,8 +261,8 @@ pub(super) fn show(
         (
             Page::General,
             tr(
-                "语言、外观、备份与档案、诊断",
-                "Language, theme, backup, profile and help",
+                "外观  ·  音量  ·  备份与档案",
+                "Theme, volume, backup and profile",
             ),
             "",
             ink.quiet,
@@ -313,18 +324,18 @@ pub(super) fn show(
         );
         let left = r.left_center() + vec2(46. + 2. * t, 0.);
         let right = line_right - 21.;
-        let baseline = left.y - 11.5;
+        let baseline = left.y - 12.;
         let title_box = line(
             p,
             pos2(left.x, baseline),
             right - left.x,
             title,
-            FontId::proportional(15.5),
+            crate::settings_ui::section_font(ui, 17.),
             ink.text,
         );
         let detail_box = line(
             p,
-            left + vec2(0., 12.),
+            left + vec2(0., 13.5),
             right - left.x,
             detail,
             FontId::proportional(12.5),
@@ -346,7 +357,7 @@ pub(super) fn show(
             p.hline(
                 r.left() + 46. ..=line_right - 6.,
                 r.bottom(),
-                Stroke::new(1., ink.line),
+                Stroke::new(1., ink.line.gamma_multiply(0.72)),
             );
         }
         if response.clicked() {

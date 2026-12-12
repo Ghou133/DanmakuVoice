@@ -1,28 +1,56 @@
-use super::Section;
+use super::{RuleToggle, RuleToggles, Section};
 use crate::settings_ui::Ink;
 use eframe::egui::{Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 
-pub(super) fn caption(section: Section, english: bool) -> &'static str {
-    let (zh, en) = match section {
-        Section::Events => ("选择想听的消息类型", "Choose which messages to read"),
-        Section::Templates => (
-            "修改每种消息的播报文案",
-            "Edit the wording for each message type",
-        ),
-        Section::Group => (
-            "同一观众送相同礼物，合成一句",
-            "Group matching gifts from one viewer",
-        ),
-        Section::Sounds => (
-            "弹幕里出现指定词时播放音效",
-            "Play a sound for a word in chat",
-        ),
-        Section::Sample => (
-            "用示例消息查看实际文案",
-            "See how sample messages will read",
-        ),
-    };
-    if english { en } else { zh }
+pub(super) fn caption(
+    section: Section,
+    english: bool,
+    saved: &RuleToggles,
+) -> std::borrow::Cow<'static, str> {
+    let tr = |zh, en| if english { en } else { zh };
+    match section {
+        Section::Events => {
+            if !saved.flags[RuleToggle::Gift as usize] {
+                tr("消息筛选  ·  已跳过礼物", "Message filters  ·  Gifts off").into()
+            } else if saved.minimum[0] > 0. {
+                let amount = saved.minimum[0];
+                if english {
+                    format!("Gifts from ¥{amount}  ·  Skip free gifts").into()
+                } else {
+                    format!("礼物满 {amount} 元  ·  跳过免费礼物").into()
+                }
+            } else if saved.flags[RuleToggle::FreeGift as usize] {
+                tr(
+                    "礼物不限金额  ·  包含免费礼物",
+                    "All gifts, including free gifts",
+                )
+                .into()
+            } else {
+                tr(
+                    "付费礼物不限金额  ·  跳过免费礼物",
+                    "Any paid gift  ·  Skip free gifts",
+                )
+                .into()
+            }
+        }
+        Section::Templates => tr("编辑五种消息的播报文案", "Wording for five message types").into(),
+        Section::Group if saved.gift_group.enabled => tr(
+            "同一人连送的相同礼物合成一句",
+            "Matching gifts from one viewer are grouped",
+        )
+        .into(),
+        Section::Group => tr(
+            "同一人连续送礼时逐次播报",
+            "Announce consecutive gifts separately",
+        )
+        .into(),
+        Section::Sounds => tr("弹幕命中关键词时播放", "Play a sound on matching chat").into(),
+        Section::Sample => tr(
+            "查看示例文案，不播放声音",
+            "Read a sample without playing audio",
+        )
+        .into(),
+    }
 }
 
 pub(super) fn mark(p: &Painter, c: Pos2, section: Section, ink: Ink) {

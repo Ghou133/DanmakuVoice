@@ -89,7 +89,7 @@ pub(crate) fn section(ui: &mut Ui, symbol: Glyph, label: &str) {
     let ink = Ink::new(ui);
     let text = ui
         .painter()
-        .layout_no_wrap(label.into(), FontId::proportional(15.), ink.text);
+        .layout_no_wrap(label.into(), super::section_font(ui, 16.5), ink.text);
     let (r, response) = ui.allocate_exact_size(
         vec2((text.size().x + 32.).min(ui.available_width()), 23.),
         Sense::hover(),

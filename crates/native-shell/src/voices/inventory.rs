@@ -50,28 +50,40 @@ pub(super) fn waveform(ui: &mut Ui, compact: bool) {
     }
 }
 
-pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAction> {
+pub(super) fn empty(
+    ui: &mut Ui,
+    english: bool,
+    enabled: bool,
+    first_setup: bool,
+) -> Option<VoiceAction> {
     let tr = |zh, en| if english { en } else { zh };
     let ink = Ink::new(ui);
     let compact = ui.ctx().content_rect().height() < 620.;
-    waveform(ui, compact);
+    ui.add_space(if !first_setup {
+        0.
+    } else if compact {
+        19.
+    } else {
+        48.
+    });
+    waveform(ui, !first_setup);
     let mut action = None;
     ui.vertical_centered(|ui| {
         ui.label(
-            egui::RichText::new(tr("还没有声音", "No saved voices"))
-                .size(19.)
+            egui::RichText::new(tr("挑选第一个声音", "Choose your first voice"))
+                .font(crate::settings_ui::section_font(ui, 21.))
                 .color(ink.text),
         );
         ui.label(
             egui::RichText::new(tr(
-                "连接在线服务，或用本地录音制作声音。",
+                "从在线音库挑选，或用录音制作。",
                 "Connect online or use a local recording.",
             ))
             .size(13.)
             .color(ink.secondary),
         );
     });
-    ui.add_space(if compact { 2. } else { 8. });
+    ui.add_space(if compact { 8. } else { 16. });
     let size = vec2(
         (ui.available_width() - ui.spacing().item_spacing.x) * 0.5,
         36.,
@@ -86,7 +98,12 @@ pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAc
         {
             action = Some(VoiceAction::Add);
         }
-        let tone = egui::Button::new(tr("测试扬声器", "Test speakers")).corner_radius(18.);
+        let tone = egui::Button::new(
+            egui::RichText::new(tr("测试扬声器", "Test speakers")).color(ink.secondary),
+        )
+        .corner_radius(18.)
+        .stroke(egui::Stroke::new(1., ink.accent.gamma_multiply(0.32)))
+        .fill(egui::Color32::TRANSPARENT);
         if ui
             .add_enabled_ui(enabled, |ui| ui.add_sized(size, tone))
             .inner
@@ -99,7 +116,14 @@ pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAc
             action = Some(VoiceAction::Audition(LakeAudition::Tone));
         }
     });
-    ui.add_space(if compact { 2. } else { 10. });
+    ui.add_space(if !first_setup {
+        2.
+    } else if compact {
+        16.
+    } else {
+        48.
+    });
+    ui.separator();
     action
 }
 
@@ -111,8 +135,8 @@ pub(super) fn service_heading(ui: &mut Ui, label: &str) {
         r.left_center(),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(12.5),
-        ink.quiet,
+        crate::settings_ui::section_font(ui, 16.),
+        ink.text,
     );
     p.hline(
         end.right() + 12. ..=r.right(),
@@ -140,33 +164,14 @@ pub(super) fn row(
         vec2(width, if reference { 64. } else { 58. }),
         Sense::hover(),
     );
-    let center = rect.left_center() + vec2(16., 0.);
-    ui.painter().circle_filled(center, 15., ink.wash);
-    if let Some(initial) = row.name.chars().next() {
-        ui.painter().text(
-            center,
-            Align2::CENTER_CENTER,
-            initial,
-            FontId::proportional(14.),
-            if row.selected {
-                ink.accent
-            } else {
-                ink.secondary
-            },
-        );
-    }
     let width = if english { 108. } else { 84. };
-    let play_w = if english { 68. } else { 48. };
     let select =
         Rect::from_center_size(rect.right_center() - vec2(width / 2., 0.), vec2(width, 34.));
-    let play = Rect::from_center_size(
-        select.left_center() - vec2(play_w / 2. + 4., 0.),
-        vec2(play_w, 34.),
-    );
+    let play = Rect::from_center_size(rect.left_center() + vec2(20., 0.), vec2(40., 44.));
     let title_rect = Rect::from_min_max(
-        rect.min + vec2(36., 1.),
+        rect.min + vec2(44., 1.),
         egui::pos2(
-            play.left() - 4.,
+            select.left() - 6.,
             if reference {
                 rect.center().y
             } else {
@@ -198,7 +203,7 @@ pub(super) fn row(
     } else {
         ink.text
     };
-    let left = rect.left_center() + vec2(39., 0.);
+    let left = rect.left_center() + vec2(48., 0.);
     let title = line(
         ui.painter(),
         left - vec2(0., if reference { 12. } else { 10. }),
@@ -296,10 +301,10 @@ pub(super) fn row(
     };
     name.on_hover_text(format!("{}\n{}{help}", row.name, row.status.text(english)));
     ui.add_enabled_ui(enabled, |ui| {
-        let preview = ui.place(
-            play,
-            egui::Button::new(tr("试听", "Preview")).frame_when_inactive(false),
-        );
+        let preview = super::picker::preview_button(ui, play, tr("试听", "Preview"), enabled);
+        preview
+            .ctx
+            .accesskit_node_builder(preview.id, |n| n.set_description(row.name.clone()));
         if preview.clicked() {
             action = Some(VoiceAction::Audition(LakeAudition::Preset(row.id.clone())));
         }

@@ -154,7 +154,7 @@ fn section_header(
     use crate::settings_ui::{Ink, line};
     use egui::{FontId, Stroke, vec2};
     let ink = Ink::new(ui);
-    let tall = ((ui.ctx().content_rect().height() - 229.) / 5.).clamp(62., 88.);
+    let tall = ((ui.ctx().content_rect().height() - 257.) / 5.).clamp(60., 85.);
     let height = 41. + (tall - 41.) * overview;
     let (row, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
@@ -175,9 +175,9 @@ fn section_header(
     let edge = c.x - 15.;
     let inset = 14. + 4. * overview;
     index::mark(p, row.left_center() + vec2(inset, 0.), section, ink);
-    let start = row.left_center() + vec2(33. + 10. * overview, -11.5 * overview);
+    let start = row.left_center() + vec2(34. + 12. * overview, -12. * overview);
     if overview > 0.24 {
-        let text_start = start + vec2(0., 23.);
+        let text_start = start + vec2(0., 25.5);
         line(
             p,
             text_start,
@@ -196,7 +196,7 @@ fn section_header(
         start,
         edge - start.x,
         title,
-        FontId::proportional(15.),
+        crate::settings_ui::section_font(ui, 16.5),
         ink.text.lerp_to_gamma(ink.accent, t),
     )
     .right();
@@ -284,8 +284,8 @@ impl RuleToggles {
         for (section, zh, en) in [
             (Section::Events, "播报哪些消息", "Messages to announce"),
             (Section::Templates, "播报模板", "Announcement templates"),
-            (Section::Sounds, "关键词音效", "Keyword sounds"),
             (Section::Group, "礼物连送", "Gift streaks"),
+            (Section::Sounds, "关键词音效", "Keyword sounds"),
             (Section::Sample, "规则预览", "Rule preview"),
         ] {
             let title = if english { en } else { zh };
@@ -295,19 +295,11 @@ impl RuleToggles {
             let detail = match section {
                 _ if draft => tr("未保存", "Unsaved").into(),
                 Section::Events if expanded => tr("自动保存", "Auto-save").into(),
-                Section::Events => String::new(),
-                Section::Templates => tr("5 种消息", "5 types").into(),
-                Section::Group if self.gift_group.enabled => tr("已开启", "On").into(),
-                Section::Group => tr("已关闭", "Off").into(),
-                Section::Sounds => {
-                    let saved = self.sounds.summary();
-                    if saved.is_empty() {
-                        tr("未设置", "None").into()
-                    } else {
-                        saved
-                    }
+                Section::Group if self.gift_group.enabled && !expanded => {
+                    tr("已合并", "Grouped").into()
                 }
-                Section::Sample => tr("仅预览", "No audio").into(),
+                Section::Sounds if !expanded => self.sounds.summary(),
+                _ => String::new(),
             };
             let header = ui
                 .push_id(section, |ui| {
@@ -317,7 +309,7 @@ impl RuleToggles {
                         &detail,
                         expanded,
                         section,
-                        index::caption(section, english),
+                        &index::caption(section, english, self),
                         overview,
                     )
                 })
@@ -372,11 +364,13 @@ impl RuleToggles {
                     action = edit;
                 }
             }
-            ui.painter().hline(
-                header.rect.x_range(),
-                ui.next_widget_position().y,
-                ui.visuals().widgets.noninteractive.bg_stroke,
-            );
+            if section != Section::Sample || expanded {
+                ui.painter().hline(
+                    header.rect.left() + 46. * overview..=header.rect.right() - 6. * overview,
+                    ui.next_widget_position().y,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+            }
         }
         ui.data_mut(|d| d.insert_temp(id, open));
         (action, open == Some(Section::Sounds))

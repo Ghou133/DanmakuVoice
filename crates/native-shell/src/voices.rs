@@ -705,8 +705,7 @@ impl VoicePanel {
         let example = tr("你好，欢迎来到直播间。", "Hello, welcome to the stream.");
         let mut sample = audition_text.clone().unwrap_or_else(|| example.into());
         if let Some(row) = self.rows.iter().find(|row| row.selected) {
-            child.weak(tr("弹幕默认用", "Default chat voice"));
-            child.add_space(5.);
+            child.add_space(4.);
             child.horizontal(|ui| {
                 let width = (ui.available_width() - 74.).max(60.);
                 ui.allocate_ui_with_layout(
@@ -725,12 +724,21 @@ impl VoicePanel {
                         )
                         .on_hover_text(&row.name);
                         let speed = row.fields.as_ref().map_or(1., |f| f.speed);
-                        ui.weak(format!(
-                            "{}  ·  {} {}",
+                        let note = format!(
+                            "{}  ·  {}  ·  {}",
+                            tr("默认声音", "Default"),
                             row.service.label(english),
-                            crate::settings_ui::speed_text(speed),
-                            tr("语速", "Speech speed")
-                        ));
+                            crate::settings_ui::speed_text(speed)
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&note)
+                                    .size(12.5)
+                                    .color(crate::settings_ui::Ink::new(ui).secondary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(note);
                     },
                 );
                 if art::preview(
@@ -773,11 +781,8 @@ impl VoicePanel {
                     .id_salt("shared-voice-audition")
                     .return_key(None)
                     .margin(egui::Margin::symmetric(10, 7))
-                    .font(egui::FontId::new(
-                        14.,
-                        egui::FontFamily::Name(crate::fonts::BOLD.into()),
-                    ))
-                    .desired_rows(2)
+                    .font(egui::FontId::proportional(14.))
+                    .desired_rows(1)
                     .char_limit(2000)
                     .desired_width(child.available_width().max(50.))
                     .hint_text(example),
@@ -863,15 +868,15 @@ impl VoicePanel {
             && ui
                 .horizontal(|ui| {
                     ui.set_min_height(36.);
-                    ui.weak(format!(
-                        "{}  {}",
+                    ui.label(crate::settings_ui::section_text(
+                        ui,
                         if english {
                             "All voices"
                         } else {
                             "全部声音"
                         },
-                        self.rows.len()
                     ));
+                    crate::settings_ui::hint(ui, &self.rows.len().to_string());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled(
                             enabled,
@@ -1000,8 +1005,36 @@ impl VoicePanel {
             });
         }
         ui.add_space(5.);
-        self.services(ui, english, enabled, revision, None, witness)
-            .or(action)
+        if self.rows.is_empty() && self.connections.is_empty() && !self.doubao_resume {
+            // The main action already opens the four provider tabs. Keep
+            // connection-only setup available without repeating it on entry.
+            let id = ui.make_persistent_id("connection-only-setup");
+            let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+            crate::settings_ui::disclosure(
+                ui,
+                &mut open,
+                if english {
+                    "Service settings"
+                } else {
+                    "服务设置"
+                },
+                if english {
+                    "Online and local"
+                } else {
+                    "在线与本地连接"
+                },
+                |ui| {
+                    action = self
+                        .services(ui, english, enabled, revision, None, witness)
+                        .or(action.take());
+                },
+            );
+            ui.data_mut(|d| d.insert_temp(id, open));
+            action
+        } else {
+            self.services(ui, english, enabled, revision, None, witness)
+                .or(action)
+        }
     }
 
     fn speech_toggle(
@@ -1015,7 +1048,7 @@ impl VoicePanel {
             if english {
                 "Voice playback"
             } else {
-                "语音播报总开关"
+                "语音播报"
             },
             speech,
             enabled,
@@ -1035,7 +1068,12 @@ impl VoicePanel {
     ) -> Option<VoiceAction> {
         let mut action = None;
         if self.rows.is_empty() {
-            return inventory::empty(ui, english, enabled);
+            return inventory::empty(
+                ui,
+                english,
+                enabled,
+                self.connections.is_empty() && !self.doubao_resume,
+            );
         } else {
             for row in &self.rows {
                 action = ui
@@ -1758,6 +1796,112 @@ mod tests {
         }
     }
 
+    fn click_service_in_scroll_area(
+        view: &VoicePanel,
+        label: &str,
+        revision: u64,
+    ) -> Option<VoiceAction> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380., 420.));
+        let step = |events: Vec<egui::Event>| {
+            let mut hit = None;
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    sheet_body(ui, |ui| {
+                        action = view.draw(
+                            ui,
+                            VoiceListState {
+                                english: true,
+                                enabled: true,
+                                speech: true,
+                                revision,
+                            },
+                            |id, r| {
+                                if id == label
+                                    && r.interact_rect.contains(r.rect.center())
+                                    && bounds.contains(r.rect.center())
+                                {
+                                    hit = Some(r.rect.center());
+                                }
+                            },
+                            |_, _| None,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let fold = out
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find_map(|(_, n)| {
+                    if n.label() != Some("Service settings") || n.is_disabled() {
+                        return None;
+                    }
+                    let b = n.bounds()?;
+                    let r = egui::Rect::from_min_max(
+                        egui::pos2(b.x0 as f32, b.y0 as f32),
+                        egui::pos2(b.x1 as f32, b.y1 as f32),
+                    );
+                    bounds.contains(r.center()).then_some(r.center())
+                });
+            (fold, hit, action)
+        };
+        let point = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (fold, hit, init) = step(vec![]);
+        assert!(init.is_none());
+        if view.connections.is_empty() {
+            let fold = fold.expect("connection-only route stays visible before scrolling");
+            assert!(hit.is_none());
+            for down in [true, false] {
+                assert!(step(point(fold, down)).2.is_none());
+            }
+            for _ in 0..40 {
+                assert!(step(vec![]).2.is_none());
+            }
+        }
+        for _ in 0..40 {
+            if step(vec![]).1.is_some() {
+                break;
+            }
+            let (_, _, action) = step(vec![
+                egui::Event::PointerMoved(bounds.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., -30.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            assert!(action.is_none());
+        }
+        for _ in 0..90 {
+            assert!(step(vec![]).2.is_none());
+        }
+        let pos = step(vec![]).1.expect("service button inside the viewport");
+        assert!(step(point(pos, true)).2.is_none());
+        step(point(pos, false)).2
+    }
+
     #[test]
     fn empty_voice_panel_registers_each_local_service_from_its_button() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1773,11 +1917,8 @@ mod tests {
             ] {
                 let view = VoicePanel::read(&snapshot).unwrap();
                 let revision = snapshot["config_revision"].as_u64().unwrap();
-                let mut frame = click_frames(label, revision);
-                assert!(frame(&view, true, None).is_none());
-                assert!(frame(&view, true, Some(true)).is_none());
                 let Some(VoiceAction::AddConnection(ticket, kind)) =
-                    frame(&view, true, Some(false))
+                    click_service_in_scroll_area(&view, label, revision)
                 else {
                     panic!("expected clicked connection");
                 };

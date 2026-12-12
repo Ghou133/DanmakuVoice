@@ -133,6 +133,9 @@ impl Status {
                 ),
                 (Action::Stop, tr("停止", "Stop"), self.owned),
             ] {
+                // A third can round up on egui's subpixel grid. Never let
+                // the final hit area widen the drawer or the rows below it.
+                let width = width.min(ui.available_rect_before_wrap().width());
                 let r = ui
                     .add_enabled_ui(enabled && allow, |ui| command(ui, width, op, name))
                     .inner;
@@ -322,7 +325,7 @@ mod tests {
             (false, "dots.tts", "尚未检查"),
             (true, "GPT-SoVITS", "Not checked"),
         ] {
-            for width in [272., 330.] {
+            for width in [272., 305., 330.] {
                 let ctx = egui::Context::default();
                 let mut body = Rect::NOTHING;
                 let mut out = ctx.run_ui(

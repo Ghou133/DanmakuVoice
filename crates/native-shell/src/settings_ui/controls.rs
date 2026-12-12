@@ -168,7 +168,7 @@ pub(crate) fn disclosure(
     title: &str,
     summary: &str,
     body: impl FnOnce(&mut Ui),
-) {
+) -> egui::Response {
     let ink = Ink::new(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::click());
     if r.clicked() {
@@ -219,9 +219,9 @@ pub(crate) fn disclosure(
         ],
         Stroke::new(1.35, ink.accent),
     ));
-    let hover = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut hover = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if title.width() >= rect.width() * 0.62 {
-        hover.on_hover_text(full);
+        hover = hover.on_hover_text(full);
     }
     state.show_body_unindented(ui, |ui| {
         if !*open {
@@ -230,6 +230,7 @@ pub(crate) fn disclosure(
         ui.multiply_opacity(t);
         body(ui);
     });
+    hover
 }
 
 #[cfg(test)]

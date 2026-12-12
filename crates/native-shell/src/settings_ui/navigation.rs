@@ -127,14 +127,14 @@ pub(crate) fn route(ui: &mut Ui, kind: Mark, label: &str, detail: &str, enabled:
         x - vec2(0., dy),
         w,
         label,
-        FontId::proportional(14.5),
+        super::section_font(ui, 16.),
         ink.text,
     );
     let mut tooltip = false;
     if !detail.is_empty() {
         let r = line(
             &p,
-            x + vec2(0., 12.),
+            x + vec2(0., 13.),
             w,
             detail,
             FontId::proportional(12.5),

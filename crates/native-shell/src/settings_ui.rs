@@ -31,24 +31,24 @@ impl Ink {
         if ui.visuals().dark_mode {
             Self {
                 text: rgb(246, 243, 252),
-                secondary: rgb(194, 191, 213),
-                quiet: rgb(157, 155, 182),
+                secondary: rgb(181, 178, 204),
+                quiet: rgb(160, 156, 186),
                 accent: rgb(211, 190, 251),
                 rose: rgb(248, 181, 205),
                 live: rgb(144, 219, 207),
-                line: Color32::from_rgba_unmultiplied(210, 205, 238, 35),
+                line: Color32::from_rgba_unmultiplied(210, 205, 238, 25),
                 wash: Color32::from_rgba_unmultiplied(205, 193, 251, 19),
                 on_accent: rgb(39, 29, 62),
             }
         } else {
             Self {
                 text: rgb(41, 41, 72),
-                secondary: rgb(77, 82, 112),
+                secondary: rgb(81, 84, 113),
                 quiet: rgb(98, 104, 133),
                 accent: rgb(92, 68, 156),
                 rose: rgb(157, 57, 101),
                 live: rgb(23, 105, 99),
-                line: Color32::from_rgba_unmultiplied(62, 66, 107, 38),
+                line: Color32::from_rgba_unmultiplied(62, 66, 107, 30),
                 wash: Color32::from_rgba_unmultiplied(106, 92, 159, 20),
                 on_accent: Color32::WHITE,
             }
@@ -102,8 +102,27 @@ pub(crate) fn back_key(ui: &Ui) -> bool {
 
 pub fn apply(ui: &mut Ui) {
     let ink = Ink::new(ui);
+    let mut heading = FontId::new(20., egui::FontFamily::Name(crate::fonts::BOLD.into()));
+    if !ui.fonts(|fonts| fonts.definitions().families.contains_key(&heading.family)) {
+        heading = FontId::proportional(20.);
+    }
     let style = ui.style_mut();
     settings_style(ink, style);
+    style.text_styles.insert(egui::TextStyle::Heading, heading);
+}
+
+/// One display face for destinations and section titles. Keep action names,
+/// editable values and descriptive lines in the system text face.
+pub(crate) fn section_font(ui: &Ui, size: f32) -> FontId {
+    let mut id = egui::TextStyle::Heading.resolve(ui.style());
+    id.size = size;
+    id
+}
+
+pub(crate) fn section_text(ui: &Ui, text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(section_font(ui, 16.))
+        .color(Ink::new(ui).text)
 }
 
 fn settings_style(ink: Ink, style: &mut egui::Style) {

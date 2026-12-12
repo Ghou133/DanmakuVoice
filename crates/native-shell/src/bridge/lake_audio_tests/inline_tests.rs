@@ -61,7 +61,11 @@ fn exercise_inline(english: bool, viewport: egui::Vec2) {
         },
         Event::Text("C15 sample".into()),
     ]);
-    lake.button(tr("试听", "Preview"), true);
+    lake.preview_voice(
+        tr("试听", "Preview"),
+        "Saved",
+        if english { 0.5 } else { 0.06 },
+    );
     assert!(lake.audio().iter().any(|x| x.abs() > 0.01));
     // A stale displayed snapshot reaches the ordinary controller CAS.
     let bridge = lake.app.bridge.as_mut().unwrap();

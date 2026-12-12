@@ -115,6 +115,50 @@ impl Lake {
             ]);
         }
     }
+    /// Preview now uses the same round play glyph in the list and on the
+    /// lake. Match the rendered row by its accessible name and description.
+    /// Exercise a press and release inside the actual, visible circle.
+    fn preview_voice(&mut self, label: &str, voice: &str, fraction: f32) {
+        self.ctx.enable_accesskit();
+        let mut out = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.viewport)),
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut self.app, ui, &mut eframe::Frame::_new_kittest()),
+        );
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let hits: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| {
+                if n.role() != egui::accesskit::Role::Button
+                    || n.is_disabled()
+                    || n.label() != Some(label)
+                    || n.description() != Some(voice)
+                {
+                    return None;
+                }
+                let b = n.bounds()?;
+                Some(egui::Rect::from_min_max(
+                    pos2(b.x0 as f32, b.y0 as f32),
+                    pos2(b.x1 as f32, b.y1 as f32),
+                ))
+            })
+            .collect();
+        let &[button] = hits.as_slice() else {
+            panic!("Expected a single preview target for {voice}: {hits:?}")
+        };
+        assert!(button.width() >= 39. && button.height() >= 43.);
+        assert!(egui::Rect::from_min_size(Pos2::ZERO, self.viewport).contains_rect(button));
+        assert!(out.shapes.iter().any(|s|matches!(&s.shape, Shape::Circle(c) if (c.center-button.center()).length()<=1. && c.radius>=14. && s.clip_rect.contains(button.center()))));
+        self.click(pos2(
+            button.left() + fraction * button.width(),
+            button.center().y,
+        ));
+    }
+
     fn button(&mut self, label: &str, last: bool) {
         let mut labels = self.frame(vec![]);
         if last {
@@ -462,7 +506,7 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
         Event::Text("Selected voice sample".into()),
     ]);
     let server = provider(listener.try_clone().unwrap(), "Selected voice sample");
-    lake.button("试听", true);
+    lake.preview_voice("试听", "second", 0.94);
     assert!(lake.audio().iter().any(|s| s.abs() > 0.01));
     server.join().unwrap();
 

@@ -93,6 +93,7 @@ impl Draft {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Control {
     Toggle,
+    Timings,
     Time(usize),
     Save,
     Reload,
@@ -138,19 +139,45 @@ pub(super) fn draw(
         let toggled = r.changed();
         let mut lost_focus = false;
         let mut ime = false;
-        for (i, label) in [
-            tr("初始等待", "Initial wait"),
-            tr("每次延长", "Extend by"),
-            tr("最长等待", "Maximum wait"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let field = settings_ui::seconds(ui, id.with(i), &mut d.seconds[i], label, english, i);
-            witness(Control::Time(i), &field);
-            ime |= super::ime_state(ui, &field, &mut d.composing[i]);
-            lost_focus |= field.lost_focus();
+        let fold = id.with("timings");
+        let mut expanded = ui.data(|m| m.get_temp::<bool>(fold)).unwrap_or(d.enabled);
+        if toggled && d.enabled {
+            expanded = true;
         }
+        if d.seconds != d.original_text || d.composing.contains(&true) {
+            expanded = true;
+        }
+        let timing_hint = if expanded {
+            String::new()
+        } else if english {
+            format!("Up to {} s", d.seconds[2])
+        } else {
+            format!("最长 {} 秒", d.seconds[2])
+        };
+        let timing = settings_ui::disclosure(
+            ui,
+            &mut expanded,
+            tr("合并等待时间", "Timing"),
+            &timing_hint,
+            |ui| {
+                for (i, label) in [
+                    tr("初始等待", "Initial wait"),
+                    tr("每次延长", "Extend by"),
+                    tr("最长等待", "Maximum wait"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let field =
+                        settings_ui::seconds(ui, id.with(i), &mut d.seconds[i], label, english, i);
+                    witness(Control::Time(i), &field);
+                    ime |= super::ime_state(ui, &field, &mut d.composing[i]);
+                    lost_focus |= field.lost_focus();
+                }
+            },
+        );
+        witness(Control::Timings, &timing);
+        ui.data_mut(|m| m.insert_temp(fold, expanded));
         let dirty = d.dirty();
         let candidate = d.candidate();
         let invalid = candidate.is_none();
@@ -265,6 +292,20 @@ mod tests {
             result
         }
         fn type_time(&mut self, source: &GiftMergeSettings, rev: u64, i: usize, text: &str) {
+            if !source.enabled {
+                self.target = Control::Time(i);
+                self.field = None;
+                assert!(self.frame(source, rev, true, vec![]).is_none());
+                assert!(
+                    self.field.is_none(),
+                    "disabled timing options are initially folded"
+                );
+                assert!(self.click(source, rev, true, Control::Timings).is_empty());
+                for _ in 0..30 {
+                    assert!(self.frame(source, rev, true, vec![]).is_none());
+                }
+            }
+            self.field = None;
             self.target = Control::Time(i);
             assert!(self.frame(source, rev, true, vec![]).is_none());
             self.ctx

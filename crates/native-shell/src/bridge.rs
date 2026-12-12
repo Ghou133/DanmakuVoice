@@ -1837,18 +1837,26 @@ impl Bridge {
         let Some(view) = &self.view else { return };
         let label = tr("恢复默认播报规则", "Reset speech rules");
         let dirty = crate::rule_toggles::first_draft(ui).is_some();
+        let ink = crate::settings_ui::Ink::new(ui);
+        let scope = tr("保留声音和观众读法", "Keep voices and readings");
         let footer = ui
-            .horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(tr("保留声音和观众读法", "Keep voices and readings"))
-                        .weak()
-                        .size(11.),
-                );
-                ui.add_enabled(
-                    !self.pending && !dirty,
-                    egui::Button::new(egui::RichText::new(label).underline().size(12.))
-                        .frame_when_inactive(false),
-                )
+            .horizontal(|ui| {
+                let text = egui::RichText::new(label).size(13.).color(ink.secondary);
+                let w = if english { 166. } else { 160. };
+                ui.add_space(((ui.available_width() - w) * 0.5).max(0.));
+                let r = ui
+                    .add_enabled_ui(!self.pending && !dirty, |ui| {
+                        ui.add_sized(
+                            [w, 34.],
+                            egui::Button::new(text)
+                                .frame_when_inactive(false)
+                                .corner_radius(17.),
+                        )
+                    })
+                    .inner;
+                r.ctx
+                    .accesskit_node_builder(r.id, |n| n.set_description(scope));
+                r.on_hover_text(scope)
             })
             .inner;
         if footer.clicked() {
@@ -2810,19 +2818,25 @@ mod tests {
             );
             out.textures_delta.clear();
             let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
-            let hit=nodes.iter().find_map(|(_,node)|{
-                if node.role()!=egui::accesskit::Role::Button || node.label()!=Some(label) || node.is_disabled(){return None}
+            let find = |name: &str| {
+                nodes.iter().find_map(|(_,node)|{
+                if node.role()!=egui::accesskit::Role::Button || node.label()!=Some(name) || node.is_disabled(){return None}
                 let b=node.bounds()?;
                 let r=egui::Rect::from_min_max(egui::pos2(b.x0 as f32,b.y0 as f32),egui::pos2(b.x1 as f32,b.y1 as f32));
                 if !bounds.contains_rect(r) || r.height()<18. || r.width()<24. {return None}
                 out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if r.intersect(s.clip_rect).contains(t.pos+t.galley.size()*0.5))).then_some(r)
-            });
-            (hit, action)
+            })
+            };
+            (find(label), find("Service settings"), action)
         };
+        let mut opened = false;
+        // First-run service management is folded beneath the primary choice.
+        // Use the rendered hit rectangle for both the disclosure and the action.
         for _ in 0..40 {
-            let (hit, action) = draw(vec![]);
+            let (hit, fold, action) = draw(vec![]);
             assert!(action.is_none());
-            if let Some(rect) = hit {
+            let opening = hit.is_none() && !opened;
+            if let Some(rect) = hit.or(fold.filter(|_| opening)) {
                 let pos = rect.center();
                 let press = |pressed| {
                     vec![
@@ -2835,11 +2849,21 @@ mod tests {
                         },
                     ]
                 };
-                let (hit, action) = draw(press(true));
-                assert!(action.is_none() && hit.is_some_and(|r| r.contains(pos)));
-                return draw(press(false)).1;
+                let (hit, fold, action) = draw(press(true));
+                let pressed = if opening { fold } else { hit };
+                assert!(action.is_none() && pressed.is_some_and(|r| r.contains(pos)));
+                let action = draw(press(false)).2;
+                if !opening {
+                    return action;
+                }
+                assert!(action.is_none());
+                opened = true;
+                for _ in 0..32 {
+                    assert!(draw(vec![]).2.is_none());
+                }
+                continue;
             }
-            let (_, action) = draw(vec![
+            let (_, _, action) = draw(vec![
                 Event::PointerMoved(bounds.center()),
                 Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,

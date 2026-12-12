@@ -49,8 +49,17 @@ if($LASTEXITCODE){throw 'Could not seed isolated voice fixture'}
     $choose=Find-LakeNode '设为默认' Button
     $button=Find-LakeNode $long Button
     $listen=Find-LakeNode '试听' Button 2
-    if ($button.Current.BoundingRectangle.Right -gt $listen.Current.BoundingRectangle.Left -or
-        $listen.Current.BoundingRectangle.Right -gt $choose.Current.BoundingRectangle.Left){throw 'Overlapping title, preview or default'}
+    # The preview target replaced the repeated initial at the leading edge.
+    # Check rendered hit areas in the new order, on the actual long-name row.
+    $playRect=$listen.Current.BoundingRectangle
+    $editRect=$button.Current.BoundingRectangle
+    $defaultRect=$choose.Current.BoundingRectangle
+    $scale=[LakeWin]::GetDpiForWindow($h)/96
+    if($playRect.Right -gt $editRect.Left -or $editRect.Right -gt $defaultRect.Left -or
+        $playRect.Width -lt 39*$scale -or $playRect.Height -lt 43*$scale -or
+        $playRect.Bottom -le $editRect.Top -or $editRect.Bottom -le $playRect.Top -or
+        [Math]::Abs(($playRect.Top+$playRect.Height/2)-($defaultRect.Top+$defaultRect.Height/2)) -gt 2*$scale){throw 'Overlapping or misaligned preview, edit or default target'}
+    Write-LakeTrace 'voice-targets' @{preview=$playRect.ToString();edit=$editRect.ToString();set=$defaultRect.ToString()}
     Invoke-LakeClick '设为默认' -Delay 650
     [void](Find-LakeNode $long Text)
     Save-LakePage picked
