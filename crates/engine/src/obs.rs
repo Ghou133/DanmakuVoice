@@ -25,6 +25,11 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use zeroize::Zeroizing;
 
+mod window_source;
+pub use window_source::{
+    NATIVE_OVERLAY_EDGE, NATIVE_OVERLAY_TITLE, OverlayWindow, add_window_source,
+};
+
 pub const OBS_DEFAULT_HOST: &str = "127.0.0.1";
 pub const OBS_DEFAULT_PORT: u16 = 4455;
 /// Supported application input range for the configured video target bitrate.
@@ -147,6 +152,18 @@ pub enum ObsError {
     OverlayRemote,
     #[error("叠加层已由另一个应用窗口接管 [DV-OB15]")]
     OverlaySuperseded,
+    #[error("同名来源或窗口采集设置有冲突，已保留原设置 [DV-OB16]")]
+    CaptureConflict,
+    #[error("当前场景已有弹幕姬网页来源，请先隐藏它以免重叠 [DV-OB17]")]
+    BrowserVisible,
+    #[error("OBS 未提供 Windows 图形捕获，请检查采集方式 [DV-OB18]")]
+    CaptureUnsupported,
+    #[error("OBS 当前场景已切换，请检查目标场景后重试 [DV-OB19]")]
+    SceneChanged,
+    #[error("OBS 还未确认来源，请检查当前场景后重试 [DV-OB20]")]
+    CaptureUnconfirmed,
+    #[error("透明窗未就绪或已经关闭，请重新打开 [DV-OB21]")]
+    CaptureClosed,
 }
 
 /// What a go-live push did in OBS.
@@ -541,29 +558,30 @@ impl ObsConnection {
 /// Version, stream state and canvas size for the connection drawer. Changes nothing.
 pub async fn probe(settings: &ObsSettings, password: Option<&str>) -> Result<ObsProbe, ObsError> {
     let mut connection = ObsConnection::connect(settings, password).await?;
-    let result = async {
-        let (obs_version, websocket_version) = connection.version().await?;
-        let streaming = connection.stream_active().await?;
-        let video = connection
-            .request("GetVideoSettings", "读取画布大小", None)
-            .await?;
-        let size = |key| {
-            video[key]
-                .as_u64()
-                .filter(|value| (1..=32768).contains(value))
-                .ok_or(ObsError::Protocol("画布大小"))
-        };
-        Ok(ObsProbe {
-            obs_version,
-            websocket_version,
-            streaming,
-            canvas_width: Some(size("baseWidth")?),
-            canvas_height: Some(size("baseHeight")?),
-        })
-    }
-    .await;
+    let result = probe_on(&mut connection).await;
     connection.close().await;
     result
+}
+
+async fn probe_on(connection: &mut ObsConnection) -> Result<ObsProbe, ObsError> {
+    let (obs_version, websocket_version) = connection.version().await?;
+    let streaming = connection.stream_active().await?;
+    let video = connection
+        .request("GetVideoSettings", "读取画布大小", None)
+        .await?;
+    let size = |key| {
+        video[key]
+            .as_u64()
+            .filter(|value| (1..=32768).contains(value))
+            .ok_or(ObsError::Protocol("画布大小"))
+    };
+    Ok(ObsProbe {
+        obs_version,
+        websocket_version,
+        streaming,
+        canvas_width: Some(size("baseWidth")?),
+        canvas_height: Some(size("baseHeight")?),
+    })
 }
 
 fn profile_parameter_value(data: &Value) -> Result<String, ObsError> {
@@ -711,7 +729,7 @@ pub async fn wait_until_ready(
     }
 }
 
-/// Result of putting the overlay browser source into OBS.
+/// Result of putting an overlay source into OBS.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OverlaySourceOutcome {
     /// A new input was created.
