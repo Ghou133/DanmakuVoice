@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$PhaseFile,
     [Parameter(Mandatory)][string]$Output,
     [ValidateRange(1,2147483647)][int]$Seconds = 180,
+    [string]$StopFile,
+    [switch]$Dense,
     [switch]$JsonLines # UTF-8 JSONL, one complete row per line; legacy JSON remains the default.
 )
 $ErrorActionPreference = 'Stop'
@@ -41,6 +43,7 @@ $prior = @{}
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
+        if ($StopFile -and (Test-Path -LiteralPath $StopFile)) { break }
         $phaseStart = Get-Phase
         $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate)
         $tree = @(Select-AuditProcessTree $all $RootProcessId)
@@ -155,7 +158,11 @@ try {
             $rows.Add($row)
             $rows | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Output -Encoding UTF8
         }
-        Start-Sleep -Seconds 1
+        # Get-Counter can already block over a second. Avoid an additional
+        # interval for the continuous driver, keeping the original default.
+        if (!$Dense -or $gpuError -or $clock.Elapsed.TotalSeconds - $now -lt 0.85) {
+            Start-Sleep -Seconds 1
+        }
     }
 } finally {
     if ($null -ne $stream) { $stream.Dispose() }

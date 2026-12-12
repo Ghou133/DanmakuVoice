@@ -1,0 +1,161 @@
+"""Summarize measure-resident.ps1 evidence. Only the Python standard library."""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def records(path):
+    with path.open(encoding="utf-8-sig") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def q(values, level):
+    items = sorted(i for i in values if i is not None)
+    return items[math.ceil(len(items) * level) - 1] if items else None
+
+
+def mean(items):
+    items = [i for i in items if i is not None]
+    return statistics.fmean(items) if items else None
+
+
+def perf(rows):
+    """Aggregate each PDH engine over all PIDs first. Missing data stays null."""
+    data = defaultdict(list)
+    for idx, row in enumerate(rows):
+        procs = row["processes"]
+        coverage = row["privateWorkingSetCoverage"]
+        if procs and len(procs) == coverage["expectedProcesses"]:
+            for label, key in [("cpu", "cpuOneCorePercent"),
+                               ("ws", "privateWorkingSetBytes"),
+                               ("commit", "privateBytes"), ("handles", "handles")]:
+                if key == "cpuOneCorePercent" and idx == 0:
+                    # The first delta includes the end of the previous phase.
+                    continue
+                vals = [p.get(key) for p in procs]
+                if all(v is not None for v in vals):
+                    data[label].append(sum(vals) / (2 ** 20 if key.endswith("Bytes") else 1))
+        if not row.get("gpuError") and row.get("gpu"):
+            engines = defaultdict(float)
+            memory = defaultdict(list)
+            for counter in row["gpu"]:
+                name = counter["counter"]
+                v = counter["value"]
+                if v is None or v < 0 or not math.isfinite(v):
+                    continue
+                if name == "utilization percentage":
+                    engines[counter["instance"].partition("_luid_")[2]] += v
+                elif name in ("dedicated usage", "shared usage"):
+                    memory[name.split()[0]].append(v / 2 ** 20)
+            if engines:
+                data["gpu"].append(max(engines.values()))
+                for name, value in engines.items():
+                    data["engine_" + name].append(value)
+            for name, values in memory.items():
+                data[name].append(sum(values))
+    result = {"n": len(rows), "span": rows[-1]["seconds"] - rows[0]["seconds"] if rows else None,
+              "tree_max": max((len(i["processes"]) for i in rows), default=None)}
+    for key in ["cpu", "ws", "commit", "gpu", "dedicated", "shared", "handles"]:
+        values = data[key]
+        result[key] = mean(values)
+        result[key + "_n"] = len(values)
+        result[key + "_p95"] = q(values, .95)
+    result["engines"] = {k[7:]: mean(v) for k, v in data.items() if k.startswith("engine_")}
+    return result
+
+
+def analyze(run):
+    trace = list(records(run / "actions.jsonl"))
+    begun = {a["details"]["name"]: a["details"] for a in trace if a["kind"] == "begin"}
+    restored = {a["details"]["name"]: a["details"] for a in trace if a["kind"] == "restore"}
+    by = defaultdict(list)
+    for row in records(run / "processes.jsonl"):
+        by[row["phase"]].append(row)
+    for a in trace:
+        if a["kind"] != "phase":
+            continue
+        result = dict(a["details"])
+        name = result["name"]
+        start = begun[name]
+        result.update(perf(by[name]))
+        result["sha"] = hashlib.sha256((run / (name + "-input.json")).read_bytes()).hexdigest().upper()
+        assert result["sha"] == start["sha256"]
+        result["restore"] = restored.get(name, {}).get("firstDrawMs")
+        before, after = (read(run / "resident" / (str(result[k]) + ".json"))
+                         for k in ("before", "after"))
+        samples = after["samples"]
+        first = [(row[2] - row[1]) / 1000 for row in samples["pcm"]]
+        jitter = [(row[2] - row[1]) / 1000 for row in samples["input"]]
+        result.update(first=q(first, .5), first95=q(first, .95), first99=q(first, .99),
+                      jitter95=q(jitter, .95), total=after["live"]["history"]["messages"])
+        for key in ("received", "enqueued", "errors", "filtered", "no_voice"):
+            result[key] = after["live"][key] - before["live"][key]
+        result["history"] = result["total"] - before["live"]["history"]["messages"]
+        result["drained"] = (not any(after[x] for x in ("playing", "busy", "pending", "old_open"))
+                             and all(result[x] == result["expected"] for x in
+                                     ("history", "received", "enqueued", "pcm"))
+                             and [r[0] for r in samples["pcm"]] == [r[0] for r in samples["input"]]
+                             and not samples["cancelled"] and not samples["faults"])
+        for key in ("root", "child"):
+            frames = samples[key]
+            deltas = [(b[0] - a[0]) / 1000 for a, b in zip(frames, frames[1:])]
+            result[key + "_p50"] = q(deltas, .5)
+            result[key + "_p95"] = q(deltas, .95) if len(deltas) >= 20 else None
+            result[key + "_p99"] = q(deltas, .99) if len(deltas) >= 100 else None
+            result[key + "_draw95"] = q([(b - a) / 1000 for a, b in frames], .95)
+        state, _, display = name.split("-")
+        states = read(run / (name + "-states.json"))
+        result["states"] = len(states)
+        result["dpi"] = states[0]["main"]["dpi"]
+        result["wrong"] = sum(
+            s["main"]["iconic"] != (state == "min") or s["main"]["visible"] == (state == "tray")
+            or s["peer"] != (state in ("beside", "covered"))
+            or s["main"]["foreground"] != (state in ("lake", "editor"))
+            or bool(s["overlay"]) != (display == "on")
+            or bool(s["overlay"] and (not s["overlay"]["visible"] or
+                    s["overlay"]["foreground"] or s["overlay"]["iconic"]))
+            for s in states)
+        result["run"] = run.parent.name
+        result["binary"] = read(run.parent / "lake-test.json")["sha256"]
+        yield result
+
+
+def display(value):
+    if value is None:
+        return "—"
+    return round(value, 3) if isinstance(value, float) else value
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("roots", nargs="+", type=Path)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--keys", default="run name n span cpu rootCpu ws commit gpu dedicated shared "
+                        "feed logic projections root child pcm first95 peak restore wrong drained")
+    args = parser.parse_args()
+    keys = args.keys.split()
+    writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
+    writer.writerow(keys)
+    all_data = []
+    for base in args.roots:
+        for folder in ([base] if (base / "actions.jsonl").exists() else sorted(base.glob("run-*"))):
+            for measurement in analyze(folder):
+                writer.writerow(display(measurement[k]) for k in keys)
+                all_data.append(measurement)
+    if args.json:
+        with args.json.open("x", encoding="utf8") as f:
+            json.dump(all_data, f, ensure_ascii=False, indent=2, allow_nan=False)
+    if not all_data:
+        sys.exit("No completed phases")
