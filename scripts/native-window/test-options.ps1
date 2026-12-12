@@ -14,6 +14,13 @@ $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
     Invoke-LakeClick '设置'
     Invoke-LakeClick '通用'
     Save-LakePage general
+    $r=[LakeWin]::Client($h)
+    $scale=[LakeWin]::GetDpiForWindow($h)/96.0
+    $version=@(Get-LakeEntries | Where-Object { $_.kind -eq 'Button' -and $_.name -match '^超绝可爱弹幕姬 [0-9]+\.' })
+    if($version.Count -ne 1 -or $version[0].box[3] -lt 39*$scale -or
+       ($version[0].box[1]+$version[0].box[3]) -gt ($r.h-30*$scale)) {
+        throw 'Version footer clipped in the standard sheet'
+    }
     $speech=(Get-LakeEntries|Where-Object name -ceq '播报弹幕').checked
     $mute=(Get-LakeEntries|Where-Object name -ceq '静音').checked
     Assert-Option '播报弹幕' $speech

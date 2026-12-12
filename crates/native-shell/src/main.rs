@@ -818,7 +818,12 @@ impl App {
         self.options.setup = false;
         match dest {
             Nav::Back => {
-                self.drawer_page = drawer::Page::Home;
+                self.drawer_page = if self.drawer_page == drawer::Page::About {
+                    self.about = Default::default();
+                    drawer::Page::General
+                } else {
+                    drawer::Page::Home
+                };
                 self.drawer = true;
             }
             Nav::CloseDrawer => self.drawer = false,
@@ -2598,7 +2603,7 @@ impl eframe::App for App {
                 });
             let incoming_page = self.drawer_page;
             let depth = u8::from(self.drawer_page != drawer::Page::Home)
-                + u8::from(self.nested_drawer_editor())
+                + u8::from(self.drawer_page == drawer::Page::About || self.nested_drawer_editor())
                 + u8::from(self.voice_review.is_some());
             let wide = self.drawer
                 && self.drawer_page == drawer::Page::Obs

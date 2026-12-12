@@ -223,9 +223,7 @@ impl App {
             tide::paint(ui, pose);
         }
         // Nested editors own their own save, discard and back controls.
-        let back = self.drawer_page != Page::Home
-            && self.drawer_page != Page::About
-            && !self.nested_drawer_editor();
+        let back = self.drawer_page != Page::Home && !self.nested_drawer_editor();
         let feedback = self.drawer_page == Page::Advanced
             && self
                 .bridge

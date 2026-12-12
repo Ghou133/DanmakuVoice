@@ -228,7 +228,7 @@ pub(super) fn general(
     let revision = v.revision;
     let info = v.about.clone();
     // Keep the version baseline inside the standard 740-point sheet.
-    ui.spacing_mut().item_spacing.y = 5.;
+    ui.spacing_mut().item_spacing.y = 4.;
     let top = ui.cursor().top();
     let tr = |zh, en| if english { en } else { zh };
     let ink = Ink::new(ui);
@@ -245,8 +245,11 @@ pub(super) fn general(
                 about = ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new(tr("关于", "About")).color(ink.accent),
+                            egui::RichText::new(tr("关于", "About"))
+                                .size(13.5)
+                                .color(ink.accent),
                         )
+                        .frame_when_inactive(false)
                         .corner_radius(16)
                         .min_size(egui::vec2(64., 32.)),
                     )
@@ -284,25 +287,6 @@ pub(super) fn general(
         ui.separator();
     }
     ui.add_space(4.);
-    crate::settings_ui::section(
-        ui,
-        crate::settings_ui::Glyph::Archive,
-        if reviewing {
-            tr("核对恢复内容", "Review restore")
-        } else {
-            tr("备份与迁移", "Backup and migration")
-        },
-    );
-    if !reviewing {
-        ui.label(
-            egui::RichText::new(tr(
-                "备份播报规则、直播设置、连接、声音和观众绑定。不含登录信息、密钥和音效文件。",
-                "Includes rules, live settings, connections, voices and viewer bindings. Excludes sign-in data, keys and sound files.",
-            ))
-            .size(12.5)
-            .color(ink.secondary),
-        );
-    }
     let enabled = !bridge.pending;
     let (export, restore) = pane.controls(ui, english, enabled);
     if export {
@@ -335,11 +319,10 @@ pub(super) fn general(
     if reviewing {
         return false;
     }
-    ui.add_space(4.);
+    ui.add_space(2.);
     ui.separator();
-    ui.add_space(4.);
     diagnostics(ui, bridge, english);
-    ui.add_space(3.);
+    ui.add_space(2.);
     ui.separator();
     let data_id = ui.make_persistent_id("general-profile-disclosure");
     let mut expanded = ui.data(|d| d.get_temp::<bool>(data_id).unwrap_or(false));
@@ -361,7 +344,7 @@ pub(super) fn general(
         },
     );
     ui.data_mut(|d| d.insert_temp(data_id, expanded));
-    ui.add_space((top + height - ui.cursor().top() - 40.).max(4.));
+    ui.add_space((top + height - ui.cursor().top() - 42.).max(5.));
     bridge.version_row.show(ui, &info, english, true);
     about
 }
@@ -371,24 +354,6 @@ pub(super) fn startup_switch(ui: &mut Ui, label: &str, value: bool, enabled: boo
 }
 
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
-    crate::settings_ui::section(
-        ui,
-        crate::settings_ui::Glyph::Health,
-        if english {
-            "Troubleshooting"
-        } else {
-            "故障排查"
-        },
-    );
-    ui.label(
-        egui::RichText::new(if english {
-            "No credentials or chat messages."
-        } else {
-            "不含登录凭据和弹幕内容。"
-        })
-        .color(Ink::new(ui).secondary)
-        .size(12.5),
-    );
     if bridge.diagnostics.show(
         ui,
         english,

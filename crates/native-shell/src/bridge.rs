@@ -1900,41 +1900,12 @@ impl Bridge {
         let tr = |zh, en| if english { en } else { zh };
         let Some(view) = &self.view else { return };
         if self.clear_review.is_some() {
-            let ink = crate::settings_ui::Ink::new(ui);
-            ui.add_space(14.);
-            ui.heading(tr("清除当前档案？", "Clear this profile?"));
-            ui.add_space(6.);
-            ui.label(tr("将删除本档案中的设置、登录信息、历史、托管素材和备份。","Settings, sign-in details, history, managed assets and backups in this profile will be deleted."));
-            ui.colored_label(ink.rose, tr("清除后无法撤销。", "This cannot be undone."));
-            ui.add_space(16.);
-            let cancelled = ui
-                .add_sized(
-                    eframe::egui::vec2(96., 34.),
-                    ink.primary(tr("取消", "Cancel")),
-                )
-                .clicked()
-                || ui.input_mut(|i| {
-                    i.focused
-                        && i.consume_key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Escape)
-                });
-            if let Some(revision) = crate::clear_review::resolve(
+            if let Some(revision) = crate::clear_review::show(
+                ui,
+                english,
                 &mut self.clear_review,
                 view.revision,
-                cancelled,
-                || {
-                    ui.add_enabled(
-                        !self.pending,
-                        eframe::egui::Button::new(
-                            eframe::egui::RichText::new(tr(
-                                "确认永久清除",
-                                "Confirm permanent deletion",
-                            ))
-                            .color(ink.rose),
-                        )
-                        .corner_radius(17),
-                    )
-                    .clicked()
-                },
+                self.pending,
             ) {
                 self.diagnostics.close();
                 self.queue_change(Command::ClearProfile(revision));
@@ -1952,6 +1923,7 @@ impl Bridge {
             )
             .clicked()
         {
+            ui.data_mut(|d| d.insert_temp("open-profile-clear".into(), true));
             self.clear_review = Some(view.revision);
         }
     }

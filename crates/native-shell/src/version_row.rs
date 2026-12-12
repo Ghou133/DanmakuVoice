@@ -126,29 +126,24 @@ impl VersionRow {
             .inner;
         let active = response.hovered() || response.has_focus();
         let ink = ui.visuals().text_color();
-        let muted = ink.gamma_multiply(0.62);
-        let dim = ink.gamma_multiply(if !enabled && !store { 0.22 } else { 0.40 });
-        let center = rect.center().y + 4.;
+        let palette = crate::settings_ui::Ink::new(ui);
+        let muted = palette.secondary;
+        // The version remains information even when checking is unavailable.
+        // Place the logo fully inside its row at any scroll position.
+        let dim = palette.quiet;
+        let center = rect.center().y;
         let mut x = rect.left();
         if logo {
             let texture = logo_texture(ui);
             let size = vec2(28., 28.);
             egui::Image::new((texture.id(), size))
                 .corner_radius(7.)
-                .tint(Color32::from_white_alpha(if enabled || store {
-                    191
-                } else {
-                    105
-                }))
+                .tint(Color32::from_white_alpha(164))
                 .paint_at(ui, Rect::from_center_size(pos2(x + 14., center), size));
             x += 40.;
         }
         let p = ui.painter_at(rect);
-        let name = p.layout_no_wrap(
-            name.into(),
-            FontId::proportional(if logo { 12. } else { 11. }),
-            dim,
-        );
+        let name = p.layout_no_wrap(name.into(), FontId::proportional(12.), dim);
         let number = p.layout_no_wrap(
             info.version.clone(),
             FontId::new(
@@ -165,9 +160,11 @@ impl VersionRow {
         p.galley(pos2(x, name_y), name, dim);
         p.galley(pos2(number_x, y), number, dim);
         let visible = (!idle && !store) || (active && (enabled || store));
-        let alpha = ui
-            .ctx()
-            .animate_bool_with_time(response.id.with("hint"), visible, 0.30);
+        let alpha = ui.ctx().animate_bool_with_time(
+            response.id.with("hint"),
+            visible,
+            ui.style().animation_time,
+        );
         if alpha > 0. {
             let accent = if ui.visuals().dark_mode {
                 Color32::from_rgb(200, 182, 240)

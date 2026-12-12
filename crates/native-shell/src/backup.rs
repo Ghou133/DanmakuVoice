@@ -165,6 +165,13 @@ impl BackupPane {
     ) -> (bool, Option<RestoreAction>) {
         let tr = |zh, en| if english { en } else { zh };
         let ink = Ink::new(ui);
+        if self.reviewing() {
+            settings_ui::section(
+                ui,
+                settings_ui::Glyph::Archive,
+                tr("核对恢复内容", "Review restore"),
+            );
+        }
         match &mut self.restore {
             RestoreStatus::Checking => {
                 ui.colored_label(
@@ -214,25 +221,51 @@ impl BackupPane {
                 let enabled = enabled && !matches!(self.status, Status::Saving);
                 let mut export = false;
                 let mut restore = None;
-                // Keep the three entry points together. A receipt, an error or
-                // a long, explicitly revealed path must not move the actions.
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
+                // The legacy importer is separate from the paired backup actions.
+                // Keep all three stable when receipts or errors appear below them.
+                let legacy = ui
+                    .horizontal(|ui| {
+                        settings_ui::section(
+                            ui,
+                            settings_ui::Glyph::Archive,
+                            tr("备份与迁移", "Backup and migration"),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let button = secondary(tr("导入旧版配置", "Import legacy"), ink.accent)
+                                .frame_when_inactive(false);
+                            action(ui, button, enabled, "legacy", witness).clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
+                ui.label(egui::RichText::new(tr(
+                    "含直播设置、播报规则、连接、声音与观众绑定\n不含登录信息、密钥和音效文件",
+                    "Live settings, rules, connections, voices and viewer bindings. No logins, keys or sound files.",
+                )).size(12.5).color(ink.secondary));
+                ui.add_space(2.);
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).floor();
+                    let size = vec2(w, 34.);
                     let caption = match self.status {
                         Status::Available(_) => tr("重新导出", "Export again"),
                         Status::Failed => tr("重试导出", "Retry export"),
                         _ => tr("导出备份", "Export backup"),
                     };
-                    export = action(ui, ink.primary(caption), enabled, "export", witness).clicked();
-                    let choose = secondary(tr("从备份恢复", "Restore from backup"), ink.text);
-                    let legacy = secondary(tr("导入旧版配置", "Import legacy"), ink.accent)
-                        .frame_when_inactive(false);
+                    export = action(
+                        ui,
+                        ink.primary(caption).min_size(size),
+                        enabled,
+                        "export",
+                        witness,
+                    )
+                    .clicked();
+                    let choose =
+                        secondary(tr("从备份恢复", "Restore from backup"), ink.text).min_size(size);
                     let choose = action(ui, choose, enabled, "choose", witness);
-                    let legacy = action(ui, legacy, enabled, "legacy", witness);
                     if choose.clicked() {
                         self.source = Source::Backup;
                         restore = Some(RestoreAction::Choose);
-                    } else if legacy.clicked() {
+                    } else if legacy {
                         self.source = Source::Legacy;
                         restore = Some(RestoreAction::ChooseLegacy);
                     }

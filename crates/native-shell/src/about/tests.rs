@@ -45,11 +45,29 @@ fn scaled_frame(
         .get_mut(&egui::ViewportId::ROOT)
         .unwrap()
         .native_pixels_per_point = Some(scale);
+    ctx.enable_accesskit();
     let mut output = ctx.run_ui(input, draw);
     output.textures_delta.clear();
     let mut labels = Vec::new();
     for s in output.shapes {
         collect(&s.shape, &mut labels);
+    }
+    for (_, n) in output.platform_output.accesskit_update.unwrap().nodes {
+        if n.role() == egui::accesskit::Role::Button
+            && !n.is_disabled()
+            && let Some(label @ ("返回设置" | "Back to settings")) = n.label()
+            && let Some(b) = n.bounds()
+            && (b.width() - 28.).abs() < 0.1
+            && (b.height() - 28.).abs() < 0.1
+        {
+            let rect = Rect::from_min_max(
+                pos2(b.x0 as f32, b.y0 as f32),
+                pos2(b.x1 as f32, b.y1 as f32),
+            );
+            if Rect::from_min_size(Pos2::ZERO, size).contains_rect(rect) {
+                labels.push((format!("header:{label}"), rect.center()));
+            }
+        }
     }
     Surface(labels)
 }
@@ -89,6 +107,7 @@ fn about_clicks_dispatch_only_channel_destinations_and_report_open_results() {
                         ui,
                         &info,
                         en,
+                        true,
                         || Ok(channel),
                         |page| {
                             requests.push(page.url());
@@ -267,14 +286,32 @@ async fn about_from_saved_lake_uses_controller_build_version_and_profile() {
             snapshot["app_version"].as_str().unwrap()
         ));
         view.button(snapshot["data_dir"].as_str().unwrap());
-        let back = view.button(if english {
+        let label = if english {
             "Back to settings"
         } else {
             "返回设置"
-        });
-        assert!(Rect::from_min_size(Pos2::ZERO, size).contains(back));
-        let general = click(back, &mut render);
-        general.button(general_label);
+        };
+        let mut about = view;
+        for offset in [-10., 10.] {
+            assert!(about.pos(label).is_none(), "duplicate inline navigation");
+            let back = about.button(&format!("header:{label}")) + vec2(offset, 0.);
+            assert!(Rect::from_min_size(Pos2::ZERO, size).contains(back));
+            click(back, &mut render);
+            for _ in 0..25 {
+                render(vec![]);
+            }
+            let general = render(vec![]);
+            general.button(general_label);
+            let open = general.button(if english { "About" } else { "关于" });
+            if offset < 0. {
+                click(open, &mut render);
+                for _ in 0..25 {
+                    render(vec![]);
+                }
+                about = render(vec![]);
+                about.button(snapshot["data_dir"].as_str().unwrap());
+            }
+        }
         assert_eq!(ctx.pixels_per_point(), scale.get());
         drop(app);
         cleanup.finish(Duration::from_secs(3)).unwrap();

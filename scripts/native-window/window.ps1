@@ -220,6 +220,7 @@ function Invoke-LakeClick([string]$Name,[string]$Kind='Button',[int]$Index=0,[in
 }
 function Send-LakeKey([int]$KeyCode,[int]$Delay=155){
     $scan=[LakeWin]::MapVirtualKey($KeyCode,0) -shl 16
+    Write-LakeTrace 'key-state' @{key=$KeyCode;foreground=([LakeWin]::GetForegroundWindow() -eq $h)}
     Write-LakeTrace 'key' $KeyCode
     Send-LakeMessage 0x100 $KeyCode ($scan -bor 1)
     Start-Sleep -Milliseconds 45

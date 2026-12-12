@@ -60,21 +60,52 @@ impl Diagnostics {
         if let Some(result) = self.report.take() {
             self.copied = Some(result.as_deref().is_ok_and(|text| write(text).is_ok()));
         }
+        let ink = crate::settings_ui::Ink::new(ui);
         let clicked = ui
-            .add_enabled(
-                ready && !self.requested,
-                egui::Button::new(tr("复制诊断信息", "Copy diagnostics")).corner_radius(16),
+            .horizontal(|ui| {
+                crate::settings_ui::section(
+                    ui,
+                    crate::settings_ui::Glyph::Health,
+                    tr("故障排查", "Troubleshooting"),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled(
+                        ready && !self.requested,
+                        egui::Button::new(
+                            egui::RichText::new(tr("复制诊断信息", "Copy diagnostics"))
+                                .size(13.)
+                                .color(ink.accent),
+                        )
+                        .min_size(egui::vec2(104., 32.))
+                        .corner_radius(16),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                })
+                .inner
+            })
+            .inner;
+        let (status, color) = if self.requested {
+            (
+                tr("正在准备诊断信息…", "Preparing diagnostics…"),
+                ink.secondary,
             )
-            .clicked();
-        if self.requested {
-            ui.weak(tr("正在准备诊断信息…", "Preparing diagnostics…"));
         } else if let Some(success) = self.copied {
-            ui.label(if success {
-                tr("诊断信息已复制。", "Diagnostics copied.")
+            if success {
+                (tr("诊断信息已复制。", "Diagnostics copied."), ink.live)
             } else {
-                failed(english)
-            });
-        }
+                (failed(english), ink.rose)
+            }
+        } else {
+            (
+                tr(
+                    "不含登录凭据和弹幕内容。",
+                    "No credentials or chat messages.",
+                ),
+                ink.secondary,
+            )
+        };
+        ui.label(egui::RichText::new(status).size(12.5).color(color));
         clicked
     }
 }

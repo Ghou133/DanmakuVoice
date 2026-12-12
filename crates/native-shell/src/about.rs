@@ -50,6 +50,7 @@ impl AboutPane {
             ui,
             info,
             english,
+            false,
             UpdateChannel::installed,
             OfficialPage::open,
         )
@@ -60,6 +61,7 @@ impl AboutPane {
         ui: &mut egui::Ui,
         info: &AboutInfo,
         english: bool,
+        inline_navigation: bool,
         detect: impl FnOnce() -> Result<UpdateChannel, String>,
         mut open: impl FnMut(OfficialPage) -> Result<(), String>,
     ) -> bool {
@@ -71,8 +73,9 @@ impl AboutPane {
             }
             return false;
         };
-        if crate::settings_ui::back_link(ui, tr("返回设置", "Back to settings"))
-            || crate::settings_ui::back_key(ui)
+        if inline_navigation
+            && (crate::settings_ui::back_link(ui, tr("返回设置", "Back to settings"))
+                || crate::settings_ui::back_key(ui))
         {
             *self = Self::default();
             return true;
@@ -105,7 +108,7 @@ impl AboutPane {
                 .paint_at(ui, egui::Rect::from_center_size(c, size));
             ui.label(
                 egui::RichText::new(tr("超绝可爱弹幕姬", "DanmakuVoice"))
-                    .size(20.)
+                    .font(crate::settings_ui::section_font(ui, 20.))
                     .color(ink.text),
             );
             ui.label(
@@ -161,10 +164,15 @@ impl AboutPane {
                         false,
                         egui::Button::new(tr("检查更新", "Check for updates")),
                     );
-                    ui.label(tr(
-                        "离线模式下无法检查更新。",
-                        "Update checks are unavailable offline.",
-                    ));
+                    ui.label(
+                        egui::RichText::new(tr(
+                            "离线模式下无法检查更新。",
+                            "Update checks are unavailable offline.",
+                        ))
+                        .size(12.5)
+                        .color(ink.secondary),
+                    );
+                    ui.add_space(6.);
                 }
                 if crate::settings_ui::external(ui, tr("发布页面", "Releases")) {
                     requested = Some(channel.updates_page());

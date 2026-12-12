@@ -15,11 +15,22 @@ Invoke-LakeClick '通用' -Delay 800
 Save-LakePage general
 Invoke-LakeClick '关于'
 Save-LakePage about
+foreach($edge in 0.1,0.9) {
+    $back=Find-LakeNode '返回设置' Button
+    $bounds=$back.Current.BoundingRectangle
+    if($bounds.Width -lt 27 -or $bounds.Height -lt 27 -or [Math]::Abs($bounds.Width-$bounds.Height) -gt 1){throw 'Missing square About header target'}
+    Invoke-LakeClick '返回设置' Button -Fraction $edge -Delay 550
+    [void](Find-LakeNode '晨雾' RadioButton)
+    Invoke-LakeClick '关于'
+    [void](Find-LakeNode 'GitHub 项目主页' Button)
+}
+Set-LakeFront
 Send-LakeKey 27 450
 Invoke-LakeClick '晨雾' RadioButton -Delay 1100
 Save-LakePage day
 Invoke-LakeClick 'English'
 Save-LakePage en
+Set-LakeFront
 Send-LakeKey 27 550
 Save-LakePage back
 Invoke-LakeClick 'General'
@@ -28,9 +39,19 @@ Send-LakeWheel -2300 ($r.w-350) ($r.h-250)
 Invoke-LakeClick 'Profile data'
 Send-LakeWheel -1900 ($r.w-350) ($r.h-250)
 Save-LakePage data
+$export=(Find-LakeNode 'Export backup' Button).Current.BoundingRectangle
+$restore=(Find-LakeNode 'Restore from backup' Button).Current.BoundingRectangle
+$legacy=(Find-LakeNode 'Import legacy' Button).Current.BoundingRectangle
+if([Math]::Abs($restore.Width-$export.Width) -gt 1 -or $export.Right -ge $restore.Left -or
+   $export.Y -ne $restore.Y -or $legacy.Bottom -ge $export.Top){throw 'Unexpected backup action positions'}
 Invoke-LakeClick 'Clear current profile data'
 Save-LakePage confirm
-[void](Find-LakeNode 'Confirm permanent deletion' Button)
+$ok=(Find-LakeNode 'Confirm permanent deletion' Button).Current.BoundingRectangle
+$cancel=(Find-LakeNode 'Cancel' Button).Current
+if(!$cancel.HasKeyboardFocus -or $cancel.BoundingRectangle.Right -ge $ok.Left -or $cancel.BoundingRectangle.Top -ne $ok.Top) {
+    throw 'Clear profile must open on Cancel with separate non-overlapping controls'
+}
+Set-LakeFront
 Send-LakeKey 27 500
 Save-LakePage cancel
 [void](Find-LakeNode 'English' Button)
