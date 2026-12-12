@@ -73,6 +73,8 @@ mod tray;
 mod version_row;
 mod viewer_alias;
 mod viewer_moderation;
+#[cfg(windows)]
+mod visibility;
 mod voice_edit;
 mod voices;
 
@@ -3602,6 +3604,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "未连接业务引擎（仅画面）"
             }
             .into();
+            #[cfg(windows)]
+            if let Some(visible) = bridge.as_ref().and_then(|b| b.root_visible.clone()) {
+                visibility::attach(cc, visible);
+            }
             let mut motion = motion::Preference::attach(cc);
             let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {

@@ -195,22 +195,33 @@ async fn forward_room_updates(
     mut updates: danmakuvoice::NativeRoomUpdates,
     tx: tokio::sync::watch::Sender<danmakuvoice::NativeRoomFrame>,
     mut observer: Option<danmakuvoice::AudienceFeed>,
+    mut visible: tokio::sync::watch::Receiver<bool>,
     wake: eframe::egui::Context,
 ) {
+    use eframe::egui::ViewportId;
     loop {
-        if let Some(feed) = observer.as_mut() {
-            tokio::select! {
-                change = updates.changed() => {
-                    if !change { break; }
-                }
-                change = feed.changed() => {
-                    if !change { observer = None; }
-                    wake.request_repaint();
-                    continue;
-                }
+        // Only the presentation snapshot is replaceable. The independent
+        // ingress, history, audience, speech and overlay streams stay live.
+        // Stop polling their watches while hidden, including during bursts.
+        let painting = *visible.borrow();
+        tokio::select! {
+            biased;
+            _ = tx.closed() => break,
+            change = visible.changed() => {
+                if change.is_err() { break; }
+                if !*visible.borrow_and_update() { continue; }
+                // Read current history and audio position once on restore,
+                // including a disconnect that happened while we were away.
             }
-        } else if !updates.changed().await {
-            break;
+            change = updates.changed(), if painting => {
+                if !change { break; }
+            }
+            change = async { observer.as_mut().unwrap().changed().await },
+                if painting && observer.is_some() => {
+                if !change { observer = None; }
+                wake.request_repaint_of(ViewportId::ROOT);
+                continue;
+            }
         }
 
         let frame = updates.frame();
@@ -220,7 +231,7 @@ async fn forward_room_updates(
         if tx.send(frame).is_err() {
             break;
         }
-        wake.request_repaint();
+        wake.request_repaint_of(ViewportId::ROOT);
         if !running {
             break;
         }
@@ -299,6 +310,7 @@ enum RuleReceipt {
 }
 
 pub struct Bridge {
+    pub(crate) root_visible: Option<tokio::sync::watch::Sender<bool>>,
     output_source: Arc<std::sync::OnceLock<danmakuvoice::preview_obs::NativeOverlaySource>>,
     pub version_row: crate::version_row::VersionRow,
     pub fish: Option<crate::fish_form::Form>,
@@ -569,6 +581,7 @@ impl Bridge {
         let changed = account_changed.clone();
         let output_source = Arc::new(std::sync::OnceLock::new());
         let output_handle = output_source.clone();
+        let (root_visible, visibility) = tokio::sync::watch::channel(true);
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
@@ -926,6 +939,7 @@ impl Bridge {
                                     updates,
                                     tx,
                                     audience.clone(),
+                                    visibility.clone(),
                                     wake,
                                 )));
                                 (
@@ -1045,6 +1059,7 @@ impl Bridge {
         *cleanup.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
         let mut bridge = Self::connected(version_row, tx, login, account_changed, result, stop);
         bridge.output_source = output_source;
+        bridge.root_visible = Some(root_visible);
         bridge
     }
 
@@ -1096,6 +1111,7 @@ impl Bridge {
             console_pane: Default::default(),
             overlay_pane: Default::default(),
             output_source: Default::default(),
+            root_visible: None,
             obs_reply: None,
             diagnostics: Default::default(),
             restore_reply: None,
