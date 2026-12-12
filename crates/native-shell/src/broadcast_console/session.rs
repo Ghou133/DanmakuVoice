@@ -28,13 +28,7 @@ impl ConsoleView {
         self.live
     }
 
-    pub(crate) fn on_air_label(
-        &self,
-        ctx: &eframe::egui::Context,
-        visible: bool,
-        reception: &str,
-        english: bool,
-    ) -> Option<String> {
+    pub(crate) fn on_air_time(&self, ctx: &eframe::egui::Context, visible: bool) -> Option<String> {
         if !self.live || self.scope.room.is_none() || self.scope.selected != self.scope.room {
             return None;
         }
@@ -44,8 +38,7 @@ impl ConsoleView {
             let ms = 1000 - now.timestamp_subsec_millis() as u64;
             crate::pacing::deadline(ctx, std::time::Duration::from_millis(ms));
         }
-        let label = if english { "Live" } else { "直播中" };
-        Some(format!("{reception}  ·  {label} {clock}"))
+        Some(clock)
     }
 
     pub(crate) fn live_clock(&self, now: u64) -> Option<String> {

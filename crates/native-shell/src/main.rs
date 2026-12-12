@@ -2072,25 +2072,38 @@ impl eframe::App for App {
                 } else {
                     tr("未连接直播间", "No room connected")
                 };
-                let on_air = self
-                    .bridge
-                    .as_ref()
-                    .and_then(|b| b.view.as_ref())
-                    .and_then(|v| {
-                        v.console.on_air_label(
-                            &ctx,
-                            active && !settings_modal && !self.voice_open,
-                            reception,
-                            english,
-                        )
-                    });
-                p.text(
-                    rect(96., 177., 1., 1.).min,
-                    Align2::LEFT_TOP,
-                    on_air.as_deref().unwrap_or(reception),
-                    body(12.),
-                    muted,
-                );
+                let interactive = active
+                    && !settings_modal
+                    && !self.voice_open
+                    && !self.audience.open()
+                    && !editing_title;
+                let connection = self.bridge.as_ref().and_then(|b| b.room.as_deref());
+                let explicit_qa = self.options.fixture
+                    || self.options.controller_qa()
+                    || self.options.synthetic_feed;
+                if !explicit_qa && connection.is_some_and(|room| room.status == "connected") {
+                    self.header
+                        .reception_light(ui, header_area, reception, interactive);
+                } else if explicit_qa || connection.is_some() {
+                    p.text(
+                        rect(96., 177., 1., 1.).min,
+                        Align2::LEFT_TOP,
+                        reception,
+                        body(12.),
+                        muted,
+                    );
+                }
+                if let Some(clock) =
+                    self.bridge
+                        .as_ref()
+                        .and_then(|b| b.view.as_ref())
+                        .and_then(|v| {
+                            v.console
+                                .on_air_time(&ctx, active && !settings_modal && !self.voice_open)
+                        })
+                {
+                    self.header.live_timer(ui, r, &clock, english, interactive);
+                }
             }
             if !scene.deep {
                 let room = self
@@ -2152,19 +2165,7 @@ impl eframe::App for App {
                         FontFamily::Name(fonts::BOLD.into()),
                     )
                 } else {
-                    let mut job = egui::text::LayoutJob::default();
-                    job.wrap.max_width = l.caption_width;
-                    job.append(
-                        spoken,
-                        0.,
-                        egui::TextFormat {
-                            font_id: FontId::new(54., FontFamily::Name(fonts::ITALIC.into())),
-                            color: ink,
-                            line_height: Some(54. * 1.15),
-                            ..Default::default()
-                        },
-                    );
-                    p.layout_job(job)
+                    lake_header::waiting_caption(&p, l.caption_width, ink, spoken)
                 };
                 #[cfg(not(feature = "qa-fixtures"))]
                 let painted = false;

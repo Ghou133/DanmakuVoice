@@ -109,6 +109,75 @@ impl Clock {
         area
     }
 
+    /// Keep the ordinary room baseline untouched. Normal operation doesn't add
+    /// a fourth text row. The name, viewer counter and title editor keep their
+    /// original rectangles. Detailed receipt state remains available on hover.
+    pub fn reception_light(&self, ui: &egui::Ui, room: Rect, label: &str, interactive: bool) {
+        if !room.is_positive() {
+            return;
+        }
+        let center = room.left_center() - egui::vec2(10., 0.);
+        let color = if self.night {
+            Color32::from_rgb(160, 216, 208)
+        } else {
+            Color32::from_rgb(34, 109, 109)
+        };
+        let p = ui.painter();
+        p.circle_filled(center, 4.6, color.gamma_multiply(0.13));
+        p.circle_filled(center, 2.25, color);
+        let hit = Rect::from_center_size(center, egui::vec2(18., 22.));
+        let response = ui.interact(hit, ui.id().with("room-reception"), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        if interactive {
+            response.on_hover_text(label);
+        }
+    }
+
+    pub fn live_timer(
+        &self,
+        ui: &egui::Ui,
+        bounds: Rect,
+        elapsed: &str,
+        english: bool,
+        interactive: bool,
+    ) {
+        let Some(layout) = &self.layout else { return };
+        let date = Rect::from_min_size(
+            bounds.min + egui::vec2(96. * bounds.width() / 1040., 128. * bounds.height() / 740.),
+            layout.date.size(),
+        );
+        let anchor = date.right_center() + egui::vec2(15., 0.);
+        let color = if self.night {
+            Color32::from_rgb(234, 174, 203)
+        } else {
+            Color32::from_rgb(141, 67, 107)
+        };
+        let p = ui.painter();
+        p.circle_filled(anchor, 2.2, color);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            elapsed.into(),
+            layout.date.job.sections[0].format.font_id.clone(),
+            color,
+        );
+        job.sections[0].format.extra_letter_spacing =
+            if bounds.width() <= 780. { 1.25 } else { 1.65 };
+        let time = p.layout_job(job);
+        let text = egui::Align2::LEFT_CENTER.anchor_size(anchor + egui::vec2(8., 0.), time.size());
+        p.galley(text.min, time, color);
+        let response = ui.interact(
+            text.expand2(egui::vec2(6., 2.)),
+            ui.id().with("broadcast-timer"),
+            egui::Sense::hover(),
+        );
+        let hint = if english { "Time live" } else { "开播时长" };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{hint} {elapsed}"))
+        });
+        if interactive {
+            response.on_hover_text(hint);
+        }
+    }
+
     pub fn refresh(&mut self, elapsed: f64, night: bool) -> Duration {
         let due = elapsed >= self.next;
         if due {
@@ -128,6 +197,25 @@ impl Clock {
         }
         Duration::from_secs_f64((self.next - elapsed).max(0.))
     }
+}
+
+/// Keep the same italic waiting line and its reflection at regular size.
+/// On a narrow lake avoid orphaning the last word on the mountain ridge.
+pub fn waiting_caption(
+    p: &Painter,
+    width: f32,
+    ink: Color32,
+    text: &str,
+) -> std::sync::Arc<egui::Galley> {
+    let size = 54. * (width / 526.).clamp(0.5, 1.);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::new(size, FontFamily::Name(crate::fonts::ITALIC.into())),
+        ink,
+    );
+    job.wrap.max_width = width;
+    job.sections[0].format.line_height = Some(size * 1.15);
+    p.layout_job(job)
 }
 
 pub fn room_label(snapshot: &serde_json::Value, english: bool) -> String {
@@ -161,6 +249,56 @@ pub fn room_label(snapshot: &serde_json::Value, english: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quiet_connected_header_does_not_push_a_status_row_into_the_waiting_caption() {
+        for density in [1., 1.5, 2.] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, true).unwrap();
+            for (w, h) in [(780., 580.), (1040., 740.)] {
+                let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+                let mut input = egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(density);
+                let mut out = ctx.run_ui(input, |ui| {
+                    let ink = Color32::WHITE;
+                    let mut clock = Clock::default();
+                    clock.refresh(0., true);
+                    let room = clock.paint(ui.painter(), bounds, "room", ink, Color32::GRAY);
+                    clock.reception_light(ui, room, "正在接收", true);
+                    clock.live_timer(ui, bounds, "00:22:59", false, true);
+                    let width = w * 620. / 1040.;
+                    let waiting =
+                        waiting_caption(ui.painter(), width, ink, "waiting for the first word…");
+                    assert_eq!(waiting.rows.len(), 1);
+                    assert!(waiting.size().x <= width);
+                    if w >= 1040. {
+                        assert_eq!(waiting.job.sections[0].format.font_id.size, 54.);
+                    }
+                });
+                out.textures_delta.clear();
+                let words: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(words.len(), 4);
+                assert_eq!(words[3].galley.text(), "00:22:59");
+                assert!(words[1].pos.x + words[1].galley.size().x < words[3].pos.x);
+                assert!(words[3].pos.y + words[3].galley.size().y <= words[2].pos.y);
+                assert!(words.iter().all(|t| t.galley.text() != "正在接收"));
+            }
+        }
+    }
 
     #[test]
     fn offscreen_midnight_theme_and_room() {
