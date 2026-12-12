@@ -1,5 +1,17 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-12 追加的实窗证据
+
+| 项目 | 证据 | 仍待核对 |
+| --- | --- | --- |
+| 房名、接收与计时 | `bench/root-seen1` 和 `quiet1.log`。模拟连房、真实主窗、三档字体密度的离屏检查 | 真实房间与真实时长 |
+| 观众榜、发言人 UID | `bench/rank-ui7`、`bench/rank-ui7-small`、`bench/speaker-card2`。合成榜单与内存 PCM | 真实榜单权限和房管操作 |
+| 开播、下播、上一场 | `bench/owner-cycle1`、`bench/owner-console1`。合成标题、分区和错误，前台与失焦切换 | 真实开播及后台接口 |
+| 备份、诊断、清档 | `art/backup-v1`、`art/leaf-general3`。临时 SQLite、固定目录文件选择、取消与恢复 | 系统文件对话框及真实迁移 |
+| 预设试听与恢复服务 | `art/voices-v6`、`art/wake-win8`、`wake5.log`。实际操作按钮、双回环服务、模拟授权 | 真实设备、线上声音及真实授权 |
+| 透明窗编辑 | `art/polish-overlay1`。预览位置、拖动、撤销、保存范围 | OBS 实际捕获 |
+| 离线重建 | `r2/offline-rebuild.json`、`art/rehearsal2-rules` 演练版本 | 最终提交须复验 |
+
 ## 2026-12-12 的变更与验收边界
 
 | 功能 | 当前实现和证据 | 验证性质 |
