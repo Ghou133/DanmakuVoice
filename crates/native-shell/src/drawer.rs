@@ -140,6 +140,49 @@ impl ExitPaint {
 }
 
 impl App {
+    pub(super) fn drawer_escape(&self, ctx: &egui::Context) -> Option<Nav> {
+        // TextEdit can release focus before rendering the Escape frame. The
+        // previous frame's editor still owns that key, including IME cancel.
+        if !ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape))
+            || ctx.data(|d| {
+                d.get_temp::<bool>("drawer-edit-key".into())
+                    .unwrap_or(false)
+            })
+            || ctx.any_popup_open()
+            || self.nested_drawer_editor()
+            || self.backup_open
+            || self.leave.dest.is_some()
+            || self.leave.review
+            || self.bridge.as_ref().is_some_and(|b| {
+                b.advanced_review.is_some()
+                    || b.room_edit.is_some()
+                    || b.room_qr.is_some()
+                    || b.fish.is_some()
+                    || b.doubao_scan.active()
+            })
+        {
+            return None;
+        }
+        let take = ctx.input_mut(|i| {
+            !i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Ime(_)
+                        | egui::Event::Key {
+                            key: egui::Key::Escape,
+                            repeat: true,
+                            ..
+                        }
+                )
+            }) && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        });
+        take.then_some(if self.drawer_page == Page::Home {
+            Nav::CloseDrawer
+        } else {
+            Nav::Back
+        })
+    }
+
     pub(super) fn nested_drawer_editor(&self) -> bool {
         self.guide.is_some()
             || self.obs_pane.is_open()
@@ -190,7 +233,13 @@ impl App {
                 .bridge
                 .as_mut()
                 .is_some_and(|b| b.rule_status(ui, english));
-        if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose, feedback) {
+        if let Some(action) = heading(ui, self.drawer_page, back, english, ink, pose, feedback)
+            .or_else(|| {
+                (back || self.drawer_page == Page::Home)
+                    .then(|| self.drawer_escape(ui.ctx()))
+                    .flatten()
+            })
+        {
             if action == Nav::Back
                 && let Some(b) = &mut self.bridge
                 && b.room_qr.is_some()

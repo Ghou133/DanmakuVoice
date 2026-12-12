@@ -347,7 +347,7 @@ impl ReadingsPane {
                     );
                     ui.add_space(35.);
                     ui.scope(|ui| {
-                        ui.set_opacity(0.28);
+                        ui.multiply_opacity(0.28);
                         let column = ((ui.available_width() - 25. - 2. * 12.) / 2.).max(1.);
                         egui::Grid::new("reading-examples")
                             .min_col_width(0.)

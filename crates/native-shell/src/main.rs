@@ -2532,6 +2532,11 @@ impl eframe::App for App {
                     }
                 }
             }
+            let escape = if settings_voice {
+                self.drawer_escape(&ctx)
+            } else {
+                None
+            };
             if settings_voice
                 && self.voice_open
                 && !self.drawer
@@ -2559,6 +2564,7 @@ impl eframe::App for App {
                         })
                         .inner
                         .or((can_leave && close_voice).then_some(Nav::CloseDrawer))
+                        .or(escape.filter(|_| can_leave))
                 };
                 let mut page_body = drawer::page_body(&mut child, pose);
                 let child = &mut page_body;
@@ -2954,6 +2960,11 @@ impl eframe::App for App {
                 if settings_open {
                     surface.fade_contents(pose.sheet);
                 }
+                let editor = settings_open
+                    && (ctx.output(|o| o.ime.is_some())
+                        || ctx.any_popup_open()
+                        || ctx.dragged_id().is_some());
+                ctx.data_mut(|d| d.insert_temp("drawer-edit-key".into(), editor));
             }
         }
         if self.leave.dest.is_some() && self.leave.dest != Some(Nav::CloseDrawer) {
