@@ -1,5 +1,13 @@
 # 原生开发支线：Windows 性能证据
 
+## 2026-12-13 · 避免采集窗口的重复等待，复核显存
+
+- 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。在 `d9e7d91` 的临时测量副本上定位 120 Hz 透明窗持续动画的 UI 线程开销。阶段记录在 `perf/pt15-base1` 和 `perf/pt15-sync1`，用 `qa/stage.py` 按阶段分组。相同的 390 条消息均有首段内存 PCM。单次短测 107.09% → 25.63%（一个逻辑核心为 100%）。GPU 计数器同时略升，短测没有重复，不能据此推断实际收益。
+- `b58783c` 把透明窗的时钟和提交分开。已经用 `UpdateLayeredWindowIndirect` 交出实际画面，后续 WGL 交换不需要再等一次垂直同步。仅在有合成时钟、支持扩展且当前绘图上下文确属采集 HWND 时调整该窗口的交换间隔。没有时钟时保持或恢复原值。参见 [WGL_EXT_swap_control](https://registry.khronos.org/OpenGL/extensions/EXT/WGL_EXT_swap_control.txt)。主窗交换、分辨率、绘制、动画和到期规则未改动。
+- 早期 `perf/soak15`、`perf/soak15b` 分别在 2,500、22,500 条后检测到对照窗失去前台。两次均保留，未用作完成的长测。`proof-room16-trace2.log` 复核第二次的 9 段，末段有 261/303 次对照窗失焦。`56fc6ac` 允许事先指定 `-ExtraRooms 6`。每个失去对照窗前台的整房 10,000 条全部剔除，继续同一进程再跑整房，只汇总六个完整房次的时长和延迟。主窗、副窗、历史、PCM、采样覆盖等异常仍判失败。清理趋势包含真实先后次序的全部房次。默认不补跑。
+- `perf/cycle15-control1` 只进出设置，四轮基本不变。`cycle15-us1` 观测到每次重新开启后 PDH 专用显存增加约 16.9 MiB。临时副本提前撤掉分层样式、跳过提交、移除透明属性、重用后台窗口等实验均保留在 `cycle15-*` 与 `cycle16-split1`，未采用这些改动。微软曾记录 [GPU Process Memory 计数器可能误报](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/gpu-process-memory-counters-report-wrong-value)。为避免将单个计数器当作实际分配，额外在测量构建记录同一进程 [DXGI CurrentUsage](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info)。按 PID、适配器 LUID 和节点对应，不跨枚举项累加，匹配不唯一留空。
+- `perf/cycle16-dx1` 开发构建七次开启后 DXGI 本地段均为 206.578 MiB，关闭后均为 144.926 MiB。PDH 同期从 155.234 增到 273.359 MiB。只确认这两种读数存在差异。没有据此判定实占显存泄漏，也不据此排除别的资源问题。另用 `scripts/native-window/measure-capture-memory.ps1` 和 `summarize-capture-memory.py` 复测。只在 QA 专用程序中于测量区间外查询。普通发布程序不带查询入口。
+
 ## 2026-12-13 · 核对显示模式、普通启动和独立前台渲染
 
 Windows 当前显示模式曾从 3840 × 2160、60 Hz 变为 3024 × 1900、120 Hz，系统 DPI 仍然是 192。单看客户区大小不能区分这两轮。新采样在每次检查项目 HWND 时一并记录[主屏的当前显示模式](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw)。字段 `displayMode` 依次为物理宽、高和标称刷新率。它和应用绘制回调、实际捕获到不同画面的节拍分开报告。缺记录或在轮内变动时拒收正式样本。比较时还会核对每对之间的模式、DPI 与窗口状态。保留旧测量和失败尝试，仅供各自版本参考。

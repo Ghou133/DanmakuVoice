@@ -1,5 +1,16 @@
 # 唯一进度记录
 
+## 2026-12-13 · 透明窗、输入法与可重建性
+
+证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。以下是独立测试和构建准备，尚未将试跑视为成品验收。
+
+- `b58783c` 只调整正在由合成时钟驱动的采集窗口，避免重复等待。同一窗口的动态预览、帧回调、GPU 和消息完整性需要成对复测。严格 Clippy 与 `wgl16a.log` 31 项通过，另有 1 项手动探针。显存排查及 `56fc6ac` 的整房失焦处理见 `docs/NATIVE-PERFORMANCE.md`。
+- `63c0940` 让原生一键添加成为主操作，旧网页来源并入「兼容与高级」。双尺寸的 `art/compat16a` 实窗都直接点到表单，且保留缩略图、编辑画布、键盘和重开检查。图见 `art/compat-16.png`。`obs-compat16a.log` 50 项通过，1 项手动探针，严格 Clippy 通过。
+- `775e6a9` 给 QA 测量补上独立 DXGI 读数。`video-proof16a.log` 21 项通过。`perf/cycle16-proof` 三次核对捕获 HWND 已销毁。开发构建 `perf/soak16q` 的 320 条与 `perf/pilot16-dx2` 两个短段只验证流程。快速模式静置仅 3 秒，部分计数器缺测。第一轮 pilot 参数被 PowerShell 拆成数组，未启动应用，改为引号包裹场景列表。
+- IME 初始定位。普通按键投递 `art/ime3` 只有直接文本。隔离诊断副本 `art/tsf16a` 的 TSF 未接收合成键，`art/tsf16b` 通过 Windows IMM 建立了预编辑，但第一次 Esc 没有清空，测试清理超时。`art/immcancel16a` 直接请求 IME 取消有效，编辑关闭后探针再取输入上下文失败。原始失败未覆盖。
+- `ee8887c` 仅处理到达主窗且仍有未决预编辑的 Esc。新探针只在启用 QA 功能并显式请求时，可对测试窗口建立固定合成串。严格 Clippy 和 `ime-16a.log` 40 项通过。`art/ime16-ui2` 与 `art/ime16-prefix2` 实窗看见预编辑，第一次 Esc 清除临时串，保留原文和焦点，按住不关闭，下一次按键才取消。第一版前缀试验 `art/ime16-prefix1` 发送孤立 WM_CHAR 未成功，改由测试窗口的按键生成前缀。候选列表返回 0，不能据此认定可见候选窗已验。
+- `ca707c5` 给本地和离线原生构建共用路径映射和链接参数。测试 `trialrepro1` 因脚本路径转义失败未开编译，改用正确路径后从同一提交 `775e6a9` 的两份独立归档 `trialrepro2/3` 编译，EXE 之间、DLL 之间逐字节相同。`repro16-source.log` 10 项通过。还需以最终交付源码包和空 Cargo 缓存独立验收。
+
 ## 2026-12-13 · 显示恢复与晨雾文字
 
 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。前一阶段空图保留。以下尚非成品 ZIP 的验收。
