@@ -41,7 +41,11 @@ try {
     # Set the effective source explicitly instead of relying on .NET's
     # handling of a null environment value to remove an override.
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-    $env:CARGO_ENCODED_RUSTFLAGS = if ($UseDynamicCrt) { '' } else { @('-C', 'target-feature=+crt-static') -join [char]0x1f }
+    $env:CARGO_ENCODED_RUSTFLAGS = ''
+    if (!$UseDynamicCrt) {
+        . (Join-Path $PSScriptRoot 'native-release-flags.ps1')
+        $env:CARGO_ENCODED_RUSTFLAGS = Get-NativeReleaseFlags -Root $root -TargetDirectory $targetDir
+    }
     $flags = @('build', '--release', '--offline', '--locked', '-p', 'danmakuvoice-native', '-p', 'danmakuvoice-doubao-auth-window', '--target', $target)
     if ($QaFixtures) { $flags += @('--features', 'qa-fixtures') }
     elseif ($NativeLoginTrial) { $flags += @('--no-default-features', '--features', 'native-login-trial') }

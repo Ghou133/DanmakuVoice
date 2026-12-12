@@ -195,14 +195,21 @@ try {
         "directory = $vendorLocation"
     ) | Set-Content -LiteralPath (Join-Path $scratch 'config.toml') -Encoding utf8NoBOM
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-    $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static') -join [char]0x1f
     Push-Location $sourceRoot
     try {
+        if ($native) {
+            . (Join-Path $PSScriptRoot 'native-release-flags.ps1')
+            $targetDir = if ($env:CARGO_TARGET_DIR) {
+                $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR)
+            } else { Join-Path $sourceRoot 'target' }
+            $env:CARGO_ENCODED_RUSTFLAGS = Get-NativeReleaseFlags -Root $sourceRoot -TargetDirectory $targetDir -VendorDirectory $vendorRoot
+        } else {
+            $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static') -join [char]0x1f
+        }
         $featureArgs = if ($NativeReceiveTrial) { @('--no-default-features', '--features', 'native-receive-trial') } else { @() }
         $packages = @('-p', $packageName)
         if ($native) { $packages += @('-p', 'danmakuvoice-doubao-auth-window') }
         if ($OutputDirectory) {
-            $targetDir = if ($env:CARGO_TARGET_DIR) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR) } else { Join-Path $sourceRoot 'target' }
             $packages += @('--target-dir', $targetDir)
             if ((Get-Content (Join-Path $sourceRoot 'SOURCE-COMMIT.txt') -TotalCount 1) -cnotmatch '^DanmakuVoice source commit: ([a-f0-9]{40})$') { throw 'Missing source commit.' }
             $commit = $Matches[1]
