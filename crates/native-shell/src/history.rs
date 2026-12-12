@@ -234,8 +234,9 @@ impl HistoryRead {
 
 struct ViewerCard {
     settings_requested: bool,
-    voice_action: Option<bool>,
+    voice_action: Option<crate::viewer_sheet::VoiceAction>,
     moderation: crate::viewer_moderation::Controls,
+    moderation_open: bool,
     mention: Option<danmakuvoice::NativeChatScope>,
     identity: Option<(Option<u64>, String)>,
     key: String,
@@ -294,28 +295,10 @@ impl HistoryPane {
         self.close_viewer();
     }
 
-    pub(super) fn card_header(&self, ui: &mut egui::Ui) {
-        let Some((uid, name)) = self.viewer.as_ref().and_then(|c| c.identity.as_ref()) else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            let (avatar, _) = ui.allocate_exact_size(egui::Vec2::splat(44.), egui::Sense::hover());
-            danmaku_native_scene::fallback_avatar(
-                ui.painter(),
-                avatar.center(),
-                22.,
-                avatar_fallback_color(*uid, name),
-                1.,
-            );
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(name).size(20.).strong());
-                if let Some(uid) = uid {
-                    ui.weak(format!("UID {uid}"));
-                }
-            });
-        });
-        ui.add_space(12.);
-        ui.separator();
+    pub(super) fn card_header(&self, ui: &mut egui::Ui, english: bool) {
+        if let Some((uid, name)) = self.viewer.as_ref().and_then(|c| c.identity.as_ref()) {
+            crate::viewer_sheet::identity(ui, name, *uid, english);
+        }
     }
 
     pub(super) fn viewer_open(&self) -> bool {
@@ -443,6 +426,7 @@ impl HistoryPane {
             settings_requested: false,
             voice_action: None,
             moderation: Default::default(),
+            moderation_open: false,
             mention: None,
             identity,
             key,
@@ -485,6 +469,7 @@ impl HistoryPane {
     pub fn clear_moderation(&mut self) {
         if let Some(card) = &mut self.viewer {
             card.moderation = Default::default();
+            card.moderation_open = false;
         }
     }
 
@@ -500,23 +485,41 @@ impl HistoryPane {
             frame.filter(|frame| frame.running && frame.history.session_id == self.session)
         else {
             card.moderation = Default::default();
+            card.moderation_open = false;
             return None;
         };
         let (uid, name) = card.identity.as_ref()?;
-        card.moderation.show(
+        let target = danmakuvoice::app::ViewerTarget {
+            session: frame.session,
+            history: self.session.clone(),
+            sequence: card.origin_sequence,
+            account: frame.account_uid,
+            uid: uid.unwrap_or(0),
+        };
+        ui.separator();
+        let mut action = None;
+        let tr = |zh, en| if english { en } else { zh };
+        crate::settings_ui::disclosure(
             ui,
-            danmakuvoice::app::ViewerTarget {
-                session: frame.session,
-                history: self.session.clone(),
-                sequence: card.origin_sequence,
-                account: frame.account_uid,
-                uid: uid.unwrap_or(0),
+            &mut card.moderation_open,
+            tr("直播间管理", "Room moderation"),
+            tr("禁言、拉黑与房管", "Mute, block, roles"),
+            |ui| {
+                action = card.moderation.show(
+                    ui,
+                    target.clone(),
+                    name,
+                    english,
+                    ready,
+                    &mut self.moderation_toast,
+                );
             },
-            name,
-            english,
-            ready,
-            &mut self.moderation_toast,
-        )
+        );
+        if !card.moderation_open {
+            card.moderation
+                .folded(ui.ctx(), &target, name, english, &mut self.moderation_toast);
+        }
+        action
     }
     pub fn cancel_mention(&mut self) {
         if let Some(card) = &mut self.viewer {
@@ -538,35 +541,26 @@ impl HistoryPane {
         aliases: &mut crate::viewer_alias::Editor,
         ready: bool,
         playing: bool,
-    ) -> Option<bool> {
+    ) -> Option<crate::viewer_sheet::VoiceAction> {
+        use crate::viewer_sheet::VoiceAction;
         self.voice_scope(&view.history)?;
         let card = self.viewer.as_mut()?;
         let (uid, name) = card.identity.as_ref()?;
-        ui.horizontal(|ui| {
-            for (manage, zh, en) in [
-                (false, "试听称呼", "Preview pronunciation"),
-                (true, "管理声音", "Manage voices"),
-            ] {
-                if ui
-                    .add_enabled(
-                        ready && (manage || !playing),
-                        egui::Button::new(if view.english { en } else { zh }),
-                    )
-                    .clicked()
-                {
-                    card.voice_action = Some(manage);
-                    card.mention = None;
-                }
-            }
-        });
-        let manage = card.voice_action?;
+        if let Some(action) = crate::viewer_sheet::actions(ui, view.english, ready, playing) {
+            card.voice_action = Some(action);
+            card.mention = None;
+        }
+        let action = card.voice_action?;
+        if action == VoiceAction::Cancel {
+            return card.voice_action.take();
+        }
         match aliases.action_ready(*uid, name, view.revision) {
             Ok(true) if ready => {
                 card.voice_action = None;
-                if manage {
+                if action == VoiceAction::Manage {
                     self.close_viewer();
                 }
-                Some(manage)
+                Some(action)
             }
             Err(()) => {
                 card.voice_action = None;
@@ -657,11 +651,19 @@ impl HistoryPane {
         let choice = ui
             .push_id((&self.session, card.origin_sequence), |ui| {
                 ui.vertical(|ui| {
-                    ui.label(if view.english {
-                        "Viewer voice"
-                    } else {
-                        "专属声音"
-                    });
+                    let tone = crate::settings_ui::Ink::new(ui);
+                    let tr = |zh, en| if view.english { en } else { zh };
+                    let summary = match pending {
+                        Some(_) => tr("待保存", "Unsaved"),
+                        None if view.voices.count() == 0 => tr("请先添加声音", "Add a voice first"),
+                        None => "",
+                    };
+                    crate::viewer_sheet::heading(
+                        ui,
+                        tr("专属声音", "Viewer voice"),
+                        summary,
+                        tone.secondary,
+                    );
                     view.voices
                         .viewer_choice(ui, *uid, name, view.english, ready, pending)
                 })
@@ -675,25 +677,48 @@ impl HistoryPane {
             preset: choice,
         })
     }
-    pub(super) fn back_control(&mut self, ui: &mut egui::Ui, english: bool) -> bool {
+    pub(super) fn back_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        english: bool,
+        body: egui::Id,
+    ) -> bool {
         let Some(card) = &mut self.viewer else {
             return false;
         };
         let tr = |zh, en| if english { en } else { zh };
         let back = ui
             .push_id(("history-viewer-back", &self.session), |ui| {
-                ui.button(tr("返回本场历史", "Back to this session"))
+                crate::settings_ui::back_response(ui, tr("返回本场历史", "Back to this session"))
             })
             .inner;
         if std::mem::take(&mut card.focus_back) {
             back.request_focus();
-            let body = ui.make_persistent_id(egui::IdSalt::new("viewer-body"));
             egui::scroll_area::State::default().store(ui.ctx(), body);
         }
+        let editor = egui::Id::new((&self.session, "viewer-alias", card.origin_sequence));
         let escape = ui.is_enabled()
-            && ui.memory(|memory| memory.allows_interaction(ui.layer_id()))
+            && ui.memory(|m| {
+                m.allows_interaction(ui.layer_id())
+                    && !m.has_focus(editor)
+                    && !m.had_focus_last_frame(editor)
+            })
             && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            && ui.input_mut(|input| {
+                input.focused
+                    && !input.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Ime(_)
+                                | egui::Event::Key {
+                                    key: egui::Key::Escape,
+                                    repeat: true,
+                                    ..
+                                }
+                        )
+                    })
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            });
         back.clicked() || escape
     }
     #[cfg(test)]
@@ -706,7 +731,11 @@ impl HistoryPane {
         ready: bool,
     ) -> Option<HistoryRead> {
         self.observe(head);
-        let dismiss = self.back_control(ui, english);
+        let dismiss = self.back_control(
+            ui,
+            english,
+            ui.make_persistent_id(egui::IdSalt::new("viewer-body")),
+        );
         let read = self.show_page(ui, head, english, night, ready && !dismiss);
         if dismiss {
             self.dismiss();
@@ -731,11 +760,19 @@ impl HistoryPane {
             }
         }
         if let Some(card) = &mut self.viewer {
-            ui.strong(tr("这位观众最近三句", "This viewer’s last three messages"));
+            let count = card
+                .page
+                .as_ref()
+                .and_then(|page| page.viewer_messages)
+                .map(|n| format!("{}: {n}", tr("本场句数", "Session messages")))
+                .unwrap_or_default();
+            crate::viewer_sheet::heading(
+                ui,
+                tr("最近三句", "Recent messages"),
+                &count,
+                crate::settings_ui::Ink::new(ui).secondary,
+            );
             if let Some(page) = &card.page {
-                if let Some(n) = page.viewer_messages {
-                    ui.weak(format!("{}: {n}", tr("本场句数", "Session messages")));
-                }
                 if page.items.is_empty() {
                     ui.weak(tr("今晚还没说过话", "No messages tonight yet"));
                 } else {
@@ -930,6 +967,9 @@ fn show_viewer_speech(
     }
     let scroll = egui::ScrollArea::vertical()
         .id_salt(SCROLL)
+        // Keep pronunciation and a voice choice within reach even if a
+        // sender's latest message wraps to several screens.
+        .max_height(148.)
         .min_scrolled_height(1.)
         .animated(false);
     keyboard_scroll_area(

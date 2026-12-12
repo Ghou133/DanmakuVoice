@@ -589,7 +589,7 @@ impl VoicePanel {
         };
         ui.vertical(|ui| {
             ui.set_width(width);
-            // Reserve the list height in the surrounding horizontal identity row.
+            // Reserve a fixed slot so selecting a voice never moves the preview.
             ui.set_height(44. * (self.rows.len().min(3) + 1) as f32 - 2.);
             ui.visuals_mut().selection.bg_fill = ui.visuals().widgets.active.bg_fill;
             egui::ScrollArea::vertical()
@@ -598,25 +598,20 @@ impl VoicePanel {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.;
-                    let width = ui.available_width();
                     let choice = |ui: &mut egui::Ui,
                                   label: &str,
                                   service: Option<Service>,
                                   selected: bool| {
-                        let mut button = egui::Button::new(label)
-                            .selected(selected)
-                            .frame_when_inactive(selected)
-                            .min_size(egui::vec2(width, 42.))
-                            .corner_radius(8)
-                            .truncate();
-                        if let Some(service) = service {
-                            button = button.right_text(
-                                egui::RichText::new(service.label(english)).small().weak(),
-                            );
-                        }
-                        ui.add_enabled(ready, button)
+                        crate::viewer_sheet::voice_row(
+                            ui,
+                            label,
+                            service.map(|s| s.label(english)),
+                            selected,
+                            ready,
+                        )
                     };
                     if choice(ui, follow, None, preset.is_none()).clicked()
+                        && ready
                         && (record.is_some() || preset.is_some())
                     {
                         change = Some(None);
@@ -633,7 +628,7 @@ impl VoicePanel {
                                 row.name,
                                 row.service.label(english)
                             ));
-                        if response.clicked() && !selected {
+                        if response.clicked() && ready && !selected {
                             change = Some(Some(row.id.clone()));
                         }
                     }

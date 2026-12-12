@@ -88,23 +88,38 @@ fn acknowledgement(action: Action, view: &Value, name: &str, english: bool) -> O
 }
 
 impl Controls {
-    pub fn show(
+    pub fn folded(
         &mut self,
-        ui: &mut egui::Ui,
-        target: ViewerTarget,
+        ctx: &egui::Context,
+        target: &ViewerTarget,
         name: &str,
         english: bool,
-        ready: bool,
         toast: &mut Option<Toast>,
-    ) -> Option<Request> {
-        if self.target.as_ref() != Some(&target) {
+    ) {
+        self.block_armed = false;
+        if self.pending.is_some() {
+            self.receive(ctx, target, name, english, toast);
+        }
+        if self.pending.is_none() {
+            self.view = None;
+            self.error = None;
+        }
+    }
+
+    fn receive(
+        &mut self,
+        ctx: &egui::Context,
+        target: &ViewerTarget,
+        name: &str,
+        english: bool,
+        toast: &mut Option<Toast>,
+    ) {
+        if self.target.as_ref() != Some(target) {
             *self = Self {
                 target: Some(target.clone()),
                 ..Default::default()
             };
         }
-        let tr = |zh, en| if english { en } else { zh };
-        let ready = ready && !toast.as_ref().is_some_and(|t| t.pending.is_some());
         if let Some(pending) = &self.pending
             && let Some(result) = pending.result(english)
         {
@@ -113,7 +128,7 @@ impl Controls {
             match result {
                 Ok(view) => {
                     if let Some(message) = acknowledgement(action, &view, name, english) {
-                        let mut receipt = Toast::new(ui.ctx(), &target, message, false);
+                        let mut receipt = Toast::new(ctx, target, message, false);
                         if matches!(action, Action::MuteHour | Action::MuteDay)
                             && view["can_moderate"] == true
                         {
@@ -125,16 +140,28 @@ impl Controls {
                 }
                 Err(message) => {
                     if action != Action::Inspect {
-                        *toast = Some(Toast::new(ui.ctx(), &target, message.clone(), true));
+                        *toast = Some(Toast::new(ctx, target, message.clone(), true));
                     }
                     self.view = None;
                     self.error = Some(message);
                 }
             }
         }
-        ui.add_space(7.);
-        ui.separator();
-        ui.strong(tr("直播间管理", "Room moderation"));
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: ViewerTarget,
+        name: &str,
+        english: bool,
+        ready: bool,
+        toast: &mut Option<Toast>,
+    ) -> Option<Request> {
+        self.receive(ui.ctx(), &target, name, english, toast);
+        let tr = |zh, en| if english { en } else { zh };
+        let ready =
+            ready && ui.is_enabled() && !toast.as_ref().is_some_and(|t| t.pending.is_some());
         let public = target.uid != 0 && target.account != 0 && target.uid != target.account;
         let v = self.view.as_ref().unwrap_or(&Value::Null);
         let auto = public
@@ -175,10 +202,13 @@ impl Controls {
             .iter()
             .any(|k| v[k] == true)
         {
-            ui.weak(v["message"].as_str().unwrap_or(tr(
-                "仅主播或获授权的房管可操作",
-                "Available to the streamer or authorized room moderators",
-            )));
+            ui.weak(if english {
+                "This account has no moderation access here or permissions could not be verified."
+            } else {
+                v["message"]
+                    .as_str()
+                    .unwrap_or("仅主播或获授权的房管可操作")
+            });
         }
         let permitted = enabled && v["can_moderate"] == true;
         let muted = v["muted"] == true;

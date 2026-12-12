@@ -68,18 +68,36 @@ impl Editor {
         let mut composing = preedit.is_some();
         let mut value = preedit.map_or_else(|| base.to_owned(), |(_, v)| v);
         let tr = |zh, en| if view.english { en } else { zh };
-        let response = ui
-            .horizontal(|ui| {
-                ui.label(tr("读作", "Pronounce as"));
-                ui.add_enabled(
-                    !name.trim().is_empty(),
-                    egui::TextEdit::singleline(&mut value)
-                        .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
-                        .hint_text(name)
-                        .char_limit(40),
-                )
-            })
-            .inner;
+        let ink = crate::settings_ui::Ink::new(ui);
+        let (status, color) = if self.sent.as_ref().is_some_and(|d| d.viewer == viewer) {
+            (tr("保存中…", "Saving…"), ink.accent)
+        } else if draft
+            .as_ref()
+            .is_some_and(|d| d.error.is_some() || d.revision != view.revision)
+        {
+            (tr("未保存", "Not saved"), ink.rose)
+        } else if draft.is_some() {
+            (tr("等待保存", "Pending"), ink.accent)
+        } else if !saved.is_empty() {
+            (tr("已保存", "Saved"), ink.live)
+        } else {
+            (tr("停笔后自动保存", "Auto-saves"), ink.secondary)
+        };
+        let label = tr("读作", "Pronounce as");
+        crate::viewer_sheet::heading(ui, label, status, color);
+        let response = ui.add_enabled(
+            !name.trim().is_empty(),
+            egui::TextEdit::singleline(&mut value)
+                .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
+                .desired_width(ui.available_width())
+                .margin(egui::Margin::symmetric(11, 8))
+                .hint_text(name)
+                .char_limit(40),
+        );
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_label(label);
+            node.set_description(status);
+        });
         let ime = crate::rule_toggles::ime_state(ui, &response, &mut composing);
         if composing {
             if response.has_focus() {
@@ -116,14 +134,17 @@ impl Editor {
         if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == viewer) {
             let stale = d.revision != view.revision;
             if stale || d.error.is_some() {
-                ui.label(if stale {
-                    tr(
-                        "读法已更新，请核对后重试。",
-                        "Readings changed. Review before retrying.",
-                    )
-                } else {
-                    d.error.as_deref().unwrap_or_default()
-                });
+                ui.colored_label(
+                    ink.rose,
+                    if stale {
+                        tr(
+                            "读法已更新，请核对后重试。",
+                            "Readings changed. Review before retrying.",
+                        )
+                    } else {
+                        d.error.as_deref().unwrap_or_default()
+                    },
+                );
                 if stale {
                     ui.label(format!(
                         "{}{}",
@@ -131,12 +152,17 @@ impl Editor {
                         if saved.is_empty() { name } else { saved }
                     ));
                 }
-                if ui.button(tr("重试保存", "Retry save")).clicked() {
-                    d.revision = view.revision;
-                    d.error = None;
-                    d.due = now;
-                }
-                if ui.button(tr("放弃草稿", "Discard draft")).clicked() {
+                let discard = ui
+                    .horizontal_wrapped(|ui| {
+                        if ui.add(ink.primary(tr("重试保存", "Retry save"))).clicked() {
+                            d.revision = view.revision;
+                            d.error = None;
+                            d.due = now;
+                        }
+                        ui.button(tr("放弃草稿", "Discard draft")).clicked()
+                    })
+                    .inner;
+                if discard {
                     self.drafts.retain(|d| d.viewer != viewer);
                 }
             }
@@ -178,6 +204,12 @@ impl Editor {
 
     pub fn has_drafts(&self) -> bool {
         !self.drafts.is_empty()
+    }
+
+    pub fn has_voice_drafts(&self) -> bool {
+        self.drafts
+            .iter()
+            .any(|d| d.voice != ViewerVoiceChange::Keep)
     }
 
     pub fn action_ready(

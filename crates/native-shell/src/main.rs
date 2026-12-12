@@ -73,6 +73,7 @@ mod tray;
 mod version_row;
 mod viewer_alias;
 mod viewer_moderation;
+mod viewer_sheet;
 #[cfg(windows)]
 mod visibility;
 mod voice_edit;
@@ -903,8 +904,41 @@ impl App {
                 } else {
                     egui::Visuals::light()
                 };
-                self.history.card_header(&mut panel);
-                let back = self.history.back_control(&mut panel, english);
+                settings_ui::apply(&mut panel);
+                let scroll_id = panel.make_persistent_id(egui::IdSalt::new("viewer-body"));
+                let back = panel
+                    .horizontal(|ui| {
+                        let back = self.history.back_control(ui, english, scroll_id);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !settings_modal
+                                && !self.voice_open
+                                && !self.options.setup
+                                && let Some(b) = &mut self.bridge
+                                && b.login.is_some()
+                                && let Some(v) = &b.view
+                                && let Some(chat) = &v.chat
+                                && let Some(name) = self.history.mention_control(
+                                    ui,
+                                    v,
+                                    &mut self.aliases,
+                                    !b.pending,
+                                )
+                            {
+                                b.chat.mention(chat, &name);
+                                self.options.deep = false;
+                                ui.ctx().request_repaint();
+                            }
+                        });
+                        back
+                    })
+                    .inner;
+                if !self.history.viewer_open() {
+                    return;
+                }
+                self.history.card_header(&mut panel, english);
+                panel.add_space(3.);
+                panel.separator();
+                panel.add_space(3.);
                 let focus = panel.id().with("viewer-body-keyboard");
                 history::keyboard_scroll_area(
                     &mut panel,
@@ -958,19 +992,7 @@ impl App {
             child.add_space(4.);
             self.aliases.show(child, v, seq, uid, name);
         }
-        if !settings_modal
-            && !self.voice_open
-            && !self.options.setup
-            && b.login.is_some()
-            && let Some(chat) = &v.chat
-            && let Some(name) =
-                self.history
-                    .mention_control(child, v, &mut self.aliases, !b.pending)
-        {
-            b.chat.mention(chat, &name);
-            self.options.deep = false;
-            child.ctx().request_repaint();
-        }
+        child.add_space(5.);
         let pending_voice = self
             .history
             .viewer_target(&v.history)
@@ -980,31 +1002,31 @@ impl App {
             .binding_control(child, v, !b.pending, pending_voice);
         let scope = self.history.voice_scope(&v.history);
         let visible = !settings_modal && !self.voice_open && !self.options.setup;
-        if visible && scope.is_some() && scope == b.viewer_playback {
-            if let Some(cancel) = &b.lake_cancel {
-                if child.button(tr("取消试听", "Cancel preview")).clicked() {
-                    cancel.cancel();
-                }
-            } else if let Some(result) = &b.lake_result {
-                child.label(match result {
-                    Ok(()) => tr("试听完成", "Preview complete"),
-                    Err(error) => error,
-                });
-            }
-        }
+        use viewer_sheet::VoiceAction;
+        let own_preview = scope.is_some() && scope == b.viewer_playback;
         let action = visible
             .then(|| {
                 self.history.voice_control(
                     child,
                     v,
                     &mut self.aliases,
-                    !b.pending,
-                    b.lake_cancel.is_some(),
+                    !b.pending && (b.lake_cancel.is_none() || own_preview),
+                    own_preview && b.lake_cancel.is_some(),
                 )
             })
             .flatten();
-        child.add_space(8.);
-        child.separator();
+        if visible
+            && own_preview
+            && b.lake_cancel.is_none()
+            && let Some(result) = &b.lake_result
+        {
+            let ink = settings_ui::Ink::new(child);
+            match result {
+                Ok(()) => child.colored_label(ink.live, tr("试听完成", "Preview complete")),
+                Err(error) => child.colored_label(ink.rose, error),
+            };
+        }
+        child.add_space(5.);
         let moderation = if v.moderation_enabled && visible {
             self.history.moderation_controls(
                 child,
@@ -1018,11 +1040,15 @@ impl App {
             self.history.clear_moderation();
             None
         };
-        if action == Some(true) {
+        if action == Some(VoiceAction::Cancel) {
+            if let Some(cancel) = &b.lake_cancel {
+                cancel.cancel();
+            }
+        } else if action == Some(VoiceAction::Manage) {
             self.drawer_page = drawer::Page::Voices;
             self.voice_open = true;
             child.ctx().request_repaint();
-        } else if action == Some(false)
+        } else if action == Some(VoiceAction::Play)
             && let Some((session, sequence)) = scope
         {
             b.audition_lake(

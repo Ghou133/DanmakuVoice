@@ -4,6 +4,10 @@ use super::{Ink, line};
 use eframe::egui::{self, FontId, Sense, Stroke, Ui, vec2};
 
 pub(crate) fn back_link(ui: &mut Ui, label: &str) -> bool {
+    back_response(ui, label).clicked()
+}
+
+pub(crate) fn back_response(ui: &mut Ui, label: &str) -> egui::Response {
     let ink = Ink::new(ui);
     let font = FontId::proportional(13.5);
     let text = ui
@@ -38,7 +42,7 @@ pub(crate) fn back_link(ui: &mut Ui, label: &str) -> bool {
         font,
         ink.secondary.lerp_to_gamma(ink.accent, t),
     );
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub(crate) fn external(ui: &mut Ui, label: &str) -> bool {

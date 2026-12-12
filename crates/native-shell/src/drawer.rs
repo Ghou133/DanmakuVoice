@@ -292,7 +292,12 @@ impl App {
         now: Instant,
     ) {
         let tr = |zh, en| if english { en } else { zh };
-        if self.aliases.has_drafts() {
+        if self.aliases.has_voice_drafts() {
+            ui.label(tr(
+                "专属声音尚未保存，请回到观众卡核对。",
+                "Viewer voice not saved. Review the viewer card.",
+            ));
+        } else if self.aliases.has_drafts() {
             ui.label(tr(
                 "观众读法尚未保存，请回到观众卡核对。",
                 "Viewer pronunciation not saved. Review the viewer card.",
