@@ -52,8 +52,18 @@ function Get-ResidentState {
     $main=Get-LakeState
     $front=[LakeWin]::GetForegroundWindow()
     $peerInFront=$null -ne $peer -and $front -eq $peer.Handle
+    $placement=if($peerInFront){
+        if([LakeWin]::Owner($front) -ne $PID){throw 'Peer process changed'}
+        $b=[LakeWin]::Client($front)
+        $x,$y,$w,$heightPx=$main.client
+        [ordered]@{
+            bounds=@($b.x,$b.y,$b.w,$b.h)
+            covered=($b.x -le $x -and $b.y -le $y -and ($b.x+$b.w) -ge ($x+$w) -and ($b.y+$b.h) -ge ($y+$heightPx))
+            beside=($b.x -ge ($x+$w))
+        }
+    }
     $display=if($overlay -ne 0){Get-LakeState $overlay}
-    return [ordered]@{ms=$watch.ElapsedMilliseconds;utc=[datetime]::UtcNow.ToString('o');main=$main;peer=$peerInFront;overlay=$display}
+    return [ordered]@{ms=$watch.ElapsedMilliseconds;utc=[datetime]::UtcNow.ToString('o');main=$main;peer=$peerInFront;placement=$placement;overlay=$display}
 }
 
 function Get-ResidentUtcUs { [long](([datetime]::UtcNow.Ticks-621355968000000000)/10) }

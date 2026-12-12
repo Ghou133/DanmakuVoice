@@ -1,5 +1,17 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-12 的变更与验收边界
+
+| 功能 | 当前实现和证据 | 验证性质 |
+| --- | --- | --- |
+| 湖面、湖底、设置导航 | 固定时钟的四对湖面和湖底图见 `art/font-byte-match.json`。设置首页、播报规则和声音有意改版，旧功能去向见 [设置走查](NATIVE-SETTINGS-TASKS.md) | MSVC 构建与 Windows 目标窗口 |
+| 音量、规则、读法、词典、声音 | 临时 SQLite 重开、失败重试、取消、撤销、只绑定目标 UID、语速和默认声音回读 | 实窗与注入测试分列。无真实在线试听 |
+| 开播台、房间、授权 | 未登录可返回账号页，`test-console.ps1` 合成账号标题和分区、拒绝写入，`test-auth.ps1` 按需加载独立授权模块 | 本机回环或隔离窗。未登录、未开播 |
+| 采集与隐私 | `test-overlay.ps1` 验证开关与模式，`test-overlay-motion.ps1` 检查实际窗口采集与透明像素，`test-tray-animation.ps1` 混合最小化、恢复与采集 | Windows Graphics Capture。OBS 选窗、合成和真实推流另验 |
+| 常驻 | `measure-resident.ps1`、`soak-resident.ps1`、`measure-competition.ps1` | 原生窗口和实际进程计数，测试构建注入消息与内存 PCM，独立合成渲染负载 |
+
+## 早期窗口和行为对照
+
 旧版功能基线为本地 main 的 `ff2747b5bf40dc2666fde36343b77f6155193dc6`，较早的内部试用包为 `78301ba`。每行记录实际覆盖的原生入口、控制器、持久化或输出。合成平台、内存音频和离屏窗口的结果分别标注；真实账号、OBS、声卡及操作系统交互的前置条件见[开发队列](NATIVE-REFACTOR.md)。
 
 普通 Release `b54a610` 从空档案经设置、读法、快速切窗、最小化与还原回到湖面；`release-focus-observe-b54a610/focus-summary.json` 记录各步 HWND 与草稿选区。通用、关于和语言切换另有普通 Release 窗口记录。后续合入预设内联保存、OBS 编辑器画面、换房恢复和观众面板动效，逐工单结论以[开发队列](NATIVE-REFACTOR.md)为准。

@@ -123,6 +123,7 @@ def analyze(run):
         result["wrong"] = sum(
             s["main"]["iconic"] != (state == "min") or s["main"]["visible"] == (state == "tray")
             or s["peer"] != (state in ("beside", "covered"))
+            or (s["peer"] and "placement" in s and not (s.get("placement") or {}).get(state, False))
             or s["main"]["foreground"] != (state in ("lake", "editor"))
             or bool(s["overlay"]) != (display == "on")
             or bool(s["overlay"] and (not s["overlay"]["visible"] or

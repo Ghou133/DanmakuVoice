@@ -14,10 +14,43 @@ public sealed class LakePeer : IDisposable {
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(IntPtr msg);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a,uint b,bool join);
+    const uint Activate=0x8000+207;
+    readonly object sourceLock=new object();
+    IntPtr sourceWindow;
+    int sourceProcess;
     readonly Thread thread;
     readonly ManualResetEventSlim ready=new ManualResetEventSlim(false);
     uint tid;
     public IntPtr Handle { get; private set; }
+    public bool FromLake(IntPtr lake,int process) {
+        if(GetForegroundWindow()!=lake)return false;
+        lock(sourceLock){
+            sourceWindow=lake;
+            sourceProcess=process;
+        }
+        return PostThreadMessageW(tid,Activate,IntPtr.Zero,IntPtr.Zero);
+    }
+    void ActivateFromLake(IntPtr lake,int process) {
+        // Only the two isolated test windows may participate. Stop if a
+        // different application came to the foreground between phases.
+        if(GetForegroundWindow()!=lake) return;
+        uint previous=GetWindowThreadProcessId(lake,out int owner);
+        uint caller=GetCurrentThreadId();
+        if(owner!=process || previous==0 || previous==caller) return;
+        bool connected=AttachThreadInput(caller,previous,true);
+        try {
+            if(GetForegroundWindow()==lake){
+                BringWindowToTop(Handle);
+                SetForegroundWindow(Handle);
+            }
+        }
+        finally { if(connected) AttachThreadInput(caller,previous,false); }
+    }
     public LakePeer(){
         thread=new Thread(Run){IsBackground=true,Name="DanmakuVoice foreground peer"};
         thread.Start();
@@ -30,7 +63,20 @@ public sealed class LakePeer : IDisposable {
         Handle=CreateWindowExW(0x80,"STATIC","DanmakuVoice · Local foreground peer",0x80000004,0,0,160,90,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
         ready.Set();
         var msg=Marshal.AllocHGlobal(128);
-        try { while(GetMessageW(msg,IntPtr.Zero,0,0)>0) DispatchMessageW(msg); }
+        try {
+            while(GetMessageW(msg,IntPtr.Zero,0,0)>0) {
+                if(Marshal.ReadIntPtr(msg)==IntPtr.Zero && Marshal.ReadInt32(msg,IntPtr.Size)==Activate) {
+                    IntPtr lake;
+                    int owner;
+                    lock(sourceLock){
+                        lake=sourceWindow;
+                        owner=sourceProcess;
+                        sourceWindow=IntPtr.Zero;
+                    }
+                    if(lake!=IntPtr.Zero) ActivateFromLake(lake,owner);
+                } else DispatchMessageW(msg);
+            }
+        }
         finally { Marshal.FreeHGlobal(msg);DestroyWindow(Handle); }
     }
     public void Dispose(){
@@ -45,6 +91,7 @@ public sealed class LakePeer : IDisposable {
 function Show-ResidentPeer([bool]$Cover){
     if([LakeWin]::Owner($peer.Handle) -ne $PID){throw 'Unknown test peer'}
     $frame=[LakeWin]::Client($h)
+    if([LakeWin]::GetForegroundWindow() -ne $h){throw 'The lake must be in front before transferring to its test peer'}
     if($Cover){
         $x=$frame.x-8; $y=$frame.y-8; $w=$frame.w+16; $heightPx=$frame.h+16
     }else{
@@ -55,13 +102,20 @@ function Show-ResidentPeer([bool]$Cover){
     [void][LakeWin]::SetForegroundWindow($peer.Handle)
     Start-Sleep -Milliseconds 200
     if([LakeWin]::GetForegroundWindow() -ne $peer.Handle){
+        Assert-LakeHandle $h
+        $transferred=$peer.FromLake($h,$p.Id)
+        Write-LakeTrace 'peer-retry' @{cover=$Cover;sent=$transferred;main=Get-LakeState}
+        Start-Sleep -Milliseconds 100
+    }
+    if([LakeWin]::GetForegroundWindow() -ne $peer.Handle){
         try{[Windows.Automation.AutomationElement]::FromHandle($peer.Handle).SetFocus()}catch{}
         Start-Sleep -Milliseconds 125
     }
     $b=[LakeWin]::Client($peer.Handle)
     $ok=if($Cover){$b.x -le $frame.x -and $b.y -le $frame.y -and ($b.x+$b.w) -ge ($frame.x+$frame.w) -and ($b.y+$b.h) -ge ($frame.y+$frame.h)}else{$b.x -ge ($frame.x+$frame.w)}
-    if(!$ok -or [LakeWin]::GetForegroundWindow() -ne $peer.Handle){throw 'Foreground or coverage mismatch'}
-    Write-LakeTrace 'peer' @{hwnd=$peer.Handle.ToInt64();bounds=@($b.x,$b.y,$b.w,$b.h);cover=$Cover;main=(Get-LakeState)}
+    $front=[LakeWin]::GetForegroundWindow() -eq $peer.Handle
+    Write-LakeTrace 'peer' @{hwnd=$peer.Handle.ToInt64();bounds=@($b.x,$b.y,$b.w,$b.h);cover=$Cover;geometry=$ok;front=$front;main=(Get-LakeState)}
+    if(!$ok -or !$front){throw 'Foreground or coverage mismatch'}
 }
 
 function Hide-ResidentPeer {

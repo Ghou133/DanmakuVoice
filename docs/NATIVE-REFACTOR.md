@@ -5,6 +5,10 @@
 
 ## 当前开发队列
 
+2026-12-12 的工作以 `afcc1c7` 为起点。先前 Q01 组合问题已在起点的 Windows 五组安全回归中复验。设置清单和任务变更见 [实窗记录](NATIVE-SETTINGS-TASKS.md)，接手、例外和性能复跑见[唯一进度记录](../PROGRESS.md)。用户要求保留湖面美术，设置入口、低频礼物折叠与自动提交以最新设计为准。后续各次交付都应以普通二进制重新验收，测试功能构建只用于离线注入。
+
+### 历史排期与旧检查点
+
 **当前工单 Q01/C15/C02 · 修复组合后试听与切房回归。** 下一项具体动作：核对 preset-integration 与 room-integration 对 ec6cf9e-tests.log 中三项失败的结果；合入后在固定源码目录重新执行 native-mixed、desktop-receive、desktop-sounds 和严格 Clippy，再冻结包含桌面设置的 Release。C26 普通预览直接启动/重连在 obs-header 工位核对。继续收取 general-finish、rank-entry、rules-visual-finish、voice-layout-finish 与 release-perf 的证据。
 
 **F01/Q01 Release 检查点 b54a610。** 旧版 ff2747b 与普通 Release 对照在 release-focus-b54a610-paired.jpg。空临时档案→跳过引导→设置→读法→添加观众，逐键确认 draftr123，再选择 r123。release-focus-observe-b54a610 记录主窗 4001078→辅助窗 6818860→主窗 4001078，后续快速交替的四次请求逐次命中，最小化 IsIconic 为真。所有返回阶段草稿和选区保留，关闭设置后湖面可见。52 张连续帧中一帧无前台；其它 51 帧均来自两个测试窗口。单次成功仍不能解释旧组合的快速删除。release-focus-keys、value、paced 等输入试验及早前前台竞争均保留。release-general-b54a610 另走通通用→关于→通用→English→首页。17 组隔离回归 563 通过、5 忽略；7 包分别测试 1011 通过、14 忽略，见 safe-b54a610/result.json 和 workspace-b54a610/manifest.json。普通 EXE 及启动器在 release-b54a610，SHA-256 见 preview.json。17 个页面及流程证据由 desktop-comparisons.html 索引。
