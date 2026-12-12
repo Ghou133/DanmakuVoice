@@ -12,6 +12,8 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
+mod ime_escape;
+
 const RESUME_FROM_TRAY: u32 = WM_APP + 204;
 
 /// eframe throttles repaint requests from hidden windows to 100 ms. Give
@@ -78,6 +80,13 @@ unsafe extern "system" fn changed(
     // reference across DefSubclassProc, which may re-enter this callback.
     unsafe {
         let listener = data as *mut Listener;
+        #[cfg(feature = "qa-resident")]
+        if msg == WM_APP + 347 {
+            return crate::resident::ime::probe(hwnd, w);
+        }
+        if ime_escape::consumed(hwnd, msg, w, l) {
+            return 0;
+        }
         match msg {
             RESUME_FROM_TRAY => {
                 if IsWindowVisible(hwnd) == 0 {

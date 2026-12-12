@@ -3,6 +3,8 @@
 //! sink and timing samples do not ship with the normal executable.
 pub(crate) mod chat_peer;
 #[cfg(windows)]
+pub(crate) mod ime;
+#[cfg(windows)]
 mod video_memory;
 use crate::bridge::{Bridge, Cleanup};
 use danmakuvoice::{
