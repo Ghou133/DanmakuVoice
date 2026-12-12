@@ -1,5 +1,13 @@
 # 唯一进度记录
 
+## 2026-12-12 · 换房与秒数，18 组操作实录
+
+证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。`53d8cb1`、`00c409e` 修复“换一个”直接键入 88 实际保存 7788 的情况。首次选中已存房号，第二次点击可调光标。拒写后仍存 77，草稿保留 88，按钮不位移，重试并重开读回 88。连送时间支持直接覆盖数字。`number-red1.log` 为先写断言的两项失败，修改后 `number-check2.log` 33 项、`number-check3.log` 35 项、`number-check5.log` 37 项通过。包含原会话保留、合成候选先行取消、模拟切房与迟到结果隔离。`lint-number-check5.log` 为严格 Clippy。`art/number3`、`art/number3-en`、`art/timing-number1` 是无参数实窗。系统中文输入法候选未完成实测。
+
+从 `afcc1c7` 和 `00c409e` 归档分开编译比较副本，固定两条声音、测试文件路径与内存 PCM。`task-c1e3d10-release.log` 保留首次误共用缓存导致的编译失败，之后每份源码使用独立目标目录。`tasks/b-x1-change` 保留房号错误，`tasks/b-final-change` 是修正后的轨迹。`review/tasks.html`、`tasks/counts.csv` 和 `tasks/steps.csv` 有 18 组新旧实窗走查、光标与按键证据。见[任务表](docs/NATIVE-SETTINGS-TASKS.md)。均为脚本与合成数据，未登录，未接声卡，未测真人完成率。
+
+`density13/index.csv` 和 `review/density.html` 记录 16 组、176 张实窗截图。系统一直保持 192 DPI，测试副本把每点像素调到 1 或 1.5。每组均检查了客户区物理尺寸、前台、点击与结果。真实系统 100%、150% 仍需另验。
+
 ## 2026-12-12 · 细项、草稿与透明窗
 
 证据根为 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。本节为本地 Windows 实窗、MSVC 测试和合成边界，尚未算入最终 ZIP 验收。
