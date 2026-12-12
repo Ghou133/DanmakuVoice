@@ -1807,6 +1807,9 @@ impl Application {
                 if payload["rules"].get("preferred_presets").is_none() {
                     rules.preferred_presets = prior.preferred_presets.clone();
                 }
+                if payload["rules"].get("viewer_readings").is_none() {
+                    rules.viewer_readings = prior.viewer_readings.clone();
+                }
                 rules.default_preset_explicitly_cleared =
                     if rules.default_preset_id == prior.default_preset_id {
                         prior.default_preset_explicitly_cleared

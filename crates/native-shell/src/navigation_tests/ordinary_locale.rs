@@ -190,7 +190,10 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         ready(&mut app, "绑定样例");
         click_settings_control(&mut app, &ctx, "绑定样例");
         let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
-        assert_eq!(app.history.alias_target(head), Some((2, "同名")));
+        assert_eq!(
+            app.history.alias_target(head),
+            Some((2, Some(u64::MAX), "同名"))
+        );
         if edit_alias {
             let id = egui::Id::new((head.session(), "viewer-alias", 2_u64));
             scene_frame(&mut app, &ctx, vec![]);
@@ -277,7 +280,10 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
         click_settings_control(&mut app, &ctx, "绑定样例");
         ready(&mut app, "读作");
         let head = &app.bridge.as_ref().unwrap().view.as_ref().unwrap().history;
-        assert_eq!(app.history.alias_target(head), Some((2, "另一位")));
+        assert_eq!(
+            app.history.alias_target(head),
+            Some((2, Some(42), "另一位"))
+        );
         sql.as_ref()
             .unwrap()
             .execute_batch("DROP TRIGGER reject_alias")
@@ -294,13 +300,12 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
     } else if let Some(recovery) = recovery {
         ready(&mut app, "观众读法尚未保存，请回到观众卡核对。");
         assert!(app.drawer && !app.history.viewer_open());
+        let saved = DataStore::open(&db_path).unwrap().load_rules().unwrap();
         assert!(
-            DataStore::open(&db_path)
-                .unwrap()
-                .load_rules()
-                .unwrap()
+            saved
                 .user_words
                 .iter()
+                .chain(saved.viewer_readings.values())
                 .all(|row| row.to != "星岸")
         );
         sql.as_ref()
@@ -352,16 +357,17 @@ fn exercise(with_viewer: bool, long_history: bool, edit_alias: bool, recovery: O
     let store = DataStore::open(&db_path).unwrap();
     if edit_alias {
         let rules = store.load_rules().unwrap();
+        assert!(rules.user_words.iter().all(|row| row.to != "星岸"));
         let names: Vec<_> = rules
-            .user_words
+            .viewer_readings
             .iter()
-            .filter(|row| row.to == "星岸")
-            .map(|row| row.from.as_str())
+            .filter(|(_, row)| row.to == "星岸")
+            .map(|(&uid, row)| (uid, row.from.as_str()))
             .collect();
         if matches!(recovery, Some(Recovery::Discard | Recovery::SwitchRoom)) {
             assert!(names.is_empty());
         } else {
-            assert_eq!(names, ["同名"]);
+            assert_eq!(names, [(u64::MAX, "同名")]);
         }
     }
     assert_eq!(

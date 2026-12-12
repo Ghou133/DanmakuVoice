@@ -101,6 +101,11 @@ pub struct RuleSet {
     pub events: EventRules,
     pub templates: EventTemplates,
     pub user_words: Vec<Replacement>,
+    /// Exact platform IDs from the viewer card. The remembered name is for
+    /// finding this entry in the dictionary, never for matching another user.
+    /// Older profiles only have the ordered name dictionary in user_words.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub viewer_readings: std::collections::BTreeMap<u64, Replacement>,
     pub message_words: Vec<Replacement>,
     /// Explicit readings for verified platform emotes; unconfigured emotes
     /// remain visible, but their marker names never become speech.
@@ -193,6 +198,8 @@ pub enum RuleError {
     EmptyKeyword,
     #[error("关键词音效需要非空关键词和素材 [DV-R09]")]
     InvalidSoundRule,
+    #[error("观众读法需要有效的 UID、名字与读音 [DV-R10]")]
+    InvalidViewerReading,
 }
 
 impl RulePreview {
@@ -387,7 +394,7 @@ fn render_template(
     let mut parts = Vec::new();
     let mut literal = String::new();
     let mut chars = template.chars().peekable();
-    let user_name = replace_words_bounded(&event.user_name, &rules.user_words, MAX_PLAN_BYTES)?;
+    let user_name = rules.spoken_viewer_name(event)?;
     while let Some(ch) = chars.next() {
         match ch {
             '{' if chars.peek() == Some(&'{') => {
@@ -436,8 +443,21 @@ pub fn validate_template(template: &str) -> Result<(), RuleError> {
 }
 
 impl RuleSet {
+    pub fn spoken_viewer_name(&self, event: &LiveEvent) -> Result<String, RuleError> {
+        if let Some(id) = event.user_id.filter(|uid| *uid > 0)
+            && let Some(row) = self.viewer_readings.get(&id)
+        {
+            if row.to.len() > MAX_REPLACEMENT_BYTES {
+                return Err(RuleError::TooLarge("观众读法"));
+            }
+            return Ok(row.to.clone());
+        }
+        replace_words_bounded(&event.user_name, &self.user_words, MAX_PLAN_BYTES)
+    }
+
     fn validate_lengths(&self) -> Result<(), RuleError> {
         if self.user_words.len() > 1024
+            || self.viewer_readings.len() > 1024
             || self.message_words.len() > 1024
             || self.emote_words.len() > 1024
             || self.sounds.len() > 1024
@@ -459,6 +479,7 @@ impl RuleSet {
         if self
             .user_words
             .iter()
+            .chain(self.viewer_readings.values())
             .chain(&self.message_words)
             .chain(&self.emote_words)
             .any(|rule| {
@@ -479,6 +500,15 @@ impl RuleSet {
     /// live planning. The store invokes this before replacing saved rules.
     pub fn validate(&self) -> Result<(), RuleError> {
         self.validate_lengths()?;
+        if self.viewer_readings.iter().any(|(id, row)| {
+            *id == 0
+                || row.from.trim().is_empty()
+                || row.to.trim().is_empty()
+                || row.to.encode_utf16().count() > 40
+                || row.to.chars().any(char::is_control)
+        }) {
+            return Err(RuleError::InvalidViewerReading);
+        }
         if !self.events.gift_threshold_yuan.is_finite()
             || self.events.gift_threshold_yuan < 0.0
             || !self.events.super_chat_threshold_yuan.is_finite()

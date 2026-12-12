@@ -908,9 +908,9 @@ impl App {
         let Some(v) = b.view.as_ref() else { return };
         child.add_space(8.);
         child.separator();
-        if let Some((seq, name)) = self.history.alias_target(&v.history) {
+        if let Some((seq, uid, name)) = self.history.alias_target(&v.history) {
             child.add_space(4.);
-            self.aliases.show(child, v, seq, name);
+            self.aliases.show(child, v, seq, uid, name);
         }
         if !settings_modal
             && !self.voice_open

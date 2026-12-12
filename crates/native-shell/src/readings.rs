@@ -16,6 +16,7 @@ fn index(g: Group) -> usize {
 
 #[derive(Clone, Debug, Default)]
 pub struct BoundVoice {
+    pub viewer_id: Option<u64>,
     pub id: String,
     pub preset_id: String,
     pub source: String,
@@ -31,16 +32,26 @@ pub struct ReadingVoices {
     pub choices: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug)]
+struct Confirmed {
+    label: String,
+    reading: Pair,
+    voice: Option<BoundVoice>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ReadingsView {
     revision: u64,
     groups: [Vec<Pair>; 3],
     viewer_voices: ReadingVoices,
+    confirmed: std::collections::BTreeMap<u64, Confirmed>,
     emote_urls: std::collections::HashMap<String, String>,
 }
 impl ReadingsView {
     pub fn count(&self) -> usize {
-        self.groups.iter().map(Vec::len).sum::<usize>() + self.viewer_voices.unmatched.len()
+        self.groups.iter().map(Vec::len).sum::<usize>()
+            + self.viewer_voices.unmatched.len()
+            + self.confirmed.len()
     }
     pub fn read(v: &Value, voices: &crate::voices::VoicePanel) -> Result<Self, String> {
         let mut view = Self {
@@ -69,9 +80,48 @@ impl ReadingsView {
             }
         }
         view.viewer_voices = voices.reading_voices(&view.groups[index(Group::Viewer)]);
+        if let Some(saved) = v["rules"].get("viewer_readings") {
+            for (id, row) in saved.as_object().ok_or("观众记录无效")? {
+                let uid = id
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|u| *u > 0)
+                    .ok_or("观众 UID 无效")?;
+                let from = row["from"].as_str().ok_or("读法缺少原文")?;
+                view.confirmed.insert(
+                    uid,
+                    Confirmed {
+                        label: format!("{from} · UID {uid}"),
+                        reading: Pair {
+                            from: from.into(),
+                            to: row["to"].as_str().ok_or("读法缺少读音")?.into(),
+                        },
+                        voice: None,
+                    },
+                );
+            }
+            // Merge a voice and its reading by account, never by the displayed
+            // nickname. Keep unmatched voices available even without an alias.
+            view.viewer_voices.unmatched.retain(|(_, voice)| {
+                if let Some(row) = voice.viewer_id.and_then(|uid| view.confirmed.get_mut(&uid))
+                    && row.voice.is_none()
+                {
+                    row.voice = Some(voice.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         Ok(view)
     }
-    pub fn viewer_alias(&self, name: &str) -> &str {
+    pub fn viewer_alias(&self, uid: Option<u64>, name: &str) -> &str {
+        if let Some(id) = uid.filter(|id| *id != 0) {
+            return self
+                .confirmed
+                .get(&id)
+                .map_or("", |row| row.reading.to.as_str());
+        }
         self.groups[index(Group::Viewer)]
             .iter()
             .find(|r| r.from == name)
@@ -83,19 +133,32 @@ impl ReadingsView {
         }
         if let Some((target, desired)) = &e.voice {
             let voices = &self.viewer_voices;
-            let found = match target {
-                DictionaryTarget::Binding(id) => voices
-                    .named
-                    .values()
-                    .chain(voices.unmatched.iter().map(|(_, b)| b))
-                    .find(|b| &b.id == id),
-                DictionaryTarget::UnboundName(name) => voices.named.get(name).or_else(|| {
-                    voices
-                        .unmatched
-                        .iter()
-                        .find(|(_, b)| b.named && &b.source == name)
-                        .map(|(_, b)| b)
-                }),
+            let found = if let Some(uid) = e.viewer_id {
+                self.confirmed
+                    .get(&uid)
+                    .and_then(|row| row.voice.as_ref())
+                    .or_else(|| {
+                        voices
+                            .unmatched
+                            .iter()
+                            .map(|(_, b)| b)
+                            .find(|b| b.viewer_id == Some(uid))
+                    })
+            } else {
+                match target {
+                    DictionaryTarget::Binding(id) => voices
+                        .named
+                        .values()
+                        .chain(voices.unmatched.iter().map(|(_, b)| b))
+                        .find(|b| &b.id == id),
+                    DictionaryTarget::UnboundName(name) => voices.named.get(name).or_else(|| {
+                        voices
+                            .unmatched
+                            .iter()
+                            .find(|(_, b)| b.named && &b.source == name)
+                            .map(|(_, b)| b)
+                    }),
+                }
             };
             let matches = match desired {
                 Some(id) => found.is_some_and(|b| b.enabled && &b.preset_id == id),
@@ -104,6 +167,9 @@ impl ReadingsView {
             if !matches {
                 return false;
             }
+        }
+        if let Some(uid) = e.viewer_id {
+            return self.confirmed.get(&uid).map(|row| &row.reading) == e.replacement.as_ref();
         }
         let rows = &self.groups[index(e.group)];
         e.replacement.as_ref().is_none_or(|p| rows.contains(p))
@@ -114,6 +180,7 @@ impl ReadingsView {
     }
 }
 struct Draft {
+    viewer_id: Option<u64>,
     binding: Option<BoundVoice>,
     choice: Option<Option<String>>,
     generation: u64,
@@ -150,6 +217,7 @@ impl Draft {
             return None;
         }
         Some(ReadingEdit {
+            viewer_id: self.viewer_id,
             voice,
             group: self.group,
             original,
@@ -234,6 +302,7 @@ impl ReadingsPane {
         });
         self.draft_generation = self.draft_generation.wrapping_add(1);
         self.draft = Some(Draft {
+            viewer_id: None,
             choice: None,
             binding: None,
             generation: self.draft_generation,
@@ -324,6 +393,7 @@ impl ReadingsPane {
             .id_salt("reading-rows")
             .show(ui, |ui| {
                 if v.groups.iter().all(Vec::is_empty)
+                    && v.confirmed.is_empty()
                     && v.viewer_voices.unmatched.is_empty()
                     && !self
                         .draft
@@ -384,7 +454,7 @@ impl ReadingsPane {
                     ui.horizontal(|ui| {
                         let count = list.len()
                             + if group == Group::Viewer {
-                                v.viewer_voices.unmatched.len()
+                                v.viewer_voices.unmatched.len() + v.confirmed.len()
                             } else {
                                 0
                             };
@@ -407,7 +477,7 @@ impl ReadingsPane {
                                 )
                             });
                             if response.clicked() {
-                                selected = Some((group, None, None));
+                                selected = Some((group, None, None, None));
                             }
                         });
                     });
@@ -436,6 +506,7 @@ impl ReadingsPane {
                         (
                             p.clone(),
                             p.from.as_str(),
+                            None,
                             if group == Group::Viewer {
                                 v.viewer_voices.named.get(&p.from)
                             } else {
@@ -443,6 +514,18 @@ impl ReadingsPane {
                             },
                         )
                     });
+                    let confirmed =
+                        v.confirmed
+                            .iter()
+                            .filter(|_| group == Group::Viewer)
+                            .map(|(uid, row)| {
+                                (
+                                    row.reading.clone(),
+                                    row.label.as_str(),
+                                    Some(*uid),
+                                    row.voice.as_ref(),
+                                )
+                            });
                     let bound_only = v
                         .viewer_voices
                         .unmatched
@@ -455,13 +538,15 @@ impl ReadingsPane {
                                     to: String::new(),
                                 },
                                 label.as_str(),
+                                b.viewer_id,
                                 Some(b),
                             )
                         });
                     let mut edited_in_place = false;
-                    for (p, label, bound) in saved.chain(bound_only) {
+                    for (p, label, uid, bound) in confirmed.chain(saved).chain(bound_only) {
                         let editing = self.draft.as_ref().is_some_and(|d| {
                             d.group == group
+                                && d.viewer_id == uid
                                 && d.original.as_ref() == Some(&p)
                                 && d.binding.as_ref().map(|b| &b.id) == bound.map(|b| &b.id)
                         });
@@ -492,7 +577,7 @@ impl ReadingsPane {
                         {
                             continue;
                         }
-                        ui.push_id((group.key(), label, bound.map(|b| &b.id)), |ui| {
+                        ui.push_id((group.key(), uid, label, bound.map(|b| &b.id)), |ui| {
                             let row = Row::new(ui, &p.to, voice);
                             let edit_label = format!("{}: {label}", t("编辑读法", "Edit reading"));
                             let mut controls = row.cell(ui, row.rect, "controls");
@@ -521,7 +606,7 @@ impl ReadingsPane {
                             row.text(ui, row.from, label, 12.);
                             row.arrow(ui);
                             if edit.clicked() {
-                                selected = Some((group, Some(p.clone()), bound.cloned()));
+                                selected = Some((group, Some(p.clone()), uid, bound.cloned()));
                             }
                             let remove_label = t("删除这条读法", "Remove this reading");
                             let remove = {
@@ -547,8 +632,9 @@ impl ReadingsPane {
                                 r.on_hover_text(remove_label)
                             };
                             if remove.clicked() {
-                                selected = Some((group, Some(p.clone()), bound.cloned()));
+                                selected = Some((group, Some(p.clone()), uid, bound.cloned()));
                                 command = Some(ReadingEdit {
+                                    viewer_id: uid,
                                     group,
                                     revision: v.revision,
                                     original: (!p.to.is_empty()).then_some(p),
@@ -594,9 +680,12 @@ impl ReadingsPane {
             self.draft = None;
             self.failed = false;
         }
-        if let Some((g, p, binding)) = selected {
+        if let Some((g, p, uid, binding)) = selected {
             self.open(g, p, v.revision);
-            self.draft.as_mut().unwrap().binding = binding;
+            if let Some(draft) = &mut self.draft {
+                draft.viewer_id = uid;
+                draft.binding = binding;
+            }
         }
         if command.as_ref().is_some_and(|e| e.replacement.is_none())
             && let Some(d) = &mut self.draft
@@ -1159,6 +1248,7 @@ mod tests {
     }
     fn new_draft() -> Draft {
         Draft {
+            viewer_id: None,
             choice: None,
             binding: None,
             generation: 0,
@@ -1490,6 +1580,10 @@ mod tests {
         let profile = danmakuvoice::OfflinePreview::open().unwrap();
         let mut source = profile.snapshot_since(None).unwrap();
         source["rules"]["user_words"] = json!([{"from":"Alice","to":"爱丽丝"}]);
+        source["rules"]["viewer_readings"] = json!({
+            "44": {"from":"Alice","to":"小雨"},
+            "45": {"from":"Alice","to":"小雪"}
+        });
         source["rules"]["message_words"] = json!([{"from":"Rust","to":"语言"}]);
         source["rules"]["emote_words"] = json!([{"from":"[doge]","to":"狗头"}]);
         source["presets"] = json!([
@@ -1503,6 +1597,25 @@ mod tests {
             {"id":"unknown","binding":{"platform":"bilibili","user_id":57,"preset_id":"b","enabled":true}}]);
         let voices = crate::voices::VoicePanel::read(&source).unwrap();
         let view = ReadingsView::read(&source, &voices).unwrap();
+        assert_eq!(view.count(), 8, "UID voice and alias must share one row");
+        assert_eq!(view.viewer_alias(None, "Alice"), "爱丽丝");
+        assert_eq!(view.viewer_alias(Some(44), "Alice"), "小雨");
+        assert_eq!(view.viewer_alias(Some(45), "Alice"), "小雪");
+        assert_eq!(view.viewer_alias(Some(46), "Alice"), "");
+        let mut saved = ReadingEdit {
+            viewer_id: Some(44),
+            group: Group::Viewer,
+            revision: view.revision.wrapping_sub(1),
+            original: None,
+            replacement: Some(pair("Alice", "小雨")),
+            voice: Some((
+                DictionaryTarget::UnboundName("Alice".into()),
+                Some("b".into()),
+            )),
+        };
+        assert!(view.acknowledged(&saved));
+        saved.viewer_id = Some(45);
+        assert!(!view.acknowledged(&saved));
         let ctx = dictionary_test_context();
         let mut pane = ReadingsPane::default();
         for (query, visible, hidden) in [
@@ -1511,6 +1624,8 @@ mod tests {
             ("rust 语", "Rust", "Alice"),
             ("DOGE] 狗", "[doge]", "Alice"),
             ("Snow", "Alice · UID 44", "Alice"),
+            ("小雨", "Alice · UID 44", "Alice · UID 45"),
+            ("45", "Alice · UID 45", "Alice · UID 44"),
             ("Bob", "Bob", "Alice"),
             ("Spring", "Spring · UID 88", "Alice"),
             ("UID 57", "UID 57", "Alice"),
@@ -1582,6 +1697,7 @@ mod tests {
     fn response_needs_new_revision_and_the_expected_value() {
         let source = json!({"config_revision":6,"rules":{"user_words":[],"message_words":[{"from":"待改","to":"旧"}],"emote_words":[]}});
         let e = ReadingEdit {
+            viewer_id: None,
             voice: None,
             revision: 6,
             group: Group::Word,

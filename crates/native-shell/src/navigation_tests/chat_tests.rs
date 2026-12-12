@@ -269,7 +269,11 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
     assert!(!app.options.deep);
     let b = app.bridge.as_ref().unwrap();
     assert_eq!(
-        b.view.as_ref().unwrap().readings.viewer_alias("同名"),
+        b.view
+            .as_ref()
+            .unwrap()
+            .readings
+            .viewer_alias(Some(u64::MAX), "同名"),
         "小星"
     );
     assert_eq!(b.chat.draft(), "@同名 甲乙丙丁戊己庚辛壬癸一二三四五");

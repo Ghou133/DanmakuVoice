@@ -72,6 +72,7 @@ impl OfflinePreview {
         use crate::preview_readings::{ReadingEdit, ReadingGroup};
         self.save_reading_row(
             ReadingEdit {
+                viewer_id: None,
                 revision: edit.revision,
                 group: ReadingGroup::Viewer,
                 original: None,
@@ -110,14 +111,21 @@ impl OfflinePreview {
                 store
                     .with_savepoint(|store| {
                         let mut rules = store.load_rules()?;
-                        rules.user_words.retain(|row| &row.from != name);
-                        if !alias.is_empty() && alias != name {
-                            rules
-                                .user_words
-                                .push(danmakuvoice_engine::rules::Replacement {
-                                    from: name.clone(),
-                                    to: alias.into(),
-                                });
+                        let replacement = (!alias.is_empty() && alias != name).then(|| {
+                            danmakuvoice_engine::rules::Replacement {
+                                from: name.clone(),
+                                to: alias.into(),
+                            }
+                        });
+                        if let Some(uid) = event.user_id.filter(|id| *id > 0) {
+                            if let Some(row) = replacement {
+                                rules.viewer_readings.insert(uid, row);
+                            } else {
+                                rules.viewer_readings.remove(&uid);
+                            }
+                        } else {
+                            rules.user_words.retain(|row| &row.from != name);
+                            rules.user_words.extend(replacement);
                         }
                         store.save_rules(&rules)
                     })
@@ -165,7 +173,10 @@ fn set_binding(
     store
         .with_savepoint(|store| {
             let records = store.binding_records()?;
-            let old = viewer_record(&records, uid, &event.user_name);
+            // A name rule can supply the current voice, but editing one
+            // confirmed viewer must never promote or delete that shared rule.
+            let old =
+                viewer_record(&records, uid, &event.user_name).filter(|r| r.binding.user_id == uid);
             if let Some(preset_id) = preset {
                 let id = old
                     .map(|r| r.id.clone())
@@ -176,7 +187,12 @@ fn set_binding(
                         platform: "bilibili".into(),
                         user_id: uid,
                         user_name: uid.is_none().then(|| event.user_name.clone()),
-                        legacy_user_name: old.and_then(|r| r.binding.legacy_user_name.clone()),
+                        legacy_user_name: uid
+                            .and_then(|_| {
+                                (!event.user_name.trim().is_empty())
+                                    .then(|| event.user_name.clone())
+                            })
+                            .or_else(|| old.and_then(|r| r.binding.legacy_user_name.clone())),
                         preset_id,
                         enabled: true,
                     },
@@ -305,7 +321,7 @@ mod tests {
             sequence,
             alias: alias.into(),
         };
-        let initial = edit(&first, 2, " 新读音 ");
+        let initial = edit(&first, 1, " 新读音 ");
         let saved = preview.edit_viewer_alias(initial.clone()).await.unwrap();
         assert!(
             preview
@@ -320,7 +336,7 @@ mod tests {
         assert_eq!(saved["rules"], expected);
         assert_eq!(saved["bindings"], first["bindings"]);
         let cleared = preview
-            .edit_viewer_alias(edit(&saved, 3, "同名"))
+            .edit_viewer_alias(edit(&saved, 1, "同名"))
             .await
             .unwrap();
         assert_eq!(cleared["rules"]["user_words"].as_array().unwrap().len(), 1);
@@ -336,7 +352,7 @@ mod tests {
             .await
             .unwrap();
         let removed = preview
-            .edit_viewer_alias(edit(&changed, 1, "  "))
+            .edit_viewer_alias(edit(&changed, 2, "  "))
             .await
             .unwrap();
         let old = edit(&removed, 1, "迟到");
@@ -398,13 +414,20 @@ mod tests {
             .edit_viewer_voice(edit(&view, 2, Some(DEMO_PRESET_ID)))
             .await
             .unwrap();
-        assert_eq!(view["bindings"][0]["id"], record);
-        assert_eq!(view["bindings"][0]["binding"]["user_id"], u64::MAX);
+        let rows = view["bindings"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["id"] == record
+            && r["binding"]["user_id"].is_null()
+            && r["binding"]["user_name"] == "同名"));
+        assert!(
+            rows.iter()
+                .any(|r| r["id"] != record && r["binding"]["user_id"] == u64::MAX)
+        );
         view = preview
             .edit_viewer_voice(edit(&view, 3, Some(DEMO_PRESET_ID)))
             .await
             .unwrap();
-        assert_eq!(view["bindings"].as_array().unwrap().len(), 2);
+        assert_eq!(view["bindings"].as_array().unwrap().len(), 3);
         assert!(
             preview
                 .edit_viewer_voice(edit(&view, 2, Some("missing")))
@@ -413,6 +436,14 @@ mod tests {
         );
         view = preview
             .edit_viewer_voice(edit(&view, 2, None))
+            .await
+            .unwrap();
+        let rows = view["bindings"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["id"] == record));
+        assert!(!rows.iter().any(|r| r["binding"]["user_id"] == u64::MAX));
+        view = preview
+            .edit_viewer_voice(edit(&view, 1, None))
             .await
             .unwrap();
         let retired = edit(&view, 3, None);

@@ -308,6 +308,7 @@ impl VoicePanel {
                 .map_or("", |name| name.as_str());
             let voice = crate::readings::BoundVoice {
                 id: record.id.clone(),
+                viewer_id: binding.user_id,
                 named: binding.user_id.is_none(),
                 source: binding
                     .user_name
@@ -546,13 +547,32 @@ impl VoicePanel {
         english: bool,
         ready: bool,
     ) -> Option<Option<String>> {
-        let record = danmakuvoice::preview_bindings::viewer_record(&self.bindings, uid, name);
+        let uid = uid.filter(|id| *id > 0);
+        let record = danmakuvoice::preview_bindings::viewer_record(&self.bindings, uid, name)
+            .filter(|r| r.binding.user_id == uid);
+        let inherited = self
+            .bindings
+            .iter()
+            .find(|r| uid.is_some() && r.binding.matches_explicit_name(name))
+            .and_then(|r| self.rows.iter().find(|row| row.id == r.binding.preset_id));
         let preset = record
             .filter(|r| r.binding.enabled)
             .map(|r| r.binding.preset_id.as_str());
         let mut change = None;
         let width = ui.available_width().clamp(1., 304.);
-        let follow = if english {
+        let inherited_label;
+        let follow = if let Some(row) = inherited {
+            inherited_label = format!(
+                "{} · {}",
+                if english {
+                    "Name rule"
+                } else {
+                    "跟随同名设置"
+                },
+                row.name
+            );
+            inherited_label.as_str()
+        } else if english {
             "Follow default"
         } else {
             "跟随默认"

@@ -246,7 +246,7 @@ fn viewer_voice_buttons_use_selected_card_and_manage_closes_it() {
     assert!(lake.app.voice_open);
     let view = lake.app.bridge.as_ref().unwrap().view.as_ref().unwrap();
     assert!(lake.app.history.voice_scope(&view.history).is_none());
-    assert_eq!(view.readings.viewer_alias("同名"), "小星");
+    assert_eq!(view.readings.viewer_alias(Some(u64::MAX), "同名"), "小星");
     lake.finish();
 }
 

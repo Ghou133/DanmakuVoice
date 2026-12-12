@@ -68,22 +68,23 @@ fn viewer_sample(
     rules: &danmakuvoice_engine::rules::RuleSet,
     records: &[crate::preview_bindings::BindingRecord],
 ) -> Result<(String, String), String> {
-    let id = crate::preview_bindings::viewer_record(records, event.user_id, &event.user_name)
-        .filter(|record| record.binding.enabled)
+    let id = records
+        .iter()
+        .find(|r| r.binding.matches_confirmed_user(event.user_id))
+        .or_else(|| {
+            records
+                .iter()
+                .find(|r| r.binding.matches_explicit_name(&event.user_name))
+        })
         .map(|record| record.binding.preset_id.clone())
         .or_else(|| rules.default_preset_id.clone())
         .ok_or("请先添加一个声音预设")?;
-    let spoken = rules
-        .user_words
-        .iter()
-        .find(|row| row.from == event.user_name)
-        .map(|row| row.to.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(if event.user_name.is_empty() {
-            "访客"
-        } else {
-            &event.user_name
-        });
+    let spoken = rules.spoken_viewer_name(event).map_err(display)?;
+    let spoken = if spoken.is_empty() {
+        "访客"
+    } else {
+        spoken.as_str()
+    };
     use danmakuvoice_engine::model::EventKind;
     let message = match event.kind {
         EventKind::Gift => format!(
@@ -152,6 +153,22 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
     let other = LiveEvent::danmaku(77, Some(1), "同名", "");
     assert_eq!(
         viewer_sample(&other, &rules, &records).unwrap(),
+        ("default".into(), "小星：你好，欢迎来到直播间。".into())
+    );
+    let mut scoped = rules.clone();
+    scoped.viewer_readings.insert(
+        2,
+        Replacement {
+            from: "同名".into(),
+            to: "星辰".into(),
+        },
+    );
+    assert_eq!(
+        viewer_sample(&selected, &scoped, &records).unwrap(),
+        ("special".into(), "星辰：选中的消息".into())
+    );
+    assert_eq!(
+        viewer_sample(&other, &scoped, &records).unwrap(),
         ("default".into(), "小星：你好，欢迎来到直播间。".into())
     );
     records[0].binding.enabled = false;

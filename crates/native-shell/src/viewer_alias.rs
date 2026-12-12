@@ -1,12 +1,25 @@
-//! Name-based pronunciation drafts survive switching cards within a session.
+//! Identity-scoped pronunciation drafts survive switching cards within a session.
 use crate::bridge::View;
 use danmakuvoice::preview_bindings::ViewerAliasEdit;
 use eframe::egui;
 use std::time::Duration;
 
+#[derive(Clone, PartialEq, Eq)]
+enum Viewer {
+    Id(u64),
+    Name(String),
+}
+
+impl Viewer {
+    fn key(uid: Option<u64>, name: &str) -> Self {
+        uid.filter(|id| *id > 0)
+            .map_or_else(|| Self::Name(name.into()), Self::Id)
+    }
+}
+
 #[derive(Clone)]
 struct Draft {
-    name: String,
+    viewer: Viewer,
     sequence: u64,
     revision: u64,
     value: String,
@@ -19,8 +32,8 @@ pub struct Editor {
     session: String,
     drafts: Vec<Draft>,
     sent: Option<Draft>,
-    preedit: Option<(String, String)>,
-    visible: Option<String>,
+    preedit: Option<(Viewer, String)>,
+    visible: Option<Viewer>,
 }
 
 impl Editor {
@@ -33,13 +46,21 @@ impl Editor {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, view: &View, sequence: u64, name: &str) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &View,
+        sequence: u64,
+        uid: Option<u64>,
+        name: &str,
+    ) {
         self.observe(view);
-        self.visible = Some(name.into());
-        let saved = view.readings.viewer_alias(name);
-        let draft = self.drafts.iter_mut().find(|d| d.name == name);
+        let viewer = Viewer::key(uid, name);
+        self.visible = Some(viewer.clone());
+        let saved = view.readings.viewer_alias(uid, name);
+        let draft = self.drafts.iter_mut().find(|d| d.viewer == viewer);
         let base = draft.as_ref().map_or(saved, |d| d.value.as_str());
-        let preedit = self.preedit.take().filter(|(n, _)| n == name);
+        let preedit = self.preedit.take().filter(|(n, _)| n == &viewer);
         let mut composing = preedit.is_some();
         let mut value = preedit.map_or_else(|| base.to_owned(), |(_, v)| v);
         let tr = |zh, en| if view.english { en } else { zh };
@@ -57,7 +78,7 @@ impl Editor {
         let ime = crate::rule_toggles::ime_state(ui, &response, &mut composing);
         if composing {
             if response.has_focus() {
-                self.preedit = Some((name.into(), value));
+                self.preedit = Some((viewer, value));
             }
             return;
         }
@@ -77,7 +98,7 @@ impl Editor {
                 d.error = None;
             } else {
                 self.drafts.push(Draft {
-                    name: name.into(),
+                    viewer: viewer.clone(),
                     sequence,
                     revision: view.revision,
                     value,
@@ -86,7 +107,7 @@ impl Editor {
                 });
             }
         }
-        if let Some(d) = self.drafts.iter_mut().find(|d| d.name == name) {
+        if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == viewer) {
             let stale = d.revision != view.revision;
             if stale || d.error.is_some() {
                 ui.label(if stale {
@@ -110,7 +131,7 @@ impl Editor {
                     d.due = now;
                 }
                 if ui.button(tr("放弃草稿", "Discard draft")).clicked() {
-                    self.drafts.retain(|d| d.name != name);
+                    self.drafts.retain(|d| d.viewer != viewer);
                 }
             }
         }
@@ -120,15 +141,21 @@ impl Editor {
         !self.drafts.is_empty()
     }
 
-    pub fn action_ready(&mut self, name: &str, revision: u64) -> Result<bool, ()> {
+    pub fn action_ready(
+        &mut self,
+        uid: Option<u64>,
+        name: &str,
+        revision: u64,
+    ) -> Result<bool, ()> {
+        let viewer = Viewer::key(uid, name);
         if self
             .preedit
             .as_ref()
-            .is_some_and(|(current, _)| current == name)
+            .is_some_and(|(current, _)| current == &viewer)
         {
             return Err(());
         }
-        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.name == name) {
+        if let Some(draft) = self.drafts.iter_mut().find(|draft| draft.viewer == viewer) {
             if draft.error.is_some() || draft.revision != revision {
                 return Err(());
             }
@@ -144,11 +171,18 @@ impl Editor {
         }
     }
 
-    pub fn prepare_settings(&mut self, name: &str, revision: u64, retry: bool) -> bool {
+    pub fn prepare_settings(
+        &mut self,
+        uid: Option<u64>,
+        name: &str,
+        revision: u64,
+        retry: bool,
+    ) -> bool {
+        let viewer = Viewer::key(uid, name);
         if self
             .preedit
             .as_ref()
-            .is_some_and(|(current, _)| current == name)
+            .is_some_and(|(current, _)| current == &viewer)
         {
             return false;
         }
@@ -156,11 +190,11 @@ impl Editor {
             && let Some(draft) = self
                 .drafts
                 .iter_mut()
-                .find(|d| d.name == name && d.revision == revision)
+                .find(|d| d.viewer == viewer && d.revision == revision)
         {
             draft.error = None;
         }
-        self.action_ready(name, revision) != Ok(false)
+        self.action_ready(uid, name, revision) != Ok(false)
     }
 
     pub fn flush(&mut self, ctx: &egui::Context, view: &View) -> Option<ViewerAliasEdit> {
@@ -191,11 +225,11 @@ impl Editor {
         for d in &self.drafts {
             if d.error.is_some()
                 || d.revision != view.revision
-                || self.preedit.as_ref().is_some_and(|(n, _)| n == &d.name)
+                || self.preedit.as_ref().is_some_and(|(n, _)| n == &d.viewer)
             {
                 continue;
             }
-            if Some(&d.name) == visible.as_ref() && d.due > now {
+            if Some(&d.viewer) == visible.as_ref() && d.due > now {
                 ctx.request_repaint_after(Duration::from_secs_f64(d.due - now));
                 continue;
             }
@@ -217,7 +251,7 @@ impl Editor {
         match result {
             Ok(()) => {
                 self.drafts
-                    .retain(|d| d.name != sent.name || d.value != sent.value);
+                    .retain(|d| d.viewer != sent.viewer || d.value != sent.value);
                 for d in &mut self.drafts {
                     if d.revision == sent.revision {
                         d.revision = revision;
@@ -225,7 +259,7 @@ impl Editor {
                 }
             }
             Err(error) => {
-                if let Some(d) = self.drafts.iter_mut().find(|d| d.name == sent.name) {
+                if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == sent.viewer) {
                     d.error = Some(error);
                 }
             }

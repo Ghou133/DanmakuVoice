@@ -439,13 +439,13 @@ impl HistoryPane {
         self.pending = None;
         self.error = None;
     }
-    pub fn alias_target(&self, head: &HistoryHead) -> Option<(u64, &str)> {
+    pub fn alias_target(&self, head: &HistoryHead) -> Option<(u64, Option<u64>, &str)> {
         let card = self.viewer.as_ref()?;
         if self.session != head.session || self.revision != head.revision {
             return None;
         }
-        let (_, name) = card.identity.as_ref()?;
-        (!name.trim().is_empty()).then_some((card.origin_sequence, name))
+        let (uid, name) = card.identity.as_ref()?;
+        (!name.trim().is_empty()).then_some((card.origin_sequence, *uid, name))
     }
     pub fn observe_moderation_scope(
         &mut self,
@@ -517,7 +517,7 @@ impl HistoryPane {
     ) -> Option<bool> {
         self.voice_scope(&view.history)?;
         let card = self.viewer.as_mut()?;
-        let name = &card.identity.as_ref()?.1;
+        let (uid, name) = card.identity.as_ref()?;
         ui.horizontal(|ui| {
             for (manage, zh, en) in [
                 (false, "试听称呼", "Preview pronunciation"),
@@ -536,7 +536,7 @@ impl HistoryPane {
             }
         });
         let manage = card.voice_action?;
-        match aliases.action_ready(name, view.revision) {
+        match aliases.action_ready(*uid, name, view.revision) {
             Ok(true) if ready => {
                 card.voice_action = None;
                 if manage {
@@ -560,7 +560,7 @@ impl HistoryPane {
         ready: bool,
     ) -> Option<String> {
         let chat = view.chat.as_ref()?;
-        let name = self.alias_target(&view.history)?.1.to_owned();
+        let name = self.alias_target(&view.history)?.2.to_owned();
         let card = self.viewer.as_mut()?;
         if card.mention != Some(chat.scope) {
             card.mention = None;
@@ -603,8 +603,8 @@ impl HistoryPane {
         if !card.settings_requested {
             return false;
         }
-        if let Some((_, name)) = &card.identity
-            && !aliases.prepare_settings(name, view.revision, clicked)
+        if let Some((uid, name)) = &card.identity
+            && !aliases.prepare_settings(*uid, name, view.revision, clicked)
         {
             return false;
         }

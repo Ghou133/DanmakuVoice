@@ -3181,7 +3181,7 @@ mod tests {
                     },
                     |ui| {
                         if open {
-                            editor.show(ui, view, 2, "同名");
+                            editor.show(ui, view, 2, Some(u64::MAX), "同名");
                         }
                         action = editor.due(&ctx, view, true);
                     },
@@ -3243,9 +3243,9 @@ mod tests {
         let view = bridge.view.as_ref().unwrap();
         editor.settle(result, view.revision);
         assert!(frame(&mut editor, view, 2.0, vec![], false).is_none());
-        assert_eq!(view.readings.viewer_alias("同名"), "");
+        assert_eq!(view.readings.viewer_alias(Some(u64::MAX), "同名"), "");
         let retry = click(&ctx, "重试保存", |ui| {
-            editor.show(ui, view, 2, "同名");
+            editor.show(ui, view, 2, Some(u64::MAX), "同名");
             editor.due(&ctx, view, true)
         })
         .expect("explicit retry");
@@ -3253,7 +3253,9 @@ mod tests {
         assert!(bridge.edit_viewer_alias(retry));
         await_reply(&mut bridge);
         let view = bridge.view.as_ref().unwrap();
-        assert_eq!(view.readings.viewer_alias("同名"), "星");
+        assert_eq!(view.readings.viewer_alias(Some(u64::MAX), "同名"), "星");
+        assert_eq!(view.readings.viewer_alias(Some(1), "同名"), "");
+        assert_eq!(view.readings.viewer_alias(None, "同名"), "");
         editor.settle(bridge.alias_reply.take().unwrap(), view.revision);
         // Closing the card flushes committed typing before the debounce expires.
         ctx.memory_mut(|m| {
@@ -3275,8 +3277,8 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(export.path).unwrap()).unwrap();
         assert_eq!(
-            data["rules"]["user_words"],
-            serde_json::json!([{"from":"同名","to":"星辰"}])
+            data["rules"]["viewer_readings"],
+            serde_json::json!({"18446744073709551615":{"from":"同名","to":"星辰"}})
         );
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(2)).unwrap();
@@ -3291,6 +3293,7 @@ mod tests {
         let mut bridge = Bridge::open(ctx.clone(), cleanup.clone(), true);
         await_reply(&mut bridge);
         bridge.edit_reading(ReadingEdit {
+            viewer_id: None,
             voice: None,
             revision: bridge.view.as_ref().unwrap().revision,
             group: ReadingGroup::Viewer,
@@ -3376,7 +3379,7 @@ mod tests {
         pane.accept(bridge.history_reply.take().unwrap());
         assert_eq!(
             pane.alias_target(&bridge.view.as_ref().unwrap().history),
-            Some((2, "同名"))
+            Some((2, Some(u64::MAX), "同名"))
         );
         for (open, choice, should_bind) in [
             ("跟随默认", "离线测试音色", true),
