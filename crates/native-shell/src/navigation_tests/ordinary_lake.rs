@@ -268,7 +268,23 @@ fn exercise_lake(check_current_job: bool) {
             let request = read_visible(&mut app, &ctx);
             let delayed = request.clone().execute(&profile);
             app.history.accept(request.execute(&profile));
-            click_settings_control(&mut app, &ctx, "129 句沉在湖里");
+            // The room button now finishes over water at 1040×740, where
+            // the hover preview can veil the count. Locate the visible link
+            // from land, then verify it stays visible under the real pointer.
+            let (_, link) = scene_frame_at(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(egui::pos2(480., 220.))],
+                Some("129 句沉在湖里"),
+            );
+            let (_, hover) = scene_frame_at(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(link)],
+                Some("129 句沉在湖里"),
+            );
+            assert_eq!(link, hover);
+            click_scene_at(&mut app, &ctx, hover);
             scene_frame(&mut app, &ctx, vec![]);
             assert!(
                 app.options.deep,
@@ -479,6 +495,9 @@ fn ordinary_receiving_room_edit() {
                 scene_frame(app, &ctx, vec![egui::Event::Text(value.into())]);
             };
             input(&mut app, "8");
+            click_settings_control(&mut app,&ctx,"直播间号");
+            assert_eq!(calls.load(Ordering::SeqCst),0,"a blur must not switch rooms");
+            assert!(app.bridge.as_ref().unwrap().room_edit.is_some());
             scene_frame(
                 &mut app,
                 &ctx,
@@ -551,11 +570,7 @@ fn ordinary_receiving_room_edit() {
                 "retry Enter: canonical room 8800 receiving, displayed short number 778, account 42, no owner binding"
             );
             input(&mut app, "9");
-            scene_frame(
-                &mut app,
-                &ctx,
-                vec![super::depth_keys::press(egui::Key::Enter)],
-            );
+            click_settings_control(&mut app,&ctx,"切换房间");
             while calls.load(Ordering::SeqCst) < 3 {
                 tokio::task::yield_now().await;
             }

@@ -10,60 +10,143 @@ pub(crate) struct RoomNumberEdit {
     uid: Option<u64>,
     session: Option<danmakuvoice::NativeRoomSession>,
     submitted: bool,
+    composing: bool,
+}
+
+impl RoomNumberEdit {
+    fn number(&self) -> Option<u64> {
+        let text = self.value.trim();
+        text.parse::<u64>().ok().filter(|n| {
+            text.bytes().all(|b| b.is_ascii_digit()) && (1..=9_007_199_254_740_991).contains(n)
+        })
+    }
 }
 
 fn room_identity(ui: &mut Ui, uid: Option<u64>, name: Option<&str>, expired: bool, english: bool) {
+    use egui::{Align2, FontId, Shape, Stroke, vec2};
     let tr = |zh, en| if english { en } else { zh };
-    ui.add_space(24.);
-    ui.horizontal(|ui| {
-        let (avatar, _) = ui.allocate_exact_size(egui::Vec2::splat(64.), egui::Sense::hover());
-        ui.painter()
-            .circle_filled(avatar.center(), 32., ui.visuals().faint_bg_color);
-        let center = avatar.center();
-        let stroke = ui.visuals().weak_text_color();
-        if let Some(initial) = uid.and(name).and_then(|n| n.chars().next()) {
-            ui.painter().text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                initial,
-                egui::FontId::proportional(22.),
-                stroke,
-            );
-        } else {
-            ui.painter()
-                .circle_stroke(center - egui::vec2(0., 5.), 5., (1.5, stroke));
-            ui.painter().add(egui::Shape::line(
-                [(-8., 8.), (-6., 2.), (6., 2.), (8., 8.)]
-                    .map(|(x, y)| center + egui::vec2(x, y))
-                    .to_vec(),
-                (1.5, stroke),
+    let compact = ui.ctx().content_rect().height() <= 600.;
+    let ink = crate::settings_ui::Ink::new(ui);
+    let (r, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if compact { 120. } else { 166. }),
+        egui::Sense::hover(),
+    );
+    let p = ui.painter();
+    let c = r.center() - vec2(0., 22.);
+    let radius = if compact { 27. } else { 35. };
+    let tone = if expired {
+        ink.rose
+    } else if uid.is_some() {
+        ink.live
+    } else {
+        ink.accent
+    };
+    let spot = c - vec2(0., 1.);
+    // Small radio arcs line up with the signed-in viewer's monogram.
+    for side in [-1., 1.] {
+        for i in 1..=3 {
+            let a = radius + i as f32 * 7.;
+            let arc = (0..=22)
+                .map(|j| {
+                    let t = (j as f32 / 22. - 0.5) * (1.4 - i as f32 * 0.15);
+                    spot + vec2(t.cos() * side, t.sin()) * a
+                })
+                .collect();
+            p.add(Shape::line(
+                arc,
+                Stroke::new(1.35, tone.gamma_multiply(0.8 - 0.19 * i as f32)),
             ));
         }
-        ui.add_space(6.);
-        ui.vertical(|ui| {
-            let fallback = uid.map_or_else(
-                || tr("未登录", "Signed out").to_owned(),
-                |uid| format!("UID {uid}"),
+        for (x, y, r) in [
+            (68., 0., 1.9),
+            (76., 0., 1.25),
+            (95., 7., 1.),
+            (86., -16., 0.9),
+            (108., 0., 0.8),
+        ] {
+            p.circle_filled(
+                spot + vec2(side * x, y * side),
+                r,
+                if x == 68. {
+                    ink.rose
+                } else {
+                    tone.gamma_multiply(0.6)
+                },
             );
-            ui.label(RichText::new(name.unwrap_or(&fallback)).strong().size(19.));
-            ui.weak(if expired {
-                tr(
-                    "哔哩哔哩账号 · 登录已失效",
-                    "Bilibili account · Sign-in expired",
-                )
-            } else if uid.is_some() {
-                tr("哔哩哔哩账号 · 已登录", "Bilibili account · Signed in")
-            } else {
-                tr("哔哩哔哩账号 · 未登录", "Bilibili account · Signed out")
-            });
-            if uid.is_none() {
-                ui.weak(tr(
-                    "用哔哩哔哩 App 扫码，自动找到自己的直播间。",
-                    "Scan with the Bilibili app to find your live room.",
-                ));
-            }
-        });
-    });
+        }
+    }
+    p.circle_filled(spot, radius, tone.gamma_multiply(0.12));
+    p.circle_stroke(
+        spot,
+        radius - 0.5,
+        Stroke::new(1., tone.gamma_multiply(0.46)),
+    );
+    if let Some(initial) = uid.and(name).and_then(|s| s.chars().next()) {
+        p.text(
+            spot,
+            Align2::CENTER_CENTER,
+            initial,
+            FontId::proportional(23.),
+            tone,
+        );
+    } else {
+        let at = |x, y| spot + vec2(x, y);
+        p.circle_stroke(at(0., -5.5), 6., Stroke::new(1.7, tone));
+        p.add(Shape::line(
+            (0..=26)
+                .map(|j| {
+                    let t = std::f32::consts::PI * j as f32 / 26.;
+                    at(11. * t.cos(), 11. - 7.5 * t.sin())
+                })
+                .collect(),
+            Stroke::new(1.7, tone),
+        ));
+    }
+    let title = if let Some(uid) = uid {
+        name.filter(|n| !n.trim().is_empty())
+            .map_or_else(|| format!("UID {uid}"), str::to_owned)
+    } else {
+        tr("未登录", "Signed out").to_owned()
+    };
+    let label_y = c.y + radius + 19.;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        title.clone(),
+        FontId::new(19., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+        ink.text,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 6.);
+    let galley = p.layout_job(job);
+    let title_rect = Align2::CENTER_CENTER.anchor_size(egui::pos2(c.x, label_y), galley.size());
+    if galley.elided {
+        ui.interact(title_rect, ui.id().with("room-name"), egui::Sense::hover())
+            .on_hover_text(&title);
+    }
+    p.galley(title_rect.min, galley, ink.text);
+    let detail = if expired {
+        tr(
+            "哔哩哔哩账号 · 登录已失效",
+            "Bilibili account · Sign-in expired",
+        )
+        .to_owned()
+    } else if let Some(id) = uid {
+        format!(
+            "{} · UID {id}",
+            tr("哔哩哔哩已登录", "Signed in to Bilibili")
+        )
+    } else {
+        tr(
+            "用哔哩哔哩 App 扫码，自动找到自己的直播间",
+            "Scan with the Bilibili app to find your live room.",
+        )
+        .to_owned()
+    };
+    p.text(
+        egui::pos2(c.x, label_y + 24.),
+        Align2::CENTER_CENTER,
+        detail,
+        FontId::proportional(12.5),
+        if expired { ink.rose } else { ink.secondary },
+    );
 }
 
 impl Bridge {
@@ -108,7 +191,7 @@ impl Bridge {
         let editing = self.room_edit.as_ref().is_some_and(|e| !e.submitted);
         ui.scope(|ui| {
             if editing {
-                ui.multiply_opacity(0.2);
+                ui.multiply_opacity(0.66);
             }
             room_identity(
                 ui,
@@ -129,41 +212,66 @@ impl Bridge {
             } else {
                 tr("扫码登录", "Scan to sign in")
             };
-            ui.add_space(6.);
-            if ui
-                .horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let button = if uid.is_some() {
-                            Button::new(label)
-                                .frame(false)
-                                .min_size(egui::vec2(90., 32.))
-                        } else {
-                            let ink = ui.visuals().text_color();
-                            let paper = ui.visuals().panel_fill;
-                            Button::new(RichText::new(label).color(paper))
-                                .fill(ink)
-                                .corner_radius(17)
-                                .min_size(egui::vec2(100., 32.))
-                        };
-                        ui.add_enabled(!self.pending && !editing, button)
-                    })
-                    .inner
-                })
-                .inner
-                .clicked()
-            {
+            let ink = crate::settings_ui::Ink::new(ui);
+            let button = if uid.is_some() {
+                Button::new(label)
+                    .min_size(egui::vec2(112., 32.))
+                    .corner_radius(17)
+            } else {
+                ink.primary(label).min_size(egui::vec2(144., 34.))
+            };
+            let action = ui
+                .vertical_centered(|ui| ui.add_enabled(!self.pending && !editing, button))
+                .inner;
+            if action.clicked() {
                 host.begin();
                 self.room_qr = Some(NativeLoginTrialView::room_settings());
                 return true;
             }
         }
-        ui.add_space(34.);
+        let compact = ui.ctx().content_rect().height() <= 600.;
+        let ink = crate::settings_ui::Ink::new(ui);
+        ui.add_space(if compact { 8. } else { 23. });
         ui.separator();
-        ui.add_space(25.);
-        ui.weak(tr("直播间号", "Room number"));
+        ui.add_space(if compact { 4. } else { 14. });
         let number = view.onboarding.room_number();
-        let number_font =
-            egui::FontId::new(42., egui::FontFamily::Name(crate::fonts::ITALIC.into()));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr("直播间号", "Room number"))
+                    .size(13.)
+                    .color(ink.secondary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.room_cancel.is_some() {
+                    ui.colored_label(ink.accent, tr("正在连接直播间", "Connecting"));
+                } else if let Some(room) = &self.room {
+                    ui.colored_label(
+                        if room.status == "connected" {
+                            ink.live
+                        } else {
+                            ink.rose
+                        },
+                        crate::room_status(room, english),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(tr("未连接", "Disconnected"))
+                            .size(12.5)
+                            .color(ink.quiet),
+                    );
+                }
+            });
+        });
+        let number_font = egui::FontId::new(
+            if editing {
+                28.
+            } else if number.is_some_and(|n| n > 999_999_999) {
+                23.
+            } else {
+                34.
+            },
+            egui::FontFamily::Name(crate::fonts::NUMERAL.into()),
+        );
         let can_edit = self.login.is_some()
             && self.room.as_ref().is_none_or(|r| r.running)
             && self.room_cancel.is_none()
@@ -179,15 +287,27 @@ impl Bridge {
             }
             let input = ui.add(
                 egui::TextEdit::singleline(&mut edit.value)
+                    .id(ui.make_persistent_id("room-draft"))
                     .char_limit(16)
+                    .return_key(None)
+                    .hint_text(RichText::new(tr("填写房间号", "Enter a room number")).size(16.))
                     .desired_width(ui.available_width())
                     .frame(egui::Frame::NONE)
                     .font(number_font),
             );
+            ui.ctx()
+                .accesskit_node_builder(input.id, |n| n.set_label(tr("直播间号", "Room number")));
             ui.painter().hline(
                 input.rect.x_range(),
                 input.rect.bottom(),
-                (1., ui.visuals().weak_text_color()),
+                (
+                    1.2,
+                    if input.has_focus() {
+                        ink.accent
+                    } else {
+                        ink.line
+                    },
+                ),
             );
             if let Some(error) = &self.error {
                 let message = match error.as_str() {
@@ -205,22 +325,84 @@ impl Bridge {
                 input.request_focus();
                 edit.focus = false;
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let was_composing = edit.composing;
+            let ime = crate::rule_toggles::ime_state(ui, &input, &mut edit.composing);
+            let busy = ime || was_composing || edit.composing;
+            let valid = edit.number().is_some_and(|n| Some(n) != edit.original);
+            if !busy && !edit.value.trim().is_empty() && edit.number().is_none() {
+                ui.colored_label(
+                    ink.rose,
+                    tr(
+                        "请填写有效的数字房间号",
+                        "Enter a valid numeric room number.",
+                    ),
+                );
+            } else if let Some(n) = edit.original {
+                let current = if edit.session.is_some() {
+                    tr("当前接收", "Receiving")
+                } else {
+                    tr("已保存", "Saved")
+                };
+                ui.weak(format!("{current} · {n}"));
+            }
+            if valid {
+                ui.label(
+                    RichText::new(if edit.session.is_some() {
+                        tr(
+                            "返回设置也会切换，取消可留在原房间。",
+                            "Back also switches rooms. Cancel to stay here.",
+                        )
+                    } else {
+                        tr(
+                            "返回设置也会保存，取消可放弃修改。",
+                            "Back also saves. Cancel to discard changes.",
+                        )
+                    })
+                    .size(12.5)
+                    .color(ink.secondary),
+                );
+            }
+            let (cancel, submit) = ui
+                .horizontal(|ui| {
+                    let label = if edit.session.is_some() {
+                        tr("切换房间", "Switch room")
+                    } else {
+                        tr("保存房间号", "Save room")
+                    };
+                    let submit = ui
+                        .add_enabled(valid && !busy && !self.pending, ink.primary(label))
+                        .clicked();
+                    let cancel = ui.button(tr("取消", "Cancel")).clicked();
+                    (cancel, submit)
+                })
+                .inner;
+            if cancel || (!busy && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                 self.room_edit = None;
-            } else if input.lost_focus() {
+                self.error = None;
+            } else if submit
+                || (valid
+                    && !busy
+                    && input.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 self.commit_room_edit();
             }
             return true;
         }
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(number.map_or_else(|| "—".into(), |n| n.to_string()))
-                    .font(number_font),
-            );
+            if let Some(n) = number {
+                ui.label(RichText::new(n.to_string()).font(number_font));
+            } else {
+                ui.label(RichText::new(tr("还没选择直播间", "No room selected")).size(16.));
+            }
             if can_edit
                 && ui
                     .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.button(tr("换一个", "Change"))
+                        ui.button(if number.is_some() {
+                            tr("换一个", "Change")
+                        } else {
+                            tr("填写房间号", "Set room")
+                        })
                     })
                     .inner
                     .clicked()
@@ -232,6 +414,7 @@ impl Bridge {
                     session: self.room.as_ref().map(|r| r.session),
                     uid,
                     submitted: false,
+                    composing: false,
                     original: number,
                 });
             }
@@ -247,13 +430,11 @@ impl Bridge {
             ));
         }
         if let Some(cancel) = &self.room_cancel {
-            ui.label(tr("正在连接直播间", "Connecting"));
             if ui.button(tr("取消连接", "Cancel connection")).clicked() {
                 cancel.cancel();
             }
             return true;
-        } else if let Some(room) = &self.room {
-            ui.label(crate::room_status(room, english));
+        } else if self.room.is_some() {
             if ui
                 .add_enabled(!self.pending, Button::new(tr("停止接收", "Stop receiving")))
                 .clicked()
@@ -277,8 +458,13 @@ impl Bridge {
             self.enter_room(entry);
             return true;
         }
-        ui.add_space(12.);
-        self.show_logout(ui, english)
+        ui.add_space(if compact { 5. } else { 12. });
+        if self.show_logout(ui, english) {
+            return true;
+        }
+        ui.separator();
+        ui.add_space(if compact { 2. } else { 6. });
+        false
     }
 
     pub(crate) fn commit_room_edit(&mut self) {
@@ -289,12 +475,11 @@ impl Bridge {
             self.room_edit = Some(edit);
             return;
         }
-        let text = edit.value.trim();
-        let Some(number) = text.parse::<u64>().ok().filter(|number| {
-            text.bytes().all(|b| b.is_ascii_digit())
-                && (1..=9_007_199_254_740_991).contains(number)
-                && Some(*number) != edit.original
-        }) else {
+        let Some(number) = edit
+            .number()
+            .filter(|number| !edit.composing && Some(*number) != edit.original)
+        else {
+            self.room_edit = Some(edit);
             return;
         };
         if let Some(session) = edit.session {

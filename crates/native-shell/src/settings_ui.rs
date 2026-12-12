@@ -1,8 +1,10 @@
 //! Shared ink, spacing and interaction states for glass settings drawers.
 //! All style changes are scoped to the drawer UI, never to the lake canvas.
+mod navigation;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
 };
+pub(crate) use navigation::{Mark, route};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ink {

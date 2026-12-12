@@ -282,12 +282,16 @@ impl ConsolePane {
     ) -> (bool, Option<ConsoleAction>) {
         let tr = |zh, en| if english { en } else { zh };
         if !self.open {
-            self.open = ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new(tr("开播台", "Broadcast console")),
-                )
-                .clicked();
+            self.open = crate::settings_ui::route(
+                ui,
+                crate::settings_ui::Mark::Console,
+                tr("开播台", "Broadcast console"),
+                tr(
+                    "直播标题、分区与开播操作",
+                    "Title, category and broadcast controls",
+                ),
+                enabled,
+            );
             return (self.open, None);
         }
         if ui

@@ -211,7 +211,7 @@ impl App {
         let ink = style(ui, night);
         if matches!(
             self.drawer_page,
-            Page::Home | Page::Advanced | Page::Readings
+            Page::Home | Page::Advanced | Page::Readings | Page::Room
         ) {
             crate::settings_ui::apply(ui);
         }
@@ -325,7 +325,9 @@ impl App {
             self.backup_pane.close();
             b.diagnostics.close();
         }
-        if let Some(error) = &b.error {
+        if let Some(error) = &b.error
+            && !(self.drawer_page == Page::Room && b.room_edit.is_some())
+        {
             if b.rule_failure() {
                 if self.drawer_page == Page::Advanced {
                     let message = if crate::rule_toggles::first_draft(ui).is_some() {
@@ -397,7 +399,16 @@ impl App {
                 if b.show_console(ui) {
                     return;
                 }
-                if ui.button(tr("查看首次引导", "Setup guide")).clicked() {
+                if crate::settings_ui::route(
+                    ui,
+                    crate::settings_ui::Mark::Guide,
+                    tr("查看首次引导", "Setup guide"),
+                    tr(
+                        "重新了解登录、播报与湖面操作",
+                        "Review sign-in, speech and lake controls",
+                    ),
+                    true,
+                ) {
                     self.guide = Some(Default::default());
                 }
             }
@@ -547,7 +558,7 @@ pub(super) fn heading(
     let title_rect = Align2::LEFT_CENTER.anchor_size(left + vec2(pose.page_x, 0.), galley.size());
     title_painter.galley(title_rect.min, galley, ink);
     if !feedback
-        && (!english || !title.eq_ignore_ascii_case(subtitle))
+        && !english
         && title_rect.right()
             + 24.
             + title_painter

@@ -694,15 +694,21 @@ impl App {
         };
         if let Some(b) = &mut self.bridge {
             if dest != Nav::Exit && b.room_edit.is_some() {
-                if self.leave.sent && !b.pending && !b.editing_receipt_pending() {
-                    self.leave = Default::default();
-                    return;
-                }
-                b.commit_room_edit();
-                self.leave.sent = b.editing_receipt_pending();
-                if b.pending {
-                    ctx.request_repaint();
-                    return;
+                // The in-drawer Back control commits a valid number, just as
+                // the inline button does. Window focus changes never switch rooms.
+                if dest == Nav::Back || b.editing_receipt_pending() {
+                    if self.leave.sent && !b.pending && !b.editing_receipt_pending() {
+                        self.leave = Default::default();
+                        return;
+                    }
+                    b.commit_room_edit();
+                    self.leave.sent = b.editing_receipt_pending();
+                    if b.pending {
+                        ctx.request_repaint();
+                        return;
+                    }
+                } else {
+                    b.room_edit = None;
                 }
             }
             if let Some(cancel) = &b.room_cancel {
