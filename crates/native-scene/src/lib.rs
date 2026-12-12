@@ -105,23 +105,39 @@ fn circle() -> &'static [Vec2; SEG] {
         })
     })
 }
-/// Colored concentric stops are one indexed mesh (not O(radius) overdraw).
-fn radial(m: &mut Mesh, center: Pos2, size: Vec2, rings: &[(f32, Color32)]) {
-    let base = m.vertices.len() as u32;
-    for &(rad, c) in rings {
-        for &p in circle() {
-            m.colored_vertex(center + vec2(p.x * size.x, p.y * size.y) * rad, c);
+// Adjacent rings have 48 samples each. At radius zero all samples share
+// one vertex, and the second triangle of each strip has zero area.
+fn join_rings(m: &mut Mesh, prev: u32, next: u32) {
+    if next == prev + 1 {
+        for i in 0..SEG {
+            m.indices
+                .extend([prev, next + i as u32, next + ((i + 1) % SEG) as u32]);
         }
-    }
-    for j in 1..rings.len() {
-        let prev = base + ((j - 1) * SEG) as u32;
-        let next = prev + SEG as u32;
+    } else {
         for i in 0..SEG {
             let a = i as u32;
             let b = ((i + 1) % SEG) as u32;
             m.indices
                 .extend([prev + a, next + a, next + b, prev + a, next + b, prev + b]);
         }
+    }
+}
+
+fn radial(m: &mut Mesh, center: Pos2, size: Vec2, rings: &[(f32, Color32)]) {
+    let mut prev = None;
+    for &(rad, c) in rings {
+        let next = m.vertices.len() as u32;
+        if rad == 0. {
+            m.colored_vertex(center, c);
+        } else {
+            for &p in circle() {
+                m.colored_vertex(center + vec2(p.x * size.x, p.y * size.y) * rad, c);
+            }
+            if let Some(start) = prev {
+                join_rings(m, start, next);
+            }
+        }
+        prev = Some(next);
     }
 }
 const FAR: &[(f32, f32)] = &[
@@ -551,8 +567,12 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32, dept
             if night { 0xffe6f0 } else { 0xfff6fa },
             fade * 0.36 * if night { 0.95 } else { 0.85 },
         );
+        // Reuse the top half's two center-line vertices in the lower half.
+        let k = m.vertices.len() as u32;
         band(&mut m, x - 1., x + 1., bars_y - hh, bars_y, CLEAR, color);
-        band(&mut m, x - 1., x + 1., bars_y, bars_y + hh, color, CLEAR);
+        m.colored_vertex(pos2(x + 1., bars_y + hh), CLEAR);
+        m.colored_vertex(pos2(x - 1., bars_y + hh), CLEAR);
+        m.indices.extend([k + 3, k + 2, k + 4, k + 3, k + 4, k + 5]);
     }
     depth::attenuate(&mut m, reflection_start, surface);
     m
@@ -660,7 +680,7 @@ fn orb_mesh(m: &mut Mesh, l: Layout, s: Scene, snapshot: bool) {
         ]
     };
     let max_len = (vec2(1., 1.) - gradient_center).length();
-    let base = m.vertices.len() as u32;
+    let mut prev = None;
     const CRATERS: [(f32, f32, f32, f32); 3] = [
         (0.3, 0.34, 0.09, 0.55),
         (0.62, 0.6, 0.12, 0.45),
@@ -674,8 +694,10 @@ fn orb_mesh(m: &mut Mesh, l: Layout, s: Scene, snapshot: bool) {
     } else {
         &rings[..]
     };
-    for (j, &rad) in rings.iter().enumerate() {
-        for q in circle() {
+    for &rad in rings {
+        let next = m.vertices.len() as u32;
+        let samples = if rad == 0. { 1 } else { SEG };
+        for q in &circle()[..samples] {
             let local = *q * rad;
             let k = (local - gradient_center).length() / max_len;
             let (col, alpha) = stops.windows(2).find(|s| k <= s[1].0).map_or(
@@ -707,16 +729,10 @@ fn orb_mesh(m: &mut Mesh, l: Layout, s: Scene, snapshot: bool) {
             }
             m.colored_vertex(c + local * radius, color);
         }
-        if j > 0 {
-            let prev = base + ((j - 1) * SEG) as u32;
-            let next = prev + SEG as u32;
-            for i in 0..SEG {
-                let a = i as u32;
-                let b = ((i + 1) % SEG) as u32;
-                m.indices
-                    .extend([prev + a, next + a, next + b, prev + a, next + b, prev + b]);
-            }
+        if let Some(start) = prev {
+            join_rings(m, start, next);
         }
+        prev = Some(next);
     }
     if night && !snapshot {
         for (x, y, size, a) in CRATERS {
@@ -738,6 +754,41 @@ fn orb_mesh(m: &mut Mesh, l: Layout, s: Scene, snapshot: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radial_keeps_every_sector_and_uses_a_single_center() {
+        let c = pos2(4., 8.);
+        let mut m = Mesh::default();
+        m.colored_vertex(Pos2::ZERO, CLEAR);
+        radial(
+            &mut m,
+            c,
+            vec2(30., 20.),
+            &[(0., Color32::WHITE), (0.5, Color32::GRAY), (1., CLEAR)],
+        );
+        assert_eq!(m.vertices.len(), 2 + 2 * SEG);
+        assert_eq!(m.indices.len(), 9 * SEG);
+        assert_eq!(m.vertices[1].pos, c);
+        for i in 0..SEG {
+            let a = 2 + i as u32;
+            let b = 2 + ((i + 1) % SEG) as u32;
+            assert_eq!(&m.indices[i * 3..][..3], &[1, a, b]);
+            let edge = SEG * 3 + i * 6;
+            let (x, y) = (a + SEG as u32, b + SEG as u32);
+            assert_eq!(&m.indices[edge..][..6], &[a, x, y, a, y, b]);
+        }
+        let mut hollow = Mesh::default();
+        radial(
+            &mut hollow,
+            c,
+            Vec2::splat(40.),
+            &[(0.25, Color32::WHITE), (1., CLEAR)],
+        );
+        assert_eq!(hollow.vertices.len(), 2 * SEG);
+        assert_eq!(hollow.indices.len(), 6 * SEG);
+        assert!(hollow.vertices.iter().all(|v| v.pos != c));
+        assert!(m.is_valid() && hollow.is_valid());
+    }
+
     #[test]
     fn geometry_in_client_points() {
         let r = Rect::from_min_size(pos2(17., 23.), vec2(1040., 740.));

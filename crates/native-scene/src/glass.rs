@@ -320,6 +320,10 @@ impl GlassBackdrop {
                             glow::TEXTURE_MAG_FILTER,
                             glow::LINEAR as i32,
                         );
+                        // The fragment shader clamps every tap to LOD 5. Do not
+                        // generate the unobservable smaller images after every
+                        // framebuffer copy. Keep all 25 trilinear samples.
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 5);
                         for param in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
                             gl.tex_parameter_i32(
                                 glow::TEXTURE_2D,
