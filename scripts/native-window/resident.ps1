@@ -2,6 +2,29 @@
 if($Mode -ne 'Bench' -or !$si.RedirectStandardInput){throw 'Expected a resident test build and an isolated profile'}
 $commandSequence=[ref]0
 
+# A ready file is published by rename. A Windows sharing lock can briefly
+# outlive that rename. Only retry reading the same ID, within the original
+# deadline. Never resend a command or retry a parsing / validation failure.
+function Read-ResidentReply([string]$File,[int]$Id,[Diagnostics.Stopwatch]$Timeout){
+    $attempt=0
+    while($true){
+        if($p.HasExited -or $Timeout.ElapsedMilliseconds -gt 6500){
+            throw "No readable response for resident command $Id"
+        }
+        if([IO.File]::Exists($File)){
+            try{return [IO.File]::ReadAllText($File)}
+            catch [IO.IOException] {
+                $code=$_.Exception.GetBaseException().HResult -band 65535
+                if($code -notin 32,33){throw}
+                if(++$attempt -eq 1){
+                    Write-LakeTrace 'reply-sharing' @{id=$Id;code=$code;waitMs=$Timeout.ElapsedMilliseconds}
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 10
+    }
+}
+
 function Send-ResidentCommand([hashtable]$Fields=@{}){
     Assert-LakeHandle
     $commandSequence.Value+=1
@@ -11,11 +34,7 @@ function Send-ResidentCommand([hashtable]$Fields=@{}){
     $p.StandardInput.Flush()
     $file=Join-Path $profileRoot "$id.json"
     $timeout=[Diagnostics.Stopwatch]::StartNew()
-    while(![IO.File]::Exists($file)){
-        if($p.HasExited -or $timeout.ElapsedMilliseconds -gt 6500){throw "No response for resident command $id"}
-        Start-Sleep -Milliseconds 10
-    }
-    $ack=[IO.File]::ReadAllText($file) | ConvertFrom-Json -Depth 20
+    $ack=Read-ResidentReply $file $id $timeout | ConvertFrom-Json -Depth 20
     if($ack.id -ne $id -or $ack.error){throw "Resident command $id failed $($ack.error)"}
     if($ack.live.web -or $ack.live.device){throw 'Unexpected device or web server'}
     return $ack
