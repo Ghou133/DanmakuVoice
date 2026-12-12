@@ -42,7 +42,7 @@ SUITES = {
 # phase. A single such pair only supports a claim for that exact phase.
 SUITES.update({scene: [scene] for scene in SUITES["Full"]})
 
-MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "handles",
+MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "dxgi_local", "dxgi_nonlocal", "handles",
             "feed", "projections", "logic", "root", "child", "restore", "root_draw95",
             "child_draw95", "root_p50", "root_p95", "root_p99", "child_p50",
             "child_p95", "child_p99", "first", "first95", "first99", "jitter95", "peak"]

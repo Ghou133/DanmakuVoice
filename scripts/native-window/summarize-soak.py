@@ -149,6 +149,8 @@ def report(base, pilot=False):
             messages += len(indices)
             latencies = [(v[2] - v[1]) / 1000 for v in samples["pcm"]]
             data.update(metrics.perf(rows[name]))
+            if plan:
+                data.update(metrics.process_video_memory(after.get("video"), rows[name], plan["pid"]) or {})
             _, state, display = name.split("-")
             overlay = display == "on"
             require(before["live"]["overlay"] == after["live"]["overlay"] == overlay
@@ -182,6 +184,9 @@ def report(base, pilot=False):
                          end_commit=data["commit"] / 2 ** 20, end_handles=data["handles"],
                          end_threads=data.get("threads"))
             now = ev.reply(run, data["id"])
+            entry.update(dxgi_local=None, dxgi_nonlocal=None)
+            if plan:
+                entry.update(metrics.process_video_memory(now.get("video"), relevant, plan["pid"]) or {})
             history = now["live"]["history"]
             require(entry["messages"] == history["messages"] and data["total"] == messages
                     and history["room_id"] == data["room"] and data["windows"]["main"]["foreground"]
@@ -202,7 +207,7 @@ def report(base, pilot=False):
                     require(full and full["total"] == messages and full["room"] != entry["room"],
                             f"{name}: incomplete room turnover")
                     delta = dict(total=messages, interval=full["messages"])
-                    for k in ["ws", "commit", "gpu", "dedicated", "shared", "handles",
+                    for k in ["ws", "commit", "gpu", "dedicated", "shared", "dxgi_local", "dxgi_nonlocal", "handles",
                               "end_commit", "end_handles", "end_threads"]:
                         delta[k] = {"full_minus_prior_clean": diff(full[k], clean[k]),
                                     "clean_minus_full": diff(entry[k], full[k]),
@@ -219,7 +224,7 @@ def report(base, pilot=False):
                 "Insufficient uninterrupted load")
     clean_rows = [c for c in result["checkpoints"] if not c["messages"]]
     result["clean_trend"] = {}
-    for k in ("ws", "commit", "dedicated", "shared", "handles", "end_commit", "end_handles", "end_threads"):
+    for k in ("ws", "commit", "dedicated", "shared", "dxgi_local", "dxgi_nonlocal", "handles", "end_commit", "end_handles", "end_threads"):
         levels = [c[k] for c in clean_rows]
         if None not in levels:
             result["clean_trend"][k] = dict(

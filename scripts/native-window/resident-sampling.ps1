@@ -235,7 +235,11 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
     $p.Refresh()
     $cpuDiff=$p.TotalProcessorTime.TotalSeconds-$cpu
     $elapsed=$clock.Elapsed.TotalSeconds
-    $after=Send-ResidentCommand @{dump=$true}
+    $fields=@{dump=$true}
+    # New resident builds can query process-local DXGI usage. Keep this
+    # outside the measured interval and compatible with earlier probes.
+    if($before.can_query_video){$fields.video_report=$true}
+    $after=Send-ResidentCommand $fields
     $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
     $summary=[ordered]@{name=$name;before=$before.id;after=$after.id;seconds=$elapsed;rootCpu=100*$cpuDiff/$elapsed;expected=$expected;feed=($after.live.feed_wakes-$before.live.feed_wakes);logic=$after.samples.logic;projections=$after.samples.projections;root=$after.samples.root.Count;child=$after.samples.child.Count;pcm=$after.samples.pcm.Count;peak=$after.samples.peak_pending}
     Write-LakeTrace 'phase' $summary

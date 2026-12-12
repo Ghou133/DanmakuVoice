@@ -40,7 +40,9 @@ $testFolder=$PSScriptRoot
         $phase="$Mark-$Count"
         Set-ResidentPhase $phase
         Start-Sleep -Seconds $rest
-        $now=Send-ResidentCommand
+        # A second, process-local reading at the end of each rest period.
+        Set-ResidentPhase 'between'
+        $now=Send-ResidentCommand @{video_report=$true}
         $s=Get-ResidentState
         if(!$s.main.foreground -or $s.overlay -or $now.live.history.messages -ne $Count -or
            $now.pending -or $now.playing -or $now.busy -or $now.old_open -or $now.live.overlay -or
@@ -93,7 +95,7 @@ $testFolder=$PSScriptRoot
                 $p.Refresh()
                 $consumed=$p.TotalProcessorTime.TotalSeconds-$cpu
                 $elapsed=$clock.Elapsed.TotalSeconds
-                $after=Send-ResidentCommand @{dump=$true}
+                $after=Send-ResidentCommand @{dump=$true;video_report=$true}
                 $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
                 $wrong=@($states|Where-Object {!$_.peer -or $_.main.foreground -or $_.main.iconic -ne ($state -eq 'min') -or
                     $_.main.visible -eq ($state -eq 'tray') -or [bool]$_.overlay -ne $on -or

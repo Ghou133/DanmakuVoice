@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -82,6 +83,31 @@ def perf(rows):
     return result
 
 
+def process_video_memory(video, samples, pid):
+    """An independent endpoint, never summed across mirror adapters."""
+    keys = set()
+    pattern = rf"pid_{pid}_luid_0x([0-9a-f]+)_0x([0-9a-f]+)_phys_(\d+)"
+    for row in samples:
+        for counter in row.get("gpu") or []:
+            if counter["counter"] != "dedicated usage":
+                continue
+            found = re.fullmatch(pattern, counter.get("instance", ""), flags=re.I)
+            if found:
+                hi, lo, node = found.groups()
+                keys.add((int(hi, 16), int(lo, 16), int(node)))
+    if len(keys) != 1 or not video or "error" in video:
+        return None
+    rows = [v for v in video["adapters"]
+            if (v["luid"][0] & 0xffffffff, v["luid"][1], v["node"]) in keys]
+    if len(rows) != 1:
+        return None
+    result = rows[0]
+    if any(type(result[k]) is not int or result[k] < 0 for k in ("local", "nonlocal")):
+        raise ValueError("Invalid process-local video memory usage")
+    return dict(dxgi_local=result["local"]/2**20, dxgi_nonlocal=result["nonlocal"]/2**20,
+                dxgi_luid=result["luid"], dxgi_node=result["node"])
+
+
 def analyze(run):
     trace = list(records(run / "actions.jsonl"))
     begun = {a["details"]["name"]: a["details"] for a in trace if a["kind"] == "begin"}
@@ -118,6 +144,8 @@ def analyze(run):
         result["restore"] = restored.get(name, {}).get("firstDrawMs")
         before, after = (read(run / "resident" / (str(result[k]) + ".json"))
                          for k in ("before", "after"))
+        if after.get("video"):
+            result.update(process_video_memory(after.get("video"), by[name], start["state"]["main"]["pid"]) or {})
         samples = after["samples"]
         result["unchanged"] = samples.get("unchanged")
         result["pcm_samples"] = sum(p[4] for p in samples["pcm"])

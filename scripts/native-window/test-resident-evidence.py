@@ -60,6 +60,26 @@ class ResidentChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             ev.coverage(metrics.perf(rows), 72, 1)
 
+    def test_video_memory_needs_unique_matching_process_adapter_and_node(self):
+        single = {"luid": [-1, 16], "node": 0, "local": 20 << 20, "nonlocal": 10 << 20}
+        other = dict(single, luid=[0, 17])
+        video = dict(adapters=[single, other])
+        counter = dict(counter="dedicated usage",
+                       instance="pid_32_luid_0xffffffff_0x00000010_phys_0", value=42)
+        rows = [dict(gpu=[counter])]
+        read = metrics.process_video_memory
+        self.assertEqual(read(video, rows, 32), dict(
+            dxgi_local=20., dxgi_nonlocal=10., dxgi_luid=[-1, 16], dxgi_node=0))
+        self.assertIsNone(read(video, rows, 3))
+        self.assertIsNone(read(video, [], 32))
+        self.assertIsNone(read(dict(error="DXGI"), rows, 32))
+        self.assertIsNone(read(dict(adapters=[dict(single, node=1)]), rows, 32))
+        self.assertIsNone(read(dict(adapters=[single, single]), rows, 32))
+        self.assertIsNone(read(video, [dict(gpu=[counter, dict(
+            counter, instance="pid_32_luid_0x00000000_0x00000011_phys_0")])], 32))
+        with self.assertRaises(ValueError):
+            read(dict(adapters=[dict(single, local=-1)]), rows, 32)
+
     def test_display_clock_is_independent_of_client_dimensions(self):
         trace = [{"displayMode": [3024, 1900, 120]}] * 3
         self.assertEqual(ev.display_mode(trace), "3024x1900@120")

@@ -13,6 +13,8 @@ UNITS = {
     "gpu": "busiest PDH engine percentage per sample after summing matching process engines",
     "dedicated": "dedicated GPU memory MiB",
     "shared": "shared GPU memory MiB",
+    "dxgi_local": "root process DXGI local CurrentUsage MiB after measurement, one matched adapter/node",
+    "dxgi_nonlocal": "root process DXGI non-local CurrentUsage MiB after measurement, one matched adapter/node",
     "callbacks": "UI callback times in ms, not presentation or scanout",
 }
 

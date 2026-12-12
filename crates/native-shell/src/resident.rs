@@ -2,6 +2,8 @@
 //! The driver operates the real controls. The asynchronous room peer, PCM
 //! sink and timing samples do not ship with the normal executable.
 pub(crate) mod chat_peer;
+#[cfg(windows)]
+mod video_memory;
 use crate::bridge::{Bridge, Cleanup};
 use danmakuvoice::{
     LiveEvent, NativeRoomFrame, OfflinePreview,
@@ -325,6 +327,8 @@ struct Command {
     owner_live: Option<bool>,
     owner_report: bool,
     audio_report: bool,
+    #[cfg(windows)]
+    video_report: bool,
     reset: bool,
     dump: bool,
     // Relative milliseconds, burst size, PCM duration in milliseconds.
@@ -505,6 +509,13 @@ fn drive(
         let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"ui":ui_read,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
         if cmd.dump {
             result["samples"] = json!(counters);
+        }
+        #[cfg(windows)]
+        {
+            result["can_query_video"] = json!(true);
+            if cmd.video_report {
+                result["video"] = video_memory::read();
+            }
         }
         if cmd.audio_report {
             result["nonzero_samples"] = json!(PREVIEW_SAMPLES.load(Ordering::Relaxed));
