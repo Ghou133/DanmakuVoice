@@ -25,6 +25,7 @@ TARGET = "x86_64-pc-windows-msvc"
 FONTS = "crates/desktop/ui/fonts/"
 STEMS = ("DanmakuVoiceSerifSC-Medium", "InstrumentSerif-Regular", "InstrumentSerif-Italic")
 MARKERS = (
+    b"DV_QA_BACKUP_RESIDENT_ROOT_V1",
     b"--qa-resident", b"--qa-controller-receive", b"--qa-controller-login", b"--qa-core-flow",
     b"--synthetic-feed", b"--voice-editor-fixture", b"--overlay-preview-fixture",
     b"--scene-time-ms", b"--fixture-seconds", b"danmakuvoice-native-login-trial-",

@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+const BACKUP_FILTER: &str = "JSON (*.json)\0*.json\0\0";
+
 pub fn choose_reference(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
     choose_path(
         frame,
@@ -15,7 +17,7 @@ pub fn choose(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
 }
 
 pub fn choose_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
-    choose_path(frame, "JSON (*.json)\0*.json\0\0")
+    choose_path(frame, BACKUP_FILTER)
 }
 
 fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, String> {
@@ -23,7 +25,41 @@ fn choose_path(frame: &eframe::Frame, filter: &str) -> Result<Option<PathBuf>, S
 }
 
 pub fn save_backup(frame: &eframe::Frame) -> Result<Option<PathBuf>, String> {
-    file_dialog(frame, "JSON (*.json)\0*.json\0\0", true)
+    file_dialog(frame, BACKUP_FILTER, true)
+}
+
+/// Simulate only the picker result for a fresh --qa-resident process. The
+/// caller cannot choose a filename or redirect it away from that process's
+/// isolated, newly seeded profile. Any invalid opt-in fails without a dialog.
+#[cfg(all(windows, feature = "qa-resident"))]
+fn resident_backup_path() -> Result<Option<PathBuf>, String> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--qa-resident")) {
+        return Ok(None);
+    }
+    let Some(opt_in) = std::env::var_os("DV_QA_BACKUP_RESIDENT_ROOT_V1") else {
+        return Ok(None);
+    };
+    let invalid = "无效的隔离备份测试路径";
+    let root = PathBuf::from(args.next().ok_or(invalid)?);
+    if args.next().is_some() || !root.is_absolute() || root.as_os_str() != opt_in.as_os_str() {
+        return Err(invalid.into());
+    }
+    let dir = root.symlink_metadata().map_err(|_| invalid)?;
+    if !dir.is_dir() || dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid.into());
+    }
+    let file = root.join("qa-backup-roundtrip.json");
+    match file.symlink_metadata() {
+        Ok(meta)
+            if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(invalid.into()),
+    }
+    Ok(Some(file))
 }
 
 fn file_dialog(frame: &eframe::Frame, filter: &str, save: bool) -> Result<Option<PathBuf>, String> {
@@ -31,10 +67,16 @@ fn file_dialog(frame: &eframe::Frame, filter: &str, save: bool) -> Result<Option
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::Controls::Dialogs::{
-            CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER,
-            OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_DONTADDTORECENT,
+            OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+            OPENFILENAMEW,
         };
 
+        let backup = filter == BACKUP_FILTER;
+        #[cfg(feature = "qa-resident")]
+        if backup && let Some(path) = resident_backup_path()? {
+            return Ok(Some(path));
+        }
         let handle = frame
             .window_handle()
             .map_err(|_| "找不到文件选择器的父窗口")?;
@@ -65,6 +107,7 @@ fn file_dialog(frame: &eframe::Frame, filter: &str, save: bool) -> Result<Option
                     std::ptr::null()
                 },
                 Flags: OFN_EXPLORER
+                    | if backup { OFN_DONTADDTORECENT } else { 0 }
                     | if save { 0 } else { OFN_FILEMUSTEXIST }
                     | OFN_PATHMUSTEXIST
                     | OFN_NOCHANGEDIR
