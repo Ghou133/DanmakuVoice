@@ -147,12 +147,12 @@ impl OverlayView {
                 return;
             }
             #[cfg(all(windows, not(test)))]
-            if !capture_window::present(&ctx, &source) {
+            let Some(hwnd) = capture_window::present(&ctx) else {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("native-output-error"), true));
                 source.set_open(false);
                 ctx.request_repaint_of(ViewportId::ROOT);
                 return;
-            }
+            };
             let Some((mut settings, replay)) = source.shared_frame() else {
                 // The worker may have closed between scheduling and painting.
                 ctx.request_repaint_of(ViewportId::ROOT);
@@ -170,6 +170,7 @@ impl OverlayView {
             paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
             #[cfg(all(windows, not(test)))]
             {
+                super::layered::finish(ui, hwnd, source.clone());
                 // paint_artwork schedules the nearest actual animation,
                 // expiry or minute boundary. Mirror it for a busy sibling.
                 let minute = (60000 - wall_ms.rem_euclid(60000)) as u64;

@@ -39,6 +39,9 @@ Add-WindowCase 'clear-offline' 'general' @('-Mode','Offline') 'Offline'
 foreach($mode in 'Direct','Account','Offline','Temporary'){
     Add-WindowCase "overlay-$mode" 'overlay' @('-Mode',$mode,'-Probe',$probePath) $mode
 }
+Add-WindowCase 'add-window' 'add-window' @('-Probe',$probePath)
+Add-WindowCase 'add-window-small' 'add-window' @('-Narrow','-Probe',$probePath)
+Add-WindowCase 'overlay-motion' 'overlay-motion' @('-Probe',$probePath)
 foreach($lang in 'zh','en'){
     foreach($theme in 'night','mist'){
         foreach($width in 1040,780){

@@ -193,6 +193,7 @@ unsafe extern "system" fn keep_outside(
                 );
             }
             WM_NCDESTROY => {
+                super::super::layered::release(hwnd);
                 RemoveWindowSubclass(hwnd, Some(keep_outside), id);
                 // Let the capture HWND finish destruction before its owner.
                 PostMessageW(data as HWND, WM_CLOSE, 0, 0);
@@ -203,17 +204,18 @@ unsafe extern "system" fn keep_outside(
     }
 }
 
-pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> bool {
-    if ctx.data_mut(|d| {
+pub(super) fn present(ctx: &Context) -> Option<isize> {
+    if let Some(hwnd) = ctx.data_mut(|d| {
         if let Some(mut surface) = d.get_temp::<Surface>(key()) {
             surface.by = None;
+            let hwnd = surface.hwnd;
             d.insert_temp(key(), surface);
-            true
+            Some(hwnd)
         } else {
-            false
+            None
         }
     }) {
-        return true;
+        return Some(hwnd);
     }
     let mut hwnd: HWND = null_mut();
     // Both windows and the subclass live on this one UI thread. No foreign
@@ -221,7 +223,7 @@ pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> boo
     unsafe {
         EnumThreadWindows(GetCurrentThreadId(), Some(find), (&raw mut hwnd) as isize);
         if hwnd.is_null() {
-            return false;
+            return None;
         }
         let owner = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -238,11 +240,11 @@ pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> boo
             null(),
         );
         if owner.is_null() {
-            return false;
+            return None;
         }
         if SetWindowSubclass(hwnd, Some(keep_outside), 1, owner as usize) == 0 {
             DestroyWindow(owner);
-            return false;
+            return None;
         }
         // GW_OWNER alone on winit's default overlapped style still makes
         // GetAncestor(GA_ROOTOWNER) return the surface itself. A real owned
@@ -255,13 +257,8 @@ pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> boo
         if GetWindow(hwnd, GW_OWNER) != owner
             || GetAncestor(hwnd, GA_ROOTOWNER) != owner
             || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 != style
-            // Explicitly enable DWM redirection before the first show.
-            // Without this an off-desktop GL client can be blank in WGC
-            // until some other utility calls PrintWindow. Full opacity
-            // retains the surface's own per-pixel alpha.
-            || SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0
         {
-            return false;
+            return None;
         }
         let (x, y) = outside();
         if SetWindowPos(
@@ -274,18 +271,7 @@ pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> boo
             SWP_NOZORDER | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         ) == 0
         {
-            return false;
-        }
-        // The selector belongs to this exact, visible top-level HWND. No
-        // window search in other processes and no class-name guess in OBS.
-        let mut buf = [0u16; 256];
-        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if n > 0
-            && IsWindowVisible(hwnd) != 0
-            && IsIconic(hwnd) == 0
-            && let Ok(class) = String::from_utf16(&buf[..n as usize])
-        {
-            source.window_ready(&class);
+            return None;
         }
     }
     ctx.data_mut(|d| {
@@ -298,5 +284,5 @@ pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> boo
             },
         )
     });
-    true
+    Some(hwnd as isize)
 }

@@ -1,6 +1,8 @@
 use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
 mod details;
+#[cfg(all(windows, not(test)))]
+mod layered;
 mod native_window;
 pub(crate) use native_window::wake_output;
 mod overview;
