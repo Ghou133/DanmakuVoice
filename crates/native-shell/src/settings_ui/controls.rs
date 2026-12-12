@@ -239,6 +239,62 @@ mod tests {
     use egui::{Context, Event, Key, Modifiers, PointerButton, RawInput, pos2};
 
     #[test]
+    fn switch_glide_stays_inside_the_track_and_respects_reduced_motion() {
+        for reduced in [false, true] {
+            let ctx = Context::default();
+            let frame = |n, value| {
+                let mut on = value;
+                let mut full = ctx.run_ui(
+                    RawInput {
+                        time: Some(f64::from(n) * 0.01),
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(270., 300.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::super::apply(ui);
+                        ui.style_mut().animation_time = if reduced { 0. } else { 0.16 };
+                        toggle(ui, &mut on, "Speech", 240.);
+                    },
+                );
+                full.textures_delta.clear();
+                let rect = |height| {
+                    full.shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Rect(r) if r.rect.height() == height => Some(r.rect),
+                            _ => None,
+                        })
+                        .expect("visible switch")
+                };
+                let (track, thumb) = (rect(19.), rect(13.));
+                assert!(track.shrink(2.95).contains_rect(thumb));
+                (thumb.center().x - track.center().x, thumb.width())
+            };
+            let resting = frame(0, false);
+            assert!(resting.0 < 0.);
+            let mut previous = resting.0;
+            let mut interpolated = false;
+            for n in 1..=25 {
+                let (x, width) = frame(n, true);
+                assert!(x >= previous);
+                previous = x;
+                interpolated |= x.abs() < -resting.0 && width > resting.1;
+                if reduced {
+                    assert_eq!((x, width), (-resting.0, resting.1));
+                }
+            }
+            assert_eq!(interpolated, !reduced);
+            assert_eq!(frame(26, true), (-resting.0, resting.1));
+            for n in 27..=52 {
+                let x = frame(n, false).0;
+                assert!(x <= previous);
+                previous = x;
+            }
+            assert_eq!(frame(53, false), resting);
+        }
+    }
+
+    #[test]
     fn check_and_toggle_keep_keyboard_and_both_edges_clickable_in_narrow_drawer() {
         for toggle_mode in [false, true] {
             let ctx = Context::default();

@@ -274,16 +274,54 @@ pub fn chevron(p: &Painter, c: Pos2, ink: Color32) {
 pub fn switch_track(ui: &Ui, response: &Response, center: Pos2, on: bool) {
     let ink = Ink::new(ui);
     let painter = ui.painter();
-    let t =
-        ui.ctx()
-            .animate_bool_with_time(response.id.with("track"), on, ui.style().animation_time);
+    let track = Rect::from_center_size(center, vec2(34., 19.));
+    if !painter.clip_rect().intersects(track) {
+        return;
+    }
+    let time = ui.style().animation_time;
+    let phase = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("track"), on, time);
+    let t = phase * phase * (3. - 2. * phase);
+    let held = ui.ctx().animate_bool_with_time(
+        response.id.with("held"),
+        time > 0. && response.is_pointer_button_down_on() && response.enabled(),
+        time.min(0.09),
+    );
     let fill = ink
         .secondary
-        .gamma_multiply(0.23)
+        .gamma_multiply(0.16)
         .lerp_to_gamma(ink.accent, t);
+    let rim = ink.secondary.gamma_multiply(0.42 * (1. - t));
+    painter.rect(
+        track,
+        10.,
+        fill,
+        Stroke::new(1., rim),
+        egui::StrokeKind::Inside,
+    );
     let handle = ink.secondary.lerp_to_gamma(ink.on_accent, t);
-    painter.rect_filled(Rect::from_center_size(center, vec2(34., 19.)), 10., fill);
-    painter.circle_filled(center + vec2(15. * (t - 0.5), 0.), 6.5, handle);
+    // Keep an unbroken three-point inset at either end of the track as
+    // the thumb yields to the pointer. Only interaction moves the light.
+    let stretch = 1.35 * held + 4. * t * (1. - t);
+    let thumb = center + vec2((15. - 2. * stretch) * (t - 0.5), 0.);
+    painter.rect_filled(
+        Rect::from_center_size(thumb, vec2(13. + 2. * stretch, 13.)),
+        7.,
+        handle,
+    );
+    if t > 0.5 {
+        let a = 2. * t - 1.;
+        let c = center - vec2(7.5, 0.);
+        let color = ink.on_accent.gamma_multiply(0.76 * a);
+        let dx = vec2(2. * a, 0.);
+        let dy = vec2(0., 2.85 * a);
+        painter.add(egui::Shape::convex_polygon(
+            vec![c - dy, c + dx, c + dy, c - dx],
+            color,
+            Stroke::NONE,
+        ));
+    }
 }
 
 pub fn switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> Response {
