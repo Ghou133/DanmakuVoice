@@ -9,6 +9,8 @@ param(
     [string[]]$Only
 )
 $ErrorActionPreference='Stop'
+$imageAudit=Join-Path $PSScriptRoot 'image-evidence.ps1'
+. $imageAudit
 $exePath=(Get-Item -LiteralPath $Exe -ErrorAction Stop).FullName
 $lib='danmakuvoice_doubao_auth_window.dll'
 $dll=Join-Path (Split-Path -Parent $exePath) $lib
@@ -62,6 +64,7 @@ $null=New-Item -ItemType Directory -Path $root
 $runInfo=[ordered]@{
     started=[DateTime]::UtcNow;exe=$exePath;sha256=$exeHash;dll=$dllHash
     probe=(Get-FileHash -LiteralPath $probePath).Hash;selected=$selected;totalAvailable=$cases.Count
+    imageAudit=(Get-FileHash -LiteralPath $imageAudit).Hash
     scripts=[ordered]@{}
 }
 foreach($name in $selected){$runInfo.scripts[$name]=(Get-FileHash -LiteralPath $cases[$name].script).Hash}
@@ -75,6 +78,7 @@ foreach($name in $selected){
     $line=[ordered]@{
         name=$name;mode=$case.mode;start=[datetime]::UtcNow;ok=$false
         code=$null;failure=$null;windows=0;clicks=0;pages=0
+        actionsOk=$false;images=0;frames=0;blank=@()
     }
     $cmdArgs=@('-NoLogo','-NoProfile','-NonInteractive','-File',$case.script,
                '-Exe',$exePath,'-OutputDirectory',$folder)+$case.options
@@ -104,6 +108,14 @@ foreach($name in $selected){
             $line.clicks+=@($events|Where-Object kind -eq 'click').Count
             $line.pages+=@($events|Where-Object kind -eq 'page').Count
         }
+        $line.actionsOk=$true
+        foreach($run in $runs){
+            $proof=Get-LakeImageEvidence $run.FullName
+            $line.images+=$proof.images
+            $line.frames+=$proof.frames
+            foreach($blank in $proof.blank){$line.blank+="$($run.Name)/$blank"}
+        }
+        if($line.blank.Count){throw "Blank client capture in $name. See journal.jsonl for all affected frames."}
         $line.ok=$true
     }catch{
         $line.failure=$_.Exception.Message
