@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory)][scriptblock]$Test,
     [ValidateSet('Account','Offline','Direct','Legacy','Temporary','Bench')][string]$Mode='Account',
     [int]$Width=1040, [int]$Height=740,
-    [switch]$Visible, [switch]$Reopen, [string]$Plan,
+    [switch]$Visible, [switch]$Reopen,
     [scriptblock]$Prepare, [switch]$NoUIA
 )
 $ErrorActionPreference='Stop'
@@ -99,7 +99,7 @@ if (!$Reopen) {
 }
 $run=Join-Path $root ('run-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 [void](New-Item -ItemType Directory -Path $run)
-$profileRoot=if($Mode -eq 'Direct'){"$root\app"}else{"$root\profile"}
+$profileRoot=if($Mode -eq 'Direct'){"$root\app"}elseif($Mode -eq 'Bench'){"$run\resident"}else{"$root\profile"}
 $database=if($Mode -eq 'Legacy'){"$profileRoot\danmakuvoice.sqlite3"}else{"$profileRoot\DanmakuVoice-native-internal\danmakuvoice.sqlite3"}
 $si=[Diagnostics.ProcessStartInfo]::new($bin)
 $si.UseShellExecute=$false
@@ -118,7 +118,7 @@ switch($Mode){
     'Offline' { $si.ArgumentList.Add('--local-profile'); $si.ArgumentList.Add($profileRoot) }
     'Legacy'  { $si.ArgumentList.Add('--data-dir'); $si.ArgumentList.Add($profileRoot); $si.ArgumentList.Add('--disable-network') }
     'Temporary' { $si.ArgumentList.Add('--offline-engine'); $si.ArgumentList.Add('--tray') }
-    'Bench' { $si.ArgumentList.Add('--qa-resident'); $si.ArgumentList.Add($Plan); $si.ArgumentList.Add($run) }
+    'Bench' { $si.RedirectStandardInput=$true; $si.ArgumentList.Add('--qa-resident'); $si.ArgumentList.Add($profileRoot) }
 }
 if($Prepare){& $Prepare}
 $watch=[Diagnostics.Stopwatch]::StartNew()

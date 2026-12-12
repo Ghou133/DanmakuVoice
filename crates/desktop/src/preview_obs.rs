@@ -1,5 +1,11 @@
 //! Non-secret OBS settings for the isolated native profile.
 pub use super::broadcast::normalize_obs_settings;
+#[cfg(feature = "qa-audio-output")]
+static FEED_WAKE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "qa-audio-output")]
+pub(super) fn count_overlay_tick() {
+    FEED_WAKE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 use crate::OfflinePreview;
 pub use danmakuvoice_engine::obs::ObsSettings;
 pub use danmakuvoice_engine::obs::{
@@ -48,6 +54,44 @@ pub enum OverlayAction {
 }
 
 impl OfflinePreview {
+    /// Internal measurement builds only. Share the real overlay producer,
+    /// with no browser listener, audio device or network service.
+    #[cfg(feature = "qa-audio-output")]
+    pub fn start_memory_feed(
+        &self,
+        pcm: danmakuvoice_engine::audio::AudioWriter,
+    ) -> Result<tokio::task::JoinHandle<()>, String> {
+        let mut state = self.app.lock()?;
+        if !state.isolated_preview
+            || !state.network_disabled
+            || state.audio.is_some()
+            || state.overlay_server.is_some()
+        {
+            return Err("expected an isolated memory-only profile".into());
+        }
+        state.resident_audio = Some(pcm);
+        let app = self.app.clone();
+        Ok(tokio::spawn(async move { app.run_overlay_feed().await }))
+    }
+
+    #[cfg(feature = "qa-audio-output")]
+    pub fn resident_counters(&self) -> Result<Value, String> {
+        let state = self.app.lock()?;
+        let live = state
+            .live
+            .as_ref()
+            .map(|l| l.snapshot())
+            .unwrap_or_default();
+        Ok(serde_json::json!({
+            "room":live.room_id,"running":live.running,
+            "received":live.received,"enqueued":live.enqueued,"filtered":live.filtered,
+            "errors":live.errors,"no_voice":live.no_voice,"history":state.live_history.stats(),
+            "overlay":state.overlay_hub.native_active(),
+            "web":state.overlay_server.is_some(),"device":state.audio.is_some(),
+            "feed_wakes":FEED_WAKE.load(std::sync::atomic::Ordering::Relaxed),
+        }))
+    }
+
     pub fn native_overlay_source(&self) -> Option<NativeOverlaySource> {
         let state = self.app.lock().ok()?;
         (!state.shutdown.is_cancelled()).then(|| NativeOverlaySource {

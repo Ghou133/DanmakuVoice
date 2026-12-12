@@ -109,6 +109,8 @@ impl OverlayView {
             .with_position(capture_window::origin());
         ctx.show_viewport_deferred(output_id(), viewport, move |ui, class| {
             let ctx = ui.ctx().clone();
+            #[cfg(feature = "qa-resident")]
+            let _frame_sample = crate::resident::Frame::begin(true);
             if class != egui::ViewportClass::Deferred
                 || ctx.input(|i| i.viewport().close_requested())
             {

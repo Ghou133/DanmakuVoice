@@ -214,6 +214,8 @@ async fn forward_room_updates(
         }
 
         let frame = updates.frame();
+        #[cfg(feature = "qa-resident")]
+        crate::resident::projected(&frame);
         let running = frame.running;
         if tx.send(frame).is_err() {
             break;
@@ -501,7 +503,7 @@ impl Bridge {
         )
     }
 
-    #[cfg(all(test, feature = "qa-fixtures"))]
+    #[cfg(any(all(test, feature = "qa-fixtures"), feature = "qa-resident"))]
     pub(crate) fn memory_worker(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,

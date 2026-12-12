@@ -58,6 +58,8 @@ mod pacing;
 mod panel_motion;
 mod readings;
 mod reference_edit;
+#[cfg(feature = "qa-resident")]
+mod resident;
 mod rule_toggles;
 mod settings;
 mod settings_ui;
@@ -98,6 +100,8 @@ enum ProfileHome {
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "qa-resident")]
+    resident: Option<PathBuf>,
     day: bool,
     deep: bool,
     smoke: bool,
@@ -134,6 +138,22 @@ impl Options {
 
     fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut args = args.peekable();
+        #[cfg(feature = "qa-resident")]
+        if args.peek().and_then(|s| s.to_str()) == Some("--qa-resident") {
+            args.next();
+            let path = PathBuf::from(args.next().ok_or("new absolute QA directory required")?);
+            if args.next().is_some() || !path.is_absolute() || path.exists() {
+                return Err("use --qa-resident alone with a new absolute directory".into());
+            }
+            return Ok(Self {
+                engine: true,
+                tray: true,
+                account_profile: true,
+                local_profile: Some(ProfileHome::Directory(path.clone())),
+                resident: Some(path),
+                ..Default::default()
+            });
+        }
         // Each separate native trial has exactly one accepted argv token.
         // Check the tokens, not their final values: ignored theme flags and a
         // repeated opt-in must not silently become part of the login launcher.
@@ -999,6 +1019,8 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "qa-resident")]
+        resident::wake();
         // logic can run even when the main window has no visible ui pass.
         if !self.exit_authorized
             && let Some(bridge) = &self.bridge
@@ -1115,6 +1137,8 @@ impl eframe::App for App {
         if ctx.content_rect().height() <= 40. {
             return;
         }
+        #[cfg(feature = "qa-resident")]
+        let _frame_sample = resident::Frame::begin(false);
         self.motion.apply_to_widgets(&ctx, self.reduced);
         if self.exit_authorized {
             return;
@@ -3472,7 +3496,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || options.settings
                 || options.voice_editor_fixture
                 || options.overlay_preview_fixture;
+            #[cfg(feature = "qa-resident")]
+            let measured = options
+                .resident
+                .as_ref()
+                .map(|dir| resident::open(&cc.egui_ctx, thread_cleanup.clone(), dir))
+                .transpose()?;
             let bridge = options.engine.then(|| {
+                #[cfg(feature = "qa-resident")]
+                if let Some(bridge) = measured {
+                    return bridge;
+                }
                 if let Some(home) = options.local_profile.clone() {
                     let parent = match home {
                         ProfileHome::UserLocal => None,

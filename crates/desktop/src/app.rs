@@ -288,6 +288,8 @@ struct Controller {
     audition_starting: bool,
     scheduler: Option<SchedulerHandle>,
     audio: Option<AudioOutput>,
+    #[cfg(feature = "qa-audio-output")]
+    resident_audio: Option<audio::AudioWriter>,
     resume_live_after_default_device_change: bool,
     default_device_resume_epoch: u64,
     explicit_stop_epoch: u64,
@@ -500,6 +502,8 @@ impl Application {
             audition_starting: false,
             scheduler: None,
             audio: None,
+            #[cfg(feature = "qa-audio-output")]
+            resident_audio: None,
             resume_live_after_default_device_change: false,
             default_device_resume_epoch: 0,
             explicit_stop_epoch: 0,
@@ -917,6 +921,8 @@ impl Application {
     }
 
     pub(crate) fn overlay_tick(&self, cursor: &mut OverlayCursor) -> Result<(), String> {
+        #[cfg(feature = "qa-audio-output")]
+        preview_obs::count_overlay_tick();
         let (
             hub,
             settings,
@@ -940,7 +946,12 @@ impl Application {
                     .scheduler
                     .as_ref()
                     .and_then(|scheduler| scheduler.state().borrow().current.clone()),
-                state.audio.as_ref().map(|audio| audio.writer.clone()),
+                {
+                    let output = state.audio.as_ref().map(|audio| audio.writer.clone());
+                    #[cfg(feature = "qa-audio-output")]
+                    let output = output.or_else(|| state.resident_audio.clone());
+                    output
+                },
                 state.prefs.tts_enabled,
                 state.connecting,
                 state.overlay_hub.replay_boundary(),

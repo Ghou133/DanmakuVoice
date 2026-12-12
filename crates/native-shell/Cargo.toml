@@ -8,6 +8,7 @@ publish = false
 description = "Isolated native desktop candidate (no account or production data access)"
 
 [dependencies]
+async-trait = { version = "0.1", optional = true }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 serde.workspace = true
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
@@ -29,6 +30,7 @@ windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite", "Win32_G
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Time", "Win32_System_Threading"] }
 
 [features]
+qa-resident = ["qa-fixtures", "dep:async-trait"]
 qa-fixtures = ["dep:danmakuvoice-engine", "danmakuvoice-engine/qa-fixtures", "danmakuvoice/qa-native-login", "danmakuvoice/qa-broadcast", "danmakuvoice/qa-native-chat", "danmakuvoice/qa-audio-output", "danmakuvoice/qa-viewer-history"]
 native-login-trial = ["danmakuvoice/native-login-trial"]
 native-receive-trial = ["native-login-trial", "danmakuvoice/native-receive-trial"]
