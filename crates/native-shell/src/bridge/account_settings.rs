@@ -235,6 +235,12 @@ impl Bridge {
         ui.separator();
         ui.add_space(if compact { 4. } else { 14. });
         let number = view.onboarding.room_number();
+        // Show the previous number only once the new text differs. It must
+        // remain visible on refusal, without duplicating a selected value.
+        let show_original = self
+            .room_edit
+            .as_ref()
+            .is_some_and(|edit| !edit.submitted && edit.number() != edit.original);
         // A blank profile has a single invitation to choose a room. Show the
         // status line once there is an actual room, an edit or a pending join.
         if number.is_some() || editing || self.room.is_some() || self.room_cancel.is_some() {
@@ -245,24 +251,33 @@ impl Bridge {
                         .color(ink.secondary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.room_cancel.is_some() {
-                        ui.colored_label(ink.accent, tr("正在连接直播间", "Connecting"));
+                    let (text, color) = if self.room_cancel.is_some() {
+                        (tr("正在连接直播间", "Connecting").to_owned(), ink.accent)
                     } else if let Some(room) = &self.room {
-                        ui.colored_label(
+                        let state = crate::room_status(room, english);
+                        let text = match number {
+                            Some(n) if show_original => format!("{n}  ·  {state}"),
+                            _ => state.to_owned(),
+                        };
+                        (
+                            text,
                             if room.status == "connected" {
                                 ink.live
                             } else {
                                 ink.rose
                             },
-                            crate::room_status(room, english),
-                        );
+                        )
                     } else {
-                        ui.label(
-                            RichText::new(tr("未连接", "Disconnected"))
-                                .size(12.5)
-                                .color(ink.quiet),
-                        );
-                    }
+                        let state = tr("未连接", "Disconnected");
+                        let text = match number {
+                            Some(n) if show_original => {
+                                format!("{} {n}  ·  {state}", tr("已存", "Saved"))
+                            }
+                            _ => state.to_owned(),
+                        };
+                        (text, ink.quiet)
+                    };
+                    ui.label(RichText::new(text).size(12.5).color(color));
                 });
             });
         }
@@ -313,18 +328,6 @@ impl Bridge {
                     },
                 ),
             );
-            if let Some(error) = &self.error {
-                let message = match error.as_str() {
-                    "保存直播间号失败" => {
-                        tr("保存直播间号失败", "Couldn’t save the room number")
-                    }
-                    "无法核验直播间号" => {
-                        tr("无法核验直播间号", "Couldn’t verify the room number")
-                    }
-                    other => other,
-                };
-                ui.colored_label(ui.visuals().error_fg_color, message);
-            }
             let opening = std::mem::take(&mut edit.focus);
             if opening {
                 input.request_focus();
@@ -337,39 +340,9 @@ impl Bridge {
                 crate::settings_ui::select_number(&input, &edit.value);
             }
             let valid = number.is_some_and(|n| Some(n) != edit.original);
-            if !busy && !edit.value.trim().is_empty() && edit.number().is_none() {
-                ui.colored_label(
-                    ink.rose,
-                    tr(
-                        "请填写有效的数字房间号",
-                        "Enter a valid numeric room number.",
-                    ),
-                );
-            } else if let Some(n) = edit.original {
-                let current = if edit.session.is_some() {
-                    tr("当前接收", "Receiving")
-                } else {
-                    tr("已保存", "Saved")
-                };
-                ui.weak(format!("{current} · {n}"));
-            }
-            if valid {
-                ui.label(
-                    RichText::new(if edit.session.is_some() {
-                        tr(
-                            "返回设置也会切换，取消可留在原房间。",
-                            "Back also switches rooms. Cancel to stay here.",
-                        )
-                    } else {
-                        tr(
-                            "返回设置也会保存，取消可放弃修改。",
-                            "Back also saves. Cancel to discard changes.",
-                        )
-                    })
-                    .size(12.5)
-                    .color(ink.secondary),
-                );
-            }
+            // Keep the actions in place while the draft changes or a retry
+            // fails. The existing room and connection stay above the editor.
+            ui.add_space(9.);
             let (cancel, submit) = ui
                 .horizontal(|ui| {
                     let label = if edit.session.is_some() {
@@ -380,10 +353,48 @@ impl Bridge {
                     let submit = ui
                         .add_enabled(valid && !busy && !self.pending, ink.primary(label))
                         .clicked();
-                    let cancel = ui.button(tr("取消", "Cancel")).clicked();
+                    let cancel = ui
+                        .add(
+                            Button::new(tr("取消", "Cancel"))
+                                .min_size(egui::vec2(72., 34.))
+                                .corner_radius(17.),
+                        )
+                        .clicked();
+                    if valid && !busy {
+                        let hint = if self.error.is_some() {
+                            tr("返回时会重试", "Back retries")
+                        } else if edit.session.is_some() {
+                            tr("返回也会切换", "Back switches too")
+                        } else {
+                            tr("返回也会保存", "Back also saves")
+                        };
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(hint).size(12.5).color(ink.secondary));
+                        });
+                    }
                     (cancel, submit)
                 })
                 .inner;
+            if !busy && !edit.value.trim().is_empty() && number.is_none() {
+                ui.colored_label(
+                    ink.rose,
+                    tr(
+                        "请填写有效的数字房间号",
+                        "Enter a valid numeric room number.",
+                    ),
+                );
+            } else if let Some(error) = &self.error {
+                let message = match error.as_str() {
+                    "保存直播间号失败" => {
+                        tr("保存直播间号失败", "Couldn’t save the room number")
+                    }
+                    "无法核验直播间号" => {
+                        tr("无法核验直播间号", "Couldn’t verify the room number")
+                    }
+                    other => other,
+                };
+                ui.colored_label(ink.rose, message);
+            }
             if cancel || (!busy && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                 self.room_edit = None;
                 self.error = None;

@@ -33,6 +33,12 @@ function Assert-RoomDraft([string]$text,[bool]$allSelected) {
         throw "Unexpected room draft, focus or selection, expected $text selected=$allSelected"
     }
 }
+function Get-RoomActions {
+    $save=(Find-LakeNode '保存房间号' Button).Current.BoundingRectangle
+    $cancel=(Find-LakeNode '取消' Button).Current.BoundingRectangle
+    if($save.Bottom -ne $cancel.Bottom -or $save.Right -ge $cancel.Left){throw 'Unaligned or overlapping room actions'}
+    "$save/$cancel"
+}
 function Open-Room {
     Set-LakeFront
     Invoke-LakeClick '设置'
@@ -52,6 +58,7 @@ function Open-Room {
     Save-LakePage original
     Invoke-LakeClick '换一个'
     Assert-RoomDraft '77' $true
+    $buttons=Get-RoomActions
     Save-LakePage selected
     Invoke-LakeClick '直播间号' Edit -Fraction 0.85
     Assert-RoomDraft '77' $false
@@ -66,8 +73,14 @@ function Open-Room {
     Send-LakeKey 56
     Send-LakeKey 56
     Assert-RoomDraft '88' $false
+    [void](Find-LakeNode '已存 77  ·  未连接' Text)
+    [void](Find-LakeNode '返回也会保存' Text)
+    if((Get-RoomActions) -cne $buttons){throw 'Typing moved room actions'}
     Save-LakePage typed
     Invoke-LakeClick '保存房间号' -Delay 720
+    [void](Find-LakeNode '已存 77  ·  未连接' Text)
+    [void](Find-LakeNode '返回时会重试' Text)
+    if((Get-RoomActions) -cne $buttons){throw 'Refusal moved room actions'}
     Save-LakePage refused
     [void](Find-LakeNode '保存直播间号失败')
     Assert-RoomDraft '88' $false
