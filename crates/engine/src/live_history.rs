@@ -1,10 +1,12 @@
 //! Complete, runtime-only received history, separate from the compact UI snapshot.
 //! A desktop reception session shares this archive across audio-mode restarts.
 //! Text never enters configuration exports or the durable broadcast summary.
+mod archive;
 use crate::{
     model::{EventKind, LiveEvent},
     received_emotes::ReceivedEmoteCatalog,
 };
+use archive::{Archive, Record};
 use serde::Serialize;
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -22,7 +24,7 @@ struct History {
     session_id: String,
     room_id: Option<u64>,
     started_at_ms: u64,
-    events: Vec<LiveEvent>,
+    events: Archive,
     // Arrival order is independent of wall-clock timestamps. Track exact
     // extrema to detect whole-archive rotations without scanning the events.
     event_times: Option<(u64, u64)>,
@@ -38,7 +40,7 @@ impl Default for History {
             session_id: Uuid::new_v4().to_string(),
             room_id: None,
             started_at_ms: 0,
-            events: Vec::new(),
+            events: Archive::default(),
             event_times: None,
             viewers: ViewerIndex::default(),
             emote_catalog: None,
@@ -125,7 +127,7 @@ struct ViewerIndex {
 }
 
 impl ViewerIndex {
-    fn record(&mut self, position: usize, event: &LiveEvent) {
+    fn record(&mut self, position: usize, event: &Record) {
         if !matches!(event.kind, EventKind::Danmaku | EventKind::SuperChat) {
             return;
         }
@@ -231,9 +233,7 @@ impl LiveHistory {
                     std::mem::take(&mut history.viewers),
                 )
             } else {
-                history
-                    .events
-                    .retain(|event| event.observed_at_ms >= since_ms);
+                history.events.retain_since(since_ms);
                 // Partial rotation renumbers rows in their original receive
                 // order. Recompute the earliest stamp; the latest one survived.
                 let mut earliest = latest;
@@ -267,6 +267,7 @@ impl LiveHistory {
     }
 
     pub(crate) fn push(&self, event: LiveEvent) {
+        let event = Record::from(event);
         let mut history = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let position = history.events.len();
         history.viewers.record(position, &event);
@@ -330,7 +331,7 @@ impl LiveHistory {
             .and_then(|v| usize::try_from(v).ok())
             .and_then(|index| history.events.get(index))
             .ok_or("找不到所选历史消息")?;
-        Ok(f(event))
+        Ok(f(&LiveEvent::from(event)))
     }
 
     #[cfg(feature = "qa-fixtures")]
@@ -375,7 +376,12 @@ impl LiveHistory {
         let limit = limit.clamp(1, 100);
         let item = |position: usize| HistoryItem {
             sequence: position as u64 + 1,
-            event: history.events[position].clone(),
+            event: LiveEvent::from(
+                history
+                    .events
+                    .get(position)
+                    .expect("indexed archive position"),
+            ),
         };
         let (mut items, has_more, viewer_messages): (Vec<_>, _, _) = match viewer {
             Some(key) => {
@@ -451,16 +457,13 @@ mod tests {
         use std::io::Write;
         let history = LiveHistory::default();
         history.begin_room(7);
-        fn slot_size<T>(_: &[T]) -> usize {
-            size_of::<T>()
-        }
         let checkpoint = |phase: &str, count: usize, elapsed: std::time::Duration| {
             let row = {
                 let lock = history.0.lock().unwrap();
                 assert_eq!(lock.events.len(), count);
                 serde_json::json!({
                     "phase": phase, "messages":count, "viewers":lock.viewers.len(),
-                    "capacity":lock.events.capacity(), "slot":slot_size(&lock.events),
+                    "capacity":lock.events.capacity(), "slot":size_of::<Record>(),
                     "elapsedUs":elapsed.as_micros()
                 })
             };
@@ -515,6 +518,103 @@ mod tests {
         history.begin_room(8);
         assert!(history.page(&id, None, 100, None).is_err());
         checkpoint("switched", 0, t.elapsed());
+    }
+
+    #[test]
+    fn mixed_pages_roundtrip_all_fields_and_pack_without_changing_receive_order() {
+        use crate::model::LiveEmote;
+        let history = LiveHistory::default();
+        history.begin_room(7);
+        let mut expected = Vec::new();
+        for i in 0..archive::PAGE * 8 + 31 {
+            let mut e = event(i as u64);
+            e.user_id = [Some(29), None, Some(0)][i % 3];
+            e.user_name = "  同名🌕  ".into();
+            e.avatar_url = (i % 2 == 0).then(|| format!("https://example.invalid/{i}.png"));
+            e.kind = [
+                EventKind::Danmaku,
+                EventKind::Gift,
+                EventKind::SuperChat,
+                EventKind::Guard,
+                EventKind::Entry,
+            ][i % 5];
+            e.message = format!("湖面{i}[微笑]");
+            e.emotes.push(LiveEmote {
+                text: "[微笑]".into(),
+                url: format!("https://example.invalid/emote-{i}"),
+                large: i % 3 == 0,
+            });
+            e.is_bilibili_emoticon = i % 3 == 0;
+            e.gift_name = "一个礼物".into();
+            e.quantity = (i + 1) as u32;
+            e.price_yuan = 9.9 + i as f64 * 0.1;
+            e.coin_type = [None, Some(String::new()), Some("silver".into())][i % 3].clone();
+            e.guard_name = "舰长".into();
+            e.observed_at_ms = if i % 509 == 0 {
+                3
+            } else if i % 3 != 1 && i / archive::PAGE != 4 {
+                2
+            } else {
+                1
+            };
+            history.push(e.clone());
+            expected.push(e);
+        }
+        for since in [0, 2, 3, 4] {
+            history.begin_broadcast(since);
+            expected.retain(|e| e.observed_at_ms >= since);
+            let stats = history.stats();
+            assert_eq!(stats.messages as usize, expected.len());
+            let capacity = history.0.lock().unwrap().events.capacity();
+            assert_eq!(
+                capacity,
+                expected.len().div_ceil(archive::PAGE) * archive::PAGE
+            );
+            for (i, expected) in expected.iter().enumerate() {
+                history
+                    .with_event(&stats.session_id, i as u64 + 1, |event| {
+                        assert_eq!(event, expected)
+                    })
+                    .unwrap();
+            }
+            assert!(
+                history
+                    .page(&stats.session_id, None, 37, Some("name:同名"))
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+            for key in [None, Some("uid:29"), Some("name:同名🌕")] {
+                let correct: Vec<_> = expected
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, e)| {
+                        key.is_none_or(|k| {
+                            matches!(e.kind, EventKind::Danmaku | EventKind::SuperChat)
+                                && (e.user_id == Some(29)) == (k == "uid:29")
+                        })
+                    })
+                    .collect();
+                let mut count = 0;
+                let mut cursor = None;
+                loop {
+                    let page = history.page(&stats.session_id, cursor, 37, key).unwrap();
+                    for item in page.items {
+                        let (pos, e) = correct[count];
+                        assert_eq!(item.sequence, pos as u64 + 1);
+                        assert_eq!(&item.event, e);
+                        count += 1;
+                    }
+                    if !page.has_more {
+                        break;
+                    }
+                    cursor = page.before;
+                }
+                assert_eq!(count, correct.len());
+            }
+        }
+        assert!(size_of::<Record>() < size_of::<LiveEvent>());
     }
 
     #[test]
