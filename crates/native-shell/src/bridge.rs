@@ -11,6 +11,7 @@ use danmakuvoice::preview_sounds::{
     AssetAudition, AuditionOutput, CancellationToken, LakeAudition,
 };
 use danmakuvoice::{OfflinePreview, PreviewAction};
+use eframe::egui::ViewportId;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -198,7 +199,6 @@ async fn forward_room_updates(
     mut visible: tokio::sync::watch::Receiver<bool>,
     wake: eframe::egui::Context,
 ) {
-    use eframe::egui::ViewportId;
     loop {
         // Only the presentation snapshot is replaceable. The independent
         // ingress, history, audience, speech and overlay streams stay live.
@@ -585,7 +585,7 @@ impl Bridge {
         let worker = std::thread::spawn(move || {
             let send = |v| {
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
-                ctx.request_repaint();
+                ctx.request_repaint_of(ViewportId::ROOT);
             };
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -638,7 +638,7 @@ impl Bridge {
                     let checker = danmakuvoice::updates::UpdateChecker::default();
                     while let Some((action, reply)) = updates.recv().await {
                         let _ = reply.send(controller.native_update(&checker, action).await);
-                        wake.request_repaint();
+                        wake.request_repaint_of(ViewportId::ROOT);
                     }
                 }
             });
@@ -647,10 +647,10 @@ impl Bridge {
                 let notify = ctx.clone();
                 runtime.spawn(worker.run(
                     controller.clone(),
-                    move || wake.request_repaint(),
+                    move || wake.request_repaint_of(ViewportId::ROOT),
                     move || {
                         changed.store(true, std::sync::atomic::Ordering::Release);
-                        notify.request_repaint();
+                        notify.request_repaint_of(ViewportId::ROOT);
                     },
                 ))
             });
@@ -693,7 +693,7 @@ impl Bridge {
                                 .audition_lake(request, revision, &output, cancel)
                                 .await;
                             let _ = tx.send(result);
-                            wake.request_repaint();
+                            wake.request_repaint_of(ViewportId::ROOT);
                         });
                     }
                     Command::Audition(request, cancel) => send(Reply::Audition(

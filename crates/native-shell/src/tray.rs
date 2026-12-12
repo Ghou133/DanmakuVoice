@@ -45,7 +45,10 @@ impl Public {
                 (prev != QUIT && prev != intent).then_some(intent)
             });
         if changed.is_ok() {
-            self.ctx.request_repaint();
+            // The tray has a separate thread. During a capture paint the
+            // current viewport can be the overlay, which never drains tray
+            // commands, especially with the lake minimized or occluded.
+            self.ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
         }
     }
 
