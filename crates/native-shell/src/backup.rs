@@ -83,6 +83,13 @@ impl BackupPane {
         self.restore = RestoreStatus::Idle;
     }
 
+    pub fn reviewing(&self) -> bool {
+        matches!(
+            self.restore,
+            RestoreStatus::Ready(_) | RestoreStatus::Applying | RestoreStatus::Checking
+        )
+    }
+
     pub fn checking_restore(&mut self) {
         self.restore = RestoreStatus::Checking;
     }
@@ -109,11 +116,7 @@ impl BackupPane {
         english: bool,
         enabled: bool,
     ) -> (bool, Option<RestoreAction>) {
-        let reviewing = matches!(
-            self.restore,
-            RestoreStatus::Ready(_) | RestoreStatus::Applying | RestoreStatus::Checking
-        );
-        if reviewing {
+        if self.reviewing() {
             return (false, self.draw_restore(ui, english, enabled, |_, _| {}));
         }
         ui.horizontal_wrapped(|ui| {
@@ -254,7 +257,11 @@ impl BackupPane {
                 }
                 let cancel = ui.button(tr("取消恢复", "Cancel restore"));
                 witness("cancel", &cancel);
-                if cancel.clicked() {
+                if cancel.clicked()
+                    || ui.input_mut(|i| {
+                        i.focused && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    })
+                {
                     self.restore = RestoreStatus::Idle;
                 }
             }
@@ -273,10 +280,9 @@ impl BackupPane {
                 }
                 let choose = ui.add_enabled(
                     enabled,
-                    egui::Button::new(
-                        egui::RichText::new(tr("从备份恢复", "Restore from backup")).underline(),
-                    )
-                    .frame(false),
+                    egui::Button::new(tr("从备份恢复", "Restore from backup"))
+                        .corner_radius(16)
+                        .min_size(egui::vec2(84., 34.)),
                 );
                 witness("choose", &choose);
                 if choose.clicked() {
@@ -308,15 +314,11 @@ impl BackupPane {
         let tr = |zh, en| if english { en } else { zh };
         let export = ui.add_enabled(
             enabled && !matches!(self.status, Status::Saving),
-            egui::Button::new(
-                egui::RichText::new(match self.status {
-                    Status::Available(_) => tr("重新导出", "Export again"),
-                    Status::Failed => tr("重试导出", "Retry export"),
-                    _ => tr("导出备份", "Export backup"),
-                })
-                .underline(),
-            )
-            .frame(false),
+            crate::settings_ui::Ink::new(ui).primary(match self.status {
+                Status::Available(_) => tr("重新导出", "Export again"),
+                Status::Failed => tr("重试导出", "Retry export"),
+                _ => tr("导出备份", "Export backup"),
+            }),
         );
         witness("export", &export);
         let export = export.clicked();

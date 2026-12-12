@@ -14,6 +14,23 @@ pub struct VersionRow {
     result: Option<ResultInfo>,
 }
 
+pub(super) fn logo_texture(ui: &Ui) -> egui::TextureHandle {
+    let id = egui::Id::new("version-row-logo");
+    let cached = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
+    cached.unwrap_or_else(|| {
+        let logo = image::load_from_memory(include_bytes!("../../desktop/ui/logo.png"))
+            .expect("bundled logo");
+        let image = logo.thumbnail(112, 112).into_rgba8();
+        let size = [image.width() as usize, image.height() as usize];
+        let texture = ui.ctx().load_texture(
+            "version-logo",
+            egui::ColorImage::from_rgba_unmultiplied(size, &image),
+            Default::default(),
+        );
+        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    })
+}
 impl VersionRow {
     pub(super) fn new() -> (Self, mpsc::Receiver<Request>) {
         let (requests, worker) = mpsc::channel(1);
@@ -114,21 +131,7 @@ impl VersionRow {
         let center = rect.center().y + 4.;
         let mut x = rect.left();
         if logo {
-            let id = egui::Id::new("version-row-logo");
-            let cached = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
-            let texture = cached.unwrap_or_else(|| {
-                let logo = image::load_from_memory(include_bytes!("../../desktop/ui/logo.png"))
-                    .expect("bundled logo");
-                let image = logo.thumbnail(112, 112).into_rgba8();
-                let size = [image.width() as usize, image.height() as usize];
-                let texture = ui.ctx().load_texture(
-                    "version-logo",
-                    egui::ColorImage::from_rgba_unmultiplied(size, &image),
-                    Default::default(),
-                );
-                ui.data_mut(|d| d.insert_temp(id, texture.clone()));
-                texture
-            });
+            let texture = logo_texture(ui);
             let size = vec2(28., 28.);
             egui::Image::new((texture.id(), size))
                 .corner_radius(7.)

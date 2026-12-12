@@ -150,7 +150,7 @@ impl App {
             })
             || ctx.any_popup_open()
             || self.nested_drawer_editor()
-            || self.backup_open
+            || self.backup_pane.reviewing()
             || self.leave.dest.is_some()
             || self.leave.review
             || self.bridge.as_ref().is_some_and(|b| {
@@ -209,12 +209,7 @@ impl App {
         self.rule_toggles_open = false;
         let bottom = ui.max_rect().bottom();
         let ink = style(ui, night);
-        if matches!(
-            self.drawer_page,
-            Page::Home | Page::Advanced | Page::Readings | Page::Room | Page::Obs
-        ) {
-            crate::settings_ui::apply(ui);
-        }
+        crate::settings_ui::apply(ui);
         if self.drawer_page == Page::Home
             && self.bridge.as_ref().is_some_and(|b| {
                 b.view.is_some()
@@ -257,8 +252,16 @@ impl App {
         }
         let height = (bottom - ui.next_widget_position().y).max(1.);
         let mut body = page_body(ui, pose);
+        // A short confirmation should open at the top without throwing away
+        // the user's scroll position on the underlying General page.
+        let review = self.drawer_page == Page::General
+            && (self.backup_pane.reviewing()
+                || self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|b| b.clear_review.is_some()));
         egui::ScrollArea::vertical()
-            .id_salt(("settings-page", self.drawer_page))
+            .id_salt(("settings-page", self.drawer_page, review))
             .max_height(height)
             .auto_shrink([false, false])
             .show(&mut body, |ui| {

@@ -70,15 +70,63 @@ impl AboutPane {
             }
             return false;
         };
-        if ui.button(tr("返回设置", "Back to settings")).clicked() {
+        if ui.button(tr("返回设置", "Back to settings")).clicked()
+            || ui
+                .input_mut(|i| i.focused && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             *self = Self::default();
             return true;
         }
-        ui.heading(tr("关于", "About"));
-        ui.label(tr("超绝可爱弹幕姬", "DanmakuVoice"));
-        ui.label(format!("{} {}", tr("版本", "Version"), info.version));
+        let ink = crate::settings_ui::Ink::new(ui);
+        ui.add_space(12.);
+        ui.vertical_centered(|ui| {
+            let logo = crate::version_row::logo_texture(ui);
+            let (frame, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().min(310.), 70.),
+                egui::Sense::hover(),
+            );
+            let c = frame.center();
+            let p = ui.painter();
+            for sign in [-1., 1.] {
+                for (i, r) in [1.2, 2., 1.6, 0.9, 0.65].into_iter().enumerate() {
+                    let x = sign * (51. + i as f32 * 14.);
+                    let y = (i as f32 * 1.7).sin() * 4.;
+                    p.circle_filled(
+                        c + egui::vec2(x, y),
+                        r,
+                        if i == 1 { ink.rose } else { ink.quiet },
+                    );
+                }
+            }
+            p.circle_stroke(c, 34., egui::Stroke::new(1., ink.line));
+            let size = egui::vec2(58., 58.);
+            egui::Image::new((logo.id(), size))
+                .corner_radius(29.)
+                .paint_at(ui, egui::Rect::from_center_size(c, size));
+            ui.label(
+                egui::RichText::new(tr("超绝可爱弹幕姬", "DanmakuVoice"))
+                    .size(20.)
+                    .color(ink.text),
+            );
+            ui.label(
+                egui::RichText::new(format!("{} {}", tr("版本", "Version"), info.version))
+                    .size(13.)
+                    .color(ink.accent),
+            );
+        });
+        ui.add_space(10.);
+        ui.separator();
+        ui.add_space(6.);
         ui.label(tr("数据目录", "Data directory"));
-        ui.add(egui::Label::new(&info.data_dir).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&info.data_dir)
+                    .size(12.5)
+                    .color(ink.secondary),
+            )
+            .wrap()
+            .selectable(true),
+        );
         let Ok(channel) = channel else {
             ui.label(tr(
                 "无法识别安装渠道，请重新进入关于页。[DV-X15]",
@@ -86,7 +134,9 @@ impl AboutPane {
             ));
             return true;
         };
+        ui.add_space(7.);
         ui.separator();
+        ui.add_space(7.);
         let mut requested = None;
         match channel {
             UpdateChannel::Store => {

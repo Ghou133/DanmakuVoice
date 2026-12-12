@@ -1,5 +1,7 @@
 //! General settings and appearance and sound controls backed by the controller snapshot.
+mod appearance;
 use crate::bridge::View;
+use crate::settings_ui::Ink;
 use danmakuvoice::{AppearancePreference as Theme, LanguagePreference as Language, PreviewAction};
 use eframe::egui::{self, Response, Ui};
 
@@ -46,14 +48,16 @@ fn draw(
     let mut action = None;
     let tr = |zh: &'static str, en: &'static str| if state.english { en } else { zh };
     ui.add_enabled_ui(enabled, |ui| {
-        ui.strong(tr("外观", "Appearance"));
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            let width = ((ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.)
+                .floor()
+                .max(56.);
             for (id, day, theme, label) in [
                 ("system", None, Theme::System, tr("跟随系统", "System")),
                 ("day", Some(true), Theme::Light, tr("晨雾", "Mist")),
                 ("night", Some(false), Theme::Dark, tr("夜幕", "Night")),
             ] {
-                let resp = ui.selectable_label(state.day == day, label);
+                let resp = appearance::swatch(ui, width, label, day, state.day == day);
                 widget(id, &resp);
                 if resp.clicked() && state.day != day {
                     action = Some(PreviewAction::Appearance(theme));
@@ -61,19 +65,23 @@ fn draw(
             }
         });
         ui.separator();
-        let mut speech = state.speech;
-        let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
-        widget("speech", &resp);
-        if resp.changed() {
-            action = Some(PreviewAction::Speech(speech));
-        }
-        let mut muted = state.muted || state.volume == 0;
-        let resp = ui.checkbox(&mut muted, tr("静音", "Mute"));
-        widget("mute", &resp);
-        if resp.changed() {
-            action = Some(PreviewAction::Muted(muted));
-        }
-
+        ui.horizontal(|ui| {
+            let mut speech = state.speech;
+            let resp = ui.checkbox(&mut speech, tr("播报弹幕", "Read messages aloud"));
+            widget("speech", &resp);
+            if resp.changed() {
+                action = Some(PreviewAction::Speech(speech));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut muted = state.muted || state.volume == 0;
+                let resp = ui.checkbox(&mut muted, tr("静音", "Mute"));
+                widget("mute", &resp);
+                if resp.changed() {
+                    action = Some(PreviewAction::Muted(muted));
+                }
+            });
+        });
+        ui.spacing_mut().slider_width = (ui.available_width() - 135.).clamp(100., 200.);
         let (response, adjustment) = volume_control(ui, state, enabled, tr("播报音量", "Volume"));
         widget("volume", &response);
         if adjustment.is_some() {
@@ -179,61 +187,78 @@ pub(super) fn general(
     let info = v.about.clone();
     let top = ui.cursor().top();
     let tr = |zh, en| if english { en } else { zh };
-    let spacious = height > 490.;
-    ui.add_space(if spacious { 13. } else { 4. });
-    ui.horizontal(|ui| {
-        ui.label(tr("语言", "Language"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for (label, en, value) in [
-                ("English", true, Language::English),
-                ("简体中文", false, Language::Chinese),
-            ] {
-                let text = egui::RichText::new(label);
-                let text = if english == en {
-                    text.underline()
-                } else {
-                    text.weak()
-                };
-                if ui
-                    .add_enabled(!bridge.pending, egui::Button::new(text).frame(false))
-                    .clicked()
-                    && english != en
-                {
-                    bridge.submit(PreviewAction::Language(value));
-                }
-            }
-        });
-    });
-    ui.add_space(if spacious { 21. } else { 10. });
-    #[cfg(windows)]
-    bridge.startup_control(ui, english);
-    let section = |ui: &mut Ui, title, about_link| {
-        ui.add_space(if spacious { 28. } else { 14. });
-        ui.separator();
-        ui.add_space(if spacious { 48. } else { 18. });
+    let ink = Ink::new(ui);
+    let reviewing = pane.reviewing();
+    let mut about = false;
+    if !reviewing {
         ui.horizontal(|ui| {
-            ui.weak(title);
-            about_link
-                && ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(tr("关于", "About")).small().weak(),
-                            )
-                            .frame(false),
+            ui.label(
+                egui::RichText::new(tr("外观与声音", "Appearance & sound"))
+                    .size(15.)
+                    .color(ink.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                about = ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(tr("关于", "About")).color(ink.accent),
                         )
-                        .clicked()
-                    })
-                    .inner
+                        .corner_radius(16)
+                        .min_size(egui::vec2(64., 32.)),
+                    )
+                    .clicked();
+            });
+        });
+        if let Some(action) = controls(ui, v, !bridge.pending) {
+            bridge.submit(action);
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("语言", "Language"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (label, en, value) in [
+                    ("English", true, Language::English),
+                    ("简体中文", false, Language::Chinese),
+                ] {
+                    let selected = english == en;
+                    let text = egui::RichText::new(label).size(13.5).color(if selected {
+                        ink.accent
+                    } else {
+                        ink.secondary
+                    });
+                    let button = egui::Button::new(text)
+                        .selected(selected)
+                        .frame_when_inactive(selected)
+                        .corner_radius(16);
+                    if ui.add_enabled(!bridge.pending, button).clicked() && !selected {
+                        bridge.submit(PreviewAction::Language(value));
+                    }
+                }
+            });
+        });
+        #[cfg(windows)]
+        bridge.startup_control(ui, english);
+        ui.separator();
+    }
+    ui.add_space(4.);
+    ui.label(
+        egui::RichText::new(if reviewing {
+            tr("核对恢复内容", "Review restore")
+        } else {
+            tr("备份与迁移", "Backup and migration")
         })
-        .inner
-    };
-    section(ui, tr("备份与迁移", "Backup and migration"), false);
-    ui.weak(tr(
-        "登录和密钥不会导出。音效文件需要另行保留。",
-        "Sign-in details and keys are excluded. Keep sound files separately.",
-    ));
-    ui.add_space(14.);
+        .size(15.)
+        .color(ink.text),
+    );
+    if !reviewing {
+        ui.label(
+            egui::RichText::new(tr(
+                "备份配置，不含登录信息、密钥和音效文件。",
+                "Backs up settings. Sign-in, keys and sound files are excluded.",
+            ))
+            .size(12.5)
+            .color(ink.secondary),
+        );
+    }
     let enabled = !bridge.pending;
     let (export, restore) = pane.controls(ui, english, enabled);
     if export {
@@ -263,22 +288,24 @@ pub(super) fn general(
         }
         None => {}
     }
-    let about = section(ui, tr("故障排查", "Troubleshooting"), true);
-    diagnostics(ui, bridge, english);
-    // Neither app-wide preferences nor profile deletion belongs to the
-    // scope of the "reset speech rules" action. Keep data deletion behind
-    // an explicit, separate entry and the existing revision-bound confirmation.
-    if let Some(view) = &bridge.view
-        && let Some(action) = ui
-            .collapsing(tr("外观与声音", "Appearance and sound"), |ui| {
-                controls(ui, view, !bridge.pending)
-            })
-            .body_returned
-            .flatten()
-    {
-        bridge.submit(action);
+    if reviewing {
+        return false;
     }
+    ui.add_space(4.);
+    ui.separator();
+    ui.add_space(4.);
+    diagnostics(ui, bridge, english);
+    ui.add_space(3.);
+    ui.separator();
     ui.collapsing(tr("档案数据", "Profile data"), |ui| {
+        ui.label(
+            egui::RichText::new(tr(
+                "清除会移除整个当前档案。只想恢复默认播报内容，请到「播报规则」。",
+                "Clears this entire profile. For default speech rules, open Speech rules.",
+            ))
+            .color(ink.secondary)
+            .size(12.5),
+        );
         bridge.profile_clear_control(ui, english);
     });
     ui.add_space((top + height - ui.cursor().top() - 40.).max(4.));
@@ -287,49 +314,27 @@ pub(super) fn general(
 }
 
 pub(super) fn startup_switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
-    let response = ui
-        .add_enabled_ui(enabled, |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), egui::Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, label)
-            });
-            let color = ui.style().interact(&response).text_color();
-            ui.painter().text(
-                rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::FontId::proportional(14.),
-                color,
-            );
-            let track = egui::Rect::from_center_size(
-                rect.right_center() - egui::vec2(16., 0.),
-                egui::vec2(30., 16.),
-            );
-            ui.painter().rect_stroke(
-                track,
-                8.,
-                egui::Stroke::new(1., color.gamma_multiply(0.6)),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().circle_filled(
-                track.center() + egui::vec2(if value { 7. } else { -7. }, 0.),
-                5.5,
-                color,
-            );
-            response
-        })
-        .inner;
-    response.clicked()
+    crate::settings_ui::switch(ui, label, value, enabled).clicked()
 }
 
 pub fn diagnostics(ui: &mut egui::Ui, bridge: &mut crate::bridge::Bridge, english: bool) {
-    ui.weak(if english {
-        "Includes version, runtime status and error codes. Excludes login details, cookies and chat content."
-    } else {
-        "仅包含版本、运行状态和错误码记录，不含登录信息、Cookie 或弹幕内容。"
-    });
-    ui.add_space(8.);
+    ui.label(
+        egui::RichText::new(if english {
+            "Troubleshooting"
+        } else {
+            "故障排查"
+        })
+        .size(15.),
+    );
+    ui.label(
+        egui::RichText::new(if english {
+            "Version, status and errors only. No sign-in or messages."
+        } else {
+            "仅复制版本、运行状态和错误码，不包含登录信息和弹幕。"
+        })
+        .color(Ink::new(ui).secondary)
+        .size(12.5),
+    );
     if bridge.diagnostics.show(
         ui,
         english,

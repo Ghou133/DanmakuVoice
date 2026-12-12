@@ -63,10 +63,7 @@ impl Diagnostics {
         let clicked = ui
             .add_enabled(
                 ready && !self.requested,
-                egui::Button::new(
-                    egui::RichText::new(tr("复制诊断信息", "Copy diagnostics")).underline(),
-                )
-                .frame(false),
+                egui::Button::new(tr("复制诊断信息", "Copy diagnostics")).corner_radius(16),
             )
             .clicked();
         if self.requested {
