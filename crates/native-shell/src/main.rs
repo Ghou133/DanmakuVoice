@@ -712,6 +712,20 @@ fn save_capture(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), 
 }
 
 impl App {
+    fn retire_guide(&mut self) {
+        if self
+            .guide
+            .take()
+            .is_some_and(|guide| guide.step() == onboarding::Step::Doubao)
+            && let Some(b) = self.bridge.as_mut()
+        {
+            b.doubao_scan.retire();
+            if let Some(cancel) = &b.lake_cancel {
+                cancel.cancel();
+            }
+        }
+    }
+
     fn navigate(&mut self, ctx: &egui::Context) {
         let Some(dest) = self.leave.dest else {
             return;
@@ -799,7 +813,7 @@ impl App {
             b.room_qr = None;
             b.close_console();
         }
-        self.guide = None;
+        self.retire_guide();
         self.options.setup = false;
         match dest {
             Nav::Back => {
@@ -3146,7 +3160,7 @@ impl eframe::App for App {
             if let Some(login) = self.bridge.as_ref().and_then(|b| b.login.as_ref()) {
                 login.dismiss();
             }
-            self.guide = None;
+            self.retire_guide();
             self.readings = None;
             self.rule_toggles_open = false;
             if self.backup_open {

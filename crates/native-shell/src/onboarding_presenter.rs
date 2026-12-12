@@ -4,6 +4,14 @@ use danmaku_native_scene::{Panel, panel_rect};
 use eframe::egui::{self, Rect, Ui, UiBuilder, pos2, vec2};
 use std::time::Instant;
 
+fn leave_doubao(b: &mut crate::bridge::Bridge) {
+    b.doubao_scan.retire();
+    if let Some(cancel) = &b.lake_cancel {
+        cancel.cancel();
+    }
+    b.lake_result = None;
+}
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct SetupPose {
     pub scene: f32,
@@ -154,7 +162,7 @@ impl App {
             brand_ui.label(&self.controller_status);
             return;
         };
-        let Some(v) = &b.view else {
+        if b.view.is_none() {
             onboarding::brand(&mut brand_ui, english, compact);
             if let Some(error) = &b.error {
                 brand_ui.label(error);
@@ -162,16 +170,39 @@ impl App {
                 brand_ui.spinner();
             }
             return;
-        };
+        }
 
+        let mut voice_action = None;
         let mut show_step = |ui: &mut Ui| {
+            let v = b.view.as_ref()?;
             let entry = if let Some(login) = &b.login {
+                guide.check_doubao(&v.voices);
                 guide.show_account(ui, &v.onboarding, english, login, v.revision)
             } else {
                 guide.show(ui, &v.onboarding, english);
                 None
             };
-            if let Some(error) = &b.error {
+            if b.login.is_some()
+                && step == onboarding::Step::Doubao
+                && guide.step() == onboarding::Step::Doubao
+            {
+                let scanning = b.doubao_scan.active();
+                if scanning {
+                    onboarding::Guide::doubao_authorizing(ui, english);
+                }
+                ui.vertical_centered(|ui| b.doubao_scan.show(ui, english));
+                crate::voices::audition_status(ui, b, english);
+                if !scanning {
+                    voice_action = guide.choose_doubao(
+                        ui,
+                        &v.onboarding,
+                        &v.voices,
+                        english,
+                        v.revision,
+                        !b.pending && b.lake_cancel.is_none(),
+                    );
+                }
+            } else if let Some(error) = &b.error {
                 ui.label(error);
             }
             entry
@@ -245,6 +276,37 @@ impl App {
             b.enter_room(entry);
             return;
         }
+        if guide.step() != step {
+            ui.ctx().request_repaint();
+            if b.login.is_some() {
+                if step == onboarding::Step::Doubao {
+                    leave_doubao(b);
+                } else if guide.step() == onboarding::Step::Doubao {
+                    b.doubao_scan.retire();
+                    b.lake_result = None;
+                }
+            }
+        }
+        if let Some(action) = voice_action {
+            use crate::voices::VoiceAction;
+            match action {
+                VoiceAction::BeginDoubao(rev) => b.begin_doubao(rev, false),
+                VoiceAction::WebDoubao(rev) => b.begin_doubao(rev, true),
+                VoiceAction::ResumeDoubao(rev) => b.resume_doubao(rev),
+                VoiceAction::Audition(target) => {
+                    if let Some(v) = &b.view {
+                        b.audition_lake(target, v.revision);
+                    }
+                }
+                VoiceAction::AddCatalog(rev, connection, voice) => {
+                    b.add_catalog(rev, connection, voice)
+                }
+                VoiceAction::Default(edit) => b.select_default_preset(edit),
+                _ => return,
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         let stacked = panel.left() - 24. - left < 460.;
         let footer = Rect::from_min_max(
             pos2(left, window.bottom() - if stacked { 103. } else { 79. }),
@@ -280,13 +342,18 @@ impl App {
                 .max_rect(Rect::from_min_max(origin, row.max)),
         );
         if self.options.setup {
-            match guide.open_lake(
+            let Some(v) = &b.view else { return };
+            let landing = guide.open_lake(
                 &mut footer,
                 &v.onboarding,
                 self.options.local_profile.is_some(),
                 b.pending,
                 english,
-            ) {
+            );
+            if landing.is_some() && guide.step() == onboarding::Step::Doubao && b.login.is_some() {
+                leave_doubao(b);
+            }
+            match landing {
                 Some(onboarding::LakeAction::SaveLanding) => {
                     b.submit(danmakuvoice::PreviewAction::DismissNativeWelcome)
                 }
@@ -303,6 +370,9 @@ impl App {
         {
             if let Some(login) = &b.login {
                 login.dismiss();
+                if guide.step() == onboarding::Step::Doubao {
+                    leave_doubao(b);
+                }
             }
             self.guide = None;
         }

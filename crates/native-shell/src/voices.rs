@@ -642,6 +642,12 @@ impl VoicePanel {
             .find(|row| row.selected)
             .map(|row| row.service.label(english))
     }
+    pub(crate) fn setup_doubao_voices(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.rows
+            .iter()
+            .filter(|row| row.service == Service::Doubao && row.status == Status::Configured)
+            .map(|row| (row.id.as_str(), row.name.as_str()))
+    }
     pub fn current_name(&self) -> Option<&str> {
         self.rows
             .iter()

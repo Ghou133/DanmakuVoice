@@ -1,4 +1,5 @@
 //! First-run guide. Only the explicit account path owns a QR transport.
+mod account_voice;
 pub(crate) mod art;
 use eframe::egui;
 use serde_json::Value;
@@ -84,6 +85,7 @@ pub struct OnboardingView {
     default_voice: Option<(String, String)>,
     speech_enabled: bool,
     doubao: bool,
+    doubao_sign_in: bool,
     done: bool,
     dismissed: bool,
 }
@@ -114,6 +116,7 @@ impl OnboardingView {
                 .as_bool()
                 .unwrap_or(false),
             done: s["onboarding_done"].as_bool().ok_or("缺少首次引导状态")?,
+            doubao_sign_in: s["native_doubao_sign_in"] == true,
             doubao: s["doubao_login_expired"].as_bool() != Some(true)
                 && s["connections"].as_array().is_some_and(|c| {
                     c.iter().any(|x| {
@@ -192,6 +195,7 @@ pub struct Guide {
     account_view: Option<Box<crate::native_login_trial_view::NativeLoginTrialView>>,
     awaiting_lake: bool,
     reviewed_preset: Option<(String, bool)>,
+    voice_choice: account_voice::Choice,
     step: Step,
     pending: Option<Attempt>,
     status: Qr,
@@ -465,6 +469,7 @@ impl Guide {
     fn page(&mut self, s: Step) {
         self.retire(Qr::Idle);
         self.reviewed_preset = None;
+        self.voice_choice = Default::default();
         self.step = s;
     }
 
@@ -678,7 +683,11 @@ impl Guide {
             }
         } else if self.step == Step::Summary {
             if back_button(ui, t("返回", "Back")) {
-                self.page(Step::Voice);
+                self.page(if self.voice_choice.reviewed {
+                    Step::Doubao
+                } else {
+                    Step::Voice
+                });
                 return None;
             }
             self.summary(ui, v, english);
@@ -703,6 +712,8 @@ impl Guide {
             if start_button(ui, english).clicked() {
                 self.page(Step::Room);
             }
+        } else if self.step == Step::Doubao {
+            self.doubao_header(ui, english);
         } else {
             if back_button(ui, t("返回", "Back")) {
                 self.page(Step::Room);
@@ -713,7 +724,8 @@ impl Guide {
                 "其他语音服务可以稍后在设置中添加。",
                 "You can add other speech services later in settings.",
             ));
-            card_gap(ui, 40.);
+            let offer_doubao = v.default_voice.is_none() && (v.doubao_sign_in || v.doubao);
+            card_gap(ui, if offer_doubao { 12. } else { 40. });
             ui.strong(t("选择声音", "Choose a voice"));
             if let Some((id, name)) = &v.default_voice {
                 if ui
@@ -728,6 +740,18 @@ impl Guide {
                     self.reviewed_preset = Some((id.clone(), v.speech_enabled));
                 }
             } else {
+                if offer_doubao
+                    && ui
+                        .add(
+                            crate::settings_ui::Ink::new(ui)
+                                .primary(t("用豆包播报", "Read aloud with Doubao"))
+                                .min_size(egui::vec2(ui.available_width(), 40.)),
+                        )
+                        .clicked()
+                {
+                    self.page(Step::Doubao);
+                    return None;
+                }
                 ui.label(t(
                     "尚未选择默认声音，仍可接收弹幕。",
                     "No default voice selected. You can still receive chat.",
