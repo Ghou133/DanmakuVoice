@@ -7,9 +7,11 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$Quick,
-    [ValidateRange(1,12)][int]$Cycles=6
+    [ValidateRange(1,12)][int]$Cycles=6,
+    [ValidateRange(0,8)][int]$ExtraRooms=0
 )
 $ErrorActionPreference='Stop'
+if($ExtraRooms -and ($Quick -or $Cycles -lt 6)){throw 'Extra rooms only apply to full runs of at least six complete rooms'}
 $testFolder=$PSScriptRoot
 & "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
     . "$testFolder\resident.ps1"
@@ -20,9 +22,9 @@ $testFolder=$PSScriptRoot
     $loops=if($Quick){2}else{$Cycles}
     $seconds=if($Quick){4}else{151}
     $rest=if($Quick){3}else{12}
-    Write-ResidentPlan 'soak-resident.ps1' @{
-        quick=[bool]$Quick;cycles=$loops;bursts=$bursts;duration=$seconds;rest=$rest
-    }
+    $plan=@{quick=[bool]$Quick;cycles=$loops;bursts=$bursts;duration=$seconds;rest=$rest}
+    if($ExtraRooms){$plan.extraRooms=$ExtraRooms}
+    Write-ResidentPlan 'soak-resident.ps1' $plan
     $events=[Collections.Generic.List[object]]::new()
     for($i=0;$i -lt $bursts;$i++){
         $events.Add(@((150+600*$i),10,40))
@@ -33,7 +35,7 @@ $testFolder=$PSScriptRoot
     $sha=(Get-FileHash "$run\events.json").Hash
     $total=0
     $started=[Diagnostics.Stopwatch]::StartNew()
-    $sampler=Start-ResidentSampler (180+$loops*($seconds*4+155))
+    $sampler=Start-ResidentSampler (180+($loops+$ExtraRooms)*($seconds*4+155))
     function Save-RoomMark([string]$Mark,[int]$Count){
         $phase="$Mark-$Count"
         Set-ResidentPhase $phase
@@ -59,7 +61,10 @@ $testFolder=$PSScriptRoot
         Set-ResidentOverlay $true
         Set-ResidentOverlay $false
         Save-RoomMark 'start' 0
-        foreach($cycle in 1..$loops){
+        $accepted=0
+        $rejected=[Collections.Generic.List[int]]::new()
+        foreach($cycle in 1..($loops+$ExtraRooms)){
+            $interrupted=$false
             $on=$false
             $count=0
             foreach($stage in 'min-off','tray-on','min-on','tray-off'){
@@ -99,7 +104,19 @@ $testFolder=$PSScriptRoot
                 Assert-ResidentCounts $before $after $expected $timeline
                 $total+=$expected
                 $count+=$expected
-                if($wrong -or $after.live.history.messages -ne $count -or $after.live.overlay -ne $on -or ($on -and !$summary.child)){
+                # No focus recovery during the sample. When requested, a foreign
+                # foreground transfer costs the entire room. Preserve the original
+                # mismatch and continue the same long-lived process for another
+                # full 10k room. No application or output errors are eligible.
+                $offPeer=@($states|Where-Object {!$_.peer -and $null -eq $_.placement}).Count
+                $badApp=@($states|Where-Object {$_.main.foreground -or $_.main.iconic -ne ($state -eq 'min') -or
+                    $_.main.visible -eq ($state -eq 'tray') -or [bool]$_.overlay -ne $on -or
+                    ($on -and (!$_.overlay.visible -or $_.overlay.iconic -or $_.overlay.foreground))}).Count
+                if($wrong -and $ExtraRooms -and $states[0].peer -and $offPeer -eq $wrong -and !$badApp){
+                    $interrupted=$true
+                    Write-LakeTrace 'soak-peer-loss' @{cycle=$cycle;name=$name;samples=$offPeer}
+                }elseif($wrong){throw "State mismatch for $name"}
+                if($after.live.history.messages -ne $count -or $after.live.overlay -ne $on -or ($on -and !$summary.child)){
                     throw "State mismatch for $name"
                 }
                 Restore-ResidentLake $name $state -History $after.live.history
@@ -108,8 +125,14 @@ $testFolder=$PSScriptRoot
             $room=155-$room
             Switch-ResidentRoom $room
             Save-RoomMark "clean$cycle" 0
+            if($interrupted){$rejected.Add($cycle)}else{$accepted++}
+            if($ExtraRooms){
+                Write-LakeTrace 'soak-room' @{cycle=$cycle;rejected=$interrupted;accepted=$accepted}
+            }
+            if($accepted -eq $loops){break}
         }
-        if(!$Quick -and $Cycles -ge 6 -and ($started.Elapsed.TotalSeconds -lt 3600 -or $total -ne 10000*$Cycles)){
+        if($accepted -ne $loops){throw 'Not enough uninterrupted rooms'}
+        if(!$Quick -and $Cycles -ge 6 -and ($started.Elapsed.TotalSeconds -lt 3600 -or $total -ne 10000*($Cycles+$rejected.Count))){
             throw 'Short workload'
         }
         Write-LakeTrace 'soak-complete' @{seconds=$started.Elapsed.TotalSeconds;messages=$total;quick=[bool]$Quick}

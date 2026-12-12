@@ -139,13 +139,24 @@ def display_mode(states, pilot=False):
 
 def states_ok(states, state, overlay, pid, seconds):
     """Recheck every stored HWND state, including the independently visible child."""
+    check_application_windows(states, state, overlay, pid, seconds)
     first = states[0]["main"]
-    dpi = first["dpi"]
-    child = states[0]["overlay"]
     peer = state in ("covered", "beside", "min", "tray")
     where = (states[0].get("placement") or {}).get("hwnd")
     if peer:
         require(bool(where) and where != first["hwnd"], f"{state}: missing foreground peer")
+    for s in states:
+        require(s["peer"] == peer
+                and (not peer or (s.get("placement") or {}).get("hwnd") == where)
+                and (state not in ("covered", "beside") or s["placement"][state]),
+                f"{state}: foreground peer mismatch")
+
+
+def check_application_windows(states, state, overlay, pid, seconds):
+    """Mandatory even for independent, discarded foreground interruptions."""
+    first = states[0]["main"]
+    dpi = first["dpi"]
+    child = states[0]["overlay"]
     times = [s["ms"] for s in states]
     require(times[-1] - times[0] >= seconds * 1000 - 1000
             and all(0 <= b-a <= 1800 for a, b in zip(times, times[1:])), f"{state}: state sampling gap")
@@ -154,10 +165,7 @@ def states_ok(states, state, overlay, pid, seconds):
         require(root["pid"] == pid and root["hwnd"] == first["hwnd"] and root["dpi"] == dpi
                 and root["iconic"] == (state == "min") and root["visible"] == (state != "tray")
                 and root["foreground"] == (state in ("lake", "editor"))
-                and (state == "min" or root["client"][2:] == [round(i*dpi/96) for i in (1040, 740)])
-                and s["peer"] == peer
-                and (not peer or (s.get("placement") or {}).get("hwnd") == where)
-                and (state not in ("covered", "beside") or s["placement"][state]),
+                and (state == "min" or root["client"][2:] == [round(i*dpi/96) for i in (1040, 740)]),
                 f"{state}: root state mismatch")
         current = s["overlay"]
         require(bool(current) == overlay and (not overlay or

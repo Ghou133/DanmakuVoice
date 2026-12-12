@@ -92,6 +92,65 @@ class ResidentChecks(unittest.TestCase):
             ev.states_ok(states, "tray", True, 1, 3)
 
 
+class ExtendedSoakChecks(unittest.TestCase):
+    soak = runpy.run_path(str(Path(__file__).with_name("summarize-soak.py")))
+
+    def test_replacement_room_needs_a_complete_trace_and_matching_receipts(self):
+        events = []
+        for i in range(1, 8):
+            for stage in ("min-off", "tray-on", "min-on", "tray-off"):
+                name = f"room{i}-{stage}"
+                lost = int(i == 3 and stage in ("min-off", "min-on"))
+                events.append(dict(kind="soak-load", details=dict(name=name, wrong=lost)))
+                if lost:
+                    events.append(dict(kind="soak-peer-loss", details=dict(name=name, cycle=i, samples=1)))
+            events.append(dict(kind="soak-room", details=dict(cycle=i, rejected=i == 3,
+                                                               accepted=i-int(i >= 3))))
+        options = dict(quick=False, cycles=6, bursts=250, duration=151, rest=12, extraRooms=1)
+
+        def classify(rows, cycles=7, **overrides):
+            return self.soak["classify_rooms"](rows, dict(options={**options, **overrides}),
+                                               cycles, False, 250, 151, 12)
+
+        self.assertEqual(classify(events), [3])
+        for invalid in (events[:-1], events + events[-1:],
+                        [e for e in events if e["kind"] != "soak-peer-loss"],
+                        [e for e in events if e["kind"] != "soak-room"]):
+            with self.assertRaises(ValueError):
+                classify(invalid)
+        with self.assertRaises(ValueError):
+            classify(events, 6)
+        with self.assertRaises(ValueError):
+            classify(events, extraRooms=0)
+        events[-1]["details"]["accepted"] -= 1
+        with self.assertRaises(ValueError):
+            classify(events)
+
+    def test_rejected_room_cannot_hide_output_or_application_faults(self):
+        main = dict(pid=1, hwnd=10, foreground=False, visible=False,
+                    iconic=False, dpi=96, client=[0, 0, 1040, 740])
+        overlay = dict(pid=1, hwnd=20, foreground=False, visible=True,
+                       iconic=False, dpi=96, client=[500, 0, 1920, 1080])
+        states = [dict(main=main, overlay=overlay, ms=t, peer=t != 1000,
+                       placement={"hwnd": 30} if t != 1000 else None) for t in range(0, 3001, 500)]
+
+        def check(rows, lost=1):
+            self.soak["check_rejected"](rows, "tray", True, 1, 3, lost)
+
+        check(states)
+        with self.assertRaises(ValueError):
+            ev.states_ok(states, "tray", True, 1, 3)
+        with self.assertRaises(ValueError):
+            check(states, 2)
+        with self.assertRaises(ValueError):
+            check([dict(states[0], peer=False, placement=None), *states[1:]], 2)
+        for fault in (dict(overlay=None), dict(main=dict(main, foreground=True)),
+                      dict(overlay=dict(overlay, foreground=True)), dict(overlay=dict(overlay, hwnd=99)),
+                      dict(placement={"hwnd": 30}), dict(ms=4000)):
+            with self.assertRaises(ValueError):
+                check([*states[:2], {**states[2], **fault}, *states[3:]])
+
+
 class IsolatedScenarioChecks(unittest.TestCase):
     runner = runpy.run_path(str(Path(__file__).with_name("run-resident-matrix.py")))
 

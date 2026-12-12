@@ -26,6 +26,56 @@ def diff(after, before):
     return None if after is None or before is None else after - before
 
 
+def classify_rooms(events, plan, cycles, quick, bursts, duration, rest):
+    """Keep every load. A rejected room never contributes to qualified time."""
+    options = plan["options"] if plan else {}
+    target = options.get("cycles", cycles)
+    extra = options.get("extraRooms", 0)
+    expected = dict(quick=quick, cycles=target, bursts=bursts, duration=duration, rest=rest)
+    if extra:
+        require(not quick and type(extra) is int and 1 <= extra <= 8 and target >= 6,
+                "Invalid extension budget")
+        expected["extraRooms"] = extra
+    require(not plan or options == expected, "Unexpected soak plan")
+    require(target <= cycles <= target + extra, "Room count outside plan")
+    losses, rejected, receipts = [], set(), []
+    for e in events:
+        if e["kind"] == "soak-load" and (data := e["details"])["wrong"]:
+            i = int(data["name"].split("-")[0][4:])
+            require(extra and 1 <= i <= cycles and type(data["wrong"]) is int and data["wrong"] > 0,
+                    "Unexpected state loss")
+            rejected.add(i)
+            losses.append(dict(cycle=i, name=data["name"], samples=data["wrong"]))
+    require([e["details"] for e in events if e["kind"] == "soak-peer-loss"] == losses,
+            "Missing or inconsistent interruption receipt")
+    if extra:
+        accepted = 0
+        for i in range(1, cycles + 1):
+            require(accepted < target, "Unexpected load after completion")
+            accepted += int(i not in rejected)
+            receipts.append(dict(cycle=i, rejected=i in rejected, accepted=accepted))
+    require([e["details"] for e in events if e["kind"] == "soak-room"] == receipts
+            and cycles - len(rejected) == target, "Incomplete uninterrupted room count")
+    return sorted(rejected)
+
+
+def check_rejected(states, state, overlay, pid, duration, count):
+    """Only loss of the separate foreground peer can invalidate a replaceable room."""
+    ev.check_application_windows(states, state, overlay, pid, duration)
+    where = (states[0].get("placement") or {}).get("hwnd")
+    require(state in ("tray", "min") and where and where != states[0]["main"]["hwnd"]
+            and states[0]["peer"] is True and count > 0, "Invalid initial peer")
+    losses = 0
+    for s in states:
+        if s["peer"] is False:
+            require(s["placement"] is None, "Unexpected placement for absent peer")
+            losses += 1
+        else:
+            require(s["peer"] is True and (s["placement"] or {}).get("hwnd") == where,
+                    "Changed foreground peer")
+    require(losses == count, "Wrong interruption count")
+
+
 def report(base, pilot=False):
     runs = list(base.glob("run-*"))
     if len(runs) != 1:
@@ -56,11 +106,9 @@ def report(base, pilot=False):
         if a["kind"] == "soak-begin":
             require(a["details"]["sha256"] == signature and a["details"]["expected"] == 10*bursts,
                     "Soak input count or SHA256 mismatch")
-    if plan:
-        require(plan["options"] == dict(quick=quick, cycles=cycles, bursts=bursts,
-                                        duration=duration, rest=rest), "Unexpected soak plan")
+    rejected = classify_rooms(events, plan, cycles, quick, bursts, duration, rest)
     if not pilot:
-        require(not quick and cycles >= 6 and complete[0]["seconds"] >= 3600
+        require(not quick and cycles - len(rejected) >= 6 and complete[0]["seconds"] >= 3600
                 and complete[0]["messages"] == cycles*10000, "Short soak, use --pilot")
     rows = defaultdict(list)
     for row in metrics.records(run / "processes.jsonl"):
@@ -70,7 +118,7 @@ def report(base, pilot=False):
     hashes = {s: ev.sha(Path(__file__).with_name(s)) for s in
               ("summarize-soak.py", "active-intervals.py", "resident_evidence.py", "summarize-resident.py")}
     result = {"complete": complete[0], "binary": audit["binary"], "evidence": audit, "pilot": pilot,
-              "analysis": hashes, "units": ev.UNITS,
+              "analysis": hashes, "units": ev.UNITS, "rejected_rooms": rejected,
               "loads": [], "checkpoints": [], "growth": []}
     messages = 0
     last_number = 0
@@ -80,7 +128,8 @@ def report(base, pilot=False):
         data = evt["details"]
         if evt["kind"] == "soak-load":
             name = data["name"]
-            require(not data["wrong"] and data["expected"] == data["pcm"] == 10*bursts,
+            data["qualified"] = int(name.split("-")[0][4:]) not in rejected
+            require(data["expected"] == data["pcm"] == 10*bursts,
                     f"{name}: state or count mismatch")
             before, after = [ev.reply(run, data[key]) for key in ("before", "after")]
             active.check_input(timeline, before, after, data["expected"])
@@ -111,7 +160,10 @@ def report(base, pilot=False):
                 states = metrics.read(run / (name + "-states.json"))
                 mode = ev.display_mode(states)
                 require(result.setdefault("display_mode", mode) == mode, "mode changed between loads")
-                ev.states_ok(states, state, overlay, plan["pid"], duration)
+                if data["wrong"]:
+                    check_rejected(states, state, overlay, plan["pid"], duration, data["wrong"])
+                else:
+                    ev.states_ok(states, state, overlay, plan["pid"], duration)
                 ev.restored(run, restores[name], history, plan["pid"])
             data.update(restore=restores[name]["firstDrawMs"],
                         pcm50=metrics.q(latencies, .5), pcm95=metrics.q(latencies, .95),
@@ -159,6 +211,12 @@ def report(base, pilot=False):
                 clean = entry
     require(messages == complete[0]["messages"] and len(result["growth"]) == cycles,
             "Incomplete soak or missing checkpoints")
+    valid = [r for r in result["loads"] if r["qualified"]]
+    result["qualified_seconds"] = sum(r["seconds"] for r in valid)
+    result["qualified_messages"] = sum(r["pcm"] for r in valid)
+    if not pilot:
+        require(result["qualified_seconds"] >= 3600 and result["qualified_messages"] >= 60000,
+                "Insufficient uninterrupted load")
     clean_rows = [c for c in result["checkpoints"] if not c["messages"]]
     result["clean_trend"] = {}
     for k in ("ws", "commit", "dedicated", "shared", "handles", "end_commit", "end_handles", "end_threads"):
@@ -187,7 +245,7 @@ if __name__ == "__main__":
     print("pilot" if args.pilot else "formal", summary["complete"])
     for warning in summary["evidence"]["warnings"]:
         print(warning)
-    write_table(summary["loads"], "name span cpu ws commit gpu root child projections pcm pcm95 peak restore".split())
+    write_table(summary["loads"], "name qualified wrong span cpu ws commit gpu root child projections pcm pcm95 peak restore".split())
     write_table(summary["checkpoints"], "phase total n ws commit dedicated shared end_commit end_handles".split())
     if args.json:
         with args.json.open("x", encoding="utf8") as f:
