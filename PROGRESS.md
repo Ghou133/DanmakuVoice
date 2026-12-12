@@ -1,5 +1,16 @@
 # 唯一进度记录
 
+## 2026-12-13 · 恢复后，草稿焦点、湖底输入与小控件
+
+用户允许继续实窗测量。分支 `next/native-rust`，原始工作树 `main@ff2747b` 仍只读。证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。不触碰真实账号、直播、音频设备、OBS、游戏、系统设置或安装版。
+
+- `07f1dc1` 修复返回草稿后必须再点才能输入的问题。失败见 `editor-nav-red3.log`、`art/focus-red13`，复测见 `editor-nav-green1.log` 和 `art/focus-green1`。键盘继续编辑后退格仅移除新字符。系统中文 IME 候选仍待验。
+- `1e392e0` 隔离旧控制器测试对主机的依赖。`isolated-core2.log` 330 通过、4 忽略。`70bb62d` 加入便携版实窗批验。先导 `art/acceptPilot1` 保留普通最小化导致前台转移的两处失败，`art/acceptPilot2` 复测两种大小。网页授权 DLL 只测按需打开及关闭，拦截网页，不登录。
+- `a958deb` 修复旧测试直接追加房号的前提。首次点框选中 77，明确按 End 后追加 8，仍要求账号校验和 SQLite 读回 778。原失败 `safe-70bb62d`，复测 `safe-room2` 17 组 655 通过、6 忽略。
+- 旧版对照发现下潜后少了输入。`8c2033a` 恢复输入、表情、观众卡遮挡与回执。`9cd5873` 调整晨雾水下明度、历史文字与场次时长，逐帧校验水面和夜幕水色。`e872337` 缩短拒发文案保证错误码在窄窗可见。失败 `deep-chat-red1.log`、`art/deep-chat-old-1`、`lint-deep-tone-1.log`。中英文实窗加合成传输复验 `art/deep-tone-2*`、`art/art-block1*`。两次本地请求，一次拒发，一次手动重试，8 条历史未重复。
+- `824e76d` 调整开关边线、开启标记和按下反馈。前后图及原始操作见 `review/design.html` 第 16–18 项。`control-art1.log` 112 通过、1 忽略，`control-art2.log` 41 通过，含减少动态效果、禁用和键盘测试。普通入口开发构建见 `art/art-rules1`、`art/art-option1`、`art/art-gift1`、`art/art-gallery1*`。未将这些计为最终 ZIP 验收。
+- 断点之后先复核环境、程序与脚本散列，`perf/matrix13` 续至 129 段有效数据。前台转移和计数缺样的失败轮留档，单独重跑。仍待完成测量和最终交付。
+
 ## 2026-12-12 · 19:47 暂停，等待用户回来
 
 按用户要求停止。工作分支 `next/native-rust`，暂停前代码和工具检查点 `7e91571`，应用代码 `00c409e`。主窗、测试进程和子代理均已结束，没有自动续跑。证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`，恢复命令、已存草案和任务顺序见 `pause-1947\RESUME.md`。下一次先核对 Git 状态和分支。
