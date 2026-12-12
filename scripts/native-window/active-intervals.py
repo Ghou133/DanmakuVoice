@@ -36,8 +36,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def windows(timeline, before, after, expected):
-    """Use the recorded schedule to group input. Never group by rounded send time."""
+def check_input(timeline, before, after, expected):
+    """Check workload and timing, including soak bursts whose visual windows overlap."""
     samples = after["samples"]
     events, pcm = samples["input"], samples["pcm"]
     require(len(events) == len(pcm) == expected == sum(g[1] for g in timeline),
@@ -46,18 +46,16 @@ def windows(timeline, before, after, expected):
             and not samples["cancelled"] and not samples["faults"], "undrained or failed input")
     start, stop = before["now_us"], after["now_us"]
     cursor = 0
-    last_end = -1
     last_pcm = -1
     groups = []
-    for at_ms, count, _ in timeline:
-        require(count > 0, "empty timeline group")
+    for at_ms, count, duration in timeline:
+        require(count > 0 and duration > 0, "empty timeline group")
         first_id, _, sent = events[cursor]
-        require(sent > last_end, f"overlapping activity at event {first_id}")
         for idx in range(cursor, cursor + count):
             seq, nominal, actual = events[idx]
             job, received, first, end, size = pcm[idx]
             require(nominal == start + at_ms * 1000, f"wrong scheduled group at event {seq}")
-            require(seq == job and actual == received and size > 0,
+            require(seq == job and actual == received and size == 24 * duration,
                     f"missing or mismatched PCM at event {seq}")
             require(idx == 0 or (seq > events[idx-1][0] and actual >= events[idx-1][2]),
                     f"input out of order at event {seq}")
@@ -65,9 +63,18 @@ def windows(timeline, before, after, expected):
                     f"invalid PCM timing at event {seq}")
             last_pcm = first
         cursor += count
-        last_end = last_pcm + ENTRANCE_US
-        require(last_end <= stop, f"window truncated after event {seq}")
-        groups.append((first_id, seq, sent, last_end))
+        groups.append((first_id, seq, sent, last_pcm + ENTRANCE_US))
+    return groups
+
+
+def windows(timeline, before, after, expected):
+    """Use the recorded schedule to group input. Never group by rounded send time."""
+    groups = check_input(timeline, before, after, expected)
+    last_end = -1
+    for first_id, seq, sent, end in groups:
+        require(sent > last_end, f"overlapping activity at event {first_id}")
+        require(end <= after["now_us"], f"window truncated after event {seq}")
+        last_end = end
     return groups
 
 

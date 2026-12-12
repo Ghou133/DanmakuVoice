@@ -18,6 +18,9 @@ $testFolder=$PSScriptRoot
     $loops=if($Quick){2}else{$Cycles}
     $seconds=if($Quick){4}else{151}
     $rest=if($Quick){3}else{12}
+    Write-ResidentPlan 'soak-resident.ps1' @{
+        quick=[bool]$Quick;cycles=$loops;bursts=$bursts;duration=$seconds;rest=$rest
+    }
     $events=[Collections.Generic.List[object]]::new()
     for($i=0;$i -lt $bursts;$i++){
         $events.Add(@((150+600*$i),10,40))
@@ -40,8 +43,9 @@ $testFolder=$PSScriptRoot
            $now.live.room -ne $room -or !$now.live.running -or $sampler.p.HasExited){
             throw "Unexpected room at $phase. See $($now.id).json"
         }
+        Assert-ResidentView $now $now.live.history
         $p.Refresh()
-        $result=[ordered]@{phase=$phase;total=$total;messages=$Count;room=$room;id=$now.id;seconds=$started.Elapsed.TotalSeconds;handles=$p.HandleCount;commit=$p.PrivateMemorySize64;windows=$s}
+        $result=[ordered]@{phase=$phase;total=$total;messages=$Count;room=$room;id=$now.id;seconds=$started.Elapsed.TotalSeconds;handles=$p.HandleCount;commit=$p.PrivateMemorySize64;threads=$p.Threads.Count;windows=$s}
         Write-LakeTrace 'checkpoint' $result
         Set-ResidentPhase 'between'
     }
@@ -89,13 +93,13 @@ $testFolder=$PSScriptRoot
                 $summary=[ordered]@{name=$name;before=$before.id;after=$after.id;seconds=$elapsed;wrong=$wrong;rootCpu=100*$consumed/$elapsed;expected=$expected;feed=($after.live.feed_wakes-$before.live.feed_wakes);logic=$after.samples.logic;projections=$after.samples.projections;root=$after.samples.root.Count;child=$after.samples.child.Count;pcm=$after.samples.pcm.Count;peak=$after.samples.peak_pending}
                 Write-LakeTrace 'soak-load' $summary
                 $summary | ConvertTo-Json -Compress
-                Assert-ResidentCounts $before $after $expected
+                Assert-ResidentCounts $before $after $expected $timeline
                 $total+=$expected
                 $count+=$expected
                 if($wrong -or $after.live.history.messages -ne $count -or $after.live.overlay -ne $on -or ($on -and !$summary.child)){
                     throw "State mismatch for $name"
                 }
-                Restore-ResidentLake $name $state
+                Restore-ResidentLake $name $state -History $after.live.history
             }
             Save-RoomMark "full$cycle" $count
             $room=155-$room

@@ -1,0 +1,75 @@
+"""Small offline negative controls. Run with python -B test-resident-evidence.py."""
+import runpy
+import unittest
+from pathlib import Path
+
+bench = runpy.run_path(str(Path(__file__).with_name("compare-resident.py")))
+ev = bench["ev"]
+active = bench["active"]
+metrics = bench["metrics"]
+
+
+class ResidentChecks(unittest.TestCase):
+    def test_readback_is_not_a_projection(self):
+        history = dict(session_id="room-a", room_id=77, messages=5)
+        reply = dict(id=20, live=dict(history=history, room=77, running=True),
+                     ui=dict(**history, last_sequence=5, at_us=160))
+        ev.view(reply, history, 160)
+        for field, stale in (("session_id", "room-b"), ("messages", 4), ("last_sequence", 4),
+                             ("room_id", 78), ("at_us", 159)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                ev.view({**reply, "ui": {**reply["ui"], field: stale}}, history, 160)
+        history["messages"] = 0
+        reply["ui"].update(messages=0, last_sequence=None)
+        ev.view(reply, history)
+
+    def test_full_schedule_and_warmup(self):
+        self.assertEqual(len(set(bench["SUITES"]["Full"])), 27)
+        self.assertEqual(bench["timeline"]("idle", 72), [])
+        self.assertEqual(len(bench["timeline"]("stream", 7)), 8)
+        self.assertEqual(bench["timeline"]("burst", 7), [[t, 12, 100] for t in (150, 2250, 4350)])
+
+    def test_exact_pcm_and_empty_callback_window(self):
+        samples = dict(input=[[1, 150000, 150001]], pcm=[[1, 150001, 151000, 191000, 960]],
+                       cancelled=0, faults=0)
+        after = dict(samples=samples, busy=False, pending=0, playing=False, old_open=0, now_us=500000)
+        args = ([[150, 1, 40]], dict(now_us=0), after, 1)
+        self.assertEqual(active.measure(active.windows(*args), [])["no_callback"], 1)
+        samples["pcm"][0][4] -= 1
+        with self.assertRaises(ValueError):
+            active.windows(*args)
+
+    def test_gpu_engine_sum_and_missing_counters(self):
+        procs = [dict(group=group, pid=pid, cpuOneCorePercent=3, privateWorkingSetBytes=20,
+                      privateBytes=30, handles=5) for pid, group in ((1, "main"), (2, "tts"))]
+        gpu = [dict(counter="utilization percentage", instance=f"pid_{pid}_luid_{eng}", value=v)
+               for pid, eng, v in ((1, "a", 7), (2, "a", 5), (1, "b", 11))]
+        gpu += [dict(counter=key+" usage", value=10) for key in ("dedicated", "shared")]
+        rows = [dict(seconds=t, processes=procs, gpu=gpu,
+                     privateWorkingSetCoverage=dict(expectedProcesses=2)) for t in range(0, 72, 2)]
+        result = metrics.perf(rows)
+        self.assertEqual(result["gpu"], 12)
+        self.assertEqual(result["cpu_n"], 35)
+        ev.coverage(result, 72, 1)
+        rows[4]["gpuError"] = "missing"
+        with self.assertRaises(ValueError):
+            ev.coverage(metrics.perf(rows), 72, 1)
+        rows[4]["gpuError"] = None
+        rows[4]["gpu"] = gpu + [dict(counter="utilization percentage", value=None)]
+        with self.assertRaises(ValueError):
+            ev.coverage(metrics.perf(rows), 72, 1)
+
+    def test_visible_child_stays_at_full_size(self):
+        main = dict(pid=1, hwnd=10, foreground=False, visible=False,
+                    iconic=False, dpi=96, client=[0, 0, 1040, 740])
+        overlay = dict(pid=1, hwnd=20, foreground=False, visible=True,
+                       iconic=False, dpi=96, client=[500, 0, 1920, 1080])
+        states = [dict(main=main, overlay=overlay.copy(), ms=t, peer=False) for t in range(0, 3001, 500)]
+        ev.states_ok(states, "tray", True, 1, 3)
+        states[2]["overlay"]["client"] = [500, 0, 960, 540]
+        with self.assertRaises(ValueError):
+            ev.states_ok(states, "tray", True, 1, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

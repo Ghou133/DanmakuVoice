@@ -34,6 +34,7 @@ def mean(items):
 def perf(rows):
     """Aggregate each PDH engine over all PIDs first. Missing data stays null."""
     data = defaultdict(list)
+    invalid_counters = 0
     for idx, row in enumerate(rows):
         procs = row["processes"]
         coverage = row["privateWorkingSetCoverage"]
@@ -45,15 +46,16 @@ def perf(rows):
                     # The first delta includes the end of the previous phase.
                     continue
                 vals = [p.get(key) for p in procs]
-                if all(v is not None for v in vals):
+                if all(v is not None and math.isfinite(v) and v >= 0 for v in vals):
                     data[label].append(sum(vals) / (2 ** 20 if key.endswith("Bytes") else 1))
-        if not row.get("gpuError") and row.get("gpu"):
+        if procs and len(procs) == coverage["expectedProcesses"] and not row.get("gpuError") and row.get("gpu"):
             engines = defaultdict(float)
             memory = defaultdict(list)
             for counter in row["gpu"]:
                 name = counter["counter"]
                 v = counter["value"]
                 if v is None or v < 0 or not math.isfinite(v):
+                    invalid_counters += 1
                     continue
                 if name == "utilization percentage":
                     engines[counter["instance"].partition("_luid_")[2]] += v
@@ -67,12 +69,16 @@ def perf(rows):
                 data[name].append(sum(values))
     result = {"n": len(rows), "span": rows[-1]["seconds"] - rows[0]["seconds"] if rows else None,
               "tree_max": max((len(i["processes"]) for i in rows), default=None)}
+    result["max_gap"] = max((b["seconds"] - a["seconds"] for a, b in zip(rows, rows[1:])), default=None)
+    result["main_pids"] = sorted({p["pid"] for row in rows for p in row["processes"] if p["group"] == "main"})
     for key in ["cpu", "ws", "commit", "gpu", "dedicated", "shared", "handles"]:
         values = data[key]
         result[key] = mean(values)
         result[key + "_n"] = len(values)
         result[key + "_p95"] = q(values, .95)
+        result[key + "_max"] = max(values, default=None)
     result["engines"] = {k[7:]: mean(v) for k, v in data.items() if k.startswith("engine_")}
+    result["invalid_counters"] = invalid_counters
     return result
 
 
@@ -83,20 +89,39 @@ def analyze(run):
     by = defaultdict(list)
     for row in records(run / "processes.jsonl"):
         by[row["phase"]].append(row)
+    editing = False
+    keys = []
     for a in trace:
+        if a["kind"] == "begin":
+            editing = a["details"]["name"] == "editor-idle-off"
+            keys = []
+        if editing and a["kind"] == "key":
+            keys.append(a["details"])
         if a["kind"] != "phase":
             continue
         result = dict(a["details"])
         name = result["name"]
+        result["editor_edits"] = 0
+        if editing:
+            # End, backspace and replace the preceding digit, as driven by the harness.
+            edits = (len(keys)+2)//3
+            expected = [key for i in range(edits) for key in (35, 8, 49+i % 8)][2:]
+            if not keys or keys != expected:
+                raise ValueError(f"{name}: incorrect editor keystroke sequence")
+            result["editor_edits"] = edits
+            editing = False
         start = begun[name]
         result.update(perf(by[name]))
         result["sha"] = hashlib.sha256((run / (name + "-input.json")).read_bytes()).hexdigest().upper()
-        assert result["sha"] == start["sha256"]
+        if result["sha"] != start["sha256"]:
+            raise ValueError(f"{name}: input SHA256 mismatch")
         result["restore"] = restored.get(name, {}).get("firstDrawMs")
         before, after = (read(run / "resident" / (str(result[k]) + ".json"))
                          for k in ("before", "after"))
         samples = after["samples"]
         result["unchanged"] = samples.get("unchanged")
+        result["pcm_samples"] = sum(p[4] for p in samples["pcm"])
+        result["initial_history"] = before["live"]["history"]["messages"]
         first = [(row[2] - row[1]) / 1000 for row in samples["pcm"]]
         jitter = [(row[2] - row[1]) / 1000 for row in samples["input"]]
         result.update(first=q(first, .5), first95=q(first, .95), first99=q(first, .99),
@@ -120,6 +145,9 @@ def analyze(run):
         states = read(run / (name + "-states.json"))
         result["states"] = len(states)
         result["dpi"] = states[0]["main"]["dpi"]
+        result["overlay_geometry"] = ([states[0]["overlay"]["dpi"], *states[0]["overlay"]["client"][2:]]
+                                      if states[0]["overlay"] else None)
+        result["state_gap_ms"] = max((b["ms"] - a["ms"] for a, b in zip(states, states[1:])), default=None)
         result["wrong"] = sum(
             s["main"]["iconic"] != (state == "min") or s["main"]["visible"] == (state == "tray")
             or s["peer"] != (state in ("beside", "covered"))

@@ -2,6 +2,7 @@
 # Only a Release built with --features qa-resident understands this entry.
 # Pass a fresh evidence directory for every run. The default suite includes
 # steady and burst input for all four real background window states.
+# -Only is exploratory. The editor phase has idle chat but edits every 2.4 s.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$OutputDirectory,
@@ -33,7 +34,11 @@ $testFolder=$PSScriptRoot
     if($Only){
         $chosen=$Only -split ','
         if(@($chosen | Where-Object {$_ -notin $phases}).Count){throw "Unknown phase(s) for $Suite"}
+        if(@($chosen | Sort-Object -Unique).Count -ne $chosen.Count){throw 'Duplicate phases overwrite evidence'}
         $phases=$chosen
+    }
+    Write-ResidentPlan 'measure-resident.ps1' @{
+        suite=$Suite;only=[bool]$Only;phases=@($phases);duration=$Duration;warmup=$Warmup
     }
     $peer=[LakePeer]::new()
     try{

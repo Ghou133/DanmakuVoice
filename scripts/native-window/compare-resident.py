@@ -2,6 +2,8 @@
 
 One --pair A B per pair, in actual chronological pair order. Each directory
 must be produced by measure-resident.ps1. Use --pilot only for exploration.
+The formal default requires Full. Specify --suite explicitly for a narrower
+predefined comparison. -Only and legacy runs are always exploratory.
 """
 import argparse
 import csv
@@ -13,47 +15,116 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("metrics", Path(__file__).with_name("summarize-resident.py"))
-metrics = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(metrics)
+
+
+def sibling(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ev = sibling("resident_evidence")
+require = ev.require
+metrics = sibling("summarize-resident")
+active = sibling("active-intervals")
+
+
+FRONT = ["lake-idle-off", "editor-idle-off", "lake-stream-off"]
+SHORT = ["min-stream-off", "tray-burst-off", "min-idle-on", "tray-stream-on"]
+SUITES = {
+    "Front": FRONT, "Short": SHORT, "Key": SHORT + ["beside-stream-off", "covered-stream-off"],
+    "Full": FRONT + [f"{s}-{k}-{d}" for d in ("off", "on")
+                     for s in ("beside", "covered", "min", "tray") for k in ("idle", "stream", "burst")],
+}
 
 MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "handles",
             "feed", "projections", "logic", "root", "child", "restore", "root_draw95",
             "child_draw95", "root_p50", "root_p95", "root_p99", "child_p50",
             "child_p95", "child_p99", "first", "first95", "first99", "jitter95", "peak"]
+MEASURES += [key + suffix for key in ev.METRICS for suffix in ("_p95", "_max")]
+MEASURES += ["active_frames", "frames_min", "active_ms", "no_callback",
+             "first_p95_ms", "gap_p95_ms", "gap_p99_ms", "gap_max_ms", "gap_gt20ms", "tail_p95_ms", "tail_max_ms"]
 DETAILS = ["variant", "pair", "run", "name", "binary", "sha", "dpi", "seconds",
+           "status", "viewport", "groups", "overlay_geometry", "max_gap", "state_gap_ms",
+           "initial_history", "pcm_samples", "editor_edits", "invalid_counters", *[key+"_n" for key in ev.METRICS],
            "n", "span", "tree_max", "states", "wrong", "expected", "received", "history",
            "enqueued", "pcm", "drained", "unchanged"] + MEASURES
 
 
-def validate(folder, pilot):
+def timeline(kind, seconds):
+    if kind == "idle":
+        return []
+    step, tail, count, duration = (840, 900, 1, 740) if kind == "stream" else (2100, 1550, 12, 100)
+    return [[t, count, duration] for t in range(150, seconds*1000-tail, step)]
+
+
+def validate(folder, pilot, suite="Full"):
     runs = list(folder.glob("run-*"))
-    if len(runs) != 1:
-        raise ValueError(f"Expected one isolated run at {folder}")
+    require(len(runs) == 1, f"Expected one isolated run at {folder}")
     run = runs[0]
     trace = list(metrics.records(run / "actions.jsonl"))
-    assert trace[-1]["kind"] == "exit" and trace[-1]["details"] == 0, folder
-    assert any(e["kind"] == "complete" for e in trace), folder
-    assert not any(e["kind"] in ("forced-test-cleanup", "failed") for e in trace)
+    audit = ev.audit_run(run, trace, "measure-resident.ps1", pilot)
+    plan = audit["plan"]
     rows = list(metrics.analyze(run))
-    assert rows and len(rows) == len({r["name"] for r in rows})
-    for row in rows:
+    names = [r["name"] for r in rows]
+    require(names and len(names) == len(set(names)), f"{folder}: missing or duplicate phases")
+    if plan:
+        options = plan["options"]
+        require(names == options["phases"], f"{folder}: incomplete declared phase sequence")
+    if not pilot:
+        require(not options["only"] and options["suite"] == suite and names == SUITES[suite]
+                and 3 <= options["warmup"] <= 30 and 60 <= options["duration"] <= 300,
+                f"{folder}: expected complete {suite} suite, use --pilot for exploratory data")
+    restores = [e["details"] for e in trace if e["kind"] == "restore"]
+    require([r["name"] for r in restores] == [n for n in names if n.split("-")[0]
+            in ("covered", "beside", "min", "tray")], f"{folder}: missing or duplicate restores")
+    restored = {r["name"]: r for r in restores}
+    seen = set()
+    for i, (row, activity) in enumerate(zip(rows, active.analyze(run), strict=True)):
         name = row["name"]
-        assert not row["wrong"] and row["drained"], (folder, name)
-        assert row["history"] == row["pcm"] == row["expected"]
-        assert not any(row[k] for k in ("errors", "filtered", "no_voice"))
-        if not pilot:
-            assert row["seconds"] >= 60 and row["span"] >= 60, (folder, name, row["span"])
-        if name.split("-")[0] in ["beside", "covered", "min", "tray"]:
-            assert row["restore"] is not None
+        label = f"{folder}: {name}"
+        state, kind, display = name.split("-")
+        require(not row["wrong"] and row["drained"] and row["history"] == row["pcm"] == row["expected"]
+                and not any(row[k] for k in ("errors", "filtered", "no_voice")), f"{label}: state or drain")
+        require(activity["name"] == name and activity["status"] != "invalid",
+                f"{label}: {activity.get('reason', 'phase order mismatch')}")
+        for key in ("status", "viewport", "groups", *MEASURES):
+            if key in activity:
+                row[key] = activity[key]
+            elif key not in row:
+                row[key] = None
+        if name in restored:
+            require(row["restore"] is not None, f"{label}: missing restore")
         states = metrics.read(run / (name+"-states.json"))
-        assert all(s["main"]["dpi"] == row["dpi"] for s in states)
-        if not pilot and name.split("-")[0] in ("covered", "beside"):
-            assert all(s["placement"][name.split("-")[0]] for s in states)
-        if not name.startswith("min-"):
-            assert all(s["main"]["client"][2:] == [round(i*row["dpi"]/96) for i in (1040,740)]
-                       for s in states)
-    return rows, (trace[0]["utc"], trace[-1]["utc"])
+        require(all(s["main"]["dpi"] == row["dpi"] for s in states), f"{label}: DPI changed")
+        if state != "min":
+            require(all(s["main"]["client"][2:] == [round(i*row["dpi"]/96) for i in (1040, 740)]
+                        for s in states), f"{label}: window size changed")
+        if not pilot:
+            duration = options["duration"]
+            require(duration <= row["seconds"] <= duration+2 and row["status"] != "missing_callbacks",
+                    f"{label}: duration mismatch or missing callback")
+            require(metrics.read(run / (name+"-input.json")) == timeline(kind, duration),
+                    f"{label}: wrong input timeline")
+            require(row["initial_history"] == sum(g[1] for g in timeline(kind, options["warmup"])),
+                    f"{label}: wrong warmup message count")
+            if state == "editor":
+                require(row["editor_edits"] >= duration * 1000 // 2400,
+                        f"{label}: missing scheduled editor input")
+            ev.coverage(row, duration, plan["pid"])
+            ev.states_ok(states, state, display == "on", plan["pid"], duration)
+            before, after = (ev.reply(run, row[k]) for k in ("before", "after"))
+            history = after["live"]["history"]
+            require(history["session_id"] not in seen and history["session_id"] ==
+                    before["live"]["history"]["session_id"] and history["room_id"] == 77 + i % 2,
+                    f"{label}: stale room or history")
+            seen.add(history["session_id"])
+            if name in restored:
+                ev.restored(run, restored[name], history, plan["pid"])
+            elif state == "lake":
+                ev.view(after, history)
+    return rows, (trace[0]["utc"], trace[-1]["utc"]), audit
 
 
 def delta(values_a, values_b):
@@ -86,7 +157,7 @@ def export_csv(path, rows, keys):
             w.writerow(row)
 
 
-def compare(pairs, out, pilot):
+def compare(pairs, out, pilot, suite="Full"):
     if not pilot and len(pairs) < 3:
         raise ValueError("Three or more measured pairs required")
     details = []
@@ -95,32 +166,42 @@ def compare(pairs, out, pilot):
     by = defaultdict(lambda: defaultdict(list))
     sequence = []
     order = []
+    audits = []
+    controls = None
     for i, pair in enumerate(pairs):
         bounds = []
         for label, source in zip("AB", pair):
-            rows, window = validate(source, pilot)
+            rows, window, audit = validate(source, pilot, suite)
+            audit.update(variant=label, pair=i+1)
+            audits.append(audit)
+            if not pilot:
+                inputs = (audit["plan"]["scripts"], audit["plan"]["options"])
+                require(controls is None or controls == inputs, "Harness, duration or warmup changed")
+                controls = inputs
             bounds.append((*window, label))
             for row in rows:
                 key = row["name"]
                 bins[label].add(row["binary"])
-                signature = (row["sha"], row["dpi"], row["expected"])
+                signature = (row["sha"], row["dpi"], row["expected"], row["overlay_geometry"],
+                             row["pcm_samples"], row["initial_history"], row["editor_edits"])
                 if key in phases:
-                    assert phases[key] == signature
+                    require(phases[key] == signature, f"{key}: workload or geometry changed")
                 phases[key] = signature
                 row.update(variant=label, pair=i+1)
                 details.append(row)
                 by[key][label].append(row)
             if not order:
                 order = [row["name"] for row in rows]
-            assert order == [row["name"] for row in rows]
+            require(order == [row["name"] for row in rows], "Phase order changed")
         first, second = sorted(bounds)
         if not pilot:
-            assert first[1] < second[0] and (not sequence or sequence[-1][1] < first[0])
+            require(first[1] < second[0] and (not sequence or sequence[-1][1] < first[0]),
+                    "Overlapping, reused or unordered runs")
             if sequence:
-                assert sequence[-1][2] == first[2], "Expected AB BA AB or BA AB BA"
+                require(sequence[-1][2] == first[2], "Expected AB BA AB or BA AB BA")
         sequence.extend([first, second])
-    assert all(len(versions)==1 for versions in bins.values()), "A binary changed across pairs"
-    assert bins["A"] != bins["B"]
+    require(all(len(versions) == 1 for versions in bins.values()), "A binary changed across pairs")
+    require(bins["A"] != bins["B"], "A and B are the same binary")
     comparisons = []
     for name, groups in by.items():
         for key in MEASURES:
@@ -132,19 +213,27 @@ def compare(pairs, out, pilot):
         "name", "measure", "pairs", "a", "a_min", "a_max", "b", "b_min", "b_max",
         "change", "change_min", "change_max", "spread", "signal"])
     with (out / "results.json").open("x", encoding="utf-8") as f:
-        json.dump(dict(pilot=pilot, sequence=sequence, measurements=details, comparisons=comparisons),
+        analysis = {s: ev.sha(Path(__file__).with_name(s)) for s in
+                    ("compare-resident.py", "active-intervals.py", "resident_evidence.py", "summarize-resident.py")}
+        json.dump(dict(pilot=pilot, scope="exploratory" if pilot else suite, units=ev.UNITS,
+                       analysis=analysis, evidence=audits, sequence=sequence,
+                       measurements=details, comparisons=comparisons),
                   f, ensure_ascii=False, allow_nan=False, indent=2)
     for label in "AB":
         group = [r for r in details if r["variant"] == label]
         print(label, len(group), {k: sum(row[k] for row in group)
                                   for k in ("received", "history", "enqueued", "pcm", "wrong")})
-    print("order", "".join(e[2] for e in sequence))
+    print("pilot" if pilot else suite, "order", "".join(e[2] for e in sequence))
+    for audit in audits:
+        for warning in audit["warnings"]:
+            print(audit["run"], warning)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--pair", type=Path, nargs=2, action="append", required=True)
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument("--suite", choices=tuple(SUITES), default="Full")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    compare(args.pair, args.out, args.pilot)
+    compare(args.pair, args.out, args.pilot, args.suite)
