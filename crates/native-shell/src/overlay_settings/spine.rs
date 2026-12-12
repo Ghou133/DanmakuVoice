@@ -10,6 +10,28 @@ const ROWS: usize = 3;
 const WAIT_JOB_MS: u64 = 10_000;
 const READING_GAP_MS: u64 = 350;
 const STALE_MS: u64 = 30_000;
+pub(super) const IN_MS: u64 = 320;
+pub(super) const OUT_MS: u64 = 460;
+
+#[derive(Clone)]
+struct Turn {
+    item: Value,
+    began: Option<u64>,
+    until: u64,
+}
+
+impl Turn {
+    fn new(item: Value, now: u64, linger: u64, restored_age: Option<u64>) -> Self {
+        let demo = item["demo_read_ms"].as_u64().unwrap_or(0).min(60_000);
+        let age = restored_age.unwrap_or_default();
+        let hold = linger.saturating_add(demo).saturating_sub(age);
+        Self {
+            item,
+            began: restored_age.is_none().then_some(now),
+            until: now.saturating_add(hold),
+        }
+    }
+}
 
 pub(super) fn ticket_duration(price: f64) -> i64 {
     match price.round() as u64 {
@@ -94,7 +116,7 @@ impl Clock {
 pub(super) struct Spine {
     key: Option<(String, u64)>,
     latest: u64,
-    rows: VecDeque<Value>,
+    rows: VecDeque<Turn>,
     waiting: VecDeque<(u64, Value)>,
     next_turn: u64,
     clock: Clock,
@@ -102,23 +124,32 @@ pub(super) struct Spine {
 }
 
 impl Spine {
-    fn show(&mut self, item: Value) {
+    fn show(&mut self, row: Turn) {
         if self.rows.len() >= ROWS {
             self.rows.pop_front();
         }
-        self.rows.push_back(item);
+        self.rows.push_back(row);
     }
 
-    fn merge(&mut self, item: &Value) -> bool {
+    fn merge(&mut self, item: &Value, now: u64, hold: u64) -> bool {
         let Some(key) = merge_key(item) else {
             return false;
         };
-        let same = self
+        let row = if let Some(turn) = self
             .rows
             .iter_mut()
-            .chain(self.waiting.iter_mut().map(|(_, i)| i))
-            .find(|i| merge_key(i).as_ref() == Some(&key));
-        let Some(row) = same else {
+            .find(|t| merge_key(&t.item).as_ref() == Some(&key))
+        {
+            turn.until = turn.until.max(now.saturating_add(hold));
+            &mut turn.item
+        } else if let Some((received, row)) = self
+            .waiting
+            .iter_mut()
+            .find(|(_, i)| merge_key(i).as_ref() == Some(&key))
+        {
+            *received = now;
+            row
+        } else {
             return false;
         };
         row["count"] = Value::from(row["count"].as_u64().unwrap_or(1).saturating_add(1));
@@ -157,20 +188,34 @@ impl Spine {
                 ..Default::default()
             };
         }
-        self.rows.retain(|i| visible(i, settings));
+        let linger = u64::from(settings.linger_seconds) * 1_000;
+        let current = &replay["reading"];
+        let job = current["job_id"]
+            .as_u64()
+            .filter(|_| current["session"].as_u64().is_none_or(|s| s == session));
+        // The display lifetime begins at presentation, not arrival. Audio has
+        // priority even if the main window was minimized for the whole job.
+        self.rows.retain_mut(|turn| {
+            if self
+                .clock
+                .job
+                .is_some_and(|id| matching_job(&turn.item, id))
+                || job.is_some_and(|id| matching_job(&turn.item, id))
+            {
+                turn.until = now.saturating_add(linger);
+            }
+            visible(&turn.item, settings) && now < turn.until
+        });
         self.waiting
             .retain(|(t, i)| visible(i, settings) && now.saturating_sub(*t) < STALE_MS);
         for i in self
             .rows
             .iter_mut()
+            .map(|turn| &mut turn.item)
             .chain(self.waiting.iter_mut().map(|(_, i)| i))
         {
             redact(i, settings.names);
         }
-        let current = &replay["reading"];
-        let job = current["job_id"]
-            .as_u64()
-            .filter(|_| current["session"].as_u64().is_none_or(|s| s == session));
         let mut reading_item = None;
         for item in replay["items"].as_array().into_iter().flatten() {
             if item["session"].as_u64().is_some_and(|s| s != session) {
@@ -196,13 +241,23 @@ impl Spine {
                 reading_item = Some(item.clone());
                 continue;
             }
-            if !fresh || (settings.merge_duplicates && self.merge(item)) {
+            if !fresh {
+                continue;
+            }
+            let age = if restore {
+                item["at"]
+                    .as_i64()
+                    .map_or(0, |at| wall.saturating_sub(at).max(0) as u64)
+            } else {
+                0
+            };
+            if age >= linger || (settings.merge_duplicates && self.merge(item, now, linger - age)) {
                 continue;
             }
             let mut item = item.clone();
             redact(&mut item, settings.names);
             if restore {
-                self.show(item);
+                self.show(Turn::new(item, now, linger, Some(age)));
             } else {
                 self.enqueue(now, item);
             }
@@ -222,17 +277,19 @@ impl Spine {
             if let Some(mut active) = reading_item {
                 // A delayed reading has priority over both display-only
                 // backlog and a turn still waiting for audio.
-                if self.clock.job != Some(job) || !self.rows.iter().any(|i| matching_job(i, job)) {
+                if self.clock.job != Some(job)
+                    || !self.rows.iter().any(|i| matching_job(&i.item, job))
+                {
                     let seq = active["seq"].as_u64().unwrap_or_default();
                     self.waiting.retain(|(_, i)| {
                         i["seq"].as_u64().is_some_and(|s| s > seq) && !matching_job(i, job)
                     });
-                    self.rows.retain(|i| !matching_job(i, job));
+                    self.rows.retain(|i| !matching_job(&i.item, job));
                     redact(&mut active, settings.names);
-                    self.show(active);
+                    self.show(Turn::new(active, now, linger, None));
                 }
             }
-            if self.rows.iter().any(|i| matching_job(i, job)) {
+            if self.rows.iter().any(|i| matching_job(&i.item, job)) {
                 progress = Some(self.clock.observe(job, current));
             }
         }
@@ -252,7 +309,7 @@ impl Spine {
                         .unwrap_or_default();
                     (1000 + 120 * text.chars().take(22).count() as u64).clamp(1800, 3600)
                 };
-                self.show(item);
+                self.show(Turn::new(item, now, linger, None));
                 self.next_turn = now.saturating_add(duration);
             }
         }
@@ -260,8 +317,28 @@ impl Spine {
         // Spoken jobs are distinct even when the words match. Only combine
         // display-only records in the queue, never again during projection.
         artwork.merge_duplicates = false;
-        let items: Vec<_> = self.rows.iter().chain(self.ticket.iter()).collect();
+        let items: Vec<_> = self
+            .rows
+            .iter()
+            .map(|turn| &turn.item)
+            .chain(self.ticket.iter())
+            .collect();
         let mut feed = PreviewFeed::read(&json!({"items":items}), &artwork, english);
+        if !self.waiting.is_empty() && progress.is_none() {
+            feed.next_turn_ms = Some(self.next_turn.saturating_sub(now));
+        }
+        for (turn, row) in self.rows.iter().zip(&mut feed.rows) {
+            row.elapsed = turn
+                .began
+                .map_or(u64::MAX, |start| now.saturating_sub(start));
+            row.remaining = turn.until.saturating_sub(now);
+            if let Some(ms) = turn.item["demo_read_ms"].as_u64()
+                && row.elapsed < ms.min(60_000)
+            {
+                row.reading = Some(row.elapsed as f32 / ms as f32);
+                row.demo = true;
+            }
+        }
         if let Some(progress) = progress
             && let Some(row) = feed.rows.last_mut()
         {
@@ -380,6 +457,56 @@ mod tests {
         let hidden = spine.frame(&data, &settings, true, 2, 2);
         assert_eq!(hidden.rows.len(), 1);
         assert!(hidden.rows[0].name.is_empty());
+    }
+    #[test]
+    fn output_fades_on_presentation_time_without_silencing_or_resurrecting_speech() {
+        let mut spine = Spine::default();
+        let empty = snapshot(vec![]);
+        assert_eq!(draw(&mut spine, &empty, 0).next_frame_ms(true), None);
+        let mut data = snapshot(vec![chat(1, "hello")]);
+        let first = draw(&mut spine, &data, 100);
+        assert_eq!(first.rows[0].visibility(false), (1., 0.));
+        assert_eq!(first.rows[0].visibility(true), (0., 12.));
+        assert_eq!(first.next_frame_ms(true), Some(0));
+        let parked = draw(&mut spine, &data, 1100);
+        assert_eq!(parked.next_frame_ms(true), Some(13_000 - OUT_MS));
+        assert_eq!(parked.next_frame_ms(false), Some(13_000));
+        assert_eq!(
+            draw(&mut spine, &data, 14100 - OUT_MS / 2).rows[0]
+                .visibility(true)
+                .0,
+            0.5
+        );
+        assert!(draw(&mut spine, &data, 14100).rows.is_empty());
+        data["items"] = json!([job(2, 30, "before the long queue")]);
+        data["reading"] = json!({"job_id":30, "played_ms":800});
+        draw(&mut spine, &data, 15000);
+        assert!(draw(&mut spine, &data, 60_000).rows[0].reading.is_some());
+        data["reading"] = Value::Null;
+        assert_eq!(draw(&mut spine, &data, 65000).rows[0].remaining, 14000);
+        assert!(draw(&mut spine, &data, 79000).rows.is_empty());
+        data["items"][0]["at"] = json!(12);
+        assert!(draw(&mut Spine::default(), &data, 80_000).rows.is_empty());
+    }
+
+    #[test]
+    fn repeated_chat_renews_one_turn_and_demo_highlighting_settles() {
+        let mut spine = Spine::default();
+        let mut data = snapshot(vec![chat(1, "bye")]);
+        draw(&mut spine, &data, 0);
+        data["items"] = json!([chat(2, "b YE")]);
+        assert_eq!(draw(&mut spine, &data, 13900).rows[0].count, 2);
+        assert_eq!(
+            draw(&mut spine, &data, 15000).rows[0].visibility(true),
+            (1., 0.)
+        );
+        let mut sample = chat(3, "sample");
+        sample["demo_read_ms"] = json!(4200);
+        data["items"] = json!([sample]);
+        draw(&mut spine, &data, 16000);
+        assert_eq!(draw(&mut spine, &data, 18100).rows[1].reading, Some(0.5));
+        assert_eq!(draw(&mut spine, &data, 20200).rows[1].reading, None);
+        assert!(draw(&mut spine, &data, 34200).rows.is_empty());
     }
     #[test]
     fn ticket_tiers_and_stale_backlog_match_the_browser_contract() {

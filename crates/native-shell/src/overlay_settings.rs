@@ -28,6 +28,7 @@ struct PreviewFeed {
     rows: Vec<PreviewRow>,
     super_chat: Option<(i64, String, String)>,
     ticket_duration_ms: i64,
+    next_turn_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -37,9 +38,41 @@ struct PreviewRow {
     count: u64,
     reading: Option<f32>,
     special: bool,
+    elapsed: u64,
+    remaining: u64,
+    demo: bool,
+}
+
+impl PreviewRow {
+    fn visibility(&self, motion: bool) -> (f32, f32) {
+        if !motion {
+            return (1., 0.);
+        }
+        let start = (self.elapsed as f32 / spine::IN_MS as f32).min(1.);
+        let end = (self.remaining as f32 / spine::OUT_MS as f32).min(1.);
+        let shift = (1. - start).powi(3);
+        ((1. - shift) * end * end * (3. - 2. * end), 12. * shift)
+    }
 }
 
 impl PreviewFeed {
+    fn next_frame_ms(&self, motion: bool) -> Option<u64> {
+        let mut deadline = self.next_turn_ms;
+        for row in &self.rows {
+            if row.demo || motion && (row.elapsed < spine::IN_MS || row.remaining <= spine::OUT_MS)
+            {
+                return Some(0);
+            }
+            if row.remaining != u64::MAX {
+                let wait = row
+                    .remaining
+                    .saturating_sub(if motion { spine::OUT_MS } else { 0 });
+                deadline = Some(wait.min(deadline.unwrap_or(u64::MAX)));
+            }
+        }
+        deadline
+    }
+
     fn read(preview: &Value, settings: &OverlaySettings, english: bool) -> Self {
         let mut feed = Self::default();
         let reading = &preview["reading"];
@@ -141,6 +174,9 @@ impl PreviewFeed {
                 count: item["count"].as_u64().unwrap_or(1),
                 reading: progress,
                 special: kind != "danmaku",
+                elapsed: u64::MAX,
+                remaining: u64::MAX,
+                demo: false,
             });
         }
         feed
@@ -1149,6 +1185,38 @@ fn placement_editor(
 
 /// Use exactly the same layout for the editor and the native capture surface.
 /// Only an editor owns hit regions, selection handles and a mutable draft.
+/// Illuminate wrapped lines in reading order. A single horizontal clip would
+/// reveal the first half of *every* line at the same time.
+fn light_words(
+    p: &egui::Painter,
+    origin: egui::Pos2,
+    line: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    progress: f32,
+) {
+    let mut width = progress.clamp(0., 1.) * line.rows.iter().map(|r| r.size.x).sum::<f32>();
+    let mut complete = Rect::NOTHING;
+    for row in &line.rows {
+        if width <= 0. {
+            break;
+        }
+        let bounds = row.rect().translate(origin.to_vec2());
+        if width >= bounds.width() {
+            complete = complete.union(bounds);
+            width -= bounds.width();
+        } else {
+            let lit = Rect::from_min_size(bounds.min, vec2(width, bounds.height()));
+            p.with_clip_rect(lit.intersect(p.clip_rect()))
+                .galley_with_override_text_color(origin, line.clone(), color);
+            break;
+        }
+    }
+    if complete.is_positive() {
+        p.with_clip_rect(complete.intersect(p.clip_rect()))
+            .galley_with_override_text_color(origin, line, color);
+    }
+}
+
 fn paint_artwork(
     ui: &mut egui::Ui,
     draft: &mut OverlaySettings,
@@ -1400,16 +1468,23 @@ fn paint_artwork(
             lavender.gamma_multiply(0.7),
         );
     }
+    let motion = ui.style().animation_time > 0.;
+    if let Some(next) = feed.next_frame_ms(motion) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(next));
+    }
     let mut row_y = at(list_top).y;
     for (i, (row, line)) in feed.rows.iter().zip(lines).enumerate() {
         let age = feed.rows.len() - 1 - i;
-        let opacity = if row.reading.is_some() || age == 0 {
-            1.
-        } else if age == 1 {
-            1. - (1. - draft.history_opacity) * 3. / 7.
-        } else {
-            draft.history_opacity
-        };
+        let (fade, slide) = row.visibility(motion);
+        let opacity = fade
+            * if row.reading.is_some() || age == 0 {
+                1.
+            } else if age == 1 {
+                1. - (1. - draft.history_opacity) * 3. / 7.
+            } else {
+                draft.history_opacity
+            };
         let color = if row.special {
             egui::Color32::from_rgb(235, 203, 147)
         } else {
@@ -1422,27 +1497,29 @@ fn paint_artwork(
         } else {
             10.
         } * unit;
-        let avatar = pos2(spine, row_y + radius);
+        let mut top = row_y + slide * unit;
+        let avatar = pos2(spine, top + radius);
         painter.circle_filled(avatar, radius, pink.gamma_multiply(opacity));
         for sign in [-1., 1.] {
             painter.circle_filled(
                 avatar + vec2(sign * 0.28, -0.08) * radius,
                 0.12 * radius,
-                Color32::from_rgb(58, 42, 63),
+                Color32::from_rgb(58, 42, 63).gamma_multiply(opacity),
             );
         }
         let text_x = x + dir * 20. * unit;
         if !row.name.is_empty() {
             clipped.text(
-                pos2(text_x, row_y),
+                pos2(text_x, top),
                 align,
                 &row.name,
                 face(12. * unit, crate::fonts::NUMERAL),
                 lavender.gamma_multiply(opacity),
             );
             row_y += 19. * unit;
+            top += 19. * unit;
         }
-        let bounds = align.anchor_size(egui::pos2(text_x, row_y), line.size());
+        let bounds = align.anchor_size(egui::pos2(text_x, top), line.size());
         if row.count > 1 {
             let repeat_x = if at_right {
                 bounds.left() - 5. * unit
@@ -1461,14 +1538,20 @@ fn paint_artwork(
         clipped.galley_with_override_text_color(
             bounds.min,
             line.clone(),
-            color.gamma_multiply(if row.reading.is_some() { 0.4 } else { opacity }),
+            color.gamma_multiply(if row.reading.is_some() {
+                0.4 * opacity
+            } else {
+                opacity
+            }),
         );
         if let Some(progress) = row.reading {
-            let mut lit = bounds;
-            lit.max.x = lit.min.x + lit.width() * progress;
-            clipped
-                .with_clip_rect(lit.intersect(clipped.clip_rect()))
-                .galley_with_override_text_color(bounds.min, line, color);
+            light_words(
+                &clipped,
+                bounds.min,
+                line,
+                color.gamma_multiply(opacity),
+                progress,
+            );
         }
     }
     if let Some((at, name, words)) = &feed.super_chat {
