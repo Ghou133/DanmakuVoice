@@ -383,7 +383,9 @@ impl Pane {
         let pos = bounds.min
             + egui::vec2(
                 (bounds.width() - 362.).clamp(12., 92.),
-                (bounds.height() - 200.).clamp(52., 190.),
+                (bounds.height() - 418.)
+                    .clamp(52., 190.)
+                    .max(anchor.bottom() - bounds.top() + 4.),
             );
         let width = (bounds.width() - 54.).clamp(1., 320.);
         let last = ctx
@@ -516,9 +518,16 @@ impl Pane {
                         ui.add_space(2.);
                         ui.spacing_mut().item_spacing.y = 2.;
                         let row_height = 42.;
+                        let gap = ui.spacing().item_spacing.y;
+                        let available = (bounds.bottom() - pos.y - 195.).clamp(36., 265.);
+                        let stride = row_height + gap;
+                        // End on the last complete row while at rest. A clipped
+                        // name and a floating half avatar look like a broken row.
+                        let height = (((available + gap) / stride).floor() * stride - gap)
+                            .max(row_height.min(available));
                         let scroll = egui::ScrollArea::vertical()
                             .id_salt(("audience-list", session))
-                            .max_height((bounds.bottom() - pos.y - 195.).clamp(36., 265.))
+                            .max_height(height)
                             .show_rows(ui, row_height, users.len(), |ui, range| {
                                 for user in &users[range] {
                                     let target = access.as_ref().and_then(|source| {
@@ -583,9 +592,8 @@ impl Pane {
                 first
             });
         let rect = panel.response.rect;
-        let hover = ctx
-            .pointer_hover_pos()
-            .is_some_and(|pos| anchor.contains(pos) || (pose.transform(rect) * rect).contains(pos));
+        let inside = |pos| anchor.contains(pos) || (pose.transform(rect) * rect).contains(pos);
+        let hover = ctx.pointer_hover_pos().is_some_and(inside);
         let escape = !search_editing
             && ctx.input_mut(|i| {
                 i.focused
@@ -602,7 +610,13 @@ impl Pane {
                     })
                     && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
             });
-        let outside = ctx.input(|i| i.pointer.any_pressed()) && !hover;
+        // A captured click can be followed by PointerGone in the same
+        // frame. Only the actual press location can dismiss the panel.
+        let outside = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::PointerButton { pos, pressed: true, .. } if !inside(*pos))
+            })
+        });
         if self.pinned || hover {
             self.leave_at = None;
         } else {
@@ -864,6 +878,38 @@ mod tests {
         }));
         assert_eq!(screen.point("100+ 人在看"), count);
         assert_eq!(screen.point("搜索用户名或 UID"), search);
+    }
+
+    #[test]
+    fn anchor_click_survives_same_frame_pointer_exit_and_outside_press_still_dismisses() {
+        let data = sample();
+        let mut screen = Screen {
+            ctx: Default::default(),
+            pane: Pane::default(),
+            texts: Vec::new(),
+        };
+        screen.frame("A", &data, vec![]);
+        let click = |pos| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            vec![
+                Event::PointerMoved(pos),
+                button(true),
+                button(false),
+                Event::PointerGone,
+            ]
+        };
+        let pos = screen.point("99+ 人在看");
+        screen.frame("A", &data, click(pos));
+        assert!(screen.pane.open() && screen.pane.pinned);
+        screen.frame("A", &data, vec![]);
+        screen.point("神秘人");
+        screen.frame("A", &data, click(egui::pos2(610., 100.)));
+        assert!(!screen.pane.open());
     }
 
     #[test]
