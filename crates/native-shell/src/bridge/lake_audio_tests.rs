@@ -86,6 +86,7 @@ impl Lake {
             })
             .collect()
     }
+    #[track_caller]
     fn until(&mut self, mut ready: impl FnMut(&Self) -> bool) {
         let end = Instant::now() + Duration::from_secs(8);
         loop {

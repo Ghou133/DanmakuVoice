@@ -163,17 +163,22 @@ impl Editor {
             if ui
                 .add_enabled(
                     enabled,
-                    egui::Button::new(if self.inline {
-                        if english {
-                            "Delete this voice"
+                    egui::Button::new(
+                        egui::RichText::new(if self.inline {
+                            if english {
+                                "Delete this voice"
+                            } else {
+                                "删除这个声音"
+                            }
+                        } else if english {
+                            "Remove voice"
                         } else {
-                            "删除这个声音"
-                        }
-                    } else if english {
-                        "Remove voice"
-                    } else {
-                        "移除音色"
-                    }),
+                            "移除音色"
+                        })
+                        .color(crate::settings_ui::Ink::new(ui).rose)
+                        .size(13.),
+                    )
+                    .frame_when_inactive(!self.inline),
                 )
                 .clicked()
             {
@@ -328,75 +333,59 @@ impl Editor {
         // match the existing editor (these are gain multipliers, not global volume).
         let mut changed = false;
         ui.add_enabled_ui(enabled || (self.inline && self.submitted.is_some()), |ui| {
-            ui.label(t("名称", "Name"));
-            let name = ui.add(
+            use crate::settings_ui::{Ink, Readout, percent};
+            let ink = Ink::new(ui);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t("名称", "Name")).size(13.5));
+                if self.inline {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let dirty = draft.working != draft.baseline;
+                        let (label, color) = if self.submitted.is_some() {
+                            (t("保存中…", "Saving…"), ink.secondary)
+                        } else if dirty
+                            && (stale || self.error.is_some() || draft.command().is_none())
+                        {
+                            (t("未保存", "Not saved"), ink.rose)
+                        } else if dirty {
+                            (t("编辑中", "Editing"), ink.accent)
+                        } else if self.saved {
+                            (t("已保存", "Saved"), ink.live)
+                        } else {
+                            (
+                                t("修改后自动保存", "Autosaves after editing"),
+                                ink.secondary,
+                            )
+                        };
+                        ui.label(egui::RichText::new(label).color(color).size(12.));
+                    });
+                }
+            });
+            let name = ui.add_sized(
+                [ui.available_width(), 33.],
                 egui::TextEdit::singleline(&mut draft.working.name)
                     .char_limit(100)
-                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::symmetric(9, 6))
                     .desired_width(ui.available_width()),
             );
-            let stroke = if name.has_focus() {
-                ui.visuals().selection.stroke
-            } else {
-                ui.visuals().widgets.noninteractive.bg_stroke
-            };
-            ui.painter()
-                .line_segment([name.rect.left_bottom(), name.rect.right_bottom()], stroke);
+            name.ctx
+                .accesskit_node_builder(name.id, |n| n.set_label(t("名称", "Name")));
             changed |= name.changed();
             widget("name", &name);
             if self.inline {
-                for (label, value, min, speed) in [
-                    (
-                        t("语速", "Speech speed"),
-                        &mut draft.working.speed,
-                        0.5,
-                        true,
-                    ),
-                    (t("音量", "Volume"), &mut draft.working.volume, 0., false),
-                ] {
-                    ui.horizontal(|ui| {
-                        let caption = ui.label(label);
-                        let width = (ui.available_width() - 45.).max(60.);
-                        let response = ui
-                            .scope(|ui| {
-                                ui.spacing_mut().slider_width = width;
-                                ui.set_opacity(0.);
-                                ui.add(
-                                    egui::Slider::new(value, min..=2.)
-                                        .step_by(0.05)
-                                        .show_value(false),
-                                )
-                            })
-                            .inner
-                            .labelled_by(caption.id);
-                        changed |= response.changed();
-                        let r = response.rect.shrink2(egui::vec2(5., 0.));
-                        let fill = egui::lerp(r.x_range(), (*value - min) / (2. - min));
-                        let y = r.center().y;
-                        ui.painter().hline(
-                            r.x_range(),
-                            y,
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                        ui.painter().hline(
-                            r.left()..=fill,
-                            y,
-                            egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
-                        );
-                        if response.hovered() || response.has_focus() {
-                            ui.painter().circle_filled(
-                                egui::pos2(fill, y),
-                                3.5,
-                                ui.visuals().text_color(),
-                            );
-                        }
-                        ui.weak(if speed {
-                            format!("{value:.1}×")
-                        } else {
-                            format!("{:.0}", *value * 100.)
-                        });
-                    });
-                }
+                changed |= percent(
+                    ui,
+                    t("语速", "Speech speed"),
+                    &mut draft.working.speed,
+                    0.5..=2.,
+                    Readout::SpeechSpeed,
+                );
+                changed |= percent(
+                    ui,
+                    t("音量", "Volume"),
+                    &mut draft.working.volume,
+                    0.0..=2.,
+                    Readout::SpeechGain,
+                );
                 return;
             }
             let speed = ui.add(

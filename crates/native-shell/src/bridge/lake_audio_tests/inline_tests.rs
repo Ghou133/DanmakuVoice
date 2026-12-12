@@ -78,9 +78,31 @@ fn exercise_inline(english: bool, viewport: egui::Vec2) {
     lake.until(|l| !l.app.bridge.as_ref().unwrap().pending);
     lake.app.bridge.as_mut().unwrap().view = Some(previous);
     lake.button("Saved", true);
-    lake.frame(vec![]);
-    lake.button("Saved", true);
-    lake.frame(vec![Event::Text(" edition".into())]);
+    assert_eq!(lake.app.editing_preset.as_deref(), Some("saved"));
+    // The narrow panel scrolls the expanded editor into view. The inventory
+    // entry and the editable name carry the same text. Only click the field
+    // in between its own heading and the speed slider.
+    for _ in 0..24 {
+        lake.frame(vec![]);
+    }
+    let labels = lake.frame(vec![]);
+    let y = |label: &str| {
+        labels
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}: {labels:?}"))
+            .1
+            .y
+    };
+    let (top, bottom) = (y(tr("名称", "Name")), y(tr("语速", "Speech speed")));
+    let field = labels
+        .iter()
+        .find(|(s, p)| s == "Saved" && p.y > top && p.y < bottom)
+        .unwrap_or_else(|| panic!("name field not in view: {labels:?}"))
+        .1;
+    lake.click(field);
+    let names = lake.frame(vec![Event::Text(" edition".into())]);
+    assert!(lake.app.voice_editor.unsaved(), "focus failed: {names:?}");
     lake.until(|l| l.app.voice_editor.save_failed());
     let saved = || DataStore::open(&path).unwrap().presets().unwrap().remove(0);
     assert_eq!(saved().name, "Saved");
@@ -121,10 +143,21 @@ fn exercise_inline(english: bool, viewport: egui::Vec2) {
     // Click the actual tracks between their captions and numeric readouts.
     for (caption, readout, fraction) in [
         (tr("语速", "Speech speed"), "1.2×", 0.8),
-        (tr("音量", "Volume"), "70", 0.2),
+        (tr("音量", "Volume"), "70", 0.3),
     ] {
         let labels = lake.frame(vec![]);
-        let point = |name: &str| labels.iter().find(|(s, _)| s == name).unwrap().1;
+        let point = |name: &str| {
+            labels
+                .iter()
+                .find(|(s, _)| s == name)
+                .unwrap_or_else(|| panic!("missing {name}: {labels:?}"))
+                .1
+        };
+        if readout == "70" {
+            let unit = point("%");
+            let number = point(readout);
+            assert!((unit.y - number.y).abs() < 2. && (3.0..23.0).contains(&(unit.x - number.x)));
+        }
         lake.click(point(caption).lerp(point(readout), fraction));
     }
     lake.until(|l| !l.app.voice_editor.saving() && !l.app.voice_editor.unsaved());

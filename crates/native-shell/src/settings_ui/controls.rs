@@ -182,10 +182,11 @@ pub(crate) fn disclosure(
         p.rect_filled(rect, 10., ink.wash);
     }
     ink.focus(ui, rect, &r);
+    let full = title;
     let title = line(
         p,
         rect.left_center() + vec2(4., 0.),
-        rect.width() * 0.42,
+        rect.width() * 0.63,
         title,
         FontId::proportional(14.),
         ink.accent,
@@ -216,7 +217,10 @@ pub(crate) fn disclosure(
         ],
         Stroke::new(1.35, ink.accent),
     ));
-    r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if title.width() >= rect.width() * 0.62 {
+        hover.on_hover_text(full);
+    }
     state.show_body_unindented(ui, |ui| {
         if !*open {
             ui.disable();

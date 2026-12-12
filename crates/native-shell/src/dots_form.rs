@@ -110,7 +110,10 @@ impl Form {
                         && !self.name.trim().is_empty()
                         && self.path.is_some();
                     submit = ui
-                        .add_enabled(ready, egui::Button::new(tr("添加音色", "Add voice")))
+                        .add_enabled(
+                            ready,
+                            crate::settings_ui::Ink::new(ui).primary(tr("添加音色", "Add voice")),
+                        )
                         .clicked();
                 });
                 if !current {

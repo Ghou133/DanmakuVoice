@@ -71,7 +71,8 @@ impl Editor {
                     }
                     let picker = ui.button(tr("更换参考录音", "Replace reference audio"));
                     ui.label(tr("参考文本（可选）", "Reference text (optional)"));
-                    let field = ui.add(
+                    let field = crate::voices::line_field(
+                        ui,
                         egui::TextEdit::singleline(&mut self.text)
                             .id(egui::Id::new(("dots-reference-text", &self.id)))
                             .char_limit(8192),
@@ -82,7 +83,7 @@ impl Editor {
                     let dirty = self.path.as_deref() != source.path() || self.text != source.text();
                     let save = ui.add_enabled(
                         can_save && dirty && self.path.is_some(),
-                        egui::Button::new(tr("保存修改", "Save changes")),
+                        crate::settings_ui::Ink::new(ui).primary(tr("保存修改", "Save changes")),
                     );
                     if picker.clicked() {
                         match choose() {

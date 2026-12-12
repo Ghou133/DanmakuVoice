@@ -2,7 +2,7 @@
 //! All style changes are scoped to the drawer UI, never to the lake canvas.
 mod controls;
 mod level;
-pub(crate) use level::{Readout, percent};
+pub(crate) use level::{Readout, percent, speed_text};
 mod navigation;
 pub(crate) use controls::{check, disclosure, hint, seconds, toggle};
 use eframe::egui::{

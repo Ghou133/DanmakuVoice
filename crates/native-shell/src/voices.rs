@@ -3,6 +3,7 @@ use danmakuvoice::preview_presets::{DefaultPresetEdit, LocalServiceKind};
 use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
+pub(crate) mod art;
 mod inventory;
 mod picker;
 pub(crate) use picker::{dock, picker_rect, water_ink};
@@ -173,13 +174,18 @@ pub(crate) fn reference_file(
     let start = rect.left() + 46.;
     let end = rect.right() - 50.;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.text(
-        rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        "┄┄",
-        egui::FontId::proportional(13.),
-        ink,
-    );
+    let palette = crate::settings_ui::Ink::new(ui);
+    if response.hovered() {
+        painter.rect_filled(rect, 11., palette.wash);
+    }
+    for (i, h) in [3., 7., 4., 11., 6., 3.].into_iter().enumerate() {
+        let c = rect.left_center() + egui::vec2(6. + i as f32 * 5., 0.);
+        painter.vline(
+            c.x,
+            c.y - h..=c.y + h,
+            egui::Stroke::new(1.8, if i == 3 { palette.rose } else { palette.accent }),
+        );
+    }
     painter.text(
         egui::pos2(start, rect.top() + 7.),
         egui::Align2::LEFT_TOP,
@@ -187,18 +193,14 @@ pub(crate) fn reference_file(
         egui::FontId::proportional(11.),
         ui.visuals().weak_text_color(),
     );
-    painter
-        .with_clip_rect(
-            egui::Rect::from_min_max(rect.min, egui::pos2(end.max(start), rect.bottom()))
-                .intersect(ui.clip_rect()),
-        )
-        .text(
-            egui::pos2(start, rect.bottom() - 7.),
-            egui::Align2::LEFT_BOTTOM,
-            label,
-            egui::FontId::proportional(14.),
-            ink,
-        );
+    crate::settings_ui::line(
+        &painter,
+        egui::pos2(start, rect.bottom() - 16.),
+        end - start,
+        label,
+        egui::FontId::proportional(14.),
+        ink,
+    );
     painter.text(
         rect.right_center(),
         egui::Align2::RIGHT_CENTER,
@@ -231,16 +233,11 @@ pub(crate) fn reference_file(
 }
 
 pub(crate) fn line_field(ui: &mut egui::Ui, field: egui::TextEdit<'_>) -> egui::Response {
-    let response = ui.add(
+    ui.add(
         field
-            .frame(egui::Frame::NONE)
-            .desired_width(ui.available_width()),
-    );
-    ui.painter().line_segment(
-        [response.rect.left_bottom(), response.rect.right_bottom()],
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
-    response
+            .margin(egui::Margin::symmetric(9, 7))
+            .desired_width(ui.available_width().max(45.)),
+    )
 }
 
 pub(crate) fn style_form(ui: &mut egui::Ui) {
@@ -249,7 +246,7 @@ pub(crate) fn style_form(ui: &mut egui::Ui) {
     let spacing = ui.spacing_mut();
     spacing.item_spacing = egui::vec2(8., 7.);
     spacing.button_padding = egui::vec2(10., 4.);
-    spacing.interact_size.y = 26.;
+    spacing.interact_size.y = 30.;
     spacing.slider_width = (width * 0.55).clamp(90., 220.);
     ui.style_mut().text_styles.insert(
         egui::TextStyle::Heading,
@@ -267,10 +264,21 @@ pub(crate) fn style_form(ui: &mut egui::Ui) {
 }
 
 pub(crate) fn sheet_body<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = ui.available_width();
+    let gutter = 14.;
+    ui.set_width(width + gutter);
+    ui.set_clip_rect(ui.clip_rect().with_max_x(ui.clip_rect().max.x + gutter));
+    ui.spacing_mut().scroll.floating_width = 2.;
+    ui.spacing_mut().scroll.bar_width = 10.;
+    ui.spacing_mut().scroll.floating_allocated_width = 0.;
     egui::ScrollArea::vertical()
         .id_salt("voice-sheet-body")
         .auto_shrink([false, true])
-        .show(ui, draw)
+        .show(ui, |ui| {
+            ui.set_max_width(width);
+            ui.spacing_mut().scroll.floating_allocated_width = 12.;
+            draw(ui)
+        })
         .inner
 }
 
@@ -689,11 +697,12 @@ impl VoicePanel {
             child.weak(tr("弹幕默认用", "Default chat voice"));
             child.add_space(5.);
             child.horizontal(|ui| {
-                let width = (ui.available_width() - 64.).max(60.);
+                let width = (ui.available_width() - 74.).max(60.);
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 68.),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_width(width);
                         ui.add(
                             egui::Label::new(egui::RichText::new(&row.name).font(
                                 egui::FontId::new(
@@ -706,56 +715,47 @@ impl VoicePanel {
                         .on_hover_text(&row.name);
                         let speed = row.fields.as_ref().map_or(1., |f| f.speed);
                         ui.weak(format!(
-                            "{} · {speed:.1}× {}",
+                            "{}  ·  {} {}",
                             row.service.label(english),
+                            crate::settings_ui::speed_text(speed),
                             tr("语速", "Speech speed")
                         ));
                     },
                 );
-                let play = ui.add_enabled(
+                if art::preview(
+                    ui,
+                    tr("试听", "Preview"),
                     enabled && !editor.unsaved() && !sample.trim().is_empty(),
-                    egui::Button::new("▷")
-                        .min_size(egui::vec2(51., 51.))
-                        .corner_radius(26.)
-                        .fill(ui.visuals().selection.stroke.color.gamma_multiply(0.5)),
-                );
-                play.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        play.enabled(),
-                        tr("试听", "Preview"),
-                    )
-                });
-                if play.on_hover_text(tr("试听", "Preview")).clicked() {
+                ) {
                     preview = Some(VoiceAction::Audition(
                         danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
                     ));
                 }
             });
-            child.add_space(9.);
+            child.add_space(4.);
             inventory::waveform(child, true);
-            child.add_space(7.);
+            crate::settings_ui::hint(child, tr("试听文字", "Preview text"));
             if child
                 .add(
                     egui::TextEdit::multiline(&mut sample)
-                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::symmetric(10, 7))
                         .font(egui::FontId::new(
                             14.,
                             egui::FontFamily::Name(crate::fonts::BOLD.into()),
                         ))
                         .desired_rows(2)
                         .char_limit(2000)
-                        .desired_width(child.available_width())
+                        .desired_width(child.available_width().max(50.))
                         .hint_text(tr("试听文字", "Preview text")),
                 )
                 .changed()
             {
                 *audition_text = Some(sample.clone());
             }
-            child.add_space(9.);
+            child.add_space(6.);
             child.separator();
         }
-        child.add_space(8.);
+        child.add_space(4.);
         let row_enabled = enabled && !editor.unsaved();
         self.draw(
             child,
@@ -848,6 +848,16 @@ impl VoicePanel {
             .rows_ui(ui, english, enabled, revision, &mut witness, inline)
             .or(action);
         action = Self::speech_toggle(ui, english, enabled, speech).or(action);
+        if !self.connections.is_empty() {
+            inventory::service_heading(
+                ui,
+                if english {
+                    "My connections"
+                } else {
+                    "我的连接"
+                },
+            );
+        }
         for SavedConnection {
             id,
             provider,
@@ -857,51 +867,89 @@ impl VoicePanel {
         } in &self.connections
         {
             ui.push_id(("connection", id), |ui| {
-                ui.collapsing(format!("{provider} · {name}"), |ui| {
-                    let key = ui.id().with(("draft", revision));
-                    let mut draft = ui
-                        .data(|data| data.get_temp::<(String, u64)>(key))
-                        .unwrap_or_else(|| (name.clone(), *timeout));
-                    ui.label(if english {
-                        "Connection name"
-                    } else {
-                        "连接名称"
-                    });
-                    ui.text_edit_singleline(&mut draft.0);
-                    ui.label(if english {
-                        "Timeout (seconds)"
-                    } else {
-                        "超时（秒）"
-                    });
-                    ui.add(
-                        egui::DragValue::new(&mut draft.1).range(if provider == "doubao" {
-                            1..=120
-                        } else {
-                            5..=600
-                        }),
-                    );
-                    if ui
-                        .add_enabled(
-                            enabled
-                                && !draft.0.trim().is_empty()
-                                && (&draft.0 != name || draft.1 != *timeout),
-                            egui::Button::new(if english {
-                                "Save connection"
-                            } else {
-                                "保存连接"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        action = Some(VoiceAction::EditConnection(
-                            revision,
-                            id.clone(),
-                            draft.0.clone(),
-                            draft.1,
-                        ));
-                    }
-                    ui.data_mut(|data| data.insert_temp(key, draft));
-                });
+                let fold = ui.id().with("expanded");
+                let mut open = ui.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
+                let title = format!("{provider} · {name}");
+                crate::settings_ui::disclosure(
+                    ui,
+                    &mut open,
+                    &title,
+                    &format!("{timeout} {}", if english { "s" } else { "秒" }),
+                    |ui| {
+                        let key = ui.id().with(("draft", revision));
+                        let mut draft = ui
+                            .data(|data| data.get_temp::<(String, u64)>(key))
+                            .unwrap_or_else(|| (name.clone(), *timeout));
+                        let tr = |zh, en| if english { en } else { zh };
+                        let ink = crate::settings_ui::Ink::new(ui);
+                        let label = tr("连接名称", "Connection name");
+                        let seconds = tr("超时（秒）", "Timeout (s)");
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 102.).max(58.);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                crate::settings_ui::hint(ui, label);
+                                let input = ui.add_sized(
+                                    [width, 32.],
+                                    egui::TextEdit::singleline(&mut draft.0)
+                                        .margin(egui::Margin::symmetric(8, 6)),
+                                );
+                                input
+                                    .ctx
+                                    .accesskit_node_builder(input.id, |n| n.set_label(label));
+                            });
+                            ui.vertical(|ui| {
+                                ui.set_width(94.);
+                                crate::settings_ui::hint(ui, seconds);
+                                let range = if provider == "doubao" {
+                                    1..=120
+                                } else {
+                                    5..=600
+                                };
+                                let r = ui.add_sized(
+                                    [94., 32.],
+                                    egui::DragValue::new(&mut draft.1).range(range),
+                                );
+                                r.ctx.accesskit_node_builder(r.id, |n| n.set_label(seconds));
+                            });
+                        });
+                        let dirty = &draft.0 != name || draft.1 != *timeout;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    enabled && dirty && !draft.0.trim().is_empty(),
+                                    ink.primary(tr("保存连接", "Save connection")),
+                                )
+                                .clicked()
+                            {
+                                action = Some(VoiceAction::EditConnection(
+                                    revision,
+                                    id.clone(),
+                                    draft.0.clone(),
+                                    draft.1,
+                                ));
+                            }
+                            if dirty
+                                && ui
+                                    .add_enabled(
+                                        enabled,
+                                        egui::Button::new(tr("放弃修改", "Discard")),
+                                    )
+                                    .clicked()
+                            {
+                                draft = (name.clone(), *timeout);
+                            }
+                        });
+                        if draft.0.trim().is_empty() {
+                            ui.colored_label(
+                                ink.rose,
+                                tr("请输入连接名称", "Enter a connection name"),
+                            );
+                        }
+                        ui.data_mut(|data| data.insert_temp(key, draft));
+                    },
+                );
+                ui.data_mut(|d| d.insert_temp(fold, open));
             });
         }
         ui.add_space(5.);
@@ -980,33 +1028,13 @@ impl VoicePanel {
                     .unwrap_or(Service::Doubao)
             });
         let prior = provider;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding.x = 4.;
-            ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-            for service in [
-                Service::Doubao,
-                Service::Fish,
-                Service::Sovits,
-                Service::Dots,
-            ] {
-                let tab = ui.add_enabled(
-                    enabled || provider == service,
-                    egui::Button::selectable(provider == service, service.label(english)),
-                );
-                if tab.clicked() && enabled {
-                    provider = service;
-                }
-                if provider == service {
-                    let r = tab.rect.shrink2(egui::vec2(5., 0.));
-                    ui.painter().line_segment(
-                        [r.left_bottom(), r.right_bottom()],
-                        egui::Stroke::new(1., ui.visuals().text_color()),
-                    );
-                }
-            }
-        });
+        art::tabs(ui, english, enabled, &mut provider);
         ui.data_mut(|data| data.insert_temp(key, provider));
-        ui.separator();
+        let current = provider as u8 as f32;
+        let phase =
+            ui.ctx()
+                .animate_value_with_time(key.with("in"), current, ui.style().animation_time);
+        ui.multiply_opacity(1. - 0.65 * (phase - current).abs().min(1.));
         (provider, prior != provider)
     }
 
@@ -1038,8 +1066,30 @@ impl VoicePanel {
             Service::Sovits => ("连接 GPT-SoVITS", "Connect to GPT-SoVITS"),
             Service::Other => unreachable!("only supported providers have tabs"),
         };
-        ui.add_space(8.);
+        let setup = match provider {
+            Service::Doubao => !self.connections.iter().any(|c| c.catalog_available),
+            Service::Sovits => self.local_connections[1].is_none(),
+            Service::Dots => self.local_connections[0].is_none(),
+            _ => false,
+        };
+        if setup {
+            art::illustration(ui, provider);
+        }
+        ui.add_space(5.);
         ui.heading(if english { en } else { zh });
+        if setup && matches!(provider, Service::Dots | Service::Sovits) {
+            let text = match (provider, english) {
+                (Service::Sovits, true) => {
+                    "Save a local connection, then choose the folder containing your models."
+                }
+                (Service::Sovits, false) => "添加本地连接，再选择程序目录读取模型。",
+                (_, true) => {
+                    "Add a local connection, then choose a reference recording for the voice."
+                }
+                (_, false) => "添加本地连接后，就能用一段参考录音制作声音。",
+            };
+            crate::settings_ui::hint(ui, text);
+        }
         let mut action = self.services(ui, english, enabled, revision, Some(provider), |_, _| {});
         if provider == Service::Doubao {
             for connection in self.connections.iter().filter(|c| c.catalog_available) {
@@ -1192,7 +1242,7 @@ impl VoicePanel {
                     });
                     r
                 } else {
-                    ui.add_enabled(enabled, egui::Button::new(sign_in))
+                    ui.add_enabled(enabled, ink.primary(sign_in))
                 };
                 witness("doubao-sign-in", &button);
                 if button.clicked() {
@@ -1311,7 +1361,7 @@ impl VoicePanel {
                             &text,
                         )
                     } else {
-                        ui.add_enabled(enabled, egui::Button::new(text))
+                        ui.add_enabled(enabled, crate::settings_ui::Ink::new(ui).primary(&text))
                     }
                     .on_hover_text(if english {
                         "Save the local address without starting the service"
@@ -1358,8 +1408,8 @@ impl VoicePanel {
                             action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
                         }
                     }
-                    ui.weak(message);
                 });
+                crate::settings_ui::hint(ui, message);
             } else if provider.is_none() {
                 continue;
             }

@@ -107,7 +107,7 @@ impl Form {
         if ui
             .add_enabled(
                 enabled,
-                egui::Button::new(if self.edit.saved_id().is_some() {
+                crate::settings_ui::Ink::new(ui).primary(if self.edit.saved_id().is_some() {
                     tr("返回声音列表", "Back to voices")
                 } else {
                     tr("返回模型", "Back to models")
@@ -177,12 +177,12 @@ impl Form {
                             )
                         })
                         .inner;
-                    self.dirty |= ui
-                        .checkbox(
-                            &mut self.edit.text_free,
-                            tr("不用参考文本", "No reference text"),
-                        )
-                        .changed();
+                    self.dirty |= crate::settings_ui::check(
+                        ui,
+                        &mut self.edit.text_free,
+                        tr("不用参考文本", "No reference text"),
+                    )
+                    .changed();
                     ui.label(tr("名字", "Name"));
                     let name = ui
                         .add_enabled_ui(self.edit.saved_id().is_none(), |ui| {
@@ -195,40 +195,49 @@ impl Form {
                         })
                         .inner;
                     self.dirty |= name.changed() || text.changed();
-                    ui.collapsing(tr("语言", "Languages"), |ui| {
-                        for (label, value) in [
-                            (
-                                tr("参考语言", "Reference language"),
-                                &mut self.edit.reference_language,
-                            ),
-                            (
-                                tr("正文语言", "Text language"),
-                                &mut self.edit.text_language,
-                            ),
-                        ] {
-                            let languages = [
-                                ("auto", tr("自动", "Auto")),
-                                ("all_zh", tr("中文", "Chinese")),
-                                ("en", tr("英语", "English")),
-                                ("all_ja", tr("日语", "Japanese")),
-                                ("all_ko", tr("韩语", "Korean")),
-                                ("all_yue", tr("粤语", "Cantonese")),
-                            ];
-                            let caption = languages
-                                .iter()
-                                .find(|(code, _)| *code == value)
-                                .map_or(value.as_str(), |(_, caption)| *caption);
-                            egui::ComboBox::from_label(label)
-                                .selected_text(caption)
-                                .show_ui(ui, |ui| {
-                                    for (code, caption) in languages {
-                                        self.dirty |= ui
-                                            .selectable_value(value, code.to_string(), caption)
-                                            .changed();
-                                    }
-                                });
-                        }
-                    });
+                    let fold = ui.id().with("reference-languages");
+                    let mut expanded = ui.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
+                    crate::settings_ui::disclosure(
+                        ui,
+                        &mut expanded,
+                        tr("语言", "Languages"),
+                        tr("参考录音与正文", "Reference and text"),
+                        |ui| {
+                            for (label, value) in [
+                                (
+                                    tr("参考语言", "Reference language"),
+                                    &mut self.edit.reference_language,
+                                ),
+                                (
+                                    tr("正文语言", "Text language"),
+                                    &mut self.edit.text_language,
+                                ),
+                            ] {
+                                let languages = [
+                                    ("auto", tr("自动", "Auto")),
+                                    ("all_zh", tr("中文", "Chinese")),
+                                    ("en", tr("英语", "English")),
+                                    ("all_ja", tr("日语", "Japanese")),
+                                    ("all_ko", tr("韩语", "Korean")),
+                                    ("all_yue", tr("粤语", "Cantonese")),
+                                ];
+                                let caption = languages
+                                    .iter()
+                                    .find(|(code, _)| *code == value)
+                                    .map_or(value.as_str(), |(_, caption)| *caption);
+                                egui::ComboBox::from_label(label)
+                                    .selected_text(caption)
+                                    .show_ui(ui, |ui| {
+                                        for (code, caption) in languages {
+                                            self.dirty |= ui
+                                                .selectable_value(value, code.to_string(), caption)
+                                                .changed();
+                                        }
+                                    });
+                            }
+                        },
+                    );
+                    ui.data_mut(|d| d.insert_temp(fold, expanded));
                     let name_ime = crate::rule_toggles::ime_state(ui, &name, &mut self.composing);
                     let text_ime = crate::rule_toggles::ime_state(ui, &text, &mut self.composing);
                     if self.edit.saved_id().is_some()
@@ -261,7 +270,7 @@ impl Form {
         let clicked = ui
             .add_enabled(
                 ready,
-                egui::Button::new(if self.edit.saved_id().is_some() {
+                crate::settings_ui::Ink::new(ui).primary(if self.edit.saved_id().is_some() {
                     tr("保存参考录音", "Save reference")
                 } else {
                     tr("添加音色", "Add voice")

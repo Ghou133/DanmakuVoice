@@ -8,6 +8,16 @@ use std::ops::RangeInclusive;
 pub(crate) enum Readout {
     Editable,
     Caption,
+    SpeechSpeed,
+    SpeechGain,
+}
+
+pub(crate) fn speed_text(value: f32) -> String {
+    if (value * 100.).round() as i32 % 10 == 0 {
+        format!("{value:.1}×")
+    } else {
+        format!("{value:.2}×")
+    }
 }
 
 pub(crate) fn percent(
@@ -18,7 +28,9 @@ pub(crate) fn percent(
     readout: Readout,
 ) -> bool {
     let ink = Ink::new(ui);
-    let editable = matches!(readout, Readout::Editable);
+    let editable = !matches!(readout, Readout::Caption);
+    let speech = matches!(readout, Readout::SpeechSpeed | Readout::SpeechGain);
+    let speed = matches!(readout, Readout::SpeechSpeed);
     let (row, _) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
@@ -40,7 +52,19 @@ pub(crate) fn percent(
     } else {
         row.right() - 48.
     };
-    let start = (end - 295.).max(row.left() + if editable { 88. } else { 116. });
+    let label_width = if speech {
+        let w = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.5), ink.text)
+            .size()
+            .x;
+        (w + 4.).clamp(48., 108.)
+    } else if editable {
+        88.
+    } else {
+        116.
+    };
+    let start = (end - 295.).max(row.left() + label_width);
     let text = line(
         ui.painter(),
         row.left_center(),
@@ -68,7 +92,8 @@ pub(crate) fn percent(
                 .handle_shape(egui::style::HandleShape::Circle)
                 .show_value(false)
                 .smart_aim(false)
-                .step_by(1.0),
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(if speech { 5.0 } else { 1.0 }),
         );
         // egui's default drag-only slider misses a press and release that
         // arrive in the same input batch. Register click on the same id,
@@ -108,15 +133,25 @@ pub(crate) fn percent(
                 .id_salt(("number", label)),
         );
         child.spacing_mut().button_padding.x = 4.;
-        let r = child.place(
-            field,
-            egui::DragValue::new(&mut num)
-                .speed(0.5)
-                .range(bounds)
-                .suffix("%"),
-        );
+        let control = egui::DragValue::new(&mut num).speed(0.5).range(bounds);
+        let control = if speed {
+            control
+                .custom_formatter(|v, _| speed_text(v as f32 / 100.))
+                .custom_parser(|s| {
+                    s.trim()
+                        .trim_end_matches(['×', 'x', 'X'])
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .map(|v| v * 100.)
+                })
+        } else {
+            control.suffix("%")
+        };
+        let r = child.place(field, control);
+        let unit = if speed { "×" } else { "%" };
         r.ctx
-            .accesskit_node_builder(r.id, |n| n.set_label(format!("{label} (%)")));
+            .accesskit_node_builder(r.id, |n| n.set_label(format!("{label} ({unit})")));
         changed |= r.changed();
     } else {
         let p = ui.painter();

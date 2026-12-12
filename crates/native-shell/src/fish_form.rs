@@ -54,7 +54,10 @@ impl Form {
         english: bool,
     ) -> Option<Request> {
         let tr = |zh, en| if english { en } else { zh };
-        ui.add_space(8.);
+        if connection.is_none() {
+            crate::voices::art::illustration(ui, crate::voices::Service::Fish);
+        }
+        ui.add_space(5.);
         ui.heading(if connection.is_some() {
             "Fish Audio"
         } else {
@@ -92,7 +95,7 @@ impl Form {
             if ui
                 .add_enabled(
                     !self.key.is_empty(),
-                    egui::Button::new(tr("验证并保存密钥", "Verify key")),
+                    crate::settings_ui::Ink::new(ui).primary(tr("验证并保存密钥", "Verify key")),
                 )
                 .clicked()
             {
@@ -152,7 +155,7 @@ impl Form {
             ui.label(tr("已保存", "Saved"));
         } else if self.failed && english {
             ui.label("Fish Audio request failed. Check the connection and try again.");
-        } else {
+        } else if !self.notice.is_empty() {
             ui.label(&self.notice);
         }
         action

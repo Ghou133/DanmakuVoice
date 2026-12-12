@@ -135,7 +135,11 @@ pub(super) fn row(
     let mut action = None;
     let ink = Ink::new(ui);
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 58.), Sense::hover());
+    let reference = row.service == Service::Dots || row.model_reference;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(width, if reference { 64. } else { 58. }),
+        Sense::hover(),
+    );
     let center = rect.left_center() + vec2(16., 0.);
     ui.painter().circle_filled(center, 15., ink.wash);
     if let Some(initial) = row.name.chars().next() {
@@ -161,7 +165,14 @@ pub(super) fn row(
     );
     let title_rect = Rect::from_min_max(
         rect.min + vec2(36., 1.),
-        play.left_bottom() + vec2(-4., 10.),
+        egui::pos2(
+            play.left() - 4.,
+            if reference {
+                rect.center().y
+            } else {
+                rect.bottom() - 1.
+            },
+        ),
     );
     let editing = row.fields.is_some();
     let name = ui.interact(
@@ -187,29 +198,103 @@ pub(super) fn row(
     } else {
         ink.text
     };
-    let left = title_rect.left_center() + vec2(3., 0.);
-    line(
+    let left = rect.left_center() + vec2(39., 0.);
+    let title = line(
         ui.painter(),
-        left - vec2(0., 10.),
-        title_rect.width() - 5.,
+        left - vec2(0., if reference { 12. } else { 10. }),
+        title_rect.width() - if editing { 20. } else { 5. },
         &row.name,
         FontId::proportional(14.5),
         color,
     );
-    line(
-        ui.painter(),
-        left + vec2(0., 10.),
-        title_rect.width() - 5.,
-        row.service.label(english),
-        FontId::proportional(12.),
-        ink.quiet,
-    );
+    let service = row.service.label(english);
+    if reference {
+        let label = tr("参考录音", "Reference audio");
+        let target = title_rect.translate(vec2(0., title_rect.height()));
+        let r = ui.interact(
+            target,
+            ui.id().with("reference"),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+        r.ctx.accesskit_node_builder(r.id, |n| {
+            n.set_description(format!("{} · {}", row.name, service))
+        });
+        let p = ui.painter();
+        let font = FontId::proportional(12.);
+        let prefix = format!("{service}  ·  ");
+        let width = |s: &str| {
+            p.layout_no_wrap(s.to_owned(), font.clone(), ink.text)
+                .size()
+                .x
+        };
+        let mut pos = left + vec2(0., 12.);
+        if width(&prefix) + width(label) + 3. <= target.width() {
+            let right = line(p, pos, target.width(), &prefix, font.clone(), ink.quiet);
+            pos.x = right.right();
+        }
+        line(
+            p,
+            pos,
+            target.right() - pos.x,
+            label,
+            font,
+            if enabled { ink.accent } else { ink.quiet },
+        );
+        ink.focus(ui, target, &r);
+        if enabled && r.clicked() {
+            action = Some(if row.model_reference {
+                VoiceAction::ModelReference(row.id.clone())
+            } else {
+                VoiceAction::Reference(row.id.clone())
+            });
+        }
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("{} · {} · {label}", row.name, service));
+    } else {
+        line(
+            ui.painter(),
+            left + vec2(0., 10.),
+            title_rect.width() - 5.,
+            service,
+            FontId::proportional(12.),
+            ink.quiet,
+        );
+    }
     let name = if editing {
+        let at = title.right_center() + vec2(10., 0.);
+        let pen = if name.hovered() || name.has_focus() {
+            ink.rose
+        } else {
+            ink.quiet
+        };
+        let p = ui.painter();
+        p.line_segment(
+            [at + vec2(-3., 3.), at + vec2(3., -3.)],
+            Stroke::new(2.3, pen),
+        );
+        p.line_segment(
+            [at + vec2(4., -4.), at + vec2(5., -5.)],
+            Stroke::new(2.3, pen),
+        );
+        p.circle_filled(at + vec2(-4.5, 4.5), 0.9, pen);
+        name.ctx.accesskit_node_builder(name.id, |n| {
+            n.set_description(tr("修改名称、语速和音量", "Edit name, speed and volume"))
+        });
         name.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         name
     };
-    name.on_hover_text(format!("{}\n{}", row.name, row.status.text(english)));
+    let help = if editing {
+        tr("\n修改名称、语速和音量", "\nEdit name, speed and volume")
+    } else {
+        ""
+    };
+    name.on_hover_text(format!("{}\n{}{help}", row.name, row.status.text(english)));
     ui.add_enabled_ui(enabled, |ui| {
         let preview = ui.place(
             play,
@@ -240,20 +325,6 @@ pub(super) fn row(
             }
         }
     });
-    if (row.service == Service::Dots || row.model_reference)
-        && ui
-            .add_enabled(
-                enabled,
-                egui::Button::new(tr("参考录音", "Reference audio")).frame_when_inactive(false),
-            )
-            .clicked()
-    {
-        action = Some(if row.model_reference {
-            VoiceAction::ModelReference(row.id.clone())
-        } else {
-            VoiceAction::Reference(row.id.clone())
-        });
-    }
     action
 }
 
