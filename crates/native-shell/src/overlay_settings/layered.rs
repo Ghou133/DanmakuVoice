@@ -34,7 +34,58 @@ pub(super) fn release(hwnd: HWND) {
     });
 }
 
+/// WGC sees UpdateLayeredWindowIndirect, not the subsequent WGL swap.
+/// Once the compositor clock is driving the artwork, waiting for another
+/// vblank on this back buffer can busy-wait the entire shared UI thread.
+/// WGL_EXT_swap_control applies to the window of the *current* DC.
+/// Never change the main viewport or assume an EGL surface supports WGL.
+#[derive(Default)]
+struct SwapTiming {
+    clocked: bool,
+    original: Option<i32>,
+}
+
+impl SwapTiming {
+    fn update(&mut self, hwnd: HWND, clocked: bool) {
+        use windows_sys::Win32::Graphics::OpenGL::{wglGetCurrentDC, wglGetProcAddress};
+        if self.clocked == clocked {
+            return;
+        }
+        self.clocked = clocked;
+        // SAFETY: this runs in the GL paint callback on the verified UI
+        // thread. Reject other contexts, unavailable extensions, and driver
+        // sentinel values. No context-specific function pointer is cached.
+        unsafe {
+            let dc = wglGetCurrentDC();
+            if dc.is_null() || WindowFromDC(dc) != hwnd {
+                return;
+            }
+            let Some(set) = wglGetProcAddress(c"wglSwapIntervalEXT".as_ptr().cast())
+                .filter(|f| (4096..usize::MAX).contains(&(*f as usize)))
+            else {
+                return;
+            };
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+            if clocked {
+                let Some(get) = wglGetProcAddress(c"wglGetSwapIntervalEXT".as_ptr().cast())
+                    .filter(|f| (4096..usize::MAX).contains(&(*f as usize)))
+                else {
+                    return;
+                };
+                let get: unsafe extern "system" fn() -> i32 = std::mem::transmute(get);
+                let previous = get();
+                if previous > 0 && set(0) != 0 {
+                    self.original = Some(previous);
+                }
+            } else if let Some(previous) = self.original.take() {
+                set(previous);
+            }
+        }
+    }
+}
+
 struct Frame {
+    timing: SwapTiming,
     hwnd: HWND,
     dc: HDC,
     bitmap: HBITMAP,
@@ -98,6 +149,7 @@ impl Frame {
             let bits = pixels.cast::<u8>();
             bits.write_bytes(0, len);
             Some(Self {
+                timing: SwapTiming::default(),
                 hwnd,
                 dc,
                 bitmap,
@@ -190,6 +242,7 @@ fn submit(
     size: [u32; 2],
     ink: &Option<Ink>,
     source: &NativeOverlaySource,
+    clocked: bool,
 ) -> bool {
     let [w, h] = size;
     // SAFETY: verify this is still the producing UI thread before using the
@@ -202,14 +255,23 @@ fn submit(
         return false;
     }
     let (w, h) = (w as i32, h as i32);
-    let mut frame = FRAME
-        .with(|s| s.take())
-        .filter(|f| f.hwnd == hwnd && f.size.cx == w && f.size.cy == h);
-    let first = frame.is_none();
-    if first {
-        frame = Frame::new(hwnd, w, h);
-    }
-    let Some(mut frame) = frame else { return false };
+    let frame = FRAME.with(|s| s.take()).filter(|f| f.hwnd == hwnd);
+    let (mut frame, first) = match frame {
+        Some(frame) if frame.size.cx == w && frame.size.cy == h => (frame, false),
+        prior => {
+            // A resized DIB is new, but the WGL swap interval still belongs
+            // to the same HWND. Keep the original value across resizes.
+            let timing = prior
+                .map(|mut f| std::mem::take(&mut f.timing))
+                .unwrap_or_default();
+            let Some(mut frame) = Frame::new(hwnd, w, h) else {
+                return false;
+            };
+            frame.timing = timing;
+            (frame, true)
+        }
+    };
+    frame.timing.update(hwnd, clocked);
     if !frame.publish(gl, ink) {
         return false;
     }
@@ -234,13 +296,21 @@ fn submit(
     true
 }
 
-pub(super) fn finish(ui: &egui::Ui, hwnd: isize, source: NativeOverlaySource) {
+pub(super) fn finish(ui: &egui::Ui, hwnd: isize, source: NativeOverlaySource, clocked: bool) {
     let ctx = ui.ctx().clone();
     let ink = Ink::record(ui);
     ui.painter().add(egui::PaintCallback {
         rect: ctx.content_rect(),
         callback: Arc::new(egui_glow::CallbackFn::new(move |info, p| {
-            if source.is_open() && !submit(hwnd as HWND, p.gl(), info.screen_size_px, &ink, &source)
+            if source.is_open()
+                && !submit(
+                    hwnd as HWND,
+                    p.gl(),
+                    info.screen_size_px,
+                    &ink,
+                    &source,
+                    clocked,
+                )
             {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("native-output-error"), true));
                 source.set_open(false);

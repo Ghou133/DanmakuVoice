@@ -168,18 +168,18 @@ impl OverlayView {
             paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
             #[cfg(all(windows, not(test)))]
             {
-                super::layered::finish(ui, hwnd, source.clone());
                 // Time-based artwork shares the system refresh clock.
                 // Discrete expiry, data and minute changes wake independently.
                 let minute = (60000 - wall_ms.rem_euclid(60000)) as u64;
                 let delay = feed.next_frame_ms(ui.style().animation_time > 0.);
                 let animating =
                     delay.is_some_and(|ms| ms == 0 || (!feed.tickets.is_empty() && ms < minute));
-                capture_window::painted(
+                let clocked = capture_window::painted(
                     &ctx,
                     std::time::Duration::from_millis(delay.unwrap_or(minute).min(minute)),
                     animating,
                 );
+                super::layered::finish(ui, hwnd, source.clone(), clocked);
             }
         });
     }

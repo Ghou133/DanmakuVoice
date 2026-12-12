@@ -9,6 +9,12 @@ pub(super) struct Cadence {
 }
 
 impl Cadence {
+    /// True only after sampling a usable display clock. A failed mode
+    /// change makes the renderer fall back to its original swap interval.
+    pub fn clocked(&self) -> bool {
+        self.refresh.is_some_and(|(_, period)| !period.is_zero())
+    }
+
     pub fn until(
         &mut self,
         now: Instant,
@@ -80,7 +86,9 @@ mod tests {
         let mut clock = Cadence::default();
         let t = Instant::now();
         let ms = Duration::from_millis;
+        assert!(!clock.clocked());
         assert_eq!(clock.until(t, ms(0), true, || Some(ms(8))), t + ms(8));
+        assert!(clock.clocked());
         assert_eq!(clock.until(t + ms(3), ms(0), true, || panic!()), t + ms(8));
         assert_eq!(clock.until(t + ms(9), ms(0), true, || panic!()), t + ms(16));
         assert_eq!(
@@ -107,5 +115,11 @@ mod tests {
             clock.until(t + ms(16000), ms(0), true, || None),
             t + ms(16000)
         );
+        assert!(!clock.clocked());
+        assert_eq!(
+            clock.until(t + ms(17100), ms(0), true, || Some(ms(7))),
+            t + ms(17107)
+        );
+        assert!(clock.clocked());
     }
 }

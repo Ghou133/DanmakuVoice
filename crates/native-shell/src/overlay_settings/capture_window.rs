@@ -76,7 +76,7 @@ fn refresh_period() -> Option<Duration> {
     super::super::cadence::refresh_period(mode.dmDisplayFrequency, 1)
 }
 
-pub(super) fn painted(ctx: &Context, next: Duration, animation: bool) {
+pub(super) fn painted(ctx: &Context, next: Duration, animation: bool) -> bool {
     let now = Instant::now();
     let due = ctx.data_mut(|d| {
         let mut surface = d.get_temp::<Surface>(key())?;
@@ -84,17 +84,20 @@ pub(super) fn painted(ctx: &Context, next: Duration, animation: bool) {
         // An incoming message can race the paint callback.
         let due = surface.by.map_or(deadline, |earlier| earlier.min(deadline));
         surface.by = Some(due);
+        let clocked = surface.clock.clocked();
         d.insert_temp(key(), surface);
-        Some(due)
+        Some((due, clocked))
     });
-    if let Some(due) = due {
+    if let Some((due, clocked)) = due {
         let delay = due.saturating_duration_since(Instant::now());
         if delay.is_zero() {
             crate::pacing::data_ready(ctx, super::output_id());
         } else {
             crate::pacing::deadline(ctx, delay);
         }
+        return clocked;
     }
+    false
 }
 
 /// Windows defers low priority WM_PAINT on a WS_EX_TRANSPARENT sibling
