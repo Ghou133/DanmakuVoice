@@ -35,7 +35,7 @@ pub use app::native_console;
 pub use app::native_fish;
 pub use app::native_room::{
     NativeLogout, NativeRoomEntry, NativeRoomFrame, NativeRoomRequest, NativeRoomSession,
-    NativeRoomUpdates, NativeUpcomingSpeech,
+    NativeRoomUpdates, NativeSpeechNotice, NativeUpcomingSpeech,
 };
 pub use app::preview_bindings;
 pub use app::preview_models;

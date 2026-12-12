@@ -66,6 +66,7 @@ mod settings_ui;
 mod sound_file;
 mod sovits_catalog;
 mod sovits_form;
+mod speech_notice;
 #[cfg(all(test, feature = "qa-fixtures"))]
 mod test_platform;
 #[cfg(windows)]
@@ -2140,10 +2141,8 @@ impl eframe::App for App {
                             && let Some((room, view)) =
                                 room.zip(self.bridge.as_ref().and_then(|b| b.view.as_ref()))
                             && room.history.session_id == view.history.session()
-                            && let Some(item) = room
-                                .recent_history
-                                .iter()
-                                .find(|i| lake_peek::same_event(&i.event, event))
+                            && let Some(item) = room.featured_item()
+                            && lake_peek::same_event(&item.event, event)
                         {
                             let button = ui.interact(
                                 bounds,
@@ -2742,6 +2741,22 @@ impl eframe::App for App {
                 }
                 voices::sheet_body(child, |child| {
                     let Some(v) = &b.view else { return };
+                    if inventory
+                        && page == drawer::Page::Voices
+                        && let Some(notice) = b
+                            .room
+                            .as_deref()
+                            .filter(|r| r.running)
+                            .and_then(|room| room.speech_notice())
+                    {
+                        let label = tr("本场最近提醒", "Latest session notice");
+                        child.label(
+                            egui::RichText::new(format!("{label} · {}", notice.text(english)))
+                                .size(13.)
+                                .color(settings_ui::Ink::new(child).rose),
+                        );
+                        child.add_space(5.);
+                    }
                     if b.fish
                         .as_ref()
                         .and_then(|form| form.binding.as_ref())
@@ -3209,6 +3224,17 @@ impl eframe::App for App {
                 scene.night,
                 !self.drawer && !self.voice_open && !self.options.setup,
             );
+        }
+        if active
+            && !scene.deep
+            && !self.drawer
+            && !self.voice_open
+            && !self.options.setup
+            && !self.audience.open()
+            && self.history.moderation_toast.is_none()
+            && let Some(b) = &self.bridge
+        {
+            speech_notice::show(&ctx, b.room.as_deref(), english, scene.night);
         }
         let surface_moving = !scene.deep
             && !self.drawer
