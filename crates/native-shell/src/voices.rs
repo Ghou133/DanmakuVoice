@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 pub(crate) mod art;
 mod inventory;
+mod local;
 mod picker;
 mod review;
 pub(crate) use picker::{dock, picker_rect, water_ink};
@@ -94,7 +95,7 @@ pub struct VoicePanel {
     doubao_resume: bool,
     doubao_sign_in: bool,
     bindings: Vec<danmakuvoice::preview_bindings::BindingRecord>,
-    service_status: [(String, bool, bool); 2],
+    service_status: [local::Status; 2],
     local_directories: [Option<String>; 2],
     local_connections: [Option<String>; 2],
 }
@@ -533,14 +534,8 @@ impl VoicePanel {
                     .iter()
                     .any(|c| c["settings"]["provider"] == "doubao" && c["has_credential"] == true),
             rows,
-            service_status: ["dots", "gpt_sovits"].map(|key| {
-                let slot = &s["local_services"][key];
-                (
-                    slot["message"].as_str().unwrap_or_default().to_owned(),
-                    slot["owned"] == true,
-                    matches!(slot["state"].as_str(), Some("starting" | "checking")),
-                )
-            }),
+            service_status: ["dots", "gpt_sovits"]
+                .map(|key| local::Status::read(&s["local_services"][key])),
             local_directories: ["dots", "gpt_sovits"].map(|key| {
                 s["local_services"][key]["directory"]
                     .as_str()
@@ -639,7 +634,7 @@ impl VoicePanel {
         change
     }
     pub fn service_starting(&self) -> bool {
-        self.service_status.iter().any(|(_, _, starting)| *starting)
+        self.service_status.iter().any(local::Status::busy)
     }
     pub fn current_service(&self, english: bool) -> Option<&'static str> {
         self.rows
@@ -1092,6 +1087,21 @@ impl VoicePanel {
                 (_, false) => "添加本地连接后，就能用一段参考录音制作声音。",
             };
             crate::settings_ui::hint(ui, text);
+        } else if matches!(provider, Service::Dots | Service::Sovits) {
+            let text = match (
+                provider == Service::Dots,
+                self.local_directories[1].is_some(),
+                english,
+            ) {
+                (true, _, false) => "从单人录音添加声音，稍后可在声音列表里试听。",
+                (true, _, true) => "Use a solo recording. Preview it in your voice list.",
+                (false, false, false) => "选择程序目录，弹幕姬会从里面查找成对的模型。",
+                (false, false, true) => "Choose the program folder to find model pairs.",
+                (false, true, false) => "找到成对的模型后，再选择参考录音。",
+                (false, true, true) => "Pick a model pair, then choose reference audio.",
+            };
+            crate::settings_ui::hint(ui, text);
+            ui.add_space(5.);
         }
         let mut action = self.services(ui, english, enabled, revision, Some(provider), |_, _| {});
         if provider == Service::Doubao {
@@ -1167,6 +1177,9 @@ impl VoicePanel {
         mut witness: impl FnMut(&str, &egui::Response),
     ) -> Option<VoiceAction> {
         let accepts = |service| provider.is_none_or(|p| p == service);
+        let needs_model_folder = provider == Some(Service::Sovits)
+            && self.local_connections[1].is_some()
+            && self.local_directories[1].is_none();
         let tr = |zh, en| if english { en } else { zh };
         let mut action = None;
         if provider.is_none() {
@@ -1325,7 +1338,7 @@ impl VoicePanel {
                 {
                     let add = ui.add_enabled(
                         enabled,
-                        egui::Button::new(if english {
+                        crate::settings_ui::Ink::new(ui).primary(if english {
                             "Add dots.tts voice"
                         } else {
                             "添加 dots.tts 音色"
@@ -1335,11 +1348,19 @@ impl VoicePanel {
                     if add.clicked() {
                         action = Some(VoiceAction::NewDots(id.clone()));
                     }
+                } else if needs_model_folder {
+                    let title = tr("选择 GPT-SoVITS 目录", "Choose GPT-SoVITS folder");
+                    let button =
+                        ui.add_enabled(enabled, crate::settings_ui::Ink::new(ui).primary(title));
+                    witness("directory-GPT-SoVITS", &button);
+                    if button.clicked() {
+                        action = Some(VoiceAction::ChooseDirectory(revision, kind));
+                    }
                 } else if let Some(id) = configured {
                     if ui
                         .add_enabled(
                             enabled && self.local_directories[1].is_some(),
-                            egui::Button::new(if english {
+                            crate::settings_ui::Ink::new(ui).primary(if english {
                                 "Browse GPT-SoVITS models"
                             } else {
                                 "查看 GPT-SoVITS 模型"
@@ -1393,60 +1414,44 @@ impl VoicePanel {
                 continue;
             }
             if let Some(id) = connection {
-                let (message, owned, starting) =
-                    &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
-                ui.horizontal_wrapped(|ui| {
-                    use danmakuvoice::preview_presets::LocalServiceAction::*;
-                    ui.label(label);
-                    for (op, zh, en, available) in [
-                        (Check, "检查", "Check", true),
-                        (Start, "启动", "Start", !owned && !starting),
-                        (Stop, "停止", "Stop", *owned),
-                    ] {
-                        let button = ui.add_enabled(
-                            enabled && available,
-                            egui::Button::new(if english { en } else { zh }),
-                        );
-                        if button.clicked() {
-                            action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
-                        }
-                    }
-                });
-                crate::settings_ui::hint(ui, message);
+                let status = &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
+                if let Some(op) = status.controls(ui, label, enabled, english) {
+                    action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
+                }
             } else if provider.is_none() {
                 continue;
             }
-            ui.horizontal_wrapped(|ui| {
-                let button = ui.add_enabled(
-                    enabled,
-                    egui::Button::new(if english {
-                        format!("Choose {label} folder")
-                    } else {
-                        format!("选择 {label} 目录")
-                    }),
-                );
-                witness(&format!("directory-{label}"), &button);
-                if button.clicked() {
-                    action = Some(VoiceAction::ChooseDirectory(revision, kind));
-                }
-                if let Some(path) = directory {
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::Button::new(if english {
-                                "Clear folder"
-                            } else {
-                                "清除目录"
-                            }),
+            if needs_model_folder {
+                continue;
+            }
+            let caption = if english {
+                format!("Choose {label} folder")
+            } else {
+                format!("选择 {label} 目录")
+            };
+            let button = local::folder(ui, &caption, directory.as_deref(), enabled, english);
+            witness(&format!("directory-{label}"), &button);
+            if button.clicked() {
+                action = Some(VoiceAction::ChooseDirectory(revision, kind));
+            }
+            if directory.is_some()
+                && ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(
+                            egui::RichText::new(tr("清除目录", "Clear folder"))
+                                .color(crate::settings_ui::Ink::new(ui).rose),
                         )
-                        .clicked()
-                    {
-                        action = Some(VoiceAction::ClearDirectory(revision, kind));
-                    }
-                    ui.add(egui::Label::new(egui::RichText::new(path).small()).truncate())
-                        .on_hover_text(path);
-                }
-            });
+                        .frame_when_inactive(false),
+                    )
+                    .on_hover_text(tr(
+                        "移除已保存的路径，保留磁盘上的文件",
+                        "Forget the path and keep the files on disk",
+                    ))
+                    .clicked()
+            {
+                action = Some(VoiceAction::ClearDirectory(revision, kind));
+            }
         }
         action
     }

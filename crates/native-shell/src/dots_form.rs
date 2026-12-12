@@ -66,10 +66,13 @@ impl Form {
         let tr = |zh, en| if english { en } else { zh };
         let current = self.revision == revision;
 
-        ui.weak(tr(
-            "选一段几秒钟、只有一个人说话的录音。",
-            "Choose a few seconds of one person speaking.",
-        ));
+        crate::settings_ui::hint(
+            ui,
+            tr(
+                "选一段几秒钟、只有一个人说话的录音。",
+                "Choose a few seconds of one person speaking.",
+            ),
+        );
         ui.add_space(8.);
         let mut submit = false;
         let height =
@@ -87,20 +90,26 @@ impl Form {
                             Err(error) => self.error = Some(error),
                         }
                     }
-                    ui.label(tr("参考文本（可选）", "Reference transcript (optional)"));
+                    ui.add_space(4.);
+                    let transcript =
+                        ui.label(tr("参考文本（可选）", "Reference transcript (optional)"));
                     let text = crate::voices::line_field(
                         ui,
                         egui::TextEdit::singleline(&mut self.text)
                             .hint_text(tr("录音里说的话", "What the recording says"))
                             .char_limit(8192),
-                    );
-                    ui.label(tr("名字", "Name"));
+                    )
+                    .labelled_by(transcript.id);
+                    ui.add_space(3.);
+                    let caption = ui.label(tr("名字", "Name"));
                     let name = crate::voices::line_field(
                         ui,
                         egui::TextEdit::singleline(&mut self.name)
                             .id(egui::Id::new("new-dots-name"))
+                            .hint_text(tr("在声音列表里显示", "Shown in the voice list"))
                             .char_limit(100),
-                    );
+                    )
+                    .labelled_by(caption.id);
                     let name_ime = crate::rule_toggles::ime_state(ui, &name, &mut self.composing);
                     let text_ime = crate::rule_toggles::ime_state(ui, &text, &mut self.composing);
                     let ready = ui.input(|i| i.focused)
@@ -109,12 +118,24 @@ impl Form {
                         && !self.composing
                         && !self.name.trim().is_empty()
                         && self.path.is_some();
-                    submit = ui
-                        .add_enabled(
-                            ready,
-                            crate::settings_ui::Ink::new(ui).primary(tr("添加音色", "Add voice")),
-                        )
-                        .clicked();
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        submit = ui
+                            .add_enabled(
+                                ready,
+                                crate::settings_ui::Ink::new(ui)
+                                    .primary(tr("添加音色", "Add voice")),
+                            )
+                            .clicked();
+                        if self.path.is_none() {
+                            crate::settings_ui::hint(
+                                ui,
+                                tr("先选择参考录音", "Choose audio first"),
+                            );
+                        } else if self.name.trim().is_empty() {
+                            crate::settings_ui::hint(ui, tr("还需要一个名字", "Enter a name"));
+                        }
+                    });
                 });
                 if !current {
                     ui.label(tr(
@@ -122,7 +143,7 @@ impl Form {
                         "Settings changed. Close and select the connection again.",
                     ));
                 } else if let Some(message) = &self.error {
-                    ui.label(message);
+                    ui.colored_label(crate::settings_ui::Ink::new(ui).rose, message);
                 }
             });
         if !submit {

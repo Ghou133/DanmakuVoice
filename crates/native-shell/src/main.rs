@@ -2508,6 +2508,7 @@ impl eframe::App for App {
                 .is_some_and(|b| b.console_pane.showing_private_content());
             let retain_contents = !private_console
                 && self.guide.is_none()
+                && !self.obs_pane.is_open()
                 && !self.bridge.as_ref().is_some_and(|b| {
                     b.room_qr.is_some() || b.doubao_scan.active() || b.fish.is_some()
                 });
@@ -2885,19 +2886,11 @@ impl eframe::App for App {
                     } else if let Some(form) = &mut self.dots_form {
                         child.add_space(8.);
                         let settings = child
-                            .horizontal_wrapped(|ui| {
-                                ui.heading(tr(
-                                    "用一段录音做一个声音",
-                                    "Make a voice from a recording",
-                                ));
-                                ui.add_enabled(
-                                    !b.pending,
-                                    egui::Button::new(tr("连接设置", "Connection settings"))
-                                        .frame(false),
-                                )
-                                .clicked()
+                            .add_enabled_ui(!b.pending, |ui| {
+                                settings_ui::back_link(ui, tr("连接设置", "Connection settings"))
                             })
                             .inner;
+                        child.heading(tr("用一段录音做一个声音", "Make a voice from a recording"));
                         if settings {
                             header_action = Some(Nav::Back);
                         } else if let Some(edit) =

@@ -1,0 +1,268 @@
+//! The connection and the speaker built on it are two different things.
+//! Give service commands equal targets, show who owns the process and keep
+//! the directory legible without allowing a long path to move any buttons.
+use crate::settings_ui::{self, Ink};
+use danmakuvoice::preview_presets::LocalServiceAction as Action;
+use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Shape, Stroke, Ui, vec2};
+use serde_json::Value;
+
+#[derive(Default, Debug, Clone)]
+pub(super) struct Status {
+    state: String,
+    message: String,
+    owned: bool,
+    manual_stop: bool,
+}
+
+impl Status {
+    pub(super) fn read(slot: &Value) -> Self {
+        Self {
+            state: slot["state"].as_str().unwrap_or_default().into(),
+            message: slot["message"].as_str().unwrap_or_default().into(),
+            owned: slot["owned"] == true,
+            manual_stop: slot["manual_stopped"] == true,
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        matches!(self.state.as_str(), "checking" | "starting")
+    }
+
+    fn tag(&self, english: bool, ink: Ink) -> (&'static str, Color32) {
+        let (zh, en, color) = match self.state.as_str() {
+            "ready" if self.owned => ("运行中", "Running", ink.live),
+            "ready" => ("外部服务可用", "External service ready", ink.live),
+            "checking" => ("检查中…", "Checking…", ink.accent),
+            "starting" => ("启动中…", "Starting…", ink.accent),
+            "failed" => ("未就绪", "Not ready", ink.rose),
+            "stopped" => ("已停止", "Stopped", ink.secondary),
+            _ => ("尚未检查", "Not checked", ink.secondary),
+        };
+        (if english { en } else { zh }, color)
+    }
+
+    fn detail(&self, english: bool) -> &str {
+        if !english {
+            if self.message == "服务地址已更新，尚未检查服务" {
+                return "地址已保存，可检查服务是否可用。";
+            }
+            return &self.message;
+        }
+        match self.state.as_str() {
+            "ready" if self.owned => "Started by DanmakuVoice.",
+            "ready" => "Only services started here can be stopped here.",
+            "checking" => "Checking the saved service address…",
+            "starting" => "The service is loading its model.",
+            "stopped" if self.manual_stop => "Auto-start is paused for this session.",
+            "stopped" => "The service started by DanmakuVoice has stopped.",
+            "failed" if self.message.contains("超时") => {
+                "The check timed out. Check the address and try again. [DV-L01]"
+            }
+            "failed" => "Check the folder and service address, then try again. [DV-L01]",
+            "unconfigured" => "Choose a folder to start a service here.",
+            _ => "Check the saved address before using this service.",
+        }
+    }
+
+    pub(super) fn controls(
+        &self,
+        ui: &mut Ui,
+        service: &str,
+        enabled: bool,
+        english: bool,
+    ) -> Option<Action> {
+        let ink = Ink::new(ui);
+        let tr = |zh, en| if english { en } else { zh };
+        let (label, tint) = self.tag(english, ink);
+        ui.add_space(if ui.ctx().content_rect().height() <= 600. {
+            3.
+        } else {
+            9.
+        });
+        ui.separator();
+        ui.add_space(2.);
+        ui.horizontal(|ui| {
+            crate::settings_ui::section(ui, settings_ui::Glyph::Health, service);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(label).size(12.5).color(tint));
+                let (r, _) = ui.allocate_exact_size(vec2(7., 12.), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.1, tint);
+            });
+        });
+        let detail = self.detail(english);
+        if !detail.is_empty() {
+            let caption = settings_ui::hint(ui, detail);
+            if english && self.state == "failed" {
+                caption.on_hover_text(&self.message);
+            }
+        }
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+            for (op, name, allow) in [
+                (Action::Check, tr("检查", "Check"), true),
+                (
+                    Action::Start,
+                    tr("启动", "Start"),
+                    !self.owned && !self.busy(),
+                ),
+                (Action::Stop, tr("停止", "Stop"), self.owned),
+            ] {
+                let r = ui
+                    .add_enabled_ui(enabled && allow, |ui| command(ui, width, op, name))
+                    .inner;
+                if r.clicked() {
+                    picked = Some(op);
+                }
+                if op == Action::Stop && !allow {
+                    r.on_disabled_hover_text(tr(
+                        "只能停止由弹幕姬启动的服务",
+                        "Only services started by DanmakuVoice can be stopped here.",
+                    ));
+                }
+            }
+        });
+        picked
+    }
+}
+
+fn command(ui: &mut Ui, width: f32, op: Action, label: &str) -> Response {
+    let ink = Ink::new(ui);
+    let (r, response) = ui.allocate_exact_size(vec2(width.max(1.), 35.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let t = ui.ctx().animate_bool_with_time(
+        response.id.with("local"),
+        response.hovered() || response.has_focus(),
+        ui.style().animation_time,
+    );
+    let p = ui.painter();
+    let c = ink.text.lerp_to_gamma(ink.accent, t);
+    let galley = p.layout_no_wrap(label.into(), FontId::proportional(13.5), c);
+    let mid = r.center()
+        + vec2(
+            -0.5 * galley.size().x - 4.,
+            if response.is_pointer_button_down_on() {
+                1.
+            } else {
+                0.
+            },
+        );
+    p.rect_filled(r, 11., ink.accent.gamma_multiply(0.07 + 0.08 * t));
+    let stroke = Stroke::new(1.45, ink.accent);
+    match op {
+        Action::Start => {
+            p.add(Shape::convex_polygon(
+                vec![
+                    mid + vec2(-3.5, -5.),
+                    mid + vec2(5., 0.),
+                    mid + vec2(-3.5, 5.),
+                ],
+                stroke.color,
+                Stroke::NONE,
+            ));
+        }
+        Action::Check => {
+            p.circle_stroke(mid - vec2(1., 1.), 4.2, stroke);
+            p.line_segment([mid + vec2(2., 2.), mid + vec2(5.5, 5.5)], stroke);
+        }
+        Action::Stop => {
+            p.rect_filled(Rect::from_center_size(mid, vec2(9., 9.)), 1.5, stroke.color);
+        }
+    }
+    p.galley(mid + vec2(11., -galley.size().y * 0.5), galley, c);
+    ink.focus(ui, r, &response);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn folder(
+    ui: &mut Ui,
+    label: &str,
+    path: Option<&str>,
+    enabled: bool,
+    english: bool,
+) -> Response {
+    let ink = Ink::new(ui);
+    let hint = if let Some(path) = path {
+        path
+    } else if english {
+        "For running the service on this computer"
+    } else {
+        "由弹幕姬启动服务时使用"
+    };
+    ui.add_enabled_ui(enabled, |ui| {
+        let h = if ui.ctx().content_rect().height() <= 600. {
+            50.
+        } else {
+            57.
+        };
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        r.ctx
+            .accesskit_node_builder(r.id, |node| node.set_description(hint));
+        let p = ui.painter();
+        let t = ui.ctx().animate_bool_with_time(
+            r.id.with("folder"),
+            r.hovered() || r.has_focus(),
+            ui.style().animation_time,
+        );
+        if t > 0. {
+            p.rect_filled(rect, 10., ink.wash.gamma_multiply(t));
+        }
+        let c = rect.left_center() + vec2(12., 0.);
+        let pt = |x, y| c + vec2(x, y);
+        let stroke = Stroke::new(1.35, ink.accent);
+        p.add(Shape::line(
+            vec![
+                pt(-8., 4.),
+                pt(-8., -6.),
+                pt(-3., -6.),
+                pt(0., -3.),
+                pt(7., -3.),
+                pt(7., 0.),
+            ],
+            stroke,
+        ));
+        p.add(Shape::line(
+            vec![
+                pt(-8., 5.),
+                pt(-6., -1. - t),
+                pt(9., -1. - t),
+                pt(7., 6.),
+                pt(-8., 6.),
+            ],
+            stroke,
+        ));
+        p.line_segment([pt(-4., 2.), pt(0., 2.)], Stroke::new(1.3, ink.rose));
+        let start = c + vec2(20., 0.);
+        let w = rect.width() - 54.;
+        settings_ui::line(
+            p,
+            start - vec2(0., 9.),
+            w,
+            label,
+            FontId::proportional(14.),
+            ink.text,
+        );
+        settings_ui::line(
+            p,
+            start + vec2(0., 10.),
+            w,
+            hint,
+            FontId::proportional(12.),
+            ink.secondary,
+        );
+        settings_ui::chevron(p, rect.right_center() - vec2(10. - 2. * t, 0.), ink.quiet);
+        ink.focus(ui, rect, &r);
+        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(path) = path {
+            r.on_hover_text(path)
+        } else {
+            r
+        }
+    })
+    .inner
+}
