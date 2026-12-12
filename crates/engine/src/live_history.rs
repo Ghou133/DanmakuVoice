@@ -442,6 +442,81 @@ mod tests {
         event
     }
 
+    // Only the isolated test process talks to the sampler. No system-wide
+    // counters, device, network, real profile, or working-set trim.
+    #[cfg(feature = "qa-fixtures")]
+    #[test]
+    #[ignore = "handshakes with scripts/native-window/measure-archive.ps1"]
+    fn measure_live_archive() {
+        use std::io::Write;
+        let history = LiveHistory::default();
+        history.begin_room(7);
+        fn slot_size<T>(_: &[T]) -> usize {
+            size_of::<T>()
+        }
+        let checkpoint = |phase: &str, count: usize, elapsed: std::time::Duration| {
+            let row = {
+                let lock = history.0.lock().unwrap();
+                assert_eq!(lock.events.len(), count);
+                serde_json::json!({
+                    "phase": phase, "messages":count, "viewers":lock.viewers.len(),
+                    "capacity":lock.events.capacity(), "slot":slot_size(&lock.events),
+                    "elapsedUs":elapsed.as_micros()
+                })
+            };
+            println!("\nDV_ARCHIVE {row}");
+            std::io::stdout().flush().unwrap();
+            if std::env::var_os("DV_ARCHIVE_SAMPLER").is_some() {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), phase);
+            }
+        };
+        checkpoint("empty", 0, Default::default());
+        for (phase, start, end) in [("first", 0, 10_000), ("full", 10_000, 100_000)] {
+            let t = std::time::Instant::now();
+            for n in start..end {
+                let original = event(n as u64);
+                history.push(original.clone());
+                std::hint::black_box(original);
+            }
+            checkpoint(phase, end, t.elapsed());
+        }
+        let t = std::time::Instant::now();
+        let id = history.stats().session_id;
+        let mut cursor = None;
+        let mut total = 0;
+        loop {
+            let page = history.page(&id, cursor, 100, None).unwrap();
+            for item in &page.items {
+                total += 1;
+                assert_eq!(item.sequence, 100_001 - total);
+                assert_eq!(item.event, event(100_000 - total));
+            }
+            if !page.has_more {
+                break;
+            }
+            cursor = page.before;
+        }
+        assert_eq!(total, 100_000);
+        checkpoint("paged", 100_000, t.elapsed());
+        let t = std::time::Instant::now();
+        history.begin_broadcast(99_992);
+        assert!(history.page(&id, None, 100, None).is_err());
+        let id = history.stats().session_id;
+        let page = history.page(&id, None, 100, None).unwrap();
+        for (i, item) in page.items.iter().enumerate() {
+            assert_eq!(item.sequence, 8 - i as u64);
+            assert_eq!(item.event, event(99_999 - i as u64));
+        }
+        drop(page);
+        checkpoint("rotated", 8, t.elapsed());
+        let t = std::time::Instant::now();
+        history.begin_room(8);
+        assert!(history.page(&id, None, 100, None).is_err());
+        checkpoint("switched", 0, t.elapsed());
+    }
+
     #[test]
     fn confirming_a_page_requires_both_identity_and_current_session() {
         let owner = LiveHistory::default();
