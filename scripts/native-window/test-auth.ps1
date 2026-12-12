@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
     Invoke-LakeClick '声音'
     Save-LakePage voices 200
     if(!(@(Get-LakeNodes | Where-Object {$_.Current.Name -ceq '官方网页登录'}).Count)){
-        Invoke-LakeClick '选择服务试听'
+        Invoke-LakeClick '选择声音服务'
         Save-LakePage add 200
         if(!(@(Get-LakeNodes | Where-Object {$_.Current.Name -ceq '官方网页登录'}).Count)){
             Invoke-LakeClick '豆包'

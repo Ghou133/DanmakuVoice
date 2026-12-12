@@ -68,6 +68,7 @@ impl Status {
         &self,
         ui: &mut Ui,
         service: &str,
+        connection: Option<&str>,
         enabled: bool,
         english: bool,
     ) -> Option<Action> {
@@ -81,14 +82,34 @@ impl Status {
         });
         ui.separator();
         ui.add_space(2.);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             crate::settings_ui::section(ui, settings_ui::Glyph::Health, service);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(label).size(12.5).color(tint));
-                let (r, _) = ui.allocate_exact_size(vec2(7., 12.), Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.1, tint);
-            });
+            let text = ui
+                .painter()
+                .layout_no_wrap(label.into(), FontId::proportional(12.), tint);
+            let w = text.size().x + 32.;
+            ui.add_space((ui.available_width() - w - 1.).max(0.));
+            let (r, tag) = ui.allocate_exact_size(vec2(w, 24.), Sense::hover());
+            tag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+            let p = ui.painter();
+            p.rect_filled(r, 12., tint.gamma_multiply(0.11));
+            let dot = r.left_center() + vec2(11., 0.);
+            p.circle_stroke(dot, 4., Stroke::new(1., tint));
+            p.circle_filled(dot, 1.8, tint);
+            p.galley(dot + vec2(10., -text.size().y * 0.5), text, tint);
         });
+        if let Some(name) = connection {
+            let caption = if english {
+                format!("Connection · {name}")
+            } else {
+                format!("连接 · {name}")
+            };
+            ui.add(
+                egui::Label::new(egui::RichText::new(&caption).size(12.5).color(ink.quiet))
+                    .truncate(),
+            )
+            .on_hover_text(caption);
+        }
         let detail = self.detail(english);
         if !detail.is_empty() {
             let caption = settings_ui::hint(ui, detail);
@@ -132,6 +153,9 @@ fn command(ui: &mut Ui, width: f32, op: Action, label: &str) -> Response {
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     let t = ui.ctx().animate_bool_with_time(
         response.id.with("local"),
         response.hovered() || response.has_focus(),
@@ -203,6 +227,9 @@ pub(super) fn folder(
         });
         r.ctx
             .accesskit_node_builder(r.id, |node| node.set_description(hint));
+        if r.gained_focus() {
+            r.scroll_to_me(None);
+        }
         let p = ui.painter();
         let t = ui.ctx().animate_bool_with_time(
             r.id.with("folder"),
@@ -247,11 +274,25 @@ pub(super) fn folder(
             FontId::proportional(14.),
             ink.text,
         );
+        // Preserve the selected program folder when the full path is wider
+        // than the drawer. The tooltip and accessible description keep it all.
+        let suffix = path.and_then(|path| {
+            let leaf = path
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()?;
+            (!leaf.is_empty()
+                && p.layout_no_wrap(path.into(), FontId::proportional(12.), ink.secondary)
+                    .size()
+                    .x
+                    > w)
+                .then(|| format!("… / {leaf}"))
+        });
         settings_ui::line(
             p,
             start + vec2(0., 10.),
             w,
-            hint,
+            suffix.as_deref().unwrap_or(hint),
             FontId::proportional(12.),
             ink.secondary,
         );

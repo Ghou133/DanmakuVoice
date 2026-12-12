@@ -4,10 +4,13 @@ use eframe::egui;
 use serde_json::Value;
 use std::collections::HashMap;
 pub(crate) mod art;
+mod catalog;
 mod inventory;
 mod local;
 mod picker;
 mod review;
+#[cfg(test)]
+mod service_tests;
 pub(crate) use picker::{dock, picker_rect, water_ink};
 pub(crate) use review::{Decision, Review};
 
@@ -1060,13 +1063,12 @@ impl VoicePanel {
             }
             Service::Fish => ("连接 Fish Audio", "Connect to Fish Audio"),
             Service::Dots if self.local_connections[0].is_some() => {
-                ("用一段录音做一个声音", "Create a voice from a recording")
+                ("用录音制作声音", "Voice from a recording")
             }
             Service::Dots => ("连接 dots.tts", "Connect to dots.tts"),
-            Service::Sovits if self.local_connections[1].is_some() => (
-                "选择模型和参考录音",
-                "Select a model and reference recording",
-            ),
+            Service::Sovits if self.local_connections[1].is_some() => {
+                ("选择模型和参考录音", "Model and reference audio")
+            }
             Service::Sovits => ("连接 GPT-SoVITS", "Connect to GPT-SoVITS"),
             Service::Other => unreachable!("only supported providers have tabs"),
         };
@@ -1099,8 +1101,10 @@ impl VoicePanel {
                 self.local_directories[1].is_some(),
                 english,
             ) {
-                (true, _, false) => "从单人录音添加声音，稍后可在声音列表里试听。",
-                (true, _, true) => "Use a solo recording. Preview it in your voice list.",
+                (true, _, false) => "选择清晰的单人录音，保存后可在声音列表中试听。",
+                (true, _, true) => {
+                    "Use a clear solo recording. Save it to preview in your voice list."
+                }
                 (false, false, false) => "选择程序目录，弹幕姬会从里面查找成对的模型。",
                 (false, false, true) => "Choose the program folder to find model pairs.",
                 (false, true, false) => "找到成对的模型后，再选择参考录音。",
@@ -1112,62 +1116,12 @@ impl VoicePanel {
         let mut action = self.services(ui, english, enabled, revision, Some(provider), |_, _| {});
         if provider == Service::Doubao {
             for connection in self.connections.iter().filter(|c| c.catalog_available) {
-                ui.push_id(&connection.id, |ui| {
-                    ui.strong(&connection.name);
-                    ui.add_enabled_ui(enabled, |ui| {
-                        let search_key = ui.id().with("catalog-search");
-                        let mut search = ui
-                            .data(|data| data.get_temp::<String>(search_key))
-                            .unwrap_or_default();
-                        ui.add(crate::pacing::text(
-                            egui::TextEdit::singleline(&mut search).hint_text(if english {
-                                "Search voices"
-                            } else {
-                                "搜索声音"
-                            }),
-                        ));
-                        let query = search.trim().to_lowercase();
-                        ui.data_mut(|data| data.insert_temp(search_key, search));
-                        for (voice, label) in &self.catalog {
-                            if !label.to_lowercase().contains(&query)
-                                && !voice.to_lowercase().contains(&query)
-                            {
-                                continue;
-                            }
-                            let added = connection.saved_voices.contains(voice);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .button(format!(
-                                        "{} · {label}",
-                                        if english { "Preview" } else { "试听" }
-                                    ))
-                                    .clicked()
-                                {
-                                    action = Some(VoiceAction::Audition(
-                                        danmakuvoice::preview_sounds::LakeAudition::Catalog {
-                                            connection: connection.id.clone(),
-                                            voice: voice.clone(),
-                                        },
-                                    ));
-                                }
-                                let caption = match (added, english) {
-                                    (true, true) => "Added",
-                                    (true, false) => "已添加",
-                                    (false, true) => "Add",
-                                    (false, false) => "添加",
-                                };
-                                if ui.add_enabled(!added, egui::Button::new(caption)).clicked() {
-                                    action = Some(VoiceAction::AddCatalog(
-                                        revision,
-                                        connection.id.clone(),
-                                        voice.clone(),
-                                    ));
-                                }
-                            });
-                            ui.separator();
-                        }
-                    });
-                });
+                action = ui
+                    .push_id(&connection.id, |ui| {
+                        catalog::show(ui, connection, &self.catalog, english, enabled, revision)
+                    })
+                    .inner
+                    .or(action);
             }
         }
         action
@@ -1421,7 +1375,13 @@ impl VoicePanel {
             }
             if let Some(id) = connection {
                 let status = &self.service_status[usize::from(kind == LocalServiceKind::GptSovits)];
-                if let Some(op) = status.controls(ui, label, enabled, english) {
+                let name = self
+                    .connections
+                    .iter()
+                    .find(|entry| &entry.id == id)
+                    .map(|entry| entry.name.as_str())
+                    .filter(|name| !name.is_empty() && *name != label);
+                if let Some(op) = status.controls(ui, label, name, enabled, english) {
                     action = Some(VoiceAction::Service(revision, kind, id.clone(), op));
                 }
             } else if provider.is_none() {

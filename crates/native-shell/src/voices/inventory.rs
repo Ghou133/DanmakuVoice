@@ -64,8 +64,8 @@ pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAc
         );
         ui.label(
             egui::RichText::new(tr(
-                "先选服务，再试听。试听不会更改默认声音。",
-                "Choose a service, then preview before adding.",
+                "连接在线服务，或用本地录音制作声音。",
+                "Connect online or use a local recording.",
             ))
             .size(13.)
             .color(ink.secondary),
@@ -79,7 +79,7 @@ pub(super) fn empty(ui: &mut Ui, english: bool, enabled: bool) -> Option<VoiceAc
     ui.horizontal(|ui| {
         if ui
             .add_enabled_ui(enabled, |ui| {
-                ui.add_sized(size, ink.primary(tr("选择服务试听", "Browse voices")))
+                ui.add_sized(size, ink.primary(tr("选择声音服务", "Choose a service")))
             })
             .inner
             .clicked()

@@ -15,7 +15,7 @@ function Measure-VoiceField([string]$Name){
     Invoke-LakeClick '设置'
     Invoke-LakeClick '声音'
     Save-LakePage start
-    Invoke-LakeClick '选择服务试听'
+    Invoke-LakeClick '选择声音服务'
     Save-LakePage doubao
     Invoke-LakeClick 'Fish Audio'
     Save-LakePage fish

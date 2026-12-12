@@ -30,7 +30,7 @@ $size=if($English){@{Width=780;Height=580}}else{@{Width=1040;Height=740}}
         Invoke-LakeClick $back
     }
     Invoke-LakeClick (Get-VoiceLabel '声音' 'Voices')
-    Invoke-LakeClick (Get-VoiceLabel '选择服务试听' 'Browse voices')
+    Invoke-LakeClick (Get-VoiceLabel '选择声音服务' 'Choose a service')
     Save-LakePage doubao
     Invoke-LakeClick 'Fish Audio'
     Save-LakePage fish
