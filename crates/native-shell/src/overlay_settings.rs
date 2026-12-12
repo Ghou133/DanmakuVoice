@@ -58,6 +58,22 @@ impl PreviewRow {
 }
 
 impl PreviewFeed {
+    fn schedule(&self, ctx: &egui::Context, motion: bool) {
+        use std::time::Duration;
+        match self.next_frame_ms(motion) {
+            // egui subtracts one predicted frame and draws immediately.
+            // A literal zero would also request a second, identical pass
+            // after the last animated frame. The compositor still sets the pace.
+            Some(0) => ctx.request_repaint_after(Duration::from_nanos(1)),
+            Some(ms) if self.tickets.is_empty() => {
+                crate::pacing::deadline(ctx, Duration::from_millis(ms));
+            }
+            // Live countdown tracks have their own sub-frame step.
+            Some(ms) => ctx.request_repaint_after(Duration::from_millis(ms)),
+            None => {}
+        }
+    }
+
     fn next_frame_ms(&self, motion: bool) -> Option<u64> {
         let mut deadline = self.next_turn_ms;
         if !self.tickets.is_empty() {
@@ -1080,8 +1096,28 @@ fn placement_editor(
     paint_artwork(ui, draft, feed, stage, ratio, Some(edit));
 }
 
-/// Use exactly the same layout for the editor and the native capture surface.
-/// Only an editor owns hit regions, selection handles and a mutable draft.
+// egui opens a new batch on every scissor change. Most short lines
+// already fit their block. Allow them to share the avatar/spine pass,
+// but retain the original scissor for descenders, slide-in, long names,
+// or a partially visible stage. Bounds include glyph overhang and a
+// conservative margin for device-pixel rounding.
+fn text_pass<'a>(
+    stage: &'a egui::Painter,
+    clipped: &'a egui::Painter,
+    origin: egui::Pos2,
+    text: &egui::Galley,
+) -> &'a egui::Painter {
+    let bounds = text
+        .mesh_bounds
+        .translate(origin.to_vec2())
+        .expand(2. / stage.pixels_per_point());
+    if bounds.is_positive() && clipped.clip_rect().contains_rect(bounds) {
+        stage
+    } else {
+        clipped
+    }
+}
+
 /// Illuminate wrapped lines in reading order. A single horizontal clip would
 /// reveal the first half of *every* line at the same time.
 fn light_words(
@@ -1122,6 +1158,8 @@ fn scale_grip(stage: Rect, block: Rect) -> Rect {
     Rect::from_center_size(inset.clamp(block.max + vec2(8., 8.)), vec2(side, side))
 }
 
+/// Use exactly the same layout for the editor and the native capture surface.
+/// Only an editor owns hit regions, selection handles and a mutable draft.
 fn paint_artwork(
     ui: &mut egui::Ui,
     draft: &mut OverlaySettings,
@@ -1387,9 +1425,7 @@ fn paint_artwork(
     );
     painter.circle_filled(pos2(spine, at(10.).y), 3.5 * unit, pink);
     let clock = chrono::Local::now();
-    clipped.text(
-        at(0.),
-        align,
+    let time = painter.layout_no_wrap(
         format!(
             "L I V E   ·   {}   {}",
             clock.format("%a").to_string().to_uppercase(),
@@ -1398,6 +1434,8 @@ fn paint_artwork(
         face(15. * unit, crate::fonts::NUMERAL),
         lavender,
     );
+    let point = align.anchor_size(at(0.), time.size()).min;
+    text_pass(&painter, &clipped, point, &time).galley(point, time, lavender);
     crate::pacing::deadline(
         ui.ctx(),
         std::time::Duration::from_millis(
@@ -1424,10 +1462,7 @@ fn paint_artwork(
         );
     }
     let motion = ui.style().animation_time > 0.;
-    if let Some(next) = feed.next_frame_ms(motion) {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(next));
-    }
+    feed.schedule(ui.ctx(), motion);
     let mut row_y = at(list_top).y;
     for (i, (row, line)) in feed.rows.iter().zip(lines).enumerate() {
         let age = feed.rows.len() - 1 - i;
@@ -1464,13 +1499,14 @@ fn paint_artwork(
         }
         let text_x = x + dir * 20. * unit;
         if !row.name.is_empty() {
-            clipped.text(
-                pos2(text_x, top),
-                align,
-                &row.name,
+            let tint = lavender.gamma_multiply(opacity);
+            let name = painter.layout_no_wrap(
+                row.name.clone(),
                 face(12. * unit, crate::fonts::NUMERAL),
-                lavender.gamma_multiply(opacity),
+                tint,
             );
+            let point = align.anchor_size(pos2(text_x, top), name.size()).min;
+            text_pass(&painter, &clipped, point, &name).galley(point, name, tint);
             row_y += 19. * unit;
             top += 19. * unit;
         }
@@ -1481,16 +1517,19 @@ fn paint_artwork(
             } else {
                 bounds.right() + 5. * unit
             };
-            clipped.text(
-                pos2(repeat_x, bounds.top()),
-                align,
+            let tint = pink.gamma_multiply(opacity);
+            let count = painter.layout_no_wrap(
                 format!("×{}", row.count),
                 face(20. * unit, crate::fonts::ITALIC),
-                pink.gamma_multiply(opacity),
+                tint,
             );
+            let point = align
+                .anchor_size(pos2(repeat_x, bounds.top()), count.size())
+                .min;
+            text_pass(&painter, &clipped, point, &count).galley(point, count, tint);
         }
         row_y += line.size().y + 16. * unit;
-        clipped.galley_with_override_text_color(
+        text_pass(&painter, &clipped, bounds.min, &line).galley_with_override_text_color(
             bounds.min,
             line.clone(),
             color.gamma_multiply(if row.reading.is_some() {
@@ -1548,7 +1587,7 @@ fn paint_artwork(
         );
         let galley = clipped.layout_job(job);
         let text_rect = align.anchor_size(at, galley.size());
-        clipped.galley(text_rect.min, galley, ink);
+        text_pass(&painter, &clipped, text_rect.min, &galley).galley(text_rect.min, galley, ink);
         let Some((_, response, _, _)) = &controls else {
             continue;
         };
@@ -1862,6 +1901,136 @@ pub(crate) fn install_preview_test_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_passes_for_three_lines() {
+        let ctx = egui::Context::default();
+        install_preview_test_fonts(&ctx);
+        let mut settings = OverlaySettings {
+            names: OverlayNames::All,
+            ..Default::default()
+        };
+        let mut feed = PreviewFeed::read(
+            &serde_json::json!({"items":[
+                {"name":"Lily","message":"月光映入湖心"},
+                {"name":"Chris","message":"风吹过来啦"},
+                {"name":"Lin","message":"晚安，明天见"}
+            ]}),
+            &settings,
+            false,
+        );
+        for row in &mut feed.rows {
+            row.elapsed = 490;
+            row.remaining = 3500;
+        }
+        for corner in [OverlayCorner::TopLeft, OverlayCorner::BottomRight] {
+            settings.corner = corner;
+            for progress in [None, Some(0.42)] {
+                feed.rows[2].reading = progress;
+                let stage = Rect::from_min_size(egui::Pos2::ZERO, vec2(1920., 1080.));
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(stage),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        paint_artwork(ui, &mut settings, &feed, stage, 1., None);
+                    },
+                );
+                out.textures_delta.clear();
+                let batches = ctx.tessellate(out.shapes, out.pixels_per_point);
+                let (mut vertices, mut indices) = (0, 0);
+                for pass in &batches {
+                    if let egui::epaint::Primitive::Mesh(mesh) = &pass.primitive {
+                        vertices += mesh.vertices.len();
+                        indices += mesh.indices.len();
+                    }
+                }
+                println!(
+                    "overlay {corner:?} {progress:?} draws={} vertices={vertices} indices={indices}",
+                    batches.len()
+                );
+                assert!(vertices > 0 && indices > 0);
+                assert_eq!(batches.len(), if progress.is_some() { 3 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn long_or_sliding_text_keeps_the_block_scissor() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let stage = ui.painter();
+            let block = Rect::from_min_max(pos2(30., 30.), pos2(310., 120.));
+            let clip = stage.with_clip_rect(block);
+            let label =
+                stage.layout_no_wrap("Lin".into(), FontId::proportional(16.), Color32::WHITE);
+            let long = stage.layout_no_wrap(
+                "Long descenders gp ".repeat(8),
+                FontId::proportional(16.),
+                Color32::WHITE,
+            );
+            assert_eq!(
+                text_pass(stage, &clip, pos2(42., 50.), &label).clip_rect(),
+                stage.clip_rect()
+            );
+            for (origin, sample) in [
+                (pos2(42., 50.), &long),
+                (pos2(42., 118.), &label),
+                (pos2(20., 50.), &label),
+            ] {
+                assert_eq!(text_pass(stage, &clip, origin, sample).clip_rect(), block);
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn schedule_stops_after_the_last_animation_and_wakes_at_fade_start() {
+        use std::time::Duration;
+        let ctx = egui::Context::default();
+        let paint = |elapsed: u64, remaining: u64, motion: bool| {
+            let feed = PreviewFeed {
+                rows: vec![PreviewRow {
+                    text: "Cloud".into(),
+                    name: String::new(),
+                    count: 1,
+                    reading: None,
+                    special: false,
+                    elapsed,
+                    remaining,
+                    demo: false,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    predicted_dt: 0.016,
+                    ..Default::default()
+                },
+                |ui| feed.schedule(ui.ctx(), motion),
+            );
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..3 {
+            paint(0, 3000, true);
+        }
+        assert_eq!(paint(spine::IN_MS - 1, 2400, true), Duration::ZERO);
+        assert_eq!(
+            paint(spine::IN_MS, 2400, true),
+            Duration::from_millis(2400 - spine::OUT_MS)
+        );
+        assert_eq!(
+            paint(1020, spine::OUT_MS + 3, true),
+            Duration::from_millis(3)
+        );
+        assert_eq!(paint(1023, spine::OUT_MS, true), Duration::ZERO);
+        assert_eq!(
+            paint(1023, spine::OUT_MS, false),
+            Duration::from_millis(spine::OUT_MS)
+        );
+    }
 
     #[test]
     fn manual_position_choice_needs_the_save_button_before_the_header_reports_saved() {
