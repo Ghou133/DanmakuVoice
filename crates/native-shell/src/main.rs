@@ -2737,9 +2737,11 @@ impl eframe::App for App {
                             self.drawer_page = drawer::Page::Voices
                         }
                         Some(voices::VoiceAction::Add) => self.drawer_page = drawer::Page::AddVoice,
-                        Some(voices::VoiceAction::Audition(target)) => {
-                            b.audition_lake(target, v.revision)
-                        }
+                        Some(voices::VoiceAction::Audition(target)) => b.audition_lake_with_text(
+                            target,
+                            v.revision,
+                            self.audition_text.as_deref(),
+                        ),
                         Some(voices::VoiceAction::Speech(value)) => {
                             b.submit(danmakuvoice::PreviewAction::Speech(value))
                         }
@@ -2774,7 +2776,9 @@ impl eframe::App for App {
                         || self.dots_form.is_some()
                         || self.reference.is_some())
                         && b.pending);
-                    let nested_voice = self.dots_form.is_some()
+                    let nested_voice = self.editing_preset.is_some()
+                        || b.doubao_scan.active()
+                        || self.dots_form.is_some()
                         || self.reference.is_some()
                         || self.model_form.is_some()
                         || b.fish.is_some()
@@ -2915,12 +2919,13 @@ impl eframe::App for App {
                         } else if let Some(request) = action {
                             b.fish_request(rev, request);
                         } else if let Some((connection, model)) = preview {
-                            b.audition_lake(
+                            b.audition_lake_with_text(
                                 danmakuvoice::preview_sounds::LakeAudition::FishDraft {
                                     connection,
                                     model,
                                 },
                                 rev,
+                                self.audition_text.as_deref(),
                             );
                         }
                     } else if let Some(form) = &mut self.model_form {
@@ -3044,24 +3049,12 @@ impl eframe::App for App {
                             Some(voices::VoiceAction::ResumeDoubao(revision)) => {
                                 b.resume_doubao(revision)
                             }
-                            Some(voices::VoiceAction::Audition(target)) => {
-                                use danmakuvoice::preview_sounds::LakeAudition;
-                                let target = match (
+                            Some(voices::VoiceAction::Audition(target)) => b
+                                .audition_lake_with_text(
                                     target,
-                                    self.audition_text
-                                        .as_deref()
-                                        .filter(|s| !s.trim().is_empty()),
-                                ) {
-                                    (LakeAudition::Preset(id), Some(text)) => {
-                                        LakeAudition::PresetText {
-                                            id,
-                                            text: text.into(),
-                                        }
-                                    }
-                                    (target, _) => target,
-                                };
-                                b.audition_lake(target, v.revision)
-                            }
+                                    v.revision,
+                                    self.audition_text.as_deref(),
+                                ),
                             Some(voices::VoiceAction::Speech(value)) => {
                                 b.submit(danmakuvoice::PreviewAction::Speech(value))
                             }

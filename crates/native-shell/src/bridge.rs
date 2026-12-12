@@ -151,6 +151,7 @@ enum Command {
     LakeAudition(
         LakeAudition,
         u64,
+        Option<String>,
         CancellationToken,
         std::sync::mpsc::Sender<Result<(), String>>,
     ),
@@ -721,13 +722,19 @@ impl Bridge {
                     Command::RuntimeHandle(out) => {
                         out.send(runtime.handle().clone()).unwrap();
                     }
-                    Command::LakeAudition(request, revision, cancel, tx) => {
+                    Command::LakeAudition(request, revision, text, cancel, tx) => {
                         let controller = controller.clone();
                         let output = output.clone();
                         let wake = ctx.clone();
                         runtime.spawn(async move {
                             let result = controller
-                                .audition_lake(request, revision, &output, cancel)
+                                .audition_lake_with_text(
+                                    request,
+                                    revision,
+                                    text.as_deref(),
+                                    &output,
+                                    cancel,
+                                )
                                 .await;
                             let _ = tx.send(result);
                             wake.request_repaint_of(ViewportId::ROOT);
@@ -2316,6 +2323,15 @@ impl Bridge {
     }
 
     pub fn audition_lake(&mut self, target: LakeAudition, revision: u64) {
+        self.audition_lake_with_text(target, revision, None);
+    }
+
+    pub fn audition_lake_with_text(
+        &mut self,
+        target: LakeAudition,
+        revision: u64,
+        sample: Option<&str>,
+    ) {
         if self.lake_cancel.is_some() || self.pending {
             return;
         }
@@ -2327,8 +2343,14 @@ impl Bridge {
         };
         self.lake_result = None;
         if self.tx.as_ref().is_some_and(|q| {
-            q.try_send(Command::LakeAudition(target, revision, cancel.clone(), tx))
-                .is_ok()
+            q.try_send(Command::LakeAudition(
+                target,
+                revision,
+                sample.filter(|s| !s.trim().is_empty()).map(str::to_owned),
+                cancel.clone(),
+                tx,
+            ))
+            .is_ok()
         }) {
             self.lake_reply = Some(rx);
             self.lake_cancel = Some(cancel);

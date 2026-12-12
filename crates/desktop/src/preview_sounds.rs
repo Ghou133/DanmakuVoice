@@ -205,12 +205,25 @@ fn viewer_sample_uses_uid_and_selected_body_with_name_scoped_reading() {
 }
 
 impl super::Controller {
-    fn preset_sample_text(&self, id: &str) -> Result<&'static str, String> {
+    // None for the preset ID means an online catalog or an unsaved Fish model.
+    // Keep the user's exact spelling and spacing. RulePreview::voice_audition
+    // validates the final text on all three paths before audio is opened.
+    fn voice_sample_text<'a>(
+        &self,
+        preset_id: Option<&str>,
+        custom: Option<&'a str>,
+    ) -> Result<&'a str, String> {
         const ZH: &str = "你好，欢迎来到直播间。";
         const EN: &str = "Hello, welcome to the stream.";
+        if let Some(text) = custom.filter(|text| !text.trim().is_empty()) {
+            return Ok(text);
+        }
         if self.prefs.language != danmakuvoice_engine::storage::LanguagePreference::English {
             return Ok(ZH);
         }
+        let Some(id) = preset_id else {
+            return Ok(EN);
+        };
         let preset = self
             .store
             .presets()
@@ -320,6 +333,7 @@ impl OfflinePreview {
         self.play_audition(
             Target::Asset(request.asset_id),
             request.revision,
+            None,
             output,
             cancel,
         )
@@ -333,7 +347,22 @@ impl OfflinePreview {
         output: &AuditionOutput,
         cancel: CancellationToken,
     ) -> Result<(), String> {
-        self.play_audition(Target::Lake(target), revision, output, cancel)
+        self.audition_lake_with_text(target, revision, None, output, cancel)
+            .await
+    }
+
+    /// Reuse the current editor sample for a preset, catalog voice or Fish draft.
+    /// Blank samples use the automatic language. An explicit PresetText, a
+    /// viewer's message and the speaker test have their own immutable content.
+    pub async fn audition_lake_with_text(
+        &self,
+        target: LakeAudition,
+        revision: u64,
+        text: Option<&str>,
+        output: &AuditionOutput,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        self.play_audition(Target::Lake(target), revision, text, output, cancel)
             .await
     }
 
@@ -341,6 +370,7 @@ impl OfflinePreview {
         &self,
         target: Target,
         revision: u64,
+        custom: Option<&str>,
         output: &AuditionOutput,
         cancel: CancellationToken,
     ) -> Result<(), String> {
@@ -396,7 +426,7 @@ impl OfflinePreview {
                         {
                             return Err("目录声音不可用，请刷新或重新登录".into());
                         }
-                        let text = "你好，欢迎来到直播间。";
+                        let text = state.voice_sample_text(None, custom)?;
                         let saved =
                             state
                                 .store
@@ -458,7 +488,7 @@ impl OfflinePreview {
                         };
                         let preview = danmakuvoice_engine::rules::RulePreview::voice_audition(
                             preset,
-                            "你好，欢迎来到直播间。",
+                            state.voice_sample_text(None, custom)?,
                         )
                         .map_err(display)?;
                         let plan = PreparedPlayback::from_store(&state.store, &preview, None)
@@ -477,7 +507,7 @@ impl OfflinePreview {
                         (preview, plan)
                     }
                     Target::Lake(LakeAudition::Preset(id)) => {
-                        let text = state.preset_sample_text(&id)?;
+                        let text = state.voice_sample_text(Some(&id), custom)?;
                         state.prepare_preset_sample(&id, text, output)?
                     }
                     Target::Lake(LakeAudition::PresetText { id, text }) => {
@@ -635,7 +665,101 @@ impl OfflinePreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{LanguagePreference, preview_presets::DEMO_PRESET_ID};
     use danmakuvoice_engine::{model::LiveEvent, rules::PlanPart, storage::DataStore};
+
+    #[tokio::test]
+    async fn shared_voice_sample_uses_ui_or_reference_language_and_keeps_the_engine_limits() {
+        let preview = OfflinePreview::open().unwrap();
+        preview.ensure_demo_preset().await.unwrap();
+        let mut state = preview.app.lock().unwrap();
+        let zh = "你好，欢迎来到直播间。";
+        let en = "Hello, welcome to the stream.";
+        state.prefs.language = LanguagePreference::Chinese;
+        assert_eq!(state.voice_sample_text(None, None).unwrap(), zh);
+        state.prefs.language = LanguagePreference::English;
+        for blank in [None, Some(""), Some(" \t　")] {
+            // The catalog and draft have no reference language. The demo
+            // GPT-SoVITS preset uses the Chinese fallback.
+            assert_eq!(state.voice_sample_text(None, blank).unwrap(), en);
+            assert_eq!(
+                state
+                    .voice_sample_text(Some(DEMO_PRESET_ID), blank)
+                    .unwrap(),
+                zh
+            );
+        }
+        let custom = "  你好 hello  ";
+        for id in [None, Some(DEMO_PRESET_ID)] {
+            assert_eq!(state.voice_sample_text(id, Some(custom)).unwrap(), custom);
+        }
+        let sample = |text: &str| {
+            let text = state
+                .voice_sample_text(Some(DEMO_PRESET_ID), Some(text))
+                .unwrap();
+            state.store.voice_audition_preview(DEMO_PRESET_ID, text)
+        };
+        assert_eq!(sample(custom).unwrap().final_text, custom);
+        assert!(sample(&"声".repeat(2000)).is_ok());
+        assert!(sample(&"声".repeat(2001)).is_err());
+        assert!(sample("line\nbreak").is_err());
+        assert!(state.scheduler.is_none());
+    }
+
+    #[cfg(feature = "qa-audio-output")]
+    #[tokio::test]
+    async fn shared_voice_sample_preserves_legacy_and_explicit_preset_requests() {
+        let root = tempfile::tempdir().unwrap();
+        let preview = OfflinePreview::open_account_profile(Some(root.path())).unwrap();
+        let snapshot = preview.ensure_demo_preset().await.unwrap();
+        let revision = snapshot["config_revision"].as_u64().unwrap();
+        // Inspect the prepared rule, then stop before a provider or output is opened.
+        let output = AuditionOutput::CatalogFixture(
+            danmakuvoice_engine::audio::AudioWriter::memory_fixture(24_000, 512),
+            |rule| {
+                Err(match rule.final_text.as_str() {
+                    "你好，欢迎来到直播间。" => "automatic",
+                    "  editor  " => "custom",
+                    "explicit" => "explicit",
+                    _ => "unexpected",
+                }
+                .to_owned())
+            },
+        );
+        let preset = || LakeAudition::Preset(DEMO_PRESET_ID.to_owned());
+        assert_eq!(
+            preview
+                .audition_lake(preset(), revision, &output, CancellationToken::new())
+                .await
+                .unwrap_err(),
+            "automatic"
+        );
+        for (target, expected) in [
+            (preset(), "custom"),
+            (
+                LakeAudition::PresetText {
+                    id: DEMO_PRESET_ID.to_owned(),
+                    text: "explicit".to_owned(),
+                },
+                "explicit",
+            ),
+        ] {
+            assert_eq!(
+                preview
+                    .audition_lake_with_text(
+                        target,
+                        revision,
+                        Some("  editor  "),
+                        &output,
+                        CancellationToken::new()
+                    )
+                    .await
+                    .unwrap_err(),
+                expected
+            );
+        }
+        assert!(preview.app.lock().unwrap().scheduler.is_none());
+    }
 
     #[tokio::test]
     async fn managed_sound_settings_keep_legacy_rule_and_file_lifetimes() {

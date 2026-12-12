@@ -461,10 +461,44 @@ fn lake_preview_selected_voice_reaches_memory_without_changing_default() {
         },
         Event::Text("Selected voice sample".into()),
     ]);
-    let server = provider(listener, "Selected voice sample");
+    let server = provider(listener.try_clone().unwrap(), "Selected voice sample");
     lake.button("试听", true);
     assert!(lake.audio().iter().any(|s| s.abs() > 0.01));
     server.join().unwrap();
+
+    lake.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(lake.app.editing_preset.is_none() && lake.app.voice_open);
+    let drawer = danmaku_native_scene::panel_rect(
+        lake.ctx.content_rect(),
+        danmaku_native_scene::Panel::Settings,
+    );
+    let close = drawer.right_top() + egui::vec2(-39., 41.);
+    lake.frame(vec![Event::PointerMoved(close)]);
+    lake.click(close);
+    lake.until(|lake| !lake.app.drawer && !lake.app.voice_open);
+    lake.button("first", false);
+    let labels = lake.frame(vec![]);
+    let y = labels.iter().find(|(s, _)| s == "second").unwrap().1.y;
+    let pos = pos2(panel.right() - 40., y);
+    let server = provider(listener, "Selected voice sample");
+    lake.frame(vec![Event::PointerMoved(pos)]);
+    lake.click(pos);
+    assert!(lake.audio().iter().any(|s| s.abs() > 0.01));
+    server.join().unwrap();
+    lake.button("管理声音", false);
+    lake.button("恢复示例", false);
+    assert!(lake.app.audition_text.is_none());
+    assert!(
+        lake.frame(vec![])
+            .iter()
+            .any(|(s, _)| s == "你好，欢迎来到直播间。")
+    );
     lake.finish();
     assert_eq!(
         DataStore::open(&path)

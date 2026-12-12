@@ -695,9 +695,8 @@ impl VoicePanel {
         } = state;
         let tr = |zh, en| if english { en } else { zh };
         let mut preview = None;
-        let mut sample = audition_text.clone().unwrap_or_else(|| {
-            tr("你好，欢迎来到直播间。", "Hello, welcome to the stream.").into()
-        });
+        let example = tr("你好，欢迎来到直播间。", "Hello, welcome to the stream.");
+        let mut sample = audition_text.clone().unwrap_or_else(|| example.into());
         if let Some(row) = self.rows.iter().find(|row| row.selected) {
             child.weak(tr("弹幕默认用", "Default chat voice"));
             child.add_space(5.);
@@ -730,7 +729,7 @@ impl VoicePanel {
                 if art::preview(
                     ui,
                     tr("试听", "Preview"),
-                    enabled && !editor.unsaved() && !sample.trim().is_empty(),
+                    enabled && !editor.unsaved() && !sample.chars().any(char::is_control),
                 ) {
                     preview = Some(VoiceAction::Audition(
                         danmakuvoice::preview_sounds::LakeAudition::Preset(row.id.clone()),
@@ -739,23 +738,57 @@ impl VoicePanel {
             });
             child.add_space(4.);
             inventory::waveform(child, true);
-            crate::settings_ui::hint(child, tr("试听文字", "Preview text"));
-            if child
-                .add(crate::pacing::text(
-                    egui::TextEdit::multiline(&mut sample)
-                        .margin(egui::Margin::symmetric(10, 7))
-                        .font(egui::FontId::new(
-                            14.,
-                            egui::FontFamily::Name(crate::fonts::BOLD.into()),
-                        ))
-                        .desired_rows(2)
-                        .char_limit(2000)
-                        .desired_width(child.available_width().max(50.))
-                        .hint_text(tr("试听文字", "Preview text")),
-                ))
-                .changed()
-            {
+            let label = tr("试听文字", "Preview text");
+            child.horizontal(|ui| {
+                ui.set_min_height(26.);
+                crate::settings_ui::hint(ui, label);
+                if audition_text.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let color = crate::settings_ui::Ink::new(ui).accent;
+                        let text = egui::RichText::new(tr("恢复示例", "Reset sample"))
+                            .size(12.5)
+                            .color(color);
+                        let reset = ui.add_sized(
+                            [if english { 94. } else { 70. }, 26.],
+                            egui::Button::new(text)
+                                .frame_when_inactive(false)
+                                .corner_radius(13.),
+                        );
+                        if reset.clicked() {
+                            *audition_text = None;
+                            sample = example.into();
+                        }
+                    });
+                }
+            });
+            let response = child.add(crate::pacing::text(
+                egui::TextEdit::multiline(&mut sample)
+                    .id_salt("shared-voice-audition")
+                    .return_key(None)
+                    .margin(egui::Margin::symmetric(10, 7))
+                    .font(egui::FontId::new(
+                        14.,
+                        egui::FontFamily::Name(crate::fonts::BOLD.into()),
+                    ))
+                    .desired_rows(2)
+                    .char_limit(2000)
+                    .desired_width(child.available_width().max(50.))
+                    .hint_text(example),
+            ));
+            response
+                .ctx
+                .accesskit_node_builder(response.id, |node| node.set_label(label));
+            if response.changed() {
                 *audition_text = Some(sample.clone());
+            }
+            if sample.chars().any(char::is_control) {
+                crate::settings_ui::hint(
+                    child,
+                    tr(
+                        "请删去换行或制表符再试听",
+                        "Remove line breaks or tabs to preview",
+                    ),
+                );
             }
             child.add_space(6.);
             child.separator();
