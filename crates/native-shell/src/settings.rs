@@ -29,7 +29,26 @@ pub(super) fn language_choices(
             ("zh", false, Language::Chinese, "简体中文"),
             ("en", true, Language::English, "English"),
         ] {
-            let resp = ui.selectable_label(current_english == english, label);
+            let ink = Ink::new(ui);
+            let selected = current_english == english;
+            let text = egui::RichText::new(label).size(13.).color(if selected {
+                ink.on_accent
+            } else {
+                ink.text
+            });
+            let button = egui::Button::new(text)
+                .selected(selected)
+                .corner_radius(17)
+                .min_size(egui::vec2(78., 34.));
+            let resp = ui.add(if selected {
+                button.fill(ink.accent).stroke(egui::Stroke::NONE)
+            } else if ui.visuals().dark_mode {
+                button.frame_when_inactive(false)
+            } else {
+                button
+                    .fill(crate::onboarding::footer_glass(ui))
+                    .stroke(egui::Stroke::new(1., ink.line))
+            });
             widget(id, &resp);
             if resp.clicked() && current_english != english {
                 action = Some(PreviewAction::Language(language));

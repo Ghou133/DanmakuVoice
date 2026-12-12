@@ -87,6 +87,39 @@ impl NativeLoginTrialView {
         snapshot: &Snapshot,
         english: bool,
     ) -> Option<LoginTrialAction> {
+        if self.saved
+            && !self.room_settings
+            && snapshot.owner.is_none()
+            && matches!(snapshot.phase, Phase::Idle)
+        {
+            self.texture = None;
+            self.owner = None;
+            self.suppressed = None;
+            let label = localized(("开始哔哩哔哩登录", "Start Bilibili sign-in"), english);
+            let clicked = ui
+                .vertical_centered(|ui| {
+                    let ink = crate::settings_ui::Ink::new(ui);
+                    let b = ui.add(
+                        ink.primary(label)
+                            .min_size(egui::vec2(ui.available_width().min(244.), 40.))
+                            .corner_radius(20),
+                    );
+                    ui.add_space(4.);
+                    crate::settings_ui::hint(
+                        ui,
+                        localized(
+                            (
+                                "确认后，账号会保存在这台电脑上。",
+                                "Once confirmed, the account is saved on this computer.",
+                            ),
+                            english,
+                        ),
+                    );
+                    b.clicked()
+                })
+                .inner;
+            return clicked.then_some(LoginTrialAction::Begin);
+        }
         let scan = match (&snapshot.owner, &snapshot.phase) {
             (
                 Some(_),
@@ -181,15 +214,10 @@ impl NativeLoginTrialView {
                         .0
                 })
                 .inner;
-            ui.painter().rect_filled(slot, 21., egui::Color32::WHITE);
-            if scan.is_none() {
-                ui.painter().text(
-                    slot.center(),
-                    egui::Align2::CENTER_CENTER,
-                    t(("尚无二维码", "No QR code")),
-                    egui::FontId::proportional(12.),
-                    egui::Color32::DARK_GRAY,
-                );
+            if scan.is_some() {
+                ui.painter().rect_filled(slot, 21., egui::Color32::WHITE);
+            } else {
+                crate::onboarding::art::ready(ui, slot, t(("尚无二维码", "No QR code")));
             }
             ui.add_space(16.);
             Some(slot)
@@ -198,8 +226,8 @@ impl NativeLoginTrialView {
                 ui,
                 if self.saved {
                     t((
-                        "扫码确认后，账号将保存在本机的原生配置中。",
-                        "After confirmation, your account is saved in this native profile.",
+                        "扫码确认后，账号会保存在这台电脑上。",
+                        "Once confirmed, the account is saved on this computer.",
                     ))
                 } else {
                     t((

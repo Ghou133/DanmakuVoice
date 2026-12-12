@@ -16,7 +16,6 @@ pub(super) struct SetupMotion {
     last: Option<(onboarding::Step, egui::Vec2)>,
     scene_from: f32,
     scene_at: f64,
-    sheet_at: Option<f64>,
     body_at: Option<f64>,
 }
 
@@ -59,7 +58,6 @@ impl SetupMotion {
         let target = drawer(step);
         if reduced || self.last.is_none_or(|(_, old_size)| old_size != size) {
             self.scene_from = target;
-            self.sheet_at = None;
             self.body_at = None;
         } else if let Some((old, _)) = self.last
             && old != step
@@ -68,17 +66,16 @@ impl SetupMotion {
             if previous != target {
                 self.scene_from = self.scene_position(now, previous);
                 self.scene_at = now;
-                self.sheet_at = (target == 1.).then_some(now);
                 self.body_at = None;
             } else {
-                self.sheet_at = None;
                 self.body_at = Some(now);
             }
         }
         self.last = Some((step, size));
+        let scene = self.scene_position(now, target);
         SetupPose {
-            scene: self.scene_position(now, target),
-            sheet: progress(now, self.sheet_at, 0.7),
+            scene,
+            sheet: scene,
             body: progress(now, self.body_at, 0.34),
         }
     }
@@ -129,20 +126,25 @@ impl App {
         let step = guide.step();
         let welcome = step == onboarding::Step::Welcome;
         let panel = panel_rect(window, Panel::Settings);
-        if pose.sheet < 1.
-            || pose.body < 1.
-            || (pose.scene - if welcome { 0. } else { 1. }).abs() > 0.00001
-        {
+        if pose.body < 1. || (pose.scene - if welcome { 0. } else { 1. }).abs() > 0.00001 {
             ui.ctx().request_repaint();
         }
-        let compact = !welcome && window.width() <= 800.;
-        let left = window.left() + window.width() * if compact { 0.05 } else { 0.0885 };
+        let compact = window.width() <= 800.;
+        let left = window.left()
+            + window.width()
+                * if compact {
+                    egui::lerp(0.0885..=0.05, pose.scene)
+                } else {
+                    0.0885
+                };
         let right = if welcome {
             window.right() - 24.
         } else {
             panel.left() - 24.
         };
-        let top = window.top() + 40. + (window.height() - 40.) * if compact { 0.32 } else { 0.3 };
+        let top = window.top()
+            + 40.
+            + (window.height() - 40.) * if window.height() <= 620. { 0.27 } else { 0.3 };
         let brand = Rect::from_min_max(pos2(left, top), pos2(right, window.bottom() - 90.));
         let mut brand_ui = ui.new_child(UiBuilder::new().id_salt("welcome-brand").max_rect(brand));
         drawer::style(&mut brand_ui, night);
@@ -175,6 +177,17 @@ impl App {
             entry
         };
         let entry = if welcome {
+            if pose.sheet > 0. {
+                // Return the empty glass to the edge with the sky. Never
+                // retain a frame of a QR challenge after its owner retires.
+                let mut p = ui.painter().clone();
+                p.multiply_opacity(pose.sheet);
+                self.glass.paint_sheet(
+                    &p,
+                    panel.translate(vec2(24. * (1. - pose.sheet), 0.)),
+                    night,
+                );
+            }
             show_step(&mut brand_ui)
         } else {
             onboarding::brand(&mut brand_ui, english, compact);
@@ -191,6 +204,8 @@ impl App {
             card.set_clip_rect(inner.intersect(window));
             card.multiply_opacity(pose.sheet);
             drawer::style(&mut card, night);
+            crate::settings_ui::apply(&mut card);
+            card.spacing_mut().scroll.floating_allocated_width = 12.;
             egui::ScrollArea::vertical()
                 .id_salt(step)
                 .auto_shrink([false, false])
@@ -230,18 +245,21 @@ impl App {
             b.enter_room(entry);
             return;
         }
+        let stacked = panel.left() - 24. - left < 460.;
         let footer = Rect::from_min_max(
-            pos2(left, window.bottom() - 88.),
-            pos2(right, window.bottom() - 4.),
+            pos2(left, window.bottom() - if stacked { 103. } else { 79. }),
+            pos2(right, window.bottom() - 5.),
         );
         let mut footer = ui.new_child(UiBuilder::new().id_salt("setup-options").max_rect(footer));
         drawer::style(&mut footer, night);
-        footer.visuals_mut().selection.bg_fill = if night {
-            egui::Color32::from_rgb(65, 55, 82)
-        } else {
-            egui::Color32::from_rgb(221, 210, 233)
-        };
-        let language = footer
+        crate::settings_ui::apply(&mut footer);
+        let row = footer.available_rect_before_wrap();
+        let mut choice = footer.new_child(
+            UiBuilder::new()
+                .id_salt("language")
+                .max_rect(Rect::from_min_size(row.min, vec2(178., 36.))),
+        );
+        let language = choice
             .add_enabled_ui(!b.pending, |ui| {
                 settings::language_choices(ui, english, |_, _| {})
             })
@@ -250,6 +268,17 @@ impl App {
             b.submit(action);
             return;
         }
+        let origin = row.min
+            + if stacked {
+                vec2(0., 42.)
+            } else {
+                vec2(188., 0.)
+            };
+        let mut footer = footer.new_child(
+            UiBuilder::new()
+                .id_salt("skip")
+                .max_rect(Rect::from_min_max(origin, row.max)),
+        );
         if self.options.setup {
             match guide.open_lake(
                 &mut footer,
@@ -301,6 +330,14 @@ mod tests {
         assert_eq!(mid.scene, mid.sheet);
         let reverse = motion.frame(Welcome, size, 1.35, false);
         assert_eq!(reverse.scene, mid.scene);
+        assert_eq!(reverse.sheet, mid.sheet);
+        let still = motion.frame(Welcome, size, 1.46, false);
+        assert!(still.sheet > 0. && still.sheet < reverse.sheet);
+        let mut flip = SetupMotion::default();
+        flip.frame(Welcome, size, 0., false);
+        flip.frame(Room, size, 1., false);
+        flip.frame(Welcome, size, 1.35, false);
+        assert_eq!(flip.frame(Room, size, 1.46, false).sheet, still.sheet);
         assert_eq!(motion.frame(Welcome, size, 2.014, false).scene, 0.);
         assert_eq!(
             motion.frame(Welcome, vec2(780., 580.), 2.02, false).scene,

@@ -1,5 +1,5 @@
-//! Isolated first-run preview and QR request lifecycle. The native preview
-//! has no QR transport: it never requests, displays or saves provider secrets.
+//! First-run guide. Only the explicit account path owns a QR transport.
+pub(crate) mod art;
 use eframe::egui;
 use serde_json::Value;
 use std::sync::{
@@ -227,7 +227,7 @@ pub(super) fn brand(ui: &mut egui::Ui, english: bool, compact: bool) {
     ui.label(guide_text(ui, "welcome", crate::fonts::ITALIC, 22.).weak());
     ui.add_space(6.);
     let size = (ui.ctx().content_rect().width() * 0.044).clamp(28., 46.);
-    let size = if compact { 28. } else { size };
+    let size = size.min((ui.available_width() / 8.3).max(26.));
     ui.heading(
         guide_text(
             ui,
@@ -244,10 +244,48 @@ pub(super) fn brand(ui: &mut egui::Ui, english: bool, compact: bool) {
             "把直播间的弹幕，用你喜欢的声音读出来。",
             "Give your live chat a voice you love.",
         ))
-        .size(if compact { 12. } else { 15. })
+        .size(if compact { 13.5 } else { 15. })
         .weak(),
     );
-    ui.add_space(34.);
+    ui.add_space(if ui.ctx().content_rect().height() <= 620. {
+        23.
+    } else {
+        30.
+    });
+}
+
+pub(crate) fn footer_glass(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        crate::settings_ui::Ink::new(ui).wash
+    } else {
+        egui::Color32::from_rgba_unmultiplied(252, 248, 255, 166)
+    }
+}
+
+fn back_button(ui: &mut egui::Ui, label: &str) -> bool {
+    use egui::{Shape, Stroke, vec2};
+    let ink = crate::settings_ui::Ink::new(ui);
+    let r = ui.add(
+        egui::Button::new((
+            egui::Atom::grow(),
+            egui::RichText::new(label).size(13.).color(ink.secondary),
+        ))
+        .frame_when_inactive(false)
+        .min_size(vec2(62., 32.)),
+    );
+    let c = r.rect.left_center() + vec2(7., 0.);
+    ui.painter().add(Shape::line(
+        vec![c + vec2(2., -4.), c - vec2(2., 0.), c + vec2(2., 4.)],
+        Stroke::new(
+            1.3,
+            if r.hovered() {
+                ink.accent
+            } else {
+                ink.secondary
+            },
+        ),
+    ));
+    r.clicked()
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
@@ -272,12 +310,17 @@ fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response 
 
 fn start_button(ui: &mut egui::Ui, english: bool) -> egui::Response {
     ui.horizontal_wrapped(|ui| {
-        let start = primary_button(ui, if english { "Start" } else { "开始" }, 84.);
-        ui.weak(if english {
-            "About a minute"
-        } else {
-            "大约一分钟"
-        });
+        let start = primary_button(ui, if english { "Start" } else { "开始" }, 98.);
+        ui.add_space(6.);
+        ui.label(
+            egui::RichText::new(if english {
+                "About a minute"
+            } else {
+                "大约一分钟"
+            })
+            .size(13.)
+            .color(crate::settings_ui::Ink::new(ui).secondary),
+        );
         start
     })
     .inner
@@ -297,99 +340,33 @@ pub(super) fn step_rail(ui: &mut egui::Ui, step: Step, english: bool) {
         Step::Summary => 2,
         Step::Welcome => return,
     };
-    let labels = if english {
-        ["Connect to a live room", "Text to speech", "Done"]
+    art::rail(ui, current, english);
+    ui.add_space(if ui.ctx().content_rect().height() <= 620. {
+        4.
     } else {
-        ["连接直播间", "语音播报", "完成"]
-    };
-    let compact = ui.ctx().content_rect().height() <= 720.;
-    let top = ui.cursor().top();
-    let font = egui::FontId::proportional(11.);
-    let widths = labels.map(|label| {
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color())
-            .size()
-            .x
-            + 18.
+        12.
     });
-    let gap = ((ui.available_width() - widths.iter().sum::<f32>()) / 2.).max(0.);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.;
-        for (i, label) in labels.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(gap);
-            }
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(18., 20.), egui::Sense::hover());
-            let mid = rect.left_center() + egui::vec2(5., 0.);
-            if i < current {
-                let stroke = egui::Stroke::new(
-                    1.4,
-                    if ui.visuals().dark_mode {
-                        egui::Color32::from_rgb(143, 217, 182)
-                    } else {
-                        egui::Color32::from_rgb(39, 107, 80)
-                    },
-                );
-                ui.painter().line_segment(
-                    [mid + egui::vec2(-4., 0.), mid + egui::vec2(-1., 3.)],
-                    stroke,
-                );
-                ui.painter().line_segment(
-                    [mid + egui::vec2(-1., 3.), mid + egui::vec2(4., -4.)],
-                    stroke,
-                );
-            } else {
-                ui.painter().text(
-                    mid,
-                    egui::Align2::CENTER_CENTER,
-                    (i + 1).to_string(),
-                    egui::FontId::proportional(14.),
-                    ui.visuals().text_color(),
-                );
-            }
-            let text = egui::RichText::new(*label).size(11.);
-            ui.label(if i == current {
-                text.strong()
-            } else {
-                text.weak()
-            });
-        }
-    });
-    ui.add_space((top + if compact { 31. } else { 37. } - ui.cursor().top()).max(0.));
     ui.separator();
-    ui.add_space((top + if compact { 47. } else { 65. } - ui.cursor().top()).max(0.));
+    ui.add_space(4.);
 }
 
-// Reserve the same scan area as an issued challenge, without painting synthetic
-// QR pixels or starting a request before the explicit sign-in action.
 fn empty_scan(ui: &mut egui::Ui, english: bool) {
     let height = ui.ctx().content_rect().height();
     if height < 420. {
         return;
     }
-    let compact = height <= 720.;
-    ui.add_space(if compact { 0. } else { 48. });
-    ui.vertical_centered(|ui| {
-        let side = ui.available_width().min(if compact { 160. } else { 184. });
-        let (rect, response) =
-            ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
-        let label = if english {
-            "No QR code yet"
-        } else {
-            "尚未生成二维码"
-        };
-        ui.painter()
-            .rect_filled(rect, 12, egui::Color32::from_gray(250));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(12.),
-            egui::Color32::from_rgb(77, 68, 88),
-        );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-    });
-    ui.add_space(12.);
+    let compact = height <= 660.;
+    ui.add_space(if compact { 4. } else { 20. });
+    let label = if english {
+        "No QR code yet"
+    } else {
+        "尚未生成二维码"
+    };
+    let size = egui::vec2(ui.available_width(), if compact { 139. } else { 185. });
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    art::ready(ui, rect, label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    ui.add_space(if compact { 5. } else { 17. });
 }
 
 fn card_heading(ui: &mut egui::Ui, eyebrow: &str, title: &str) {
@@ -461,7 +438,13 @@ impl Guide {
             (false, false) => "进入湖面",
             (true, false) => "Open lake",
         };
-        if !ui.add_enabled(!pending, egui::Button::new(label)).clicked() {
+        let ink = crate::settings_ui::Ink::new(ui);
+        let skip = egui::Button::new(egui::RichText::new(label).size(13.).color(ink.text))
+            .fill(footer_glass(ui))
+            .stroke(egui::Stroke::new(1., ink.line))
+            .corner_radius(18)
+            .min_size(egui::vec2(96., 35.));
+        if !ui.add_enabled(!pending, skip).clicked() {
             return None;
         }
         if remember {
@@ -637,10 +620,7 @@ impl Guide {
         self.guard_room(v);
         let t = |zh, en| if english { en } else { zh };
         if self.step == Step::Room {
-            if ui
-                .add(egui::Button::new(t("返回", "Back")).frame(false))
-                .clicked()
-            {
+            if back_button(ui, t("返回", "Back")) {
                 login.dismiss();
                 self.account_view = None;
                 self.page(Step::Welcome);
@@ -649,10 +629,13 @@ impl Guide {
             card_heading(ui, "sign in", t("连接直播间", "Connect to a live room"));
             let snapshot = login.snapshot();
             if v.target().is_none() {
-                ui.label(t(
-                    "用哔哩哔哩 App 扫码，自动找到你的直播间。",
-                    "Scan with the Bilibili app to find your room automatically.",
-                ));
+                crate::settings_ui::hint(
+                    ui,
+                    t(
+                        "用哔哩哔哩 App 扫码，自动找到你的直播间。",
+                        "Scan with the Bilibili app to find your room.",
+                    ),
+                );
                 ui.add_space(if ui.ctx().content_rect().height() <= 720. {
                     6.
                 } else {
@@ -665,7 +648,10 @@ impl Guide {
                         danmakuvoice::NativeBiliQrStatus::OwnRoomReady { uid, room }) if (uid, room) == target))
             {
                 ui.label(format!("{}: {}", t("直播间", "Room"), target.1));
-                if ui.button(t("继续", "Continue")).clicked() {
+                if ui
+                    .add(crate::settings_ui::Ink::new(ui).primary(t("继续", "Continue")))
+                    .clicked()
+                {
                     login.dismiss();
                     self.account_view = None;
                     self.room = Some(target);
@@ -691,10 +677,7 @@ impl Guide {
                 None => {}
             }
         } else if self.step == Step::Summary {
-            if ui
-                .add(egui::Button::new(t("返回", "Back")).frame(false))
-                .clicked()
-            {
+            if back_button(ui, t("返回", "Back")) {
                 self.page(Step::Voice);
                 return None;
             }
@@ -721,10 +704,7 @@ impl Guide {
                 self.page(Step::Room);
             }
         } else {
-            if ui
-                .add(egui::Button::new(t("返回", "Back")).frame(false))
-                .clicked()
-            {
+            if back_button(ui, t("返回", "Back")) {
                 self.page(Step::Room);
                 return None;
             }
