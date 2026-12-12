@@ -203,7 +203,7 @@ unsafe extern "system" fn keep_outside(
     }
 }
 
-pub(super) fn present(ctx: &Context) -> bool {
+pub(super) fn present(ctx: &Context, source: &super::NativeOverlaySource) -> bool {
     if ctx.data_mut(|d| {
         if let Some(mut surface) = d.get_temp::<Surface>(key()) {
             surface.by = None;
@@ -275,6 +275,17 @@ pub(super) fn present(ctx: &Context) -> bool {
         ) == 0
         {
             return false;
+        }
+        // The selector belongs to this exact, visible top-level HWND. No
+        // window search in other processes and no class-name guess in OBS.
+        let mut buf = [0u16; 256];
+        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n > 0
+            && IsWindowVisible(hwnd) != 0
+            && IsIconic(hwnd) == 0
+            && let Ok(class) = String::from_utf16(&buf[..n as usize])
+        {
+            source.window_ready(&class);
         }
     }
     ctx.data_mut(|d| {

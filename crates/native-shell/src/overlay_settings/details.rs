@@ -256,7 +256,7 @@ impl Details<'_> {
             );
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(clean, Button::new(tr("添加到 OBS", "Add to OBS")))
+                    .add_enabled(clean, Button::new(tr("添加网页来源", "Add web source")))
                     .clicked()
                 {
                     *action = Some(OverlayAction::Add);

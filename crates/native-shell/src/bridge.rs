@@ -304,6 +304,7 @@ enum Reply {
         Result<Box<View>, String>,
     ),
     Overlay(Result<Box<View>, String>, Option<String>),
+    WindowSource(Result<Box<View>, String>, Result<String, String>),
     ObsControl(crate::obs_settings::Receipt, Option<Box<View>>),
     ModelReference(String, u64, Result<ModelVoice, String>),
     SelectedModel(String, u64, Result<ModelSelection, String>),
@@ -816,7 +817,22 @@ impl Bridge {
                         send(Reply::Preset { receipt, view });
                     }
                     Command::Overlay(revision, action) => {
+                        let window = matches!(
+                            &action,
+                            danmakuvoice::preview_obs::OverlayAction::AddWindow(_)
+                        );
                         let result = runtime.block_on(controller.overlay_action(revision, action));
+                        if window {
+                            let receipt = result.as_ref().map_err(Clone::clone).and_then(|data| {
+                                data["result"]["scene"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| "[DV-OB20]".to_owned())
+                            });
+                            let snapshot = result.or_else(|_| controller.snapshot_since(None));
+                            send(Reply::WindowSource(snapshot.and_then(View::read), receipt));
+                            continue;
+                        }
                         let error = result.as_ref().err().cloned();
                         let snapshot = result.or_else(|_| controller.snapshot_since(None));
                         send(Reply::Overlay(snapshot.and_then(View::read), error));
@@ -1448,6 +1464,10 @@ impl Bridge {
                         }
                     }
                 }
+                view
+            }
+            Reply::WindowSource(view, receipt) => {
+                self.overlay_pane.window_receipt(receipt);
                 view
             }
             Reply::Overlay(view, error) => {
@@ -2113,7 +2133,14 @@ impl Bridge {
             self.overlay_pane
                 .show(ui, view, !self.pending, self.output_source.get());
         if let Some(action) = action {
+            let window = matches!(
+                &action,
+                danmakuvoice::preview_obs::OverlayAction::AddWindow(_)
+            );
             self.queue_change(Command::Overlay(view.revision, action));
+            if window && !self.pending {
+                self.overlay_pane.window_receipt(Err("[DV-OB20]".into()));
+            }
         }
         open
     }

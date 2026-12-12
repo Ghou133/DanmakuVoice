@@ -127,29 +127,52 @@ impl OverlayPane {
                     .size(13.),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    native_window::toggle(ui, Some(source), view.english);
+                    ui.label(
+                        egui::RichText::new(native_window::TITLE)
+                            .size(13.5)
+                            .color(ink.accent),
+                    );
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(tr("窗口采集", "Window Capture"))
-                        .size(12.5)
-                        .color(ink.secondary),
-                );
-                ui.label(
-                    egui::RichText::new(native_window::TITLE)
-                        .size(13.5)
-                        .color(ink.accent),
-                );
+                let w = if web { (ui.available_width()-ui.spacing().item_spacing.x)*0.5 } else { ui.available_width() };
+                native_window::overview_toggle(ui,source,view.english,w,web);
+                if web {
+                    let label=tr("一键添加到 OBS","Add to OBS");
+                    let place=ui.add_enabled(enabled && !ui.ctx().embed_viewports(),
+                        ink.primary(label).min_size(vec2(w,34.)))
+                        .on_hover_text(tr("打开透明窗，添加到本机 OBS 当前场景。需要启用 WebSocket。",
+                            "Open the overlay and add it to the current OBS scene using the local WebSocket connection."));
+                    if place.clicked(){
+                        action=self.placement.begin(ui,output);
+                    }
+                }
             });
-            ui.label(
-                egui::RichText::new(tr(
-                    "只供采集，桌面不显示。无需连接 OBS。",
-                    "Off desktop. No OBS connection required.",
-                ))
-                .size(12.)
-                .color(ink.secondary),
-            );
+            let status =
+                self.placement
+                    .message(ui, view.english, source.is_open(), saved.obs_connected);
+            let (text, color, detail) = match status {
+                Some(note) => (
+                    note.brief,
+                    if note.error.is_some() {
+                        ink.rose
+                    } else {
+                        ink.live
+                    },
+                    note.error,
+                ),
+                None => (
+                    tr(
+                        "窗口采集 · 透明窗不显示在桌面，可独立打开",
+                        "Window Capture · Off desktop, works offline",
+                    )
+                    .to_owned(),
+                    ink.secondary,
+                    None,
+                ),
+            };
+            ui.add(egui::Label::new(egui::RichText::new(&text).size(12.5).color(color)).truncate())
+                .on_hover_text(detail.as_ref().unwrap_or(&text));
         }
         ui.add_space(if compact { 0. } else { 5. });
         ui.separator();

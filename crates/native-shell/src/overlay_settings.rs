@@ -4,6 +4,7 @@ mod details;
 mod native_window;
 pub(crate) use native_window::wake_output;
 mod overview;
+mod placement;
 mod shade;
 mod spine;
 mod ticket;
@@ -240,8 +241,8 @@ impl OverlayView {
         let sync = &obs["overlay_sync"];
         let (status, english_status) = match sync["state"].as_str() {
             Some("missing") => (
-                "OBS 中没有托管来源，请使用「添加到 OBS」",
-                Some("No managed source in OBS. Use Add to OBS."),
+                "OBS 中没有网页来源，可在高级设置中添加",
+                Some("No web source in OBS. Use Add web source in Advanced."),
             ),
             Some("ready" | "updated") => ("OBS 来源已同步", Some("OBS source synchronized")),
             Some("error" | "paused") => sync["message"]
@@ -308,6 +309,7 @@ pub struct OverlayPane {
     canvas_edit: CanvasEdit,
     advanced: bool,
     review: details::Review,
+    placement: placement::Placement,
     pub launch_obs_settings: bool,
     last_save: Option<(OverlaySettings, OverlaySettings)>,
     pub error: Option<String>,
@@ -343,6 +345,10 @@ impl OverlayPane {
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("obs-connected-preview"), (frame, revision)));
         ctx.request_repaint();
+    }
+
+    pub(crate) fn window_receipt(&mut self, receipt: Result<String, String>) {
+        self.placement.finish(receipt);
     }
 
     pub fn wide(&self) -> bool {
@@ -482,13 +488,14 @@ impl OverlayPane {
                 if !self.advanced {
                     let settled = enabled && self.canvas_edit.settled();
                     ui.add_space((heading_space - 56.).max(0.));
-                    match binding_row(ui, view, settled, *draft == saved.settings, output) {
+                    let receipt = self.placement.message(ui, view.english, output.is_some_and(NativeOverlaySource::is_open),saved.obs_connected);
+                    match binding_row(ui, view, settled, *draft == saved.settings, output,receipt.as_ref()) {
                         Some(HeaderAction::Back) => leave_preview = true,
                         Some(HeaderAction::Settings) => {
                             self.launch_obs_settings = true;
                             leave_preview = true;
                         }
-                        Some(HeaderAction::Add) => action = Some(OverlayAction::Add),
+                        Some(HeaderAction::Add) => action = self.placement.begin(ui,output),
                         None => {}
                     }
                 } else if !saved.obs_connected && !saved.has_sync_status {
@@ -660,6 +667,7 @@ fn binding_row(
     settled: bool,
     saved_draft: bool,
     output: Option<&NativeOverlaySource>,
+    receipt: Option<&placement::Note>,
 ) -> Option<HeaderAction> {
     let saved = &view.overlay;
     let tr = |zh, en| if view.english { en } else { zh };
@@ -712,6 +720,7 @@ fn binding_row(
         } else {
             tr("未连接 OBS", "OBS not connected").into()
         };
+        let status = receipt.map_or(status, |note| note.brief.clone());
         let action_width = if bound {
             0.
         } else if narrow {
@@ -724,10 +733,20 @@ fn binding_row(
         ui.scope(|ui| {
             ui.set_max_width(budget);
             ui.add(
-                egui::Label::new(egui::RichText::new(&status).size(13.).color(palette.ink))
-                    .truncate(),
+                egui::Label::new(egui::RichText::new(&status).size(13.).color(
+                    if receipt.is_some_and(|note| note.error.is_some()) {
+                        ui.visuals().error_fg_color
+                    } else {
+                        palette.ink
+                    },
+                ))
+                .truncate(),
             )
-            .on_hover_text(status);
+            .on_hover_text(
+                receipt
+                    .and_then(|note| note.error.as_ref())
+                    .unwrap_or(&status),
+            );
         });
         let detail = if bound {
             tr(
@@ -776,7 +795,21 @@ fn binding_row(
                     .stroke(Stroke::new(1., palette.line))
                     .corner_radius(20.)
                     .min_size(vec2(action_width, 34.));
-            if ui.add_enabled(settled && saved_draft, button).clicked() {
+            let can_place = output.is_some_and(NativeOverlaySource::web_controls_available)
+                && !ui.ctx().embed_viewports();
+            let button = ui.add_enabled(
+                settled && saved_draft && (!saved.obs_connected || can_place),
+                button,
+            );
+            let button = if saved.obs_connected {
+                button.on_hover_text(tr(
+                    "打开透明窗，用窗口采集加入 OBS 当前场景",
+                    "Open the overlay and add Window Capture to the current scene",
+                ))
+            } else {
+                button
+            };
+            if button.clicked() {
                 action = Some(if saved.obs_connected {
                     HeaderAction::Add
                 } else {

@@ -3,7 +3,7 @@
 use super::{NativeOverlaySource, OverlayView, paint_artwork, spine::Spine};
 use eframe::egui::{self, Rect, ViewportBuilder, ViewportId, vec2};
 
-pub(super) const TITLE: &str = "DanmakuVoice · Overlay";
+pub(super) use danmakuvoice::preview_obs::NATIVE_OVERLAY_TITLE as TITLE;
 
 #[cfg(all(windows, not(test)))]
 #[path = "capture_window.rs"]
@@ -11,6 +11,16 @@ mod capture_window;
 
 pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, english: bool) {
     let Some(source) = source else { return };
+    overview_toggle(ui, source, english, 96., false);
+}
+
+pub(super) fn overview_toggle(
+    ui: &mut egui::Ui,
+    source: &NativeOverlaySource,
+    english: bool,
+    width: f32,
+    secondary: bool,
+) {
     let open = source.is_open();
     let label = match (english, open) {
         (false, false) => "打开透明窗",
@@ -20,20 +30,20 @@ pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, en
     };
     let supported = !ui.ctx().embed_viewports();
     let help = match (english, supported) {
-        (false, true) => "仅本次打开。OBS 窗口采集选择「DanmakuVoice · Overlay」。不自动添加来源。",
+        (false, true) => "仅本次打开，不显示在桌面。可手动用 Windows 图形捕获，按窗口标题匹配。",
         (false, false) => "当前环境不支持独立透明窗口。",
         (true, true) => {
-            "For this session only. Choose DanmakuVoice · Overlay in OBS Window Capture. No source is added automatically."
+            "Off desktop for this session. For manual setup, use Windows Graphics Capture and match the window title."
         }
         (true, false) => "This environment does not support separate windows.",
     };
     let ink = crate::settings_ui::Ink::new(ui);
-    let button = if open {
+    let button = if open || secondary {
         egui::Button::new(label)
-            .min_size(vec2(96., 34.))
+            .min_size(vec2(width, 34.))
             .corner_radius(17)
     } else {
-        ink.primary(label)
+        ink.primary(label).min_size(vec2(width, 34.))
     };
     if ui
         .add_enabled(supported || open, button)
@@ -103,7 +113,8 @@ impl OverlayView {
         }
         // OBS canvas size is in physical pixels. Avoid runaway window sizes
         // from unusual scene reports and preserve the aspect ratio throughout.
-        let limit = (4096. / canvas.max_elem()).min(1.);
+        let limit =
+            (danmakuvoice::preview_obs::NATIVE_OVERLAY_EDGE as f32 / canvas.max_elem()).min(1.);
         let size = canvas * limit / ctx.pixels_per_point();
         let source = source.clone();
         let viewport = ViewportBuilder::default()
@@ -136,7 +147,7 @@ impl OverlayView {
                 return;
             }
             #[cfg(all(windows, not(test)))]
-            if !capture_window::present(&ctx) {
+            if !capture_window::present(&ctx, &source) {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("native-output-error"), true));
                 source.set_open(false);
                 ctx.request_repaint_of(ViewportId::ROOT);

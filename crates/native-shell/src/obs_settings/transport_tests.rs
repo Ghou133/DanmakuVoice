@@ -653,7 +653,7 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         "预览弹幕",
         "预览醒目留言",
         "同步已有来源",
-        "添加到 OBS",
+        "添加网页来源",
         "同步已有来源",
         "重置来源地址",
     ] {
@@ -698,7 +698,7 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(std::net::TcpStream::connect(host).is_err());
     w.overlay_edge(true);
-    w.click("添加到 OBS");
+    w.click("添加网页来源");
     w.wait();
     assert!(w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(w.bridge.overlay_pane.error.is_none());
