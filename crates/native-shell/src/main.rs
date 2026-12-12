@@ -1870,11 +1870,14 @@ impl eframe::App for App {
             } else if self.history.audience_target().is_none() {
                 self.audience.clear();
             }
-            let foot_width = lake_peek::footer_width(r.width());
-            let foot_left = if scene.deep {
-                history::stats_rect(r).left()
+            let (foot_left, foot_width) = if scene.deep {
+                // Keep the input, counter and both actions in the statistics
+                // column, clear of the clickable archive even at minimum width.
+                let column = history::stats_rect(r);
+                (column.left(), (column.width() - 6.).min(400.))
             } else {
-                r.right() - 96. * sx - foot_width
+                let width = lake_peek::footer_width(r.width());
+                (r.right() - 96. * sx - width, width)
             };
             let foot_bottom = r.bottom() - if r.width() <= 780. { 24. } else { 36. };
             let composer_bounds = Rect::from_min_size(
@@ -2476,7 +2479,7 @@ impl eframe::App for App {
             }
             if !settings_modal
                 && !self.voice_open
-                && !scene.deep
+                && (!scene.deep || (!card_on_lake && !self.history.viewer_open()))
                 && !self.options.setup
                 && let Some(b) = &mut self.bridge
                 && b.login.is_some()
@@ -2517,9 +2520,7 @@ impl eframe::App for App {
                             scene.night,
                             english,
                             &mut want_drawer,
-                            !scene.deep
-                                && self.guide.is_none()
-                                && (!self.voice_open || settings_voice),
+                            self.guide.is_none() && (!self.voice_open || settings_voice),
                         );
                     });
             }

@@ -263,8 +263,20 @@ fn viewer_mention_flushes_alias_and_focuses_the_unicode_draft_without_sending() 
         ],
     );
     assert!(settle(&mut app, &ctx).iter().any(|s| s == "绑定样例"));
+    let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(1040., 740.));
+    let column = history::stats_rect(bounds);
+    let icon = |name| ctx.read_response(egui::Id::new(name));
+    let send = icon(chat::SEND_ID).expect("send in session history");
+    let packs = icon(chat::EMOTICONS_ID).expect("emoticons in session history");
+    assert!(column.contains_rect(send.rect) && column.contains_rect(packs.rect));
+    assert!(send.interact_rect.contains_rect(send.rect.shrink(1.)));
+    assert!(packs.interact_rect.contains_rect(packs.rect.shrink(1.)));
+    assert!(packs.rect.right() <= send.rect.left());
+    assert_eq!(app.bridge.as_ref().unwrap().chat.draft(), original);
     click_settings_control(&mut app, &ctx, "绑定样例");
     settle(&mut app, &ctx);
+    scene_frame(&mut app, &ctx, vec![]);
+    assert!(icon(chat::SEND_ID).is_none() && icon(chat::EMOTICONS_ID).is_none());
     let session = app
         .bridge
         .as_ref()
