@@ -200,28 +200,29 @@ impl SoundSettings {
                     ui.weak("→");
                     let selected = self.assets.iter().find(|a| a.id == d.asset);
                     ui.add_enabled_ui(enabled && current, |ui| {
-                        egui::ComboBox::from_id_salt("keyword-sound-choice")
-                            .width(width)
-                            .truncate()
-                            .selected_text(
-                                selected.map_or(tr("选择音效", "Choose sound"), |a| &a.name),
-                            )
-                            .show_ui(ui, |ui| {
-                                for asset in &self.assets {
-                                    ui.push_id(&asset.id, |ui| {
-                                        if ui
-                                            .selectable_value(
-                                                &mut d.asset,
-                                                asset.id.clone(),
-                                                &asset.name,
-                                            )
-                                            .changed()
-                                        {
-                                            d.submitted = false;
-                                        }
-                                    });
-                                }
-                            });
+                        crate::settings_ui::combo(
+                            ui,
+                            egui::ComboBox::from_id_salt("keyword-sound-choice"),
+                        )
+                        .width(width)
+                        .truncate()
+                        .selected_text(selected.map_or(tr("选择音效", "Choose sound"), |a| &a.name))
+                        .show_ui(ui, |ui| {
+                            for asset in &self.assets {
+                                ui.push_id(&asset.id, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut d.asset,
+                                            asset.id.clone(),
+                                            &asset.name,
+                                        )
+                                        .changed()
+                                    {
+                                        d.submitted = false;
+                                    }
+                                });
+                            }
+                        });
                     });
                     text
                 })

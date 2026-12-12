@@ -106,9 +106,6 @@ fn draw(
                 action = Some(PreviewAction::Muted(muted));
             }
         });
-        ui.visuals_mut().slider_trailing_fill = true;
-        ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
-        ui.spacing_mut().slider_width = (ui.available_width() - 135.).clamp(100., 200.);
         let (response, adjustment) = volume_control(ui, state, enabled, tr("播报音量", "Volume"));
         widget("volume", &response);
         if adjustment.is_some() {
@@ -146,35 +143,26 @@ fn volume_control(
     let audible_volume = if state.muted { 0 } else { state.volume };
     let mut volume = dragging.map_or(audible_volume, |d| d.value);
     let accept_input = can_edit && (draft.is_none() || dragging.is_some());
-    let resp = ui.add(
-        egui::Slider::from_get_set(0.0..=100.0, |value| {
-            // egui gives a stopped/cancelled slider a final pointer position.
-            // Do not let that position paint or resurrect a discarded draft.
-            if accept_input && let Some(value) = value {
-                volume = value.round() as u8;
-            }
-            f64::from(volume)
-        })
-        .integer()
-        .text(label)
-        .suffix("%"),
-    );
+    let resp = crate::settings_ui::master_gain(ui, label, &mut volume, accept_input);
     let mut action = None;
-    if can_edit && resp.dragged() && (resp.drag_started() || dragging.is_some()) {
-        if let Some(widget) = ui.ctx().dragged_id() {
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    id,
-                    VolumeDrag {
-                        value: volume,
-                        edited: volume != audible_volume || dragging.is_some_and(|d| d.edited),
-                        revision: state.revision,
-                        frame,
-                        widget,
-                    },
-                )
-            });
-        }
+    // The rail accepts same-frame clicks. A slower click also has a
+    // press-only frame before egui crosses the click-and-drag threshold.
+    // Keep all those intermediate positions local until physical release.
+    let pressed = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    if accept_input && (pressed || resp.dragged()) {
+        let widget = ui.ctx().dragged_id().unwrap_or(resp.id);
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                VolumeDrag {
+                    value: volume,
+                    edited: volume != audible_volume || dragging.is_some_and(|d| d.edited),
+                    revision: state.revision,
+                    frame,
+                    widget,
+                },
+            )
+        });
     } else {
         ui.data_mut(|d| d.remove::<VolumeDrag>(id));
         // Escape, losing capture and a physical release all stop an egui
@@ -185,12 +173,39 @@ fn volume_control(
                 && dragging.is_some_and(|d| {
                     volume != audible_volume || (d.edited && state.muted && state.volume != 0)
                 })
+        } else if let Some(d) = dragging {
+            resp.clicked_by(egui::PointerButton::Primary)
+                && (volume != audible_volume || (d.edited && state.muted && state.volume != 0))
         } else {
             // Keyboard edits and the numeric field need no pointer drag.
             !resp.dragged() && resp.changed() && volume != audible_volume
         };
         if can_edit && changed {
             action = Some(PreviewAction::VolumePercent(volume));
+        }
+    }
+    // egui surrenders the focus of a disabled widget. Restore only this
+    // rail after its own short write, never after a page change, blur,
+    // another control taking focus or a new pointer/key navigation.
+    let rail = resp.id;
+    let restore = rail.with("refocus");
+    let pending = ui.data_mut(|d| d.remove_temp::<u64>(restore));
+    if action.is_some() && resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(restore, frame));
+    } else if let Some(previous) = pending
+        && frame.saturating_sub(previous) <= 1
+        && ui.memory(|m| m.focused().is_none_or(|target| target == rail))
+        && ui.input(|i| {
+            i.focused
+                && !i.pointer.any_pressed()
+                && !i.key_pressed(egui::Key::Tab)
+                && !i.key_pressed(egui::Key::Escape)
+        })
+    {
+        if enabled {
+            resp.request_focus();
+        } else {
+            ui.data_mut(|d| d.insert_temp(restore, frame));
         }
     }
     (resp, action)
@@ -784,6 +799,41 @@ mod tests {
                 if state.muted { 0 } else { state.volume }
             );
         }
+    }
+
+    #[test]
+    fn master_gain_fast_click_commits_once_and_allows_keyboard_adjustment() {
+        let mut state = view();
+        state.volume = 0;
+        state.muted = false;
+        let ctx = Context::default();
+        let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+        let p = pos2(rect.left() + 65., rect.center().y);
+        let mut click = pointer(p, true);
+        click.extend(pointer(p, false));
+        let result = frame(&ctx, "volume", &state, true, click);
+        let Some(PreviewAction::VolumePercent(value @ 1..=99)) = result.action else {
+            panic!("fast click on track should set gain once");
+        };
+        assert_eq!(result.painted_volume(), value);
+        assert!(
+            frame(&ctx, "volume", &state, false, vec![])
+                .action
+                .is_none()
+        );
+        state.volume = value;
+        assert!(frame(&ctx, "volume", &state, true, vec![]).action.is_none());
+        let right = Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        };
+        assert!(
+            matches!(frame(&ctx, "volume", &state, true, vec![right]).action,
+            Some(PreviewAction::VolumePercent(v)) if v == value + 1)
+        );
     }
 
     #[test]

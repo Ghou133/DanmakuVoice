@@ -199,6 +199,24 @@ impl OfflinePreview {
         Ok(ConsoleOutcome::Updated(value))
     }
 
+    #[cfg(all(feature = "qa-broadcast", feature = "qa-native-chat"))]
+    pub fn use_resident_console_peer(&self) -> Result<(), String> {
+        let mut state = self.app.lock()?;
+        let Some((port, epoch)) = state.chat_fixture else {
+            return Err("缺少本机测试会话".into());
+        };
+        if !state.isolated_preview
+            || !state.network_disabled
+            || !state.saved_account_qr
+            || state.bili_user_id != Some(42)
+            || state.bili_profile_epoch != epoch
+        {
+            return Err("需要隔离的合成账号 42".into());
+        }
+        state.broadcast_fixture = Some((port, epoch));
+        Ok(())
+    }
+
     #[cfg(feature = "qa-broadcast")]
     pub fn seed_broadcast_fixture(&self, port: u16) -> Result<(), String> {
         let session = BiliSession::from_secret_payload(

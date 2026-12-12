@@ -1192,18 +1192,7 @@ fn editor_contents(
             visuals.weak_bg_fill = egui::Color32::TRANSPARENT;
             visuals.bg_stroke = egui::Stroke::NONE;
         }
-        let combo = egui::ComboBox::from_id_salt("preset")
-            .icon(|ui, rect, _, _| {
-                let p = rect.center() - egui::vec2(1., 0.);
-                ui.painter().add(egui::Shape::line(
-                    vec![
-                        p + egui::vec2(-4., -2.),
-                        p + egui::vec2(0., 2.),
-                        p + egui::vec2(4., -2.),
-                    ],
-                    (1.5, ui.visuals().weak_text_color()),
-                ));
-            })
+        let combo = crate::settings_ui::combo(&child, egui::ComboBox::from_id_salt("preset"))
             .width(picker.width())
             .truncate()
             .selected_text(egui::RichText::new(label).size(13.).color(accent(ui)))

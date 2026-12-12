@@ -4,7 +4,7 @@ mod controls;
 mod inset;
 pub(crate) use inset::{Glyph, back_link, external, section};
 mod level;
-pub(crate) use level::{Readout, percent, speed_text};
+pub(crate) use level::{Readout, master_gain, percent, speed_text};
 mod navigation;
 pub(crate) use controls::{check, disclosure, hint, seconds, toggle};
 use eframe::egui::{
@@ -103,6 +103,10 @@ pub(crate) fn back_key(ui: &Ui) -> bool {
 pub fn apply(ui: &mut Ui) {
     let ink = Ink::new(ui);
     let style = ui.style_mut();
+    settings_style(ink, style);
+}
+
+fn settings_style(ink: Ink, style: &mut egui::Style) {
     style.spacing.button_padding = vec2(11., 5.);
     style.spacing.interact_size.y = 30.;
     style.spacing.item_spacing = vec2(8., 6.);
@@ -151,6 +155,56 @@ pub fn apply(ui: &mut Ui) {
         state.fg_stroke = Stroke::new(1.4, if amount > 0.1 { ink.accent } else { ink.text });
         state.expansion = 0.;
     }
+}
+
+/// Popup menus are a separate egui Area. Carry over the drawer's theme,
+/// hit targets and selection ink even if the global canvas uses another theme.
+pub fn combo(ui: &Ui, combo: egui::ComboBox) -> egui::ComboBox {
+    let ink = Ink::new(ui);
+    let dark = ui.visuals().dark_mode;
+    let motion = ui.style().animation_time;
+    let id = ui.next_auto_id().with("choice-chevron");
+    combo
+        .icon(move |ui, r, _, open| {
+            let t = ui.ctx().animate_bool_with_time(id, open, motion);
+            let center = r.center();
+            let y = 2.1 * (1. - 2. * t);
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    center + vec2(-4.4, -y),
+                    center + vec2(0., y),
+                    center + vec2(4.4, -y),
+                ],
+                Stroke::new(1.55, ink.secondary.lerp_to_gamma(ink.accent, t)),
+            ));
+        })
+        .popup_style(
+            (move |style: &mut egui::Style| {
+                style.visuals = if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                };
+                settings_style(ink, style);
+                style.animation_time = motion;
+                style.spacing.button_padding = vec2(10., 6.);
+                style.spacing.item_spacing = vec2(4., 2.);
+                style.spacing.menu_margin = egui::Margin::same(6);
+                let v = &mut style.visuals;
+                v.window_fill = if dark {
+                    Color32::from_rgb(38, 36, 58)
+                } else {
+                    Color32::from_rgb(250, 249, 255)
+                };
+                v.window_stroke = Stroke::new(1., ink.accent.gamma_multiply(0.28));
+                v.menu_corner_radius = egui::CornerRadius::same(13);
+                v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                v.widgets.inactive.bg_stroke = Stroke::NONE;
+                v.widgets.hovered.bg_stroke = Stroke::NONE;
+                v.widgets.active.bg_stroke = Stroke::NONE;
+            })
+            .into(),
+        )
 }
 
 /// Keep a full name in the hover text/accessibility tree and show an ellipsis

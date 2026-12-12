@@ -225,7 +225,7 @@ impl Form {
                                     .iter()
                                     .find(|(code, _)| *code == value)
                                     .map_or(value.as_str(), |(_, caption)| *caption);
-                                egui::ComboBox::from_label(label)
+                                crate::settings_ui::combo(ui, egui::ComboBox::from_label(label))
                                     .selected_text(caption)
                                     .show_ui(ui, |ui| {
                                         for (code, caption) in languages {

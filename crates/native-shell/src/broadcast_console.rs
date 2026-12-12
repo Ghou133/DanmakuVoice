@@ -1,4 +1,5 @@
 mod lake_editor;
+mod panel;
 use danmakuvoice::native_console::{ConsoleAction, ConsoleScope};
 use danmakuvoice::native_console::{ConsoleOutcome, FaceTicket, StreamField};
 use eframe::egui;
@@ -33,38 +34,42 @@ impl ConsoleView {
     }
     fn categories(&self, ui: &mut egui::Ui, area: &mut u64, english: bool, compact: bool) {
         let tr = |zh, en| if english { en } else { zh };
-        let combo = |id, label: &'static str| {
-            if compact {
-                egui::ComboBox::from_id_salt(id)
-            } else {
-                egui::ComboBox::new(id, label)
-            }
-        };
-        let selected = self.group(*area);
-        combo("broadcast-parent", tr("分区", "Category"))
-            .selected_text(selected.map_or(tr("请选择", "Select a category"), |g| g.name.as_str()))
-            .show_ui(ui, |ui| {
+        let name = self
+            .group(*area)
+            .map_or(tr("请选择", "Select a category"), |g| g.name.as_str());
+        panel::area_picker(
+            ui,
+            "broadcast-parent",
+            tr("分区", "Category"),
+            name,
+            compact,
+            |ui| {
                 for group in &self.areas {
                     let current = group.children.iter().any(|(id, _)| id == area);
                     if ui.selectable_label(current, &group.name).clicked() && !current {
                         *area = group.children[0].0;
                     }
                 }
-            });
+            },
+        );
         if let Some(group) = self.group(*area) {
-            combo("broadcast-category", tr("子分区", "Subcategory"))
-                .selected_text(
-                    group
-                        .children
-                        .iter()
-                        .find(|(id, _)| id == area)
-                        .map_or("", |(_, name)| name.as_str()),
-                )
-                .show_ui(ui, |ui| {
+            let name = group
+                .children
+                .iter()
+                .find(|(id, _)| id == area)
+                .map_or("", |(_, name)| name.as_str());
+            panel::area_picker(
+                ui,
+                "broadcast-category",
+                tr("子分区", "Subcategory"),
+                name,
+                compact,
+                |ui| {
                     for (id, name) in &group.children {
                         ui.selectable_value(area, *id, name);
                     }
-                });
+                },
+            );
         }
     }
     pub fn read(view: &Value) -> Result<Self, String> {
@@ -131,11 +136,29 @@ impl Status {
             &self.original
         }
     }
+    fn show(&self, ui: &mut egui::Ui, english: bool) {
+        if self.original.is_empty() {
+            return;
+        }
+        let ink = crate::settings_ui::Ink::new(ui);
+        let color = if self.english.is_none() {
+            ink.rose
+        } else {
+            ink.secondary
+        };
+        ui.add_space(3.);
+        ui.label(
+            egui::RichText::new(self.text(english))
+                .size(13.)
+                .color(color),
+        );
+    }
 }
 
 #[derive(Default)]
 pub struct ConsolePane {
     open: bool,
+    appeared: Option<f64>,
     english: Option<bool>,
     forget_face: bool,
     draft: Option<(ConsoleScope, String, u64)>,
@@ -294,9 +317,11 @@ impl ConsolePane {
             );
             return (self.open, None);
         }
-        if ui
-            .button(tr("关闭开播台", "Close broadcast console"))
-            .clicked()
+        let ink = crate::settings_ui::Ink::new(ui);
+        let owner = view.scope.uid.is_some();
+        let leave =
+            owner && crate::settings_ui::back_link(ui, tr("关闭开播台", "Close broadcast console"));
+        if leave || self.face.is_none() && !self.title_composing && crate::settings_ui::back_key(ui)
         {
             self.close();
             return (true, None);
@@ -412,44 +437,65 @@ impl ConsolePane {
             );
             return (true, None);
         }
+        if !owner || view.scope.room.is_none() {
+            panel::intro(ui, &mut self.appeared, english, owner, !enabled && owner);
+            let label = if owner {
+                tr("读取本人直播间", "Load my room")
+            } else {
+                tr("返回账号页", "Back to account")
+            };
+            let clicked = ui
+                .vertical_centered(|ui| {
+                    ui.add_enabled(
+                        enabled || !owner,
+                        ink.primary(label).min_size(egui::vec2(158., 36.)),
+                    )
+                    .clicked()
+                })
+                .inner;
+            if clicked {
+                if owner {
+                    return (true, Some(ConsoleAction::Refresh));
+                }
+                self.close();
+            }
+            if owner && !self.message.original.is_empty() {
+                ui.add_space(10.);
+                self.message.show(ui, english);
+            }
+            return (true, None);
+        }
         let (_, title, area) = self
             .draft
             .get_or_insert_with(|| (view.scope, view.title.clone(), view.area));
-        if view.scope.uid.is_none() {
-            ui.label(tr(
-                "请先扫码登录，再读取本人直播间。",
-                "Scan to sign in before loading your room.",
-            ));
-            return (true, None);
-        }
         let mut action = None;
         egui::ScrollArea::vertical()
             .id_salt("broadcast console")
             .show(ui, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    if ui.button(tr("读取本人直播间", "Load my room")).clicked() {
-                        action = Some(ConsoleAction::Refresh);
-                    }
                     if let Some(room) = view.scope.room {
-                        ui.add_space(12.);
-                        ui.weak(if view.live {
-                            "●  ON AIR"
-                        } else {
-                            "○  OFF AIR"
-                        });
-                        ui.label(format!(
-                            "{} {room} · {}",
-                            tr("本人直播间", "My room"),
-                            if view.live {
-                                tr("直播中", "Live")
-                            } else {
-                                tr("未开播", "Offline")
-                            }
-                        ));
-                        ui.label(tr("直播标题", "Broadcast title"));
+                        ui.add_space(6.);
+                        panel::status(
+                            ui,
+                            &format!(
+                                "{} {room} · {}",
+                                tr("本人直播间", "My room"),
+                                if view.live {
+                                    tr("直播中", "Live")
+                                } else {
+                                    tr("未开播", "Offline")
+                                }
+                            ),
+                            view.live,
+                        );
+                        ui.separator();
+                        ui.add_space(5.);
+                        let label = tr("直播标题", "Broadcast title");
+                        let caption = ui.label(egui::RichText::new(label).color(ink.secondary));
                         let title_field = ui.add(
                             egui::TextEdit::singleline(title)
-                                .font(egui::FontId::proportional(23.))
+                                .font(egui::FontId::proportional(18.))
+                                .margin(egui::Margin::symmetric(10, 8))
                                 .desired_width(ui.available_width())
                                 .char_limit(40)
                                 .id(egui::Id::new((
@@ -459,6 +505,16 @@ impl ConsolePane {
                                 )))
                                 .return_key(None),
                         );
+                        ui.painter().text(
+                            egui::pos2(ui.max_rect().right(), caption.rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{} / 40", title.chars().count()),
+                            egui::FontId::proportional(12.5),
+                            ink.quiet,
+                        );
+                        title_field
+                            .ctx
+                            .accesskit_node_builder(title_field.id, |n| n.set_label(label));
                         let ime = crate::rule_toggles::ime_state(
                             ui,
                             &title_field,
@@ -483,47 +539,90 @@ impl ConsolePane {
                         if !title_field.has_focus() {
                             self.title_composing = false;
                         }
-                        ui.label(format!("{} / 40", title.chars().count()));
+                        ui.add_space(5.);
+                        let previous_area = *area;
                         view.categories(ui, area, english, false);
+                        if title_field.changed() || previous_area != *area {
+                            self.message = Status::default();
+                        }
                         let dirty = *title != view.title || *area != view.area;
                         let valid =
                             *area > 0 && !title.trim().is_empty() && !ime && !self.title_composing;
-                        if dirty && ui.button(tr("取消更改", "Cancel changes")).clicked() {
-                            title.clone_from(&view.title);
-                            *area = view.area;
-                        } else if ui
-                            .add_enabled(
-                                dirty && valid,
-                                egui::Button::new(tr("保存标题与分区", "Save title and category")),
-                            )
-                            .clicked()
-                            || dirty && valid && enter
-                        {
-                            action = Some(ConsoleAction::Update {
-                                title: title.clone(),
-                                area: *area,
-                            });
-                        }
-                        if view.live {
-                            if ui.button(tr("下播", "End stream")).clicked() {
-                                action = Some(ConsoleAction::Stop);
-                            }
-                        } else if ui
-                            .add_enabled(
-                                *area > 0 && (!dirty || valid),
-                                egui::Button::new(tr("开播", "Go live")),
-                            )
-                            .clicked()
-                        {
-                            action = Some(if dirty {
-                                ConsoleAction::SaveAndStart {
-                                    title: title.clone(),
-                                    area: *area,
+                        ui.add_space(6.);
+                        ui.horizontal_wrapped(|ui| {
+                            if dirty {
+                                if ui
+                                    .add_enabled(
+                                        valid,
+                                        ink.primary(tr(
+                                            "保存标题与分区",
+                                            "Save title and category",
+                                        )),
+                                    )
+                                    .clicked()
+                                    || valid && enter
+                                {
+                                    action = Some(ConsoleAction::Update {
+                                        title: title.clone(),
+                                        area: *area,
+                                    });
+                                } else if ui.button(tr("取消更改", "Cancel changes")).clicked()
+                                {
+                                    title.clone_from(&view.title);
+                                    *area = view.area;
+                                    self.message =
+                                        Status::localized("已取消更改", "Changes discarded");
                                 }
-                            } else {
-                                ConsoleAction::Start(*area)
-                            });
+                            } else if ui.button(tr("读取本人直播间", "Load my room")).clicked()
+                            {
+                                action = Some(ConsoleAction::Refresh);
+                            }
+                        });
+                        ui.add_space(6.);
+                        ui.separator();
+                        ui.add_space(5.);
+                        if dirty && !view.live {
+                            crate::settings_ui::hint(
+                                ui,
+                                tr(
+                                    "开播时会一并保存标题与分区。",
+                                    "Going live will also save the title and category.",
+                                ),
+                            );
                         }
+                        ui.vertical_centered(|ui| {
+                            if view.live {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(tr("下播", "End stream"))
+                                                .color(ink.rose),
+                                        )
+                                        .min_size(egui::vec2(ui.available_width(), 36.))
+                                        .corner_radius(18),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(ConsoleAction::Stop);
+                                }
+                            } else if ui
+                                .add_enabled(
+                                    *area > 0 && (!dirty || valid),
+                                    ink.primary(tr("开播", "Go live"))
+                                        .min_size(egui::vec2(ui.available_width(), 36.)),
+                                )
+                                .clicked()
+                            {
+                                action = Some(if dirty {
+                                    ConsoleAction::SaveAndStart {
+                                        title: title.clone(),
+                                        area: *area,
+                                    }
+                                } else {
+                                    ConsoleAction::Start(*area)
+                                });
+                            }
+                        });
                     }
                     if let Some((_, address, key)) = &self.revealed {
                         ui.label(tr("推流地址", "Stream address"));
@@ -544,7 +643,7 @@ impl ConsolePane {
                     {
                         action = Some(ConsoleAction::Reveal);
                     }
-                    ui.label(self.message.text(english));
+                    self.message.show(ui, english);
                 })
             });
         (true, action)

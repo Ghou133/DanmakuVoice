@@ -173,7 +173,18 @@ async fn serve(listener: TcpListener) {
             } else if route.starts_with("/room/v2/Room/room_id_by_uid") {
                 json!({"code":0,"data":{"room_id":77}})
             } else if route.starts_with("/room/v1/Room/get_info") {
-                json!({"code":0,"data":{"room_id":77,"uid":42,"live_status":0}})
+                json!({"code":0,"data":{"room_id":77,"uid":42,"live_status":0,
+                        "title":"湖边听雨 · 一起看星星","parent_area_id":2,"area_id":86}})
+            } else if route.starts_with("/room/v1/Area/getList") {
+                json!({"code":0,"data":[
+                    {"id":"2","name":"音乐","list":[
+                        {"id":"86","name":"弹唱","lock_status":"0"},
+                        {"id":"87","name":"演奏","lock_status":"0"}
+                    ]},
+                    {"id":"3","name":"单机游戏","list":[
+                        {"id":"88","name":"独立游戏与很长的自定义分区名称","lock_status":"0"}
+                    ]}
+                ]})
             } else if route.starts_with("/xlive/web-room/v1/index/getInfoByUser") {
                 json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":40}}}})
             } else if route.starts_with("/xlive/web-ucenter/v2/emoticon/GetEmoticons") {
@@ -303,6 +314,7 @@ pub(crate) fn open(
         .block_on(TcpListener::bind(("127.0.0.1", 0)))
         .map_err(|e| e.to_string())?;
     profile.inject_chat_fixture(listener.local_addr().map_err(|e| e.to_string())?.port())?;
+    profile.use_resident_console_peer()?;
     METER
         .set(Meter {
             start: Instant::now(),

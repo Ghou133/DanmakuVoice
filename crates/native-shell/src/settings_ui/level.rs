@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 #[derive(Clone, Copy)]
 pub(crate) enum Readout {
     Editable,
+    Master,
     Caption,
     SpeechSpeed,
     SpeechGain,
@@ -27,6 +28,31 @@ pub(crate) fn percent(
     range: RangeInclusive<f32>,
     readout: Readout,
 ) -> bool {
+    draw_level(ui, label, value, range, readout, true).0
+}
+
+/// The main gain has a different persistence rule: the caller needs the
+/// full gesture and its final position, not just an intermediate change.
+pub(crate) fn master_gain(
+    ui: &mut Ui,
+    label: &str,
+    volume: &mut u8,
+    accept: bool,
+) -> egui::Response {
+    let mut gain = f32::from(*volume) / 100.;
+    let (_, response) = draw_level(ui, label, &mut gain, 0.0..=1., Readout::Master, accept);
+    *volume = (gain * 100.).round() as u8;
+    response.expect("editable readout always has a numeric field")
+}
+
+fn draw_level(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    readout: Readout,
+    accept: bool,
+) -> (bool, Option<egui::Response>) {
     let ink = Ink::new(ui);
     let editable = !matches!(readout, Readout::Caption);
     let speech = matches!(readout, Readout::SpeechSpeed | Readout::SpeechGain);
@@ -74,6 +100,7 @@ pub(crate) fn percent(
         if editable { ink.text } else { ink.secondary },
     );
     let mut changed = false;
+    let mut response = None;
     if end - start >= 44. {
         let track_area = Rect::from_min_max(
             pos2(start, row.center().y - 15.),
@@ -85,8 +112,12 @@ pub(crate) fn percent(
                 .id_salt(("level", label)),
         );
         child.set_opacity(0.);
+        if !accept {
+            child.disable();
+        }
         child.spacing_mut().slider_width = track_area.width();
         child.spacing_mut().interact_size.y = track_area.height();
+        let initial = num;
         let r = child.add(
             egui::Slider::new(&mut num, bounds.clone())
                 .handle_shape(egui::style::HandleShape::Circle)
@@ -98,8 +129,8 @@ pub(crate) fn percent(
         // egui's default drag-only slider misses a press and release that
         // arrive in the same input batch. Register click on the same id,
         // retaining the slider widget and its native focus and key handling.
-        let click = r.interact(Sense::click());
-        if click.clicked() {
+        let r = r.union(r.interact(Sense::click()));
+        if r.clicked() {
             r.request_focus();
         }
         r.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(num), label));
@@ -107,7 +138,10 @@ pub(crate) fn percent(
         if hit.clicked() {
             r.request_focus();
         }
-        changed |= r.changed();
+        if !accept {
+            num = initial;
+        }
+        changed |= accept && r.changed();
         let active = r.hovered() || r.has_focus() || r.dragged();
         let t =
             ui.ctx()
@@ -123,8 +157,10 @@ pub(crate) fn percent(
         let y = r.rect.center().y;
         let knot = pos2(egui::lerp(track, fraction), y);
         rail(ui, ink, pos2(track.min, y), pos2(track.max, y), knot, t);
-        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(label);
+        response = Some(
+            r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label),
+        );
     }
     if editable {
         let mut child = ui.new_child(
@@ -133,7 +169,13 @@ pub(crate) fn percent(
                 .id_salt(("number", label)),
         );
         child.spacing_mut().button_padding.x = 4.;
-        let control = egui::DragValue::new(&mut num).speed(0.5).range(bounds);
+        if !accept {
+            child.disable();
+        }
+        let control = egui::DragValue::new(&mut num)
+            .speed(0.5)
+            .range(bounds)
+            .update_while_editing(!matches!(readout, Readout::Master));
         let control = if speed {
             control
                 .custom_formatter(|v, _| speed_text(v as f32 / 100.))
@@ -152,7 +194,11 @@ pub(crate) fn percent(
         let unit = if speed { "×" } else { "%" };
         r.ctx
             .accesskit_node_builder(r.id, |n| n.set_label(format!("{label} ({unit})")));
-        changed |= r.changed();
+        changed |= accept && r.changed();
+        response = Some(match response {
+            Some(slider) => slider.union(r),
+            None => r,
+        });
     } else {
         let p = ui.painter();
         p.text(
@@ -167,7 +213,7 @@ pub(crate) fn percent(
     if changed {
         *value = num as f32 / 100.;
     }
-    changed
+    (changed, response)
 }
 
 fn rail(ui: &Ui, ink: Ink, a: Pos2, b: Pos2, knot: Pos2, t: f32) {
