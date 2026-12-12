@@ -1,6 +1,6 @@
 //! Identity-scoped pronunciation drafts survive switching cards within a session.
 use crate::bridge::View;
-use danmakuvoice::preview_bindings::ViewerAliasEdit;
+use danmakuvoice::preview_bindings::{ViewerCardEdit, ViewerVoiceChange, ViewerVoiceEdit};
 use eframe::egui;
 use std::time::Duration;
 
@@ -22,7 +22,8 @@ struct Draft {
     viewer: Viewer,
     sequence: u64,
     revision: u64,
-    value: String,
+    value: Option<String>,
+    voice: ViewerVoiceChange,
     due: f64,
     error: Option<String>,
 }
@@ -59,7 +60,10 @@ impl Editor {
         self.visible = Some(viewer.clone());
         let saved = view.readings.viewer_alias(uid, name);
         let draft = self.drafts.iter_mut().find(|d| d.viewer == viewer);
-        let base = draft.as_ref().map_or(saved, |d| d.value.as_str());
+        let base = draft
+            .as_ref()
+            .and_then(|d| d.value.as_deref())
+            .unwrap_or(saved);
         let preedit = self.preedit.take().filter(|(n, _)| n == &viewer);
         let mut composing = preedit.is_some();
         let mut value = preedit.map_or_else(|| base.to_owned(), |(_, v)| v);
@@ -67,7 +71,8 @@ impl Editor {
         let response = ui
             .horizontal(|ui| {
                 ui.label(tr("读作", "Pronounce as"));
-                ui.add(
+                ui.add_enabled(
+                    !name.trim().is_empty(),
                     egui::TextEdit::singleline(&mut value)
                         .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
                         .hint_text(name)
@@ -93,7 +98,7 @@ impl Editor {
         let now = ui.input(|i| i.time);
         if (response.changed() || ime) && value != base {
             if let Some(d) = draft {
-                d.value = value;
+                d.value = Some(value);
                 d.due = now + 0.6;
                 d.error = None;
             } else {
@@ -101,7 +106,8 @@ impl Editor {
                     viewer: viewer.clone(),
                     sequence,
                     revision: view.revision,
-                    value,
+                    value: Some(value),
+                    voice: ViewerVoiceChange::Keep,
                     due: now + 0.6,
                     error: None,
                 });
@@ -134,6 +140,39 @@ impl Editor {
                     self.drafts.retain(|d| d.viewer != viewer);
                 }
             }
+        }
+    }
+
+    pub fn pending_voice(&self, uid: Option<u64>, name: &str) -> Option<Option<&str>> {
+        let viewer = Viewer::key(uid, name);
+        self.drafts
+            .iter()
+            .find(|d| d.viewer == viewer)?
+            .voice
+            .selected()
+    }
+
+    /// A click shortly after typing must not move the revision under the
+    /// debounce. Send both edits in the next single card request.
+    pub fn choose_voice(&mut self, uid: Option<u64>, name: &str, edit: ViewerVoiceEdit) {
+        if self.session != edit.session {
+            return;
+        }
+        let viewer = Viewer::key(uid, name);
+        let voice = ViewerCardEdit::from(edit);
+        if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == viewer) {
+            d.voice = voice.voice;
+            d.due = 0.;
+        } else {
+            self.drafts.push(Draft {
+                viewer,
+                sequence: voice.sequence,
+                revision: voice.revision,
+                value: None,
+                voice: voice.voice,
+                due: 0.,
+                error: None,
+            });
         }
     }
 
@@ -197,18 +236,13 @@ impl Editor {
         self.action_ready(uid, name, revision) != Ok(false)
     }
 
-    pub fn flush(&mut self, ctx: &egui::Context, view: &View) -> Option<ViewerAliasEdit> {
+    pub fn flush(&mut self, ctx: &egui::Context, view: &View) -> Option<ViewerCardEdit> {
         // Bypass only the debounce. Keep the session, revision and IME checks.
         self.expedite();
         self.due(ctx, view, true)
     }
 
-    pub fn due(
-        &mut self,
-        ctx: &egui::Context,
-        view: &View,
-        ready: bool,
-    ) -> Option<ViewerAliasEdit> {
+    pub fn due(&mut self, ctx: &egui::Context, view: &View, ready: bool) -> Option<ViewerCardEdit> {
         self.observe(view);
         let visible = self.visible.take();
         if self
@@ -234,11 +268,12 @@ impl Editor {
                 continue;
             }
             self.sent = Some(d.clone());
-            return Some(ViewerAliasEdit {
+            return Some(ViewerCardEdit {
                 session: self.session.clone(),
                 sequence: d.sequence,
                 revision: d.revision,
                 alias: d.value.clone(),
+                voice: d.voice.clone(),
             });
         }
         None
@@ -250,13 +285,20 @@ impl Editor {
         };
         match result {
             Ok(()) => {
-                self.drafts
-                    .retain(|d| d.viewer != sent.viewer || d.value != sent.value);
-                for d in &mut self.drafts {
+                self.drafts.retain_mut(|d| {
                     if d.revision == sent.revision {
                         d.revision = revision;
                     }
-                }
+                    if d.viewer == sent.viewer {
+                        if d.value == sent.value {
+                            d.value = None;
+                        }
+                        if d.voice == sent.voice {
+                            d.voice = ViewerVoiceChange::Keep;
+                        }
+                    }
+                    d.value.is_some() || d.voice != ViewerVoiceChange::Keep
+                });
             }
             Err(error) => {
                 if let Some(d) = self.drafts.iter_mut().find(|d| d.viewer == sent.viewer) {

@@ -554,6 +554,7 @@ impl VoicePanel {
         name: &str,
         english: bool,
         ready: bool,
+        pending: Option<Option<&str>>,
     ) -> Option<Option<String>> {
         let uid = uid.filter(|id| *id > 0);
         let record = danmakuvoice::preview_bindings::viewer_record(&self.bindings, uid, name)
@@ -566,6 +567,7 @@ impl VoicePanel {
         let preset = record
             .filter(|r| r.binding.enabled)
             .map(|r| r.binding.preset_id.as_str());
+        let preset = pending.unwrap_or(preset);
         let mut change = None;
         let width = ui.available_width().clamp(1., 304.);
         let inherited_label;
@@ -614,7 +616,9 @@ impl VoicePanel {
                         }
                         ui.add_enabled(ready, button)
                     };
-                    if choice(ui, follow, None, preset.is_none()).clicked() && record.is_some() {
+                    if choice(ui, follow, None, preset.is_none()).clicked()
+                        && (record.is_some() || preset.is_some())
+                    {
                         change = Some(None);
                     }
                     for row in &self.rows {
@@ -1546,7 +1550,7 @@ mod tests {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Viewer voice");
-                        result = panel.viewer_choice(ui, Some(42), "Viewer", true, ready);
+                        result = panel.viewer_choice(ui, Some(42), "Viewer", true, ready, None);
                     });
                     let _ = ui.button("Preview");
                 },

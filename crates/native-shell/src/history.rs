@@ -456,12 +456,20 @@ impl HistoryPane {
         self.error = None;
     }
     pub fn alias_target(&self, head: &HistoryHead) -> Option<(u64, Option<u64>, &str)> {
+        self.viewer_target(head)
+            .filter(|(_, _, name)| !name.trim().is_empty())
+    }
+    pub fn viewer_target(&self, head: &HistoryHead) -> Option<(u64, Option<u64>, &str)> {
         let card = self.viewer.as_ref()?;
         if self.session != head.session || self.revision != head.revision {
             return None;
         }
         let (uid, name) = card.identity.as_ref()?;
-        (!name.trim().is_empty()).then_some((card.origin_sequence, *uid, name))
+        (!name.trim().is_empty() || uid.is_some_and(|id| id != 0)).then_some((
+            card.origin_sequence,
+            *uid,
+            name,
+        ))
     }
     pub fn observe_moderation_scope(
         &mut self,
@@ -639,6 +647,7 @@ impl HistoryPane {
         ui: &mut egui::Ui,
         view: &crate::bridge::View,
         ready: bool,
+        pending: Option<Option<&str>>,
     ) -> Option<danmakuvoice::preview_bindings::ViewerVoiceEdit> {
         let card = self.viewer.as_ref()?;
         if self.session != view.history.session || self.revision != view.history.revision {
@@ -654,7 +663,7 @@ impl HistoryPane {
                         "专属声音"
                     });
                     view.voices
-                        .viewer_choice(ui, *uid, name, view.english, ready)
+                        .viewer_choice(ui, *uid, name, view.english, ready, pending)
                 })
                 .inner
             })

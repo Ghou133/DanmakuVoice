@@ -164,8 +164,7 @@ enum Command {
     PrepareLegacy(u64, PathBuf),
     ApplyRestore(Box<PreparedRestore>),
     Preset(Option<String>, danmakuvoice::preview_presets::PresetEdit),
-    ViewerAlias(danmakuvoice::preview_bindings::ViewerAliasEdit),
-    ViewerVoice(danmakuvoice::preview_bindings::ViewerVoiceEdit),
+    ViewerCard(danmakuvoice::preview_bindings::ViewerCardEdit),
     LoadDotsReference(u64, String),
     ScanModels(u64, String),
     SaveDotsReference(DotsReference, PathBuf, String),
@@ -297,7 +296,7 @@ enum Reply {
         result: Result<DotsReference, String>,
         view: Option<Box<View>>,
     },
-    ViewerAlias {
+    ViewerCard {
         receipt: Result<(), String>,
         view: Result<Box<View>, String>,
     },
@@ -798,20 +797,15 @@ impl Bridge {
                             .block_on(controller.edit_obs_settings(edit))
                             .and_then(View::read),
                     )),
-                    Command::ViewerAlias(edit) => {
+                    Command::ViewerCard(edit) => {
                         let result = runtime
-                            .block_on(controller.edit_viewer_alias(edit))
+                            .block_on(controller.edit_viewer_card(edit))
                             .and_then(View::read);
                         let receipt = result.as_ref().map(|_| ()).map_err(Clone::clone);
                         let view = result
                             .or_else(|_| controller.snapshot_since(None).and_then(View::read));
-                        send(Reply::ViewerAlias { receipt, view });
+                        send(Reply::ViewerCard { receipt, view });
                     }
-                    Command::ViewerVoice(edit) => send(Reply::View(
-                        runtime
-                            .block_on(controller.edit_viewer_voice(edit))
-                            .and_then(View::read),
-                    )),
                     Command::LoadDotsReference(revision, id) => {
                         let result = controller.dots_reference(revision, &id);
                         send(Reply::DotsReference {
@@ -1273,7 +1267,7 @@ impl Bridge {
                     receipt: Err(_),
                     ..
                 }
-                | Reply::ViewerAlias {
+                | Reply::ViewerCard {
                     receipt: Err(_),
                     ..
                 }
@@ -1415,7 +1409,7 @@ impl Bridge {
                 }
                 return None;
             }
-            Reply::ViewerAlias { receipt, view } => {
+            Reply::ViewerCard { receipt, view } => {
                 self.alias_reply = Some(receipt);
                 view
             }
@@ -2083,21 +2077,18 @@ impl Bridge {
         self.queue_change(Command::Obs(edit));
     }
 
-    pub fn edit_viewer_alias(
+    pub fn edit_viewer_card(
         &mut self,
-        edit: danmakuvoice::preview_bindings::ViewerAliasEdit,
+        edit: danmakuvoice::preview_bindings::ViewerCardEdit,
     ) -> bool {
         if self.pending {
             return false;
         }
-        self.queue_change(Command::ViewerAlias(edit));
+        self.queue_change(Command::ViewerCard(edit));
         self.pending
     }
     pub fn moderate_viewer(&mut self, request: crate::viewer_moderation::Request) {
         self.queue_change(Command::ViewerModeration(request));
-    }
-    pub fn edit_viewer_voice(&mut self, edit: danmakuvoice::preview_bindings::ViewerVoiceEdit) {
-        self.queue_change(Command::ViewerVoice(edit));
     }
     pub fn load_dots_reference(&mut self, revision: u64, id: String) -> bool {
         if self.pending {
@@ -3214,7 +3205,7 @@ mod tests {
     #[test]
     fn viewer_alias_ime_debounce_stale_retry_and_export() {
         use crate::viewer_alias::Editor;
-        use danmakuvoice::preview_bindings::ViewerAliasEdit;
+        use danmakuvoice::preview_bindings::ViewerCardEdit;
         use egui::{Event, ImeEvent};
         let ctx = egui::Context::default();
         let cleanup = Cleanup::default();
@@ -3222,7 +3213,7 @@ mod tests {
         await_reply(&mut bridge);
         let mut editor = Editor::default();
         let frame =
-            |editor: &mut Editor, view: &View, time, events, open| -> Option<ViewerAliasEdit> {
+            |editor: &mut Editor, view: &View, time, events, open| -> Option<ViewerCardEdit> {
                 let mut action = None;
                 let mut out = ctx.run_ui(
                     egui::RawInput {
@@ -3283,11 +3274,11 @@ mod tests {
         assert!(frame(&mut editor, view, 1.5, vec![], true).is_none());
         let edit = frame(&mut editor, view, 1.8, vec![], true)
             .expect("committed candidate should autosave after the delay");
-        assert_eq!(edit.alias, "星");
+        assert_eq!(edit.alias.as_deref(), Some("星"));
         // A different settings action wins before the worker receives this edit.
         bridge.submit(danmakuvoice::PreviewAction::Muted(true));
         await_reply(&mut bridge);
-        assert!(bridge.edit_viewer_alias(edit));
+        assert!(bridge.edit_viewer_card(edit));
         await_reply(&mut bridge);
         let result = bridge.alias_reply.take().unwrap();
         assert!(result.is_err());
@@ -3300,8 +3291,8 @@ mod tests {
             editor.due(&ctx, view, true)
         })
         .expect("explicit retry");
-        assert_eq!(retry.alias, "星");
-        assert!(bridge.edit_viewer_alias(retry));
+        assert_eq!(retry.alias.as_deref(), Some("星"));
+        assert!(bridge.edit_viewer_card(retry));
         await_reply(&mut bridge);
         let view = bridge.view.as_ref().unwrap();
         assert_eq!(view.readings.viewer_alias(Some(u64::MAX), "同名"), "星");
@@ -3318,8 +3309,8 @@ mod tests {
         });
         assert!(frame(&mut editor, view, 3., vec![Event::Text("辰".into())], true).is_none());
         let on_leave = frame(&mut editor, view, 3.05, vec![], false).unwrap();
-        assert_eq!(on_leave.alias, "星辰");
-        assert!(bridge.edit_viewer_alias(on_leave));
+        assert_eq!(on_leave.alias.as_deref(), Some("星辰"));
+        assert!(bridge.edit_viewer_card(on_leave));
         await_reply(&mut bridge);
         bridge.alias_reply.take().unwrap().unwrap();
         assert!(bridge.submit_backup());
@@ -3438,7 +3429,7 @@ mod tests {
         ] {
             let view = bridge.view.as_ref().unwrap();
             let mut draw = |ui: &mut egui::Ui| {
-                let edit = pane.binding_control(ui, view, true);
+                let edit = pane.binding_control(ui, view, true, None);
                 assert!(pane.show(ui, &view.history, false, false, true).is_none());
                 edit
             };
@@ -3446,7 +3437,7 @@ mod tests {
             let edit = click(&ctx, choice, draw).unwrap();
             assert_eq!(edit.sequence, 2);
             assert_eq!(edit.preset.is_some(), should_bind);
-            bridge.edit_viewer_voice(edit);
+            assert!(bridge.edit_viewer_card(edit.into()));
             await_reply(&mut bridge);
             assert!(bridge.error.is_none(), "{:?}", bridge.error);
             assert!(bridge.submit_backup());

@@ -954,7 +954,7 @@ impl App {
         let Some(v) = b.view.as_ref() else { return };
         child.add_space(8.);
         child.separator();
-        if let Some((seq, uid, name)) = self.history.alias_target(&v.history) {
+        if let Some((seq, uid, name)) = self.history.viewer_target(&v.history) {
             child.add_space(4.);
             self.aliases.show(child, v, seq, uid, name);
         }
@@ -971,7 +971,13 @@ impl App {
             self.options.deep = false;
             child.ctx().request_repaint();
         }
-        let binding = self.history.binding_control(child, v, !b.pending);
+        let pending_voice = self
+            .history
+            .viewer_target(&v.history)
+            .and_then(|(_, uid, name)| self.aliases.pending_voice(uid, name));
+        let binding = self
+            .history
+            .binding_control(child, v, !b.pending, pending_voice);
         let scope = self.history.voice_scope(&v.history);
         let visible = !settings_modal && !self.voice_open && !self.options.setup;
         if visible && scope.is_some() && scope == b.viewer_playback {
@@ -1025,8 +1031,10 @@ impl App {
             );
         } else if let Some(req) = moderation {
             b.moderate_viewer(req);
-        } else if let Some(edit) = binding {
-            b.edit_viewer_voice(edit);
+        } else if let Some(edit) = binding
+            && let Some((_, uid, name)) = self.history.viewer_target(&v.history)
+        {
+            self.aliases.choose_voice(uid, name, edit);
         }
     }
 }
@@ -3106,7 +3114,7 @@ impl eframe::App for App {
         if let Some(b) = self.bridge.as_mut()
             && let Some(v) = &b.view
             && let Some(edit) = self.aliases.due(&ctx, v, !b.pending)
-            && !b.edit_viewer_alias(edit)
+            && !b.edit_viewer_card(edit)
         {
             self.aliases.settle(Err("保存请求未送达".into()), 0);
         }

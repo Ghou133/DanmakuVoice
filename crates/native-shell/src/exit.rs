@@ -96,7 +96,7 @@ impl App {
             if self.aliases.has_drafts() {
                 if let Some(edit) = self.aliases.flush(ctx, v) {
                     let revision = v.revision;
-                    if b.edit_viewer_alias(edit) {
+                    if b.edit_viewer_card(edit) {
                         ctx.request_repaint();
                         return;
                     }

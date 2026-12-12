@@ -19,6 +19,49 @@ pub struct ViewerAliasEdit {
     pub alias: String,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum ViewerVoiceChange {
+    #[default]
+    Keep,
+    Follow,
+    Preset(String),
+}
+
+impl ViewerVoiceChange {
+    pub fn selected(&self) -> Option<Option<&str>> {
+        match self {
+            Self::Keep => None,
+            Self::Follow => Some(None),
+            Self::Preset(id) => Some(Some(id)),
+        }
+    }
+}
+
+/// An absent alias leaves the reading intact. An empty one removes it.
+/// Both fields use the identity from one received event and one revision.
+#[derive(Clone, Debug)]
+pub struct ViewerCardEdit {
+    pub revision: u64,
+    pub session: String,
+    pub sequence: u64,
+    pub alias: Option<String>,
+    pub voice: ViewerVoiceChange,
+}
+
+impl From<ViewerVoiceEdit> for ViewerCardEdit {
+    fn from(edit: ViewerVoiceEdit) -> Self {
+        Self {
+            revision: edit.revision,
+            session: edit.session,
+            sequence: edit.sequence,
+            alias: None,
+            voice: edit
+                .preset
+                .map_or(ViewerVoiceChange::Follow, ViewerVoiceChange::Preset),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DictionaryTarget {
     Binding(String),
@@ -85,49 +128,65 @@ impl OfflinePreview {
     }
 
     pub async fn edit_viewer_voice(&self, edit: ViewerVoiceEdit) -> Result<Value, String> {
-        self.edit_viewer(
-            edit.revision,
-            &edit.session,
-            edit.sequence,
-            |store, event| set_binding(store, event, edit.preset),
-        )
-        .await
+        self.edit_viewer_card(edit.into()).await
     }
 
     pub async fn edit_viewer_alias(&self, edit: ViewerAliasEdit) -> Result<Value, String> {
+        self.edit_viewer_card(ViewerCardEdit {
+            revision: edit.revision,
+            session: edit.session,
+            sequence: edit.sequence,
+            alias: Some(edit.alias),
+            voice: ViewerVoiceChange::Keep,
+        })
+        .await
+    }
+
+    pub async fn edit_viewer_card(&self, edit: ViewerCardEdit) -> Result<Value, String> {
         self.edit_viewer(
             edit.revision,
             &edit.session,
             edit.sequence,
             |store, event| {
                 let name = &event.user_name;
-                if name.trim().is_empty() {
+                let uid = event.user_id.filter(|id| *id > 0);
+                if name.trim().is_empty() && (edit.alias.is_some() || uid.is_none()) {
                     return Err("这条消息没有可用的观众名".into());
                 }
-                if edit.alias.encode_utf16().count() > 40 {
+                if edit
+                    .alias
+                    .as_ref()
+                    .is_some_and(|s| s.encode_utf16().count() > 40)
+                {
                     return Err("读音最多可填 40 个 UTF-16 单元".into());
                 }
-                let alias = edit.alias.trim();
                 store
                     .with_savepoint(|store| {
-                        let mut rules = store.load_rules()?;
-                        let replacement = (!alias.is_empty() && alias != name).then(|| {
-                            danmakuvoice_engine::rules::Replacement {
-                                from: name.clone(),
-                                to: alias.into(),
-                            }
-                        });
-                        if let Some(uid) = event.user_id.filter(|id| *id > 0) {
-                            if let Some(row) = replacement {
-                                rules.viewer_readings.insert(uid, row);
+                        if let Some(alias) = edit.alias.as_deref().map(str::trim) {
+                            let mut rules = store.load_rules()?;
+                            let replacement = (!alias.is_empty() && alias != name).then(|| {
+                                danmakuvoice_engine::rules::Replacement {
+                                    from: name.clone(),
+                                    to: alias.into(),
+                                }
+                            });
+                            if let Some(uid) = uid {
+                                if let Some(row) = replacement {
+                                    rules.viewer_readings.insert(uid, row);
+                                } else {
+                                    rules.viewer_readings.remove(&uid);
+                                }
                             } else {
-                                rules.viewer_readings.remove(&uid);
+                                rules.user_words.retain(|row| &row.from != name);
+                                rules.user_words.extend(replacement);
                             }
-                        } else {
-                            rules.user_words.retain(|row| &row.from != name);
-                            rules.user_words.extend(replacement);
+                            store.save_rules(&rules)?;
                         }
-                        store.save_rules(&rules)
+                        match edit.voice {
+                            ViewerVoiceChange::Keep => Ok(()),
+                            ViewerVoiceChange::Follow => set_binding(store, event, None),
+                            ViewerVoiceChange::Preset(id) => set_binding(store, event, Some(id)),
+                        }
                     })
                     .map_err(display)
             },
@@ -165,44 +224,35 @@ fn set_binding(
     store: &mut super::DataStore,
     event: &LiveEvent,
     preset: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), danmakuvoice_engine::storage::StorageError> {
     let uid = event.user_id.filter(|id| *id > 0);
-    if uid.is_none() && event.user_name.trim().is_empty() {
-        return Err("这条弹幕没有可用用户名或 UID".into());
+    let records = store.binding_records()?;
+    // A name rule can supply the current voice, but editing one
+    // confirmed viewer must never promote or delete that shared rule.
+    let old = viewer_record(&records, uid, &event.user_name).filter(|r| r.binding.user_id == uid);
+    if let Some(preset_id) = preset {
+        let id = old
+            .map(|r| r.id.clone())
+            .unwrap_or_else(|| super::Uuid::new_v4().to_string());
+        store.save_binding(
+            &id,
+            &VoiceBinding {
+                platform: "bilibili".into(),
+                user_id: uid,
+                user_name: uid.is_none().then(|| event.user_name.clone()),
+                legacy_user_name: uid
+                    .and_then(|_| {
+                        (!event.user_name.trim().is_empty()).then(|| event.user_name.clone())
+                    })
+                    .or_else(|| old.and_then(|r| r.binding.legacy_user_name.clone())),
+                preset_id,
+                enabled: true,
+            },
+        )?;
+    } else if let Some(record) = old {
+        store.delete_binding(&record.id)?;
     }
-    store
-        .with_savepoint(|store| {
-            let records = store.binding_records()?;
-            // A name rule can supply the current voice, but editing one
-            // confirmed viewer must never promote or delete that shared rule.
-            let old =
-                viewer_record(&records, uid, &event.user_name).filter(|r| r.binding.user_id == uid);
-            if let Some(preset_id) = preset {
-                let id = old
-                    .map(|r| r.id.clone())
-                    .unwrap_or_else(|| super::Uuid::new_v4().to_string());
-                store.save_binding(
-                    &id,
-                    &VoiceBinding {
-                        platform: "bilibili".into(),
-                        user_id: uid,
-                        user_name: uid.is_none().then(|| event.user_name.clone()),
-                        legacy_user_name: uid
-                            .and_then(|_| {
-                                (!event.user_name.trim().is_empty())
-                                    .then(|| event.user_name.clone())
-                            })
-                            .or_else(|| old.and_then(|r| r.binding.legacy_user_name.clone())),
-                        preset_id,
-                        enabled: true,
-                    },
-                )?;
-            } else if let Some(record) = old {
-                store.delete_binding(&record.id)?;
-            }
-            Ok(())
-        })
-        .map_err(display)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -377,6 +427,44 @@ mod tests {
                 to: "旧读音".into()
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn card_update_rolls_the_reading_back_with_a_rejected_voice_then_saves_both() {
+        let preview = OfflinePreview::open().unwrap();
+        let history = LiveHistory::viewer_binding_fixture();
+        preview.app.lock().unwrap().live_history = history.clone();
+        let view = preview.ensure_demo_preset().await.unwrap();
+        let mut edit = ViewerCardEdit {
+            session: history.stats().session_id,
+            sequence: 2,
+            revision: view["config_revision"].as_u64().unwrap(),
+            alias: Some("小星".into()),
+            voice: ViewerVoiceChange::Preset("missing".into()),
+        };
+        assert!(preview.edit_viewer_card(edit.clone()).await.is_err());
+        {
+            let state = preview.app.lock().unwrap();
+            assert!(state.store.load_rules().unwrap().viewer_readings.is_empty());
+            assert!(state.store.binding_records().unwrap().is_empty());
+        }
+        edit.voice = ViewerVoiceChange::Preset(DEMO_PRESET_ID.into());
+        let saved = preview.edit_viewer_card(edit.clone()).await.unwrap();
+        let id = u64::MAX;
+        assert_eq!(
+            saved["rules"]["viewer_readings"][id.to_string()]["to"],
+            "小星"
+        );
+        assert_eq!(saved["bindings"][0]["binding"]["user_id"], id);
+        assert_eq!(saved["bindings"][0]["binding"]["preset_id"], DEMO_PRESET_ID);
+        assert_eq!(saved["rules"]["user_words"], view["rules"]["user_words"]);
+        assert!(preview.edit_viewer_card(edit.clone()).await.is_err());
+        edit.revision = saved["config_revision"].as_u64().unwrap();
+        edit.voice = ViewerVoiceChange::Follow;
+        edit.alias = None;
+        let follow = preview.edit_viewer_card(edit).await.unwrap();
+        assert_eq!(follow["rules"], saved["rules"]);
+        assert_eq!(follow["bindings"], view["bindings"]);
     }
 
     #[tokio::test]
