@@ -2,6 +2,7 @@ use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
 mod details;
 mod native_window;
+pub(crate) use native_window::wake_output;
 mod overview;
 mod spine;
 mod ticket;

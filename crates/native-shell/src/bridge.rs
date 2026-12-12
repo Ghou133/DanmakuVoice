@@ -605,6 +605,10 @@ impl Bridge {
                 }
             };
             if let Some(source) = controller.native_overlay_source() {
+                runtime.spawn(crate::overlay_settings::wake_output(
+                    ctx.clone(),
+                    source.clone(),
+                ));
                 let _ = output_handle.set(source);
             }
             let overlay_feed = if account {

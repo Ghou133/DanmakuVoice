@@ -40,6 +40,15 @@ impl NativeOverlaySource {
 
     /// Artwork, history and reading progress are a single atomic observation.
     pub fn frame(&self) -> Option<(OverlaySettings, Value)> {
+        self.shared_frame()
+            .map(|(settings, replay)| (settings, (*replay).clone()))
+    }
+
+    pub fn output_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.hub.upgrade()?.output_changes())
+    }
+
+    pub fn shared_frame(&self) -> Option<(OverlaySettings, std::sync::Arc<Value>)> {
         self.hub.upgrade()?.native_frame()
     }
 }

@@ -114,6 +114,8 @@ struct HubState {
     // An explicit, process-local choice, never a saved account preference.
     native_active: bool,
     native_artwork: OverlaySettings,
+    // Shared by all animation frames until the next actual replay mutation.
+    native_replay: Option<Arc<Value>>,
     status: Value,
     reading: Value,
     items: VecDeque<Value>,
@@ -132,6 +134,8 @@ struct HubState {
 pub struct OverlayHub {
     state: Mutex<HubState>,
     frames: broadcast::Sender<Frame>,
+    output_changed: tokio::sync::watch::Sender<()>,
+    feed_changed: tokio::sync::watch::Sender<()>,
     /// Pages reset their message numbering when the app restarts.
     instance: String,
 }
@@ -147,6 +151,8 @@ impl OverlayHub {
                 ..HubState::default()
             }),
             frames,
+            output_changed: tokio::sync::watch::channel(()).0,
+            feed_changed: tokio::sync::watch::channel(()).0,
             instance: uuid::Uuid::new_v4().simple().to_string(),
         })
     }
@@ -155,9 +161,34 @@ impl OverlayHub {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn send(&self, frame: Frame) {
-        // No receivers is normal while OBS is closed.
-        let _ = self.frames.send(frame);
+    fn send(&self, event: &'static str, data: &Value) {
+        // Each new browser listener subscribes before reading its hello.
+        // Do not allocate an SSE serialization for a native-only audience.
+        if self.frames.receiver_count() != 0 {
+            let _ = self.frames.send(Frame::new(event, data));
+        }
+    }
+
+    pub(crate) fn output_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.output_changed.subscribe()
+    }
+
+    fn invalidate_output(&self, state: &mut HubState) {
+        state.native_replay = None;
+        if state.native_active {
+            // Only signal a task. No window callbacks under the hub lock.
+            let _ = self.output_changed.send(());
+        }
+    }
+
+    // Input changes and painted output use separate channels. A feed tick
+    // must never wake itself by updating the clock, status or current item.
+    pub(crate) fn feed_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.feed_changed.subscribe()
+    }
+
+    pub(crate) fn refresh_feed(&self) {
+        let _ = self.feed_changed.send(());
     }
 
     /// A changed token disconnects pages opened with the previous address.
@@ -171,7 +202,7 @@ impl OverlayHub {
         state.token_generation = state.token_generation.wrapping_add(1);
         drop(state);
         if had_token {
-            self.send(Frame::new("reset", &json!({})));
+            self.send("reset", &json!({}));
         }
     }
 
@@ -180,14 +211,28 @@ impl OverlayHub {
     }
 
     pub(crate) fn set_native_active(&self, enabled: bool) {
-        self.lock().native_active = enabled;
+        let mut state = self.lock();
+        if state.native_active != enabled {
+            state.native_active = enabled;
+            self.invalidate_output(&mut state);
+            self.refresh_feed();
+        }
     }
 
-    pub(crate) fn native_frame(&self) -> Option<(OverlaySettings, Value)> {
-        let state = self.lock();
-        state
-            .native_active
-            .then(|| (state.native_artwork.clone(), self.replay_locked(&state)))
+    pub(crate) fn native_frame(&self) -> Option<(OverlaySettings, Arc<Value>)> {
+        let mut state = self.lock();
+        if !state.native_active {
+            return None;
+        }
+        let replay = match &state.native_replay {
+            Some(replay) => replay.clone(),
+            None => {
+                let replay = Arc::new(self.replay_locked(&state));
+                state.native_replay = Some(replay.clone());
+                replay
+            }
+        };
+        Some((state.native_artwork.clone(), replay))
     }
 
     #[cfg(test)]
@@ -204,15 +249,22 @@ impl OverlayHub {
 
     fn update_config(&self, config: Value, artwork: Option<OverlaySettings>) {
         let mut state = self.lock();
+        let changed = artwork.as_ref().is_some_and(|a| a != &state.native_artwork);
         if let Some(artwork) = artwork {
             state.native_artwork = artwork;
         }
         if state.config == config {
+            if changed {
+                self.invalidate_output(&mut state);
+                self.refresh_feed();
+            }
             return;
         }
         state.config = config.clone();
+        self.invalidate_output(&mut state);
+        self.refresh_feed();
         drop(state);
-        self.send(Frame::new("config", &config));
+        self.send("config", &config);
     }
 
     pub fn set_status(&self, status: Value) {
@@ -221,8 +273,9 @@ impl OverlayHub {
             return;
         }
         state.status = status.clone();
+        self.invalidate_output(&mut state);
         drop(state);
-        self.send(Frame::new("status", &status));
+        self.send("status", &status);
     }
 
     #[cfg(test)]
@@ -268,7 +321,8 @@ impl OverlayHub {
         } else {
             reading
         };
-        self.send(Frame::new("reading", &frame));
+        self.invalidate_output(&mut state);
+        self.send("reading", &frame);
     }
 
     /// Items carry an increasing `seq` so a page can match reading updates
@@ -324,7 +378,8 @@ impl OverlayHub {
             state.items.pop_front();
         }
         state.items.push_back(item.clone());
-        self.send(Frame::new("item", &item));
+        self.invalidate_output(state);
+        self.send("item", &item);
     }
 
     pub(crate) fn ensure_session_reading_item(
@@ -349,7 +404,10 @@ impl OverlayHub {
             .find(|item| item["job_id"].as_u64() == Some(job_id))
             .cloned();
         if let Some(retained) = retained {
-            state.reading_item = Some(retained);
+            if state.reading_item.as_ref() != Some(&retained) {
+                state.reading_item = Some(retained);
+                self.invalidate_output(&mut state);
+            }
         } else {
             // Restore a long queued ordinary row once without rewinding the
             // live cursor. Pages deduplicate jobs already retained locally.
@@ -383,7 +441,9 @@ impl OverlayHub {
             .as_millis()
             .min(u128::from(u64::MAX)) as u64;
         let session = state.session;
-        self.send(Frame::new("clear", &json!({"session": session})));
+        self.invalidate_output(&mut state);
+        self.refresh_feed();
+        self.send("clear", &json!({"session": session}));
         Some((session, state.replay_after_ms))
     }
 
@@ -1064,6 +1124,43 @@ async fn stream_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_idle_reuses_replay_and_only_inputs_wake_the_feed() {
+        let hub = OverlayHub::new();
+        let mut paint = hub.output_changes();
+        let mut interest = hub.feed_changes();
+        hub.set_status(json!({"words": 0}));
+        assert!(!paint.has_changed().unwrap());
+        hub.set_native_active(true);
+        assert!(interest.has_changed().unwrap());
+        assert!(paint.has_changed().unwrap());
+        interest.mark_unchanged();
+        paint.mark_unchanged();
+        let first = hub.native_frame().unwrap().1;
+        hub.set_native_active(true);
+        hub.set_status(json!({"words": 0}));
+        assert!(!paint.has_changed().unwrap());
+        assert!(Arc::ptr_eq(&first, &hub.native_frame().unwrap().1));
+        hub.publish_item(json!({"kind":"danmaku","message":"hello","job_id":42}));
+        hub.set_reading(json!({"job_id":42,"played_ms":20}));
+        assert!(paint.has_changed().unwrap());
+        paint.mark_unchanged();
+        let next = hub.native_frame().unwrap().1;
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert_eq!(next["reading"]["played_ms"], 20);
+        assert!(first["items"].as_array().unwrap().is_empty());
+        assert_eq!(next["items"][0]["message"], "hello");
+        hub.set_reading(json!({"job_id":42,"played_ms":20}));
+        assert!(!paint.has_changed().unwrap() && !interest.has_changed().unwrap());
+        hub.clear_items();
+        assert!(paint.has_changed().unwrap() && interest.has_changed().unwrap());
+        let cleared = hub.native_frame().unwrap().1;
+        assert_eq!(cleared["session"], 1);
+        assert_eq!(cleared["items"], json!([]));
+        hub.set_native_active(false);
+        assert!(hub.native_frame().is_none() && hub.lock().native_replay.is_none());
+    }
 
     #[test]
     fn overlay_session_clear_marks_empty_history_and_resets_reading() {

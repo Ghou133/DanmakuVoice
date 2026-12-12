@@ -36,8 +36,11 @@ pub(super) fn forget(ctx: &Context) {
 
 pub(super) fn painted(ctx: &Context, next: Duration) {
     ctx.data_mut(|d| {
-        if let Some(mut s) = d.get_temp::<Surface>(key()) {
-            s.by = Instant::now().checked_add(next);
+        if let Some(mut s) = d.get_temp::<Surface>(key())
+            && let Some(due) = Instant::now().checked_add(next)
+        {
+            // Keep an earlier data wake that raced this paint callback.
+            s.by = Some(s.by.map_or(due, |previous| previous.min(due)));
             d.insert_temp(key(), s);
         }
     });
@@ -170,7 +173,15 @@ unsafe extern "system" fn keep_outside(
 }
 
 pub(super) fn present(ctx: &Context) -> bool {
-    if ctx.data(|d| d.get_temp::<Surface>(key())).is_some() {
+    if ctx.data_mut(|d| {
+        if let Some(mut surface) = d.get_temp::<Surface>(key()) {
+            surface.by = None;
+            d.insert_temp(key(), surface);
+            true
+        } else {
+            false
+        }
+    }) {
         return true;
     }
     let mut hwnd: HWND = null_mut();

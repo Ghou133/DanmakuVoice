@@ -796,6 +796,7 @@ impl Application {
                     return Ok(());
                 }
                 state.overlay_error = None;
+                state.overlay_hub.refresh_feed();
                 state.overlay_server.take()
             };
             if let Some(server) = server {
@@ -832,6 +833,7 @@ impl Application {
                             state.overlay_settings = settings;
                         }
                         state.overlay_server = Some(server);
+                        state.overlay_hub.refresh_feed();
                         state.overlay_error = None;
                         // The bound port may differ from the saved one. Repair only an
                         // already managed OBS source after the feed can start.
@@ -900,22 +902,78 @@ impl Application {
     /// Feed pages and independently recover a previously managed OBS source.
     /// Neither the feed nor recovery depends on a visible settings panel.
     pub async fn run_overlay_feed(&self) {
+        // Dropping a scheduler/room must not cause a closed watch to spin.
+        async fn changed<T>(watch: &mut Option<tokio::sync::watch::Receiver<T>>) {
+            if let Some(rx) = watch {
+                if rx.changed().await.is_err() {
+                    *watch = None;
+                }
+            } else {
+                std::future::pending().await
+            }
+        }
         let Ok(shutdown) = self.shutdown_token() else {
             return;
         };
+        let Ok(mut interest) = self.lock().map(|s| s.overlay_hub.feed_changes()) else {
+            return;
+        };
         let mut cursor = OverlayCursor::default();
-        let mut interval = tokio::time::interval(Duration::from_millis(150));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let clock = Duration::from_millis(150);
+        let mut audio = tokio::time::interval(clock);
+        audio.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut recovery = tokio::time::interval(broadcast::OBS_RECOVERY_INTERVAL);
         recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => return,
-                _ = interval.tick() => {
-                    if self.overlay_tick(&mut cursor).is_err() { return; }
+        'rebind: loop {
+            // Subscribe before the first snapshot. Later notifications can
+            // be merged, since ingress and playback have independent stores.
+            interest.mark_unchanged();
+            let (enabled, mut live, mut queue) = {
+                let Ok(state) = self.lock() else { return };
+                let on = state.overlay_server.is_some() || state.overlay_hub.native_active();
+                if on {
+                    let mut queue = state.scheduler.as_ref().map(SchedulerHandle::state);
+                    if let Some(rx) = &mut queue {
+                        rx.mark_unchanged();
+                    }
+                    (true, state.live.as_ref().map(|l| l.subscribe()), queue)
+                } else {
+                    cursor.primed = false;
+                    (false, None, None)
                 }
-                scheduled = recovery.tick() => self.schedule_obs_overlay_recovery_at(false,scheduled),
+            };
+            let mut dirty = enabled;
+            let mut timing = false;
+            loop {
+                if dirty && self.overlay_tick(&mut cursor).is_err() {
+                    return;
+                }
+                let playing = queue.as_ref().is_some_and(|rx| {
+                    rx.borrow()
+                        .current
+                        .as_ref()
+                        .is_some_and(|job| job.origin == JobOrigin::Live)
+                });
+                if playing && !timing {
+                    audio.reset();
+                }
+                timing = playing;
+                dirty = true;
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
+                    change = interest.changed() => {
+                        if change.is_err() { return; }
+                        continue 'rebind;
+                    }
+                    scheduled = recovery.tick() => {
+                        self.schedule_obs_overlay_recovery_at(false,scheduled);
+                        dirty = false;
+                    }
+                    _ = changed(&mut live) => {}
+                    _ = changed(&mut queue) => {}
+                    _ = audio.tick(), if playing => {}
+                }
             }
         }
     }
@@ -2229,6 +2287,7 @@ impl Controller {
             .save_desktop_preferences(&next)
             .map_err(display)?;
         self.prefs = next;
+        self.overlay_hub.refresh_feed();
         self.config_snapshot = None;
         Ok(())
     }
@@ -2499,6 +2558,7 @@ impl Controller {
         let scheduler = scheduler::spawn(Arc::new(executor));
         self.audio = Some(output);
         self.scheduler = Some(scheduler.clone());
+        self.overlay_hub.refresh_feed();
         Ok(scheduler)
     }
 
@@ -3560,11 +3620,14 @@ impl Application {
             if let Some(scheduler) = scheduler {
                 let _ = scheduler.stop_origin(JobOrigin::Live).await;
             }
-            self.lock()?.connecting = false;
+            let mut state = self.lock()?;
+            state.connecting = false;
+            state.overlay_hub.refresh_feed();
             return Ok(());
         }
         let mut state = self.lock()?;
         state.connecting = false;
+        state.overlay_hub.refresh_feed();
         if let Err(error) = result {
             state.last_live = controller.snapshot();
             state.live = None;
@@ -4109,6 +4172,7 @@ impl Application {
                 state.moderation.invalidate();
             }
             state.prefs = prefs;
+            state.overlay_hub.refresh_feed();
             if device_changed {
                 state.audio = None;
                 state.scheduler = None;

@@ -66,6 +66,21 @@ fn output_id() -> ViewportId {
     ViewportId::from_hash_of("danmakuvoice-native-overlay")
 }
 
+/// Aggregate bursts on the controller runtime. Windows may defer the paint
+/// behind a busy sibling, so arm that sibling's starvation check as well.
+pub(crate) async fn wake_output(ctx: egui::Context, source: NativeOverlaySource) {
+    let Some(mut changes) = source.output_changes() else {
+        return;
+    };
+    while changes.changed().await.is_ok() {
+        if source.is_open() {
+            #[cfg(all(windows, not(test)))]
+            capture_window::painted(&ctx, std::time::Duration::ZERO);
+            ctx.request_repaint_of(output_id());
+        }
+    }
+}
+
 impl OverlayView {
     pub(crate) fn output_window(
         &self,
@@ -125,7 +140,7 @@ impl OverlayView {
                 ctx.request_repaint_of(ViewportId::ROOT);
                 return;
             }
-            let Some((mut settings, replay)) = source.frame() else {
+            let Some((mut settings, replay)) = source.shared_frame() else {
                 // The worker may have closed between scheduling and painting.
                 ctx.request_repaint_of(ViewportId::ROOT);
                 return;
@@ -142,15 +157,14 @@ impl OverlayView {
             paint_artwork(ui, &mut settings, &feed, stage, ratio, None);
             #[cfg(all(windows, not(test)))]
             {
+                // paint_artwork schedules the nearest actual animation,
+                // expiry or minute boundary. Mirror it for a busy sibling.
+                let minute = (60000 - wall_ms.rem_euclid(60000)) as u64;
                 let delay = feed
                     .next_frame_ms(ui.style().animation_time > 0.)
-                    .unwrap_or(150)
-                    .min(150);
+                    .map_or(minute, |delta| delta.min(minute));
                 capture_window::painted(&ctx, std::time::Duration::from_millis(delay));
             }
-            // Match the desktop feed cadence. Never rely on focus, pointer
-            // activity or the root window continuing to paint.
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
         });
     }
 }
