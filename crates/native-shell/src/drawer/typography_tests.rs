@@ -23,6 +23,7 @@ fn ordinary_readings_typography() {
                 chrome::show(ui, bounds, true, english, &mut false, false);
                 ui.set_width(330.);
                 let ink = style(ui, true);
+                crate::settings_ui::apply(ui);
                 let pose = crate::drawer_motion::Motion::default().frame(
                     0.,
                     Some((Page::Readings, 1)),
@@ -38,6 +39,12 @@ fn ordinary_readings_typography() {
                 ("title", "观众与读法", "Viewers & readings"),
                 ("subtitle", "readings", "readings"),
                 ("empty", "还没有记住的读法", "No saved readings yet"),
+                ("group", "观众", "Viewer"),
+                (
+                    "example",
+                    "同名共用，点弹幕可指定单个观众",
+                    "Shared by name. Click a message for one viewer.",
+                ),
                 (
                     "body",
                     "教它几个名字、词和表情，下次就会这样读。",
@@ -70,11 +77,20 @@ fn ordinary_readings_typography() {
                 let family = match role {
                     "title" => egui::FontFamily::Name(fonts::BLACK.into()),
                     "subtitle" => egui::FontFamily::Name(fonts::ITALIC.into()),
-                    "empty" => egui::FontFamily::Name(fonts::DISPLAY.into()),
+                    "empty" | "group" => egui::FontFamily::Name(fonts::BOLD.into()),
                     _ => egui::FontFamily::Proportional,
                 };
                 assert_eq!(g.job.sections[0].format.font_id.family, family, "{role}");
                 assert_eq!(g.rows.len(), 1, "{role} wrapped at {dpi}x");
+                assert!(!g.elided, "{role} elided at {dpi}x");
+                if matches!(role, "empty" | "group" | "example") {
+                    let size = match role {
+                        "empty" => 20.,
+                        "group" => 16.,
+                        _ => 12.5,
+                    };
+                    assert_eq!(g.job.sections[0].format.font_id.size, size, "{role}");
+                }
                 if role == "title" {
                     assert!(
                         g.size().x < 330. - 26. - 32.,

@@ -477,8 +477,8 @@ impl ReadingsPane {
                         };
                     let example = match group {
                         Group::Viewer => t(
-                            "同名共用。按 UID 设置请点观众弹幕",
-                            "Shared by name. For one, open their card.",
+                            "同名共用，点弹幕可指定单个观众",
+                            "Shared by name. Click a message for one viewer.",
                         ),
                         Group::Word => {
                             t("例如  yyds  →  永远的神", "Example   brb  →  be right back")

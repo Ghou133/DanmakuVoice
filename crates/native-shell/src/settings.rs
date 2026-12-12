@@ -319,6 +319,12 @@ pub(super) fn general(
     if reviewing {
         return false;
     }
+    // Keep the first diagnostic action with its heading in short drawers.
+    // Use the content origin, so scrolling never changes the layout.
+    let remaining = top + height - ui.cursor().top();
+    if (0. ..60.).contains(&remaining) {
+        ui.add_space(remaining);
+    }
     ui.add_space(2.);
     ui.separator();
     diagnostics(ui, bridge, english);

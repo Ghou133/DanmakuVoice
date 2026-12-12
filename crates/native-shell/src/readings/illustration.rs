@@ -113,7 +113,7 @@ pub(super) fn empty(ui: &mut Ui, english: bool, compact: bool) {
         } else {
             "还没有记住的读法"
         },
-        FontId::new(19., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+        crate::settings_ui::section_font(ui, 20.),
         ink.text,
     );
     p.text(
@@ -174,7 +174,7 @@ pub(super) fn group(
         egui::pos2(x, y),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(15.),
+        crate::settings_ui::section_font(ui, 16.),
         ink.text,
     );
     if let Some(detail) = detail {

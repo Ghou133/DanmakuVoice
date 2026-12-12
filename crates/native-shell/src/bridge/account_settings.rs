@@ -111,7 +111,7 @@ fn room_identity(ui: &mut Ui, uid: Option<u64>, name: Option<&str>, expired: boo
     let label_y = c.y + radius + 19.;
     let mut job = egui::text::LayoutJob::simple_singleline(
         title.clone(),
-        FontId::new(19., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+        crate::settings_ui::section_font(ui, 20.),
         ink.text,
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 6.);
@@ -235,33 +235,37 @@ impl Bridge {
         ui.separator();
         ui.add_space(if compact { 4. } else { 14. });
         let number = view.onboarding.room_number();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr("直播间号", "Room number"))
-                    .size(13.)
-                    .color(ink.secondary),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.room_cancel.is_some() {
-                    ui.colored_label(ink.accent, tr("正在连接直播间", "Connecting"));
-                } else if let Some(room) = &self.room {
-                    ui.colored_label(
-                        if room.status == "connected" {
-                            ink.live
-                        } else {
-                            ink.rose
-                        },
-                        crate::room_status(room, english),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(tr("未连接", "Disconnected"))
-                            .size(12.5)
-                            .color(ink.quiet),
-                    );
-                }
+        // A blank profile has a single invitation to choose a room. Show the
+        // status line once there is an actual room, an edit or a pending join.
+        if number.is_some() || editing || self.room.is_some() || self.room_cancel.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("直播间号", "Room number"))
+                        .size(13.)
+                        .color(ink.secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.room_cancel.is_some() {
+                        ui.colored_label(ink.accent, tr("正在连接直播间", "Connecting"));
+                    } else if let Some(room) = &self.room {
+                        ui.colored_label(
+                            if room.status == "connected" {
+                                ink.live
+                            } else {
+                                ink.rose
+                            },
+                            crate::room_status(room, english),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(tr("未连接", "Disconnected"))
+                                .size(12.5)
+                                .color(ink.quiet),
+                        );
+                    }
+                });
             });
-        });
+        }
         let number_font = egui::FontId::new(
             if editing {
                 28.
@@ -393,7 +397,11 @@ impl Bridge {
             if let Some(n) = number {
                 ui.label(RichText::new(n.to_string()).font(number_font));
             } else {
-                ui.label(RichText::new(tr("还没选择直播间", "No room selected")).size(16.));
+                ui.label(
+                    RichText::new(tr("还没选择直播间", "No room selected"))
+                        .size(14.)
+                        .color(ink.secondary),
+                );
             }
             if can_edit
                 && ui
