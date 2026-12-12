@@ -35,6 +35,29 @@ $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
     Invoke-LakeClick '礼物连送'
     Save-LakePage group
     Assert-Option '合并连续赠送的礼物' 'Off'
+    # Timing now starts folded when grouping is off. Confirm both edges
+    # of the actual disclosure, its hit size and the three editor values.
+    $fold=@(Get-LakeEntries|Where-Object {$_.name -ceq '合并等待时间' -and $_.kind -eq 'Button'})
+    $dpi=[LakeWin]::GetDpiForWindow($h)/96.
+    if($fold.Count -ne 1 -or $fold[0].off -or !$fold[0].enabled -or
+       $fold[0].box[2] -lt 300*$dpi -or $fold[0].box[3] -lt 30*$dpi){throw 'Missing timing disclosure or narrow hit area'}
+    function Assert-Timing([bool]$expanded){
+        $fields=@(Get-LakeEntries|Where-Object {$_.kind -eq 'Edit' -and $_.name -in '初始等待（秒）','每次延长（秒）','最长等待（秒）'})
+        if(!$expanded){
+            if($fields.Count){throw 'Timing editors remained active while folded'}
+            return
+        }
+        if($fields.Count -ne 3 -or ($fields.value -join ',') -cne '1.5,0.5,5' -or
+           @($fields|Where-Object {$_.off -or !$_.enabled}).Count){throw "Timing inputs missing or changed ($($fields.value))"}
+    }
+    Assert-Timing $false
+    Invoke-LakeClick '合并等待时间' -Fraction 0.07
+    Assert-Timing $true
+    Save-LakePage timing
+    Invoke-LakeClick '合并等待时间' -Fraction 0.94
+    Assert-Timing $false
+    Invoke-LakeClick '合并等待时间' -Fraction 0.94
+    Assert-Timing $true
     Set-LakeFront
     Invoke-LakeClick '最长等待（秒）' Edit -Fraction 0.85
     Send-LakeKey 35 50
