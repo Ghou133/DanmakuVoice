@@ -147,6 +147,34 @@ pub(super) fn tabs(ui: &mut Ui, english: bool, enabled: bool, provider: &mut Ser
     }
 }
 
+// The provider discriminants describe storage, not distance on screen.
+// One short transition for every switch, including a jump across three tabs.
+pub(super) fn enter_tab(ui: &mut Ui, changed: bool) {
+    if changed {
+        let id = ui.id().with("service-entry");
+        let now = ui.input(|i| i.time);
+        ui.data_mut(|d| d.insert_temp(id, now));
+    }
+    let distance = entry_weight(ui);
+    ui.multiply_opacity(1. - 0.55 * distance * distance);
+}
+
+fn entry_weight(ui: &Ui) -> f32 {
+    let id = ui.id().with("service-entry");
+    let Some(start) = ui.data(|d| d.get_temp::<f64>(id)) else {
+        return 0.;
+    };
+    let length = ui.style().animation_time * 1.6;
+    let (elapsed, focused) = ui.input(|i| ((i.time - start).max(0.) as f32, i.focused));
+    if elapsed >= length || !focused {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return 0.;
+    }
+    ui.ctx().request_repaint();
+    let left = 1. - elapsed / length;
+    left * left
+}
+
 pub(crate) fn illustration(ui: &mut Ui, service: Service) {
     // Short entry animation only. The night sky and the tiny reflected waves
     // are shared. The silhouette identifies the kind of connection.
@@ -156,12 +184,7 @@ pub(crate) fn illustration(ui: &mut Ui, service: Service) {
         vec2(ui.available_width(), if small { 83. } else { 140. }),
         Sense::hover(),
     );
-    let value = ui.ctx().animate_value_with_time(
-        ui.id().with("voice-service"),
-        service as u8 as f32,
-        ui.style().animation_time * 1.6,
-    );
-    let distance = (value - service as u8 as f32).abs().min(1.);
+    let distance = entry_weight(ui);
     let u = if small { 0.67 } else { 1. };
     let c = rect.center() + vec2(0., (distance * 5. - 8.) * u);
     let p = ui.painter();
@@ -273,5 +296,42 @@ pub(crate) fn illustration(ui: &mut Ui, service: Service) {
             }
         }
         Service::Other => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_entry_starts_once_finishes_and_never_resumes_on_focus() {
+        let ctx = egui::Context::default();
+        let frame = |time, changed, focused, reduced| {
+            let mut entry = -1.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    focused,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.style_mut().animation_time = if reduced { 0. } else { 0.125 };
+                    enter_tab(ui, changed);
+                    entry = entry_weight(ui);
+                },
+            );
+            output.textures_delta.clear();
+            entry
+        };
+        assert_eq!(frame(0., false, true, false), 0.);
+        assert_eq!(frame(1., true, true, false), 1.);
+        assert!((frame(1.1, false, true, false) - 0.25).abs() < 0.001);
+        assert_eq!(frame(1.12, true, true, false), 1.);
+        assert_eq!(frame(1.14, false, false, false), 0.);
+        assert_eq!(frame(1.15, false, true, false), 0.);
+        assert_eq!(frame(1.16, true, true, true), 0.);
+        assert_eq!(frame(1.17, false, true, false), 0.);
+        assert_eq!(frame(2., true, true, false), 1.);
+        assert_eq!(frame(2.21, false, true, false), 0.);
     }
 }

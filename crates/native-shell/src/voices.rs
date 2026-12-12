@@ -1115,11 +1115,7 @@ impl VoicePanel {
         let prior = provider;
         art::tabs(ui, english, enabled, &mut provider);
         ui.data_mut(|data| data.insert_temp(key, provider));
-        let current = provider as u8 as f32;
-        let phase =
-            ui.ctx()
-                .animate_value_with_time(key.with("in"), current, ui.style().animation_time);
-        ui.multiply_opacity(1. - 0.65 * (phase - current).abs().min(1.));
+        art::enter_tab(ui, prior != provider);
         (provider, prior != provider)
     }
 
@@ -1156,23 +1152,22 @@ impl VoicePanel {
             Service::Dots => self.local_connections[0].is_none(),
             _ => false,
         };
-        if setup {
+        // The first local save only stores an address. Keep the same masthead
+        // and hit row until the user enters a recording or model editor.
+        if setup || matches!(provider, Service::Dots | Service::Sovits) {
             art::illustration(ui, provider);
         }
         ui.add_space(5.);
         ui.heading(if english { en } else { zh });
         if setup && matches!(provider, Service::Dots | Service::Sovits) {
             let text = match (provider, english) {
-                (Service::Sovits, true) => {
-                    "Save a local connection, then choose the folder containing your models."
-                }
+                (Service::Sovits, true) => "Connect, then choose the folder with your models.",
                 (Service::Sovits, false) => "添加本地连接，再选择程序目录读取模型。",
-                (_, true) => {
-                    "Add a local connection, then choose a reference recording for the voice."
-                }
+                (_, true) => "Connect, then choose a reference recording.",
                 (_, false) => "添加本地连接后，就能用一段参考录音制作声音。",
             };
             crate::settings_ui::hint(ui, text);
+            ui.add_space(5.);
         } else if matches!(provider, Service::Dots | Service::Sovits) {
             let text = match (
                 provider == Service::Dots,
@@ -1180,9 +1175,7 @@ impl VoicePanel {
                 english,
             ) {
                 (true, _, false) => "选择清晰的单人录音，保存后可在声音列表中试听。",
-                (true, _, true) => {
-                    "Use a clear solo recording. Save it to preview in your voice list."
-                }
+                (true, _, true) => "Save a clear solo recording, then preview it.",
                 (false, false, false) => "选择程序目录，弹幕姬会从里面查找成对的模型。",
                 (false, false, true) => "Choose the program folder to find model pairs.",
                 (false, true, false) => "找到成对的模型后，再选择参考录音。",

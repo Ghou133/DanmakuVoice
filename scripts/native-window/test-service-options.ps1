@@ -20,6 +20,11 @@ $size=if($English){@{Width=780;Height=580}}else{@{Width=1040;Height=740}}
         if(!$button.Current.HasKeyboardFocus){throw 'Keyboard focus must begin on Keep editing'}
         if(Get-LakeEntries|Where-Object {$_.kind -eq 'Edit'}){throw 'Draft should not appear behind the question'}
     }
+    function Get-ServiceBaseline([string]$Label){
+        $rows=@(Get-LakeEntries|Where-Object {$_.name -ceq $Label -and !$_.off})
+        if($rows.Count -ne 1){throw "Expected one visible title for $Label"}
+        $rows[0].box[1]
+    }
     Set-LakeFront
     Invoke-LakeClick '进入湖面，下次直接打开'
     Invoke-LakeClick '设置'
@@ -32,15 +37,26 @@ $size=if($English){@{Width=780;Height=580}}else{@{Width=1040;Height=740}}
     Invoke-LakeClick (Get-VoiceLabel '声音' 'Voices')
     Invoke-LakeClick (Get-VoiceLabel '选择声音服务' 'Choose a service')
     Save-LakePage doubao
+    $titles=@((Get-ServiceBaseline (Get-VoiceLabel '连接豆包' 'Connect to Doubao')))
     Invoke-LakeClick 'Fish Audio'
     Save-LakePage fish
+    $titles+=Get-ServiceBaseline (Get-VoiceLabel '连接 Fish Audio' 'Connect to Fish Audio')
     Invoke-LakeClick 'GPT-SoVITS'
+    Save-LakePage gpt-before
+    $titles+=Get-ServiceBaseline (Get-VoiceLabel '连接 GPT-SoVITS' 'Connect to GPT-SoVITS')
     Invoke-LakeClick (Get-VoiceLabel '添加 GPT-SoVITS 连接' 'Add GPT-SoVITS connection') -Delay 760
     [void](Find-LakeNode (Get-VoiceLabel '选择 GPT-SoVITS 目录' 'Choose GPT-SoVITS folder') Button)
     Save-LakePage gpt
+    $titles+=Get-ServiceBaseline (Get-VoiceLabel '选择模型和参考录音' 'Model and reference audio')
     Invoke-LakeClick 'dots.tts'
+    Save-LakePage local-before
+    $titles+=Get-ServiceBaseline (Get-VoiceLabel '连接 dots.tts' 'Connect to dots.tts')
     Invoke-LakeClick (Get-VoiceLabel '添加 dots.tts 连接' 'Add dots.tts connection') -Delay 760
     Save-LakePage local
+    $titles+=Get-ServiceBaseline (Get-VoiceLabel '用录音制作声音' 'Voice from a recording')
+    Write-LakeTrace 'service-title-top' $titles
+    $positions=$titles|Measure-Object -Minimum -Maximum
+    if($positions.Maximum - $positions.Minimum -gt 2){throw "Service headings jump across tabs or save: $titles"}
     $check=Find-LakeNode (Get-VoiceLabel '检查' 'Check') Button
     $start=Find-LakeNode (Get-VoiceLabel '启动' 'Start') Button
     $stop=Find-LakeNode (Get-VoiceLabel '停止' 'Stop') Button
