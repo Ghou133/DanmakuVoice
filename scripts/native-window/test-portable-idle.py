@@ -14,13 +14,13 @@ class PortableComparisons(unittest.TestCase):
         for i, entry in enumerate(order):
             measurements = {k: 7 if entry == "Account" else 9 for k in idle["ev"].METRICS}
             rows.append(dict(entry=entry, binary=entry, name="tray", warmup=7,
-                             start=2*i, end=2*i+1, dpi=192, **measurements))
+                             start=2*i, end=2*i+1, dpi=192, display_mode="3024x1900@120", **measurements))
             audits.append(dict(plan=dict(options=dict(duration=72, imageAudit="images"),
                                          scripts={"source": "same"})))
         paired = idle["paired"]
         self.assertEqual(paired(rows, audits)["ws"]["signal"], "lower")
         for field, wrong in (("entry", "Direct"), ("binary", "wrong"), ("dpi", 144),
-                             ("name", "editor"), ("start", 2), ("warmup", 4)):
+                             ("display_mode", "3024x1900@60"), ("name", "editor"), ("start", 2), ("warmup", 4)):
             changed = copy.deepcopy(rows)
             changed[3][field] = wrong
             with self.subTest(field=field), self.assertRaises(ValueError):
@@ -49,7 +49,7 @@ class PortableComparisons(unittest.TestCase):
     def test_wrong_binary_or_entry_cannot_be_resumed(self):
         runner = runpy.run_path(str(Path(__file__).with_name("run-portable-idle.py")))
         plan = dict(binaries=dict(a="old", b="new"), scripts={"file": "1"}, imageAudit="image")
-        row = dict(name="tray", entry="Direct", binary="new", warmup=7)
+        row = dict(name="tray", entry="Direct", binary="new", warmup=7, display_mode="3024x1900@120", dpi=192)
         proof = dict(plan=dict(scripts=plan["scripts"], options=dict(imageAudit="image", duration=72)))
         runner["idle"]["validate"] = lambda _: (row, proof)
         verify = runner["verify"]

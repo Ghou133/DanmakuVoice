@@ -109,6 +109,8 @@ def report(base, pilot=False):
                 require(duration <= data["seconds"] <= duration + 2, f"{name}: duration mismatch")
                 ev.coverage(data, duration, plan["pid"])
                 states = metrics.read(run / (name + "-states.json"))
+                mode = ev.display_mode(states)
+                require(result.setdefault("display_mode", mode) == mode, "mode changed between loads")
                 ev.states_ok(states, state, overlay, plan["pid"], duration)
                 ev.restored(run, restores[name], history, plan["pid"])
             data.update(restore=restores[name]["firstDrawMs"],
@@ -120,6 +122,9 @@ def report(base, pilot=False):
             name = data["phase"]
             # Discard the boundary interval, where the previous state may overlap.
             relevant = rows[name][1:] if len(rows[name]) > 2 else rows[name]
+            if not pilot:
+                mode = ev.display_mode([data["windows"]])
+                require(result.setdefault("display_mode", mode) == mode, "mode changed at checkpoint")
             entry = metrics.perf(relevant)
             entry.update(phase=name, total=messages, room=data["room"], messages=data["messages"],
                          end_commit=data["commit"] / 2 ** 20, end_handles=data["handles"],

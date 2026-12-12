@@ -42,7 +42,7 @@ def journal(root, event, **values):
 
 def append_result(root, scene, slot, path, audit):
     journal(root, "accepted", scene=scene, slot=slot, folder=path.name,
-            digest=audit["raw_sha256"], binary=audit["binary"])
+            digest=audit["raw_sha256"], binary=audit["binary"], mode=audit["mode"])
 
 
 def read_attempts(path):
@@ -89,12 +89,14 @@ def check(root, scene, folder, binary, scripts):
     opts = audit["plan"]["options"]
     require(opts["duration"] == 72 and opts["warmup"] == 7, "incorrect timing")
     require(len(rows) == 1 and rows[0]["name"] == scene, "wrong scenario")
+    audit["mode"] = [rows[0]["display_mode"], rows[0]["dpi"]]
     return audit, window
 
 
 def accepted(root, specs):
     records = {}
     previous = None
+    mode = None
     for e in compare["metrics"].records(root / "journal.jsonl"):
         if e["event"] != "accepted":
             continue
@@ -106,6 +108,8 @@ def accepted(root, specs):
         audit, window = check(root, scene, folder, specs["binaries"][slot[0]], specs["scripts"])
         require(e["digest"] == audit["raw_sha256"] and e["binary"] == audit["binary"],
                 f"{folder}: previously accepted data changed")
+        require(audit["mode"] == e["mode"] and mode in (None, e["mode"]), "display changed")
+        mode = e["mode"]
         require(not previous or previous < window[0], "overlapping runs")
         previous = window[1]
         records[scene, slot] = root / folder
@@ -118,6 +122,8 @@ def schedule():
 
 def validate_matrix(results):
     require([r["scope"] for r in results] == SCENES, "missing or reordered scenario")
+    modes = {(r["display_mode"], r["dpi"]) for test in results for r in test["measurements"]}
+    require(len(modes) == 1, "display mode or DPI changed across runs")
     binaries, scripts, previous = {}, None, None
     for scene, r in zip(SCENES, results, strict=True):
         require(not r["pilot"] and len(r["measurements"]) == len(r["evidence"]) == len(ORDER),
@@ -178,6 +184,8 @@ def run(args):
             json.dump(plan, f, indent=2)
         journal(root, "started")
         records = {}
+    mode = next((e["mode"] for e in compare["metrics"].records(root / "journal.jsonl")
+                 if e["event"] == "accepted"), None)
     for scene, slot in schedule():
         if (scene, slot) in records:
             continue
@@ -200,6 +208,8 @@ def run(args):
                 raise RuntimeError(f"{folder}: check log, retry with --resume after diagnosis")
             try:
                 audit, _ = check(root, scene, folder, binaries[slot[0]], scripts)
+                require(mode in (None, audit["mode"]), "display mode or DPI changed across runs")
+                mode = audit["mode"]
             except Exception as error:
                 journal(root, "rejected", scene=scene, slot=slot, folder=folder, error=str(error))
                 raise

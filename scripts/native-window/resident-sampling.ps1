@@ -1,4 +1,30 @@
-# Requires resident.ps1. One continuous sampler per private test process.
+# One continuous sampler per private test process. Injected workloads also load resident.ps1.
+# Applications under test start on the primary display. Record its actual
+# physical mode independently of client size, DPI and compositor delivery.
+if(!('LakeTestDisplayMode' -as [type])){
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class LakeTestDisplayMode {
+    // Public DEVMODEW header. A zeroed dmDriverExtra requests no driver data.
+    [StructLayout(LayoutKind.Explicit, Size=220)]
+    struct Mode {
+        [FieldOffset(68)] public ushort Size;
+        [FieldOffset(172)] public uint Width;
+        [FieldOffset(176)] public uint Height;
+        [FieldOffset(184)] public uint Refresh;
+    }
+    [DllImport("user32.dll", ExactSpelling=true)]
+    static extern bool EnumDisplaySettingsW(IntPtr name, int index, ref Mode mode);
+    public static uint[] Read() {
+        var mode=new Mode {Size=(ushort)Marshal.SizeOf<Mode>()};
+        if(!EnumDisplaySettingsW(IntPtr.Zero,-1,ref mode)) return null;
+        return new uint[] {mode.Width, mode.Height, mode.Refresh};
+    }
+}
+"@
+}
+
 function Write-ResidentPlan([string]$Entry,[hashtable]$Options){
     # Hash the driving code once before the sampler starts. The analyzer also
     # re-hashes the isolated executable, inputs and raw traces after exit.
@@ -94,7 +120,7 @@ function Get-ResidentState {
         }
     }
     $display=if($overlay -ne 0){Get-LakeState $overlay}
-    return [ordered]@{ms=$watch.ElapsedMilliseconds;utc=[datetime]::UtcNow.ToString('o');main=$main;peer=$peerInFront;placement=$placement;overlay=$display}
+    return [ordered]@{ms=$watch.ElapsedMilliseconds;utc=[datetime]::UtcNow.ToString('o');main=$main;peer=$peerInFront;placement=$placement;overlay=$display;displayMode=[LakeTestDisplayMode]::Read()}
 }
 
 function Get-ResidentUtcUs { [long](([datetime]::UtcNow.Ticks-621355968000000000)/10) }

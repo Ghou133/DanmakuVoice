@@ -60,6 +60,17 @@ class ResidentChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             ev.coverage(metrics.perf(rows), 72, 1)
 
+    def test_display_clock_is_independent_of_client_dimensions(self):
+        trace = [{"displayMode": [3024, 1900, 120]}] * 3
+        self.assertEqual(ev.display_mode(trace), "3024x1900@120")
+        for changed in ([], None, [3024, 1900, 0], [3024, 1900, 1], [3024, 1900, 60], [3840, 2160, 120]):
+            with self.subTest(mode=changed), self.assertRaises(ValueError):
+                ev.display_mode([*trace, {"displayMode": changed}])
+        for samples in ([{}], [], [*trace, {}], [{"displayMode": [1920, 1080, True]}]):
+            with self.assertRaises(ValueError):
+                ev.display_mode(samples)
+        self.assertIsNone(ev.display_mode([{}], pilot=True))
+
     def test_visible_child_stays_at_full_size(self):
         main = dict(pid=1, hwnd=10, foreground=False, visible=False,
                     iconic=False, dpi=96, client=[0, 0, 1040, 740])
@@ -135,12 +146,16 @@ class IsolatedScenarioChecks(unittest.TestCase):
                 evidence.append(dict(variant=v, binary="bin-" + v, plan=dict(
                     scripts={"driver": "digest"}, options=dict(suite=scene, only=False,
                     phases=[scene], duration=72, warmup=7))))
-            matrix.append(dict(scope=scene, measurements=[{}]*6, pilot=False,
+            matrix.append(dict(scope=scene, measurements=[dict(display_mode="3024x1900@120", dpi=192) for _ in range(6)], pilot=False,
                                sequence=sequence, evidence=evidence))
         validate(matrix)
         for wrong in (matrix[1:], matrix[::-1], [*matrix, matrix[0]]):
             with self.assertRaises(ValueError):
                 validate(wrong)
+        matrix[2]["measurements"][1]["display_mode"] = "3024x1900@60"
+        with self.assertRaises(ValueError):
+            validate(matrix)
+        matrix[2]["measurements"][1]["display_mode"] = "3024x1900@120"
         evidence = matrix[-1]["evidence"][4]
         evidence["binary"] = "another build"
         with self.assertRaises(ValueError):

@@ -1,5 +1,26 @@
 # 原生开发支线：Windows 性能证据
 
+## 2026-12-13 · 核对显示模式、普通启动和独立前台渲染
+
+Windows 当前显示模式曾从 3840 × 2160、60 Hz 变为 3024 × 1900、120 Hz，系统 DPI 仍然是 192。单看客户区大小不能区分这两轮。新采样在每次检查项目 HWND 时一并记录[主屏的当前显示模式](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw)。字段 `displayMode` 依次为物理宽、高和标称刷新率。它和应用绘制回调、实际捕获到不同画面的节拍分开报告。缺记录或在轮内变动时拒收正式样本。比较时还会核对每对之间的模式、DPI 与窗口状态。保留旧测量和失败尝试，仅供各自版本参考。
+
+### 空档案启动实测
+
+`4d81ccc` 增加普通版本的对照和成品独立检查。开始前请确保桌面可用，期间不操作本机，不编译或录屏。准备两份从干净代码构建的同参数 x64 MSVC Release。A 是 `afcc1c7`，B 是便携包解压出的应用。两个 EXE 的同级目录应各有配套的授权 DLL，测试不会打开它。以下示例使用新证据目录。
+
+```powershell
+python -B scripts/native-window/run-portable-idle.py --before $startExe --after $portableExe --out $idleRoot
+python -B scripts/native-window/run-portable-idle.py --out $idleRoot --audit
+```
+
+- 湖面静置、金额框停留、最小化和进托盘各做 AB、BA、AB。每轮空档案启动，跳过登录，双方都传入独立档案路径。起点没有无参数普通入口。测量前后检查窗口像素、前台与输入焦点。旧透明窗会占用桌面，不能与新输出窗直接配对。
+- 另外单独对 B 无参数启动验证上述四项以及透明窗开启后的最小化与托盘。六项各一次，只用来观察实际量级。共 30 段，每段预热 7 秒后测 72 秒。每次创建新进程和空目录。空闲场景没有真实房间，没有合成消息和额外计时功能。
+- `journal.jsonl` 记录顺序，`results.json` 包含每轮数据、每组三对差值及原始文件散列。中断后核查原因再带 `--resume` 使用同一命令。此前成功的段会重新核对，失败段仍留在原处。
+
+### 合成前台竞争
+
+`d5fe542` 在独立的 Direct3D 测试程序中输出 `display.txt`，比较前后两次模式、DPI、QPC 与合成时钟，记录每帧 Present 返回时刻。不是游戏扫描输出。请用 `build-capture.ps1 -Renderer` 构建配套程序。用 `measure-competition.ps1` 分开运行独立负载、附带 A、附带 B 三种情况，按 0AB、B0A、AB0 顺序运行，A 和 B 采用同功能测量构建。九个目录按时间顺序传给 `summarize-competition.py --rotations`。不指定固定帧率。仅旧版探针缺少显示信息时才用 `--hz` 阅读早期数据。
+
 ## 2026-12-13 · 确认最小化和托盘的前台窗口
 
 只看 IsIconic 不够。在本机首轮 `perf/layer-recheck13-1` 可见最小化后主窗仍占据前台，重跑不会把那段时间算作有效后台。现在先把前台交给项目独立测试窗口，再让主窗最小化或进托盘。采样期间检查相同的前台 HWND、主窗可见性和最小化状态、采集窗是否激活等。测试期间不抢回前台，切走则整轮失效。失焦可见和完全遮挡另查两窗客户区。

@@ -124,6 +124,19 @@ def restored(run, event, history, pid):
     view(after, history, start)
 
 
+def display_mode(states, pilot=False):
+    """Verify the configured mode separately from measured frame delivery."""
+    require(states, "missing window states")
+    mode = states[0].get("displayMode")
+    if pilot and all("displayMode" not in s for s in states):
+        return None
+    require(isinstance(mode, list) and len(mode) == 3
+            and all(type(x) is int and x > 1 for x in mode)
+            and all(s.get("displayMode") == mode for s in states),
+            "missing or changing primary display mode")
+    return f"{mode[0]}x{mode[1]}@{mode[2]}"
+
+
 def states_ok(states, state, overlay, pid, seconds):
     """Recheck every stored HWND state, including the independently visible child."""
     first = states[0]["main"]

@@ -49,7 +49,7 @@ MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "han
 MEASURES += [key + suffix for key in ev.METRICS for suffix in ("_p95", "_max")]
 MEASURES += ["active_frames", "frames_min", "active_ms", "no_callback",
              "first_p95_ms", "gap_p95_ms", "gap_p99_ms", "gap_max_ms", "gap_gt20ms", "tail_p95_ms", "tail_max_ms"]
-DETAILS = ["variant", "pair", "run", "name", "binary", "sha", "dpi", "seconds",
+DETAILS = ["variant", "pair", "run", "name", "binary", "sha", "dpi", "display_mode", "seconds",
            "status", "viewport", "groups", "overlay_geometry", "max_gap", "state_gap_ms",
            "initial_history", "pcm_samples", "editor_edits", "invalid_counters", *[key+"_n" for key in ev.METRICS],
            "n", "span", "tree_max", "states", "wrong", "expected", "received", "history",
@@ -105,6 +105,7 @@ def validate(folder, pilot, suite="Full"):
         if name in restored:
             require(row["restore"] is not None, f"{label}: missing restore")
         states = metrics.read(run / (name+"-states.json"))
+        row["display_mode"] = ev.display_mode(states, pilot)
         require(all(s["main"]["dpi"] == row["dpi"] for s in states), f"{label}: DPI changed")
         if state != "min":
             require(all(s["main"]["client"][2:] == [round(i*row["dpi"]/96) for i in (1040, 740)]
@@ -190,7 +191,7 @@ def compare(pairs, out, pilot, suite="Full"):
             for row in rows:
                 key = row["name"]
                 bins[label].add(row["binary"])
-                signature = (row["sha"], row["dpi"], row["expected"], row["overlay_geometry"],
+                signature = (row["sha"], row["dpi"], row["display_mode"], row["expected"], row["overlay_geometry"],
                              row["pcm_samples"], row["initial_history"], row["editor_edits"])
                 if key in phases:
                     require(phases[key] == signature, f"{key}: workload or geometry changed")

@@ -86,7 +86,7 @@ def validate(folder, pilot=False):
     require(records, f"{folder}: no measured samples")
     row = metrics.perf(records)
     row.update(name=name, seconds=seconds, warmup=warmup, states=len(states),
-               entry=entry, binary=audit["binary"], directory=folder.name, dpi=window["dpi"],
+               entry=entry, binary=audit["binary"], directory=folder.name, dpi=window["dpi"], display_mode=ev.display_mode(states, pilot),
                images=images, start=trace[0]["utc"], end=trace[-1]["utc"],
                rootCpu=end["details"]["rootCpu"],
                retry=sum(r.get("gpuRetry") is not None for r in records))
@@ -101,7 +101,7 @@ def paired(rows, audits):
             ["StartingPoint", "Account", "Account", "StartingPoint", "StartingPoint", "Account"],
             "provide three pairs in AB BA AB order")
     require(all(a["end"] < b["start"] for a, b in zip(rows, rows[1:])), "trial order or overlap")
-    require(len({(r["dpi"], r["name"], r["warmup"]) for r in rows}) == 1 and
+    require(len({(r["dpi"], r["display_mode"], r["name"], r["warmup"]) for r in rows}) == 1 and
             len({(a["plan"]["options"]["duration"], a["plan"]["options"]["imageAudit"])
                  for a in audits}) == 1 and
             all(a["plan"]["scripts"] == audits[0]["plan"]["scripts"] for a in audits),

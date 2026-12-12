@@ -101,6 +101,7 @@ def verify(folder):
              "cadence/frames.csv", *(f"resident/{capture[k]}.json" for k in ("before", "after"))]
     return dict(folder=folder.name, window=[trace[0]["utc"], trace[-1]["utc"]], state=state,
                 count=count, binary=proof["sha256"], dpi=child["dpi"], root_dpi=lanes[0]["main"]["dpi"],
+                display_mode=ev.display_mode(lanes),
                 probe=plan["probe"], states=len(lanes), clock_drift_ms=drift, changed=len(times),
                 frames=len(frames), callbacks=len(after["samples"]["child"]),
                 unchanged=len(frames) - len(times), all_gt100ms=sum(g > 100_000 for g in gaps),
@@ -118,7 +119,7 @@ def summarize(rows, paired):
     if paired:
         require(len(rows) == 6 and all(a["window"][1] < b["window"][0] for a, b in zip(rows, rows[1:])),
                 "supply six chronological non-overlapping trials")
-        require(len({(r["dpi"], r["root_dpi"], r["state"], r["count"], r["probe"]) for r in rows}) == 1
+        require(len({(r["dpi"], r["root_dpi"], r["display_mode"], r["state"], r["count"], r["probe"]) for r in rows}) == 1
                 and rows[0]["count"] == 70 and rows[0]["state"] == "tray", "conditions changed")
         a, b = rows[0]["binary"], rows[1]["binary"]
         require(a != b and [r["binary"] for r in rows] == [a, b, b, a, a, b], "expected AB BA AB")

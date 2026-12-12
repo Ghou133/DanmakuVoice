@@ -33,7 +33,12 @@ def verify(root, plan, scene, slot, folder):
             and audit["plan"]["options"]["imageAudit"] == plan["imageAudit"]
             and audit["plan"]["options"]["duration"] == 72 and row["warmup"] == 7,
             f"{folder}: design mismatch")
+    audit["mode"] = [row["display_mode"], row["dpi"]]
     return row, audit
+
+
+def same_display(first, current):
+    return all(first[k] == current[k] for k in ("dpi", "display_mode"))
 
 
 def previous(root, plan):
@@ -46,8 +51,9 @@ def previous(root, plan):
                 "out-of-order accepted run")
         row, audit = verify(root, plan, scene, slot, event["folder"])
         require(event["digest"] == audit["raw_sha256"] and event["binary"] == row["binary"]
-                and (not rows or rows[-1]["end"] < row["start"] and rows[0]["dpi"] == row["dpi"]),
-                f"{event['folder']}: changed data, overlap or DPI")
+                and event["mode"] == audit["mode"]
+                and (not rows or rows[-1]["end"] < row["start"] and same_display(rows[0], row)),
+                f"{event['folder']}: changed data, overlap or display change")
         rows.append(row)
         audits.append(audit)
     return rows, audits
@@ -100,8 +106,8 @@ def run(args):
                 subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=True,
                                creationflags=subprocess.CREATE_NO_WINDOW)
             row, audit = verify(root, plan, scene, slot, folder)
-            require(not rows or rows[-1]["end"] < row["start"] and rows[0]["dpi"] == row["dpi"],
-                    "changed DPI or overlapping runs")
+            require(not rows or rows[-1]["end"] < row["start"] and same_display(rows[0], row),
+                    "changed display or overlapping runs")
         except Exception as error:
             journal(root, "rejected", scene=scene, slot=slot, folder=folder, error=str(error))
             raise
