@@ -13,46 +13,24 @@ pub const ITALIC: &str = "Lake Italic";
 const BLACK_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Black.woff2");
 #[cfg(all(test, windows))]
 const BOLD_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Bold.woff2");
+#[cfg(any(not(embedded_sfnt), test))]
 const ITALIC_WOFF2: &[u8] = include_bytes!("../../desktop/ui/fonts/InstrumentSerif-Italic.woff2");
+#[cfg(any(not(embedded_sfnt), test))]
 const MEDIUM: &[u8] = include_bytes!("../../desktop/ui/fonts/DanmakuVoiceSerifSC-Medium.woff2");
+#[cfg(any(not(embedded_sfnt), test))]
 const INSTRUMENT: &[u8] = include_bytes!("../../desktop/ui/fonts/InstrumentSerif-Regular.woff2");
 
-#[cfg(windows)]
-fn unpack(bytes: &'static [u8]) -> Result<Vec<u8>, String> {
-    use std::ptr;
-    use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_CONTAINER_TYPE_WOFF2, DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory,
-        IDWriteFactory5,
-    };
-    let count = u32::try_from(bytes.len()).map_err(|_| "invalid font resource")?;
-    // SAFETY: read-only static input, immutable for the entire stream lifetime.
-    let stream = unsafe {
-        let f: IDWriteFactory5 =
-            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| e.to_string())?;
-        f.UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, bytes.as_ptr().cast(), count)
-            .map_err(|e| e.to_string())?
-    };
-    // SAFETY: a single fragment from the validated DirectWrite stream is copied
-    // before releasing it. No borrowed pointer survives or escapes the call.
-    unsafe {
-        let size = stream.GetFileSize().map_err(|e| e.to_string())?;
-        if !(1..=64 * 1024 * 1024).contains(&size) {
-            return Err("invalid font extent".into());
-        }
-        let mut data = ptr::null_mut();
-        let mut cookie = ptr::null_mut();
-        stream
-            .ReadFileFragment(&mut data, 0, size, &mut cookie)
-            .map_err(|e| e.to_string())?;
-        let result = if data.is_null() {
-            Err("empty font fragment".into())
-        } else {
-            Ok(std::slice::from_raw_parts(data.cast::<u8>(), size as usize).to_vec())
-        };
-        stream.ReleaseFileFragment(cookie);
-        result
-    }
-}
+#[cfg(all(windows, any(test, not(embedded_sfnt))))]
+mod directwrite;
+#[cfg(all(windows, any(test, not(embedded_sfnt))))]
+use directwrite::unpack;
+
+#[cfg(embedded_sfnt)]
+const BUNDLED: [&[u8]; 3] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/DanmakuVoiceSerifSC-Medium.sfnt")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/InstrumentSerif-Regular.sfnt")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/InstrumentSerif-Italic.sfnt")),
+];
 
 // Headless Linux tests still lay out the bundled WOFF2 artwork rather than
 // dropping the CJK and serif faces. This is not the Windows DirectWrite gate.
@@ -80,22 +58,30 @@ fn unpack(_: &'static [u8]) -> Result<Vec<u8>, String> {
     Err("This native probe targets Windows 10 2004+.".into())
 }
 
+// Hosts that cannot run DirectWrite (e.g. Linux cross builds) keep the
+// existing runtime decoder. Both paths borrow exactly one copy per font.
+#[cfg(not(embedded_sfnt))]
+fn bundled() -> Result<[&'static [u8]; 3], String> {
+    static DATA: std::sync::OnceLock<Result<[Vec<u8>; 3], String>> = std::sync::OnceLock::new();
+    let [medium, regular, italic] = DATA
+        .get_or_init(|| Ok([unpack(MEDIUM)?, unpack(INSTRUMENT)?, unpack(ITALIC_WOFF2)?]))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Ok([medium, regular, italic])
+}
+
 pub fn install(ctx: &egui::Context, use_installed_body_faces: bool) -> Result<(), String> {
     let mut defs = FontDefinitions::default();
-    for (label, bytes) in [
-        ("instrument", INSTRUMENT),
-        ("instrument-italic", ITALIC_WOFF2),
-    ] {
+    #[cfg(embedded_sfnt)]
+    let [sfnt, regular, italic] = BUNDLED;
+    #[cfg(not(embedded_sfnt))]
+    let [sfnt, regular, italic] = bundled()?;
+    for (label, bytes) in [("instrument", regular), ("instrument-italic", italic)] {
         defs.font_data
-            .insert(label.into(), FontData::from_owned(unpack(bytes)?).into());
+            .insert(label.into(), FontData::from_static(bytes).into());
     }
     // The three licensed SC WOFF2 files are byte-identical. Share one sfnt
     // buffer but select the CSS instance for each role (axis default is 200).
-    static SERIF: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
-    let sfnt = SERIF
-        .get_or_init(|| unpack(MEDIUM))
-        .as_ref()
-        .map_err(Clone::clone)?;
     for (label, weight) in [
         ("lake-medium", 500.),
         ("lake-bold", 700.),
@@ -151,6 +137,18 @@ pub fn install(ctx: &egui::Context, use_installed_body_faces: bool) -> Result<()
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(embedded_sfnt)]
+    fn executable_sections_match_directwrite_byte_for_byte() {
+        for (font, bytes) in BUNDLED.into_iter().zip([MEDIUM, INSTRUMENT, ITALIC_WOFF2]) {
+            let decoded = unpack(bytes).unwrap();
+            assert!(
+                font == decoded.as_slice(),
+                "bundled sfnt differs from DirectWrite"
+            );
+        }
+    }
+
     #[test]
     fn windows_unpacks_project_fonts_without_optional_language_pack() {
         assert!(
