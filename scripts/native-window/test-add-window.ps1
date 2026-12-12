@@ -111,6 +111,37 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
     Invoke-Attach restored '已在场景「月下」中' 0.44
     Check-Window
     if(!$scenePeer.Enabled -or $scenePeer.Creates -ne 1 -or $scenePeer.Shows -ne 2){throw 'Wrong reactivation'}
+    # The full preview has its own actionable header. Re-applying an
+    # existing target must not create a browser input or another HWND.
+    $same=Get-LakeWindow 'DanmakuVoice · Overlay'
+    Invoke-LakeClick '调整画面' -Delay 680
+    $scenePeer.Enabled=$false
+    $previewButton='＋  添加到 OBS'
+    foreach($fraction in 0.09,0.91) {
+        Confirm-Target
+        $sessions=$scenePeer.Sessions
+        $button=Find-LakeNode $previewButton Button
+        $box=$button.Current.BoundingRectangle
+        $client=[LakeWin]::Client($h)
+        $scale=$client.w/$Width
+        if(!$button.Current.IsEnabled -or $button.Current.IsOffscreen -or
+            $box.Width -lt 100*$scale -or $box.Height -lt 31*$scale -or
+            $box.Left -lt $client.x -or $box.Top -lt $client.y -or
+            $box.Right -gt $client.x+$client.w -or $box.Bottom -gt $client.y+$client.h) {
+            throw 'Preview placement button outside the client or undersized'
+        }
+        Invoke-LakeClick $previewButton -Fraction $fraction -Delay 780
+        [void](Find-LakeNode '已在场景「月下」中' Text)
+        if($scenePeer.Sessions -ne $sessions+1 -or !$scenePeer.Enabled -or
+           $scenePeer.Creates -ne 1 -or $scenePeer.Shows -ne 3 -or
+           (Get-LakeWindow 'DanmakuVoice · Overlay') -ne $same) {
+            throw 'Preview placement duplicated the capture or missed the scene'
+        }
+        Save-LakePage "preview-$($scenePeer.Sessions)"
+    }
+    Check-Window
+    Invoke-LakeClick '返回设置' -Delay 620
+    [void](Find-LakeNode '本次已开启' Text)
     Invoke-LakeClick '关闭透明窗'
     Invoke-LakeClick '关闭设置'
     Write-LakeTrace 'placement' @{sessions=$scenePeer.Sessions;creates=$scenePeer.Creates;shows=$scenePeer.Shows;requests=$scenePeer.Requests.ToArray()}

@@ -1,8 +1,51 @@
 #requires -Version 7.0
 # No OBS instance or browser source. Never starts a listener.
-param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory,[string]$Probe)
 $ErrorActionPreference='Stop'
 $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
+# For a saved empty overlay the whole design, soft shadow included, fits
+# one quadrant at the tested scale. The opposite area must be fully clear.
+function Measure-Canvas([string]$Name,[ValidateSet('left','right')][string]$Side) {
+    $overlay=Get-LakeWindow 'DanmakuVoice · Overlay'
+    Assert-LakeHandle $overlay
+    $state=Get-LakeState $overlay
+    if(!(Get-LakeState).foreground -or $state.foreground -or !$state.visible -or $state.iconic){
+        throw "Wrong window state while checking $Name"
+    }
+    $folder=Join-Path $run "wgc-$Name"
+    $reply=& $Probe $p.Id $overlay.ToInt64() $folder 740
+    if($LASTEXITCODE){throw "Canvas capture failed at $Name. $reply"}
+    $meta=@(Import-Csv "$folder\frames.csv")
+    if(!$meta.Count){throw "Missing $Name pixels"}
+    foreach($m in $meta) {
+        if($m.width -ne 1920 -or $m.height -ne 1080 -or $m.invalidAlpha -ne 0 -or
+           [int]$m.partial -lt 40000 -or [int]$m.opaque -lt 800) {
+            throw "Unexpected output dimensions or alpha at $Name"
+        }
+    }
+    $values=python -I -B -c "import json,pathlib,sys
+data=pathlib.Path(sys.argv[1]).read_bytes()
+assert len(data)==1920*1080*4
+m=[]
+for y in (0,540):
+    for x in (0,960):
+        b=b''.join(data[(r*1920+x)*4:(r*1920+x+960)*4] for r in range(y,y+540))
+        alpha=b[3::4]
+        core=alpha.translate(bytes(1 if v>=201 else 0 for v in range(256)))
+        xlist=[x+i for i in range(960) if 1 in core[i::960]]
+        ylist=[y+i for i in range(540) if 1 in core[960*i:960*i+960]]
+        box=[min(xlist),min(ylist),max(xlist)+1,max(ylist)+1] if xlist else None
+        m.append(dict(colour=sum(b), area=len(alpha)-alpha.count(0), alpha=sum(alpha), solid=alpha.count(255), box=box))
+print(json.dumps(m))" "$folder\$($meta[-1].frame).bgra"
+    if($LASTEXITCODE){throw 'Failed to examine overlay quadrants'}
+    $areas=$values|ConvertFrom-Json
+    $active=if($Side -ceq 'left'){0}else{3}
+    Write-LakeTrace 'captured-location' @{page=$Name;side=$Side;window=$state;quadrants=$areas}
+    foreach($i in 0..3){
+        if($i -ne $active -and $areas[$i].colour -ne 0){throw "Stale ink in quadrant $i for $Name"}
+    }
+    return $areas[$active]
+}
 function Get-Level([string]$label) {
     $slider=Find-LakeNode $label Slider
     $pattern=$slider.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
@@ -73,6 +116,22 @@ function Test-ScaleGrip {
     $nudged=Get-Level '叠加层缩放'
     if($nudged -ne $dragged+5){throw "Right key did not increase scale by 5 points $dragged -> $nudged"}
     Save-LakePage resized
+    if($Probe) {
+        $smaller=Measure-Canvas resized right
+        # Resizing moves the corner offset to keep the opposite anchor.
+        # Its soft shadow can extend beyond the canvas by a different amount.
+        # Measure both axes of the unclipped high-alpha text and spine.
+        $a=$unscaled.box
+        $b=$smaller.box
+        $observed=($b[2]-$b[0])/($a[2]-$a[0])
+        $heightRatio=($b[3]-$b[1])/($a[3]-$a[1])
+        $expected=$nudged/$before
+        Write-LakeTrace 'captured-scale' @{actual=$observed;vertical=$heightRatio;expected=$expected}
+        if($smaller.area -ge $unscaled.area -or [math]::Abs($observed-$expected) -gt 0.015 -or
+            [math]::Abs($heightRatio-$expected) -gt 0.015 -or $b[2] -ge $a[2] -or $b[3] -ge $a[3]) {
+            throw "Output scale $observed x $heightRatio differs from saved scale $expected"
+        }
+    }
     python -I -B -c "import json,sys,pathlib,sqlite3
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as c:
     d=json.loads(c.execute('select json from settings where key=?',('overlay',)).fetchone()[0])
@@ -104,6 +163,10 @@ function Show-OverlayWebSwitch {
     Invoke-LakeClick '设置'
     Invoke-LakeClick 'OBS 叠加层'
     Test-PreviewTarget
+    if($Probe) {
+        Invoke-LakeClick '打开透明窗' -Delay 750
+        $initialCanvas=Measure-Canvas initial left
+    }
     Invoke-LakeClick '调整画面'
     Save-LakePage preview
     Invoke-LakeClick '高级'
@@ -122,11 +185,29 @@ function Show-OverlayWebSwitch {
     Send-LakeWheel -600 ($client.w-328) ($client.h-270)
     Invoke-LakeClick '右下' RadioButton -Fraction 0.13
     Save-LakePage draft
+    if($Probe) {
+        $draftCanvas=Measure-Canvas unsaved left
+        # The slider is explicitly auto-saved. The corner selected in the
+        # advanced form is still a draft until Save, even on the same page.
+        if($draftCanvas.alpha -ge 0.8*$initialCanvas.alpha){throw 'Saved shadow did not reach the live output'}
+        python -I -B -c "import json,sys,pathlib,sqlite3
+with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as c:
+    d=json.loads(c.execute('select json from settings where key=?',('overlay',)).fetchone()[0])
+    if (d['corner'],d['enabled'],d['vignette'],d['history_opacity'])!=('top_left',False,0.26,0.72): raise ValueError('draft and automatic save were conflated')
+" $database
+        if($LASTEXITCODE){throw 'Unexpected settings before saving corner'}
+    }
     Invoke-LakeClick '关闭设置'
     Save-LakePage review
     Invoke-LakeClick '继续编辑'
     Invoke-LakeClick '保存叠加层设置' -Delay 810
     [void](Find-LakeNode '全部已保存' Text)
+    if($Probe) {
+        $moved=Measure-Canvas committed right
+        if($moved.alpha -ge 0.8*$initialCanvas.alpha -or [math]::Abs($moved.alpha/$draftCanvas.alpha-1) -gt 0.035) {
+            throw 'Saving the new position lost the auto-saved shadow'
+        }
+    }
     Send-LakeWheel -1820 ($client.w-328) ($client.h-270)
     Show-OverlayWebSwitch
     Save-LakePage web-before
@@ -177,6 +258,11 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
     Save-LakePage more
     if((Get-LakeEntries|Where-Object name -ceq '自动启动 OBS').checked -cne 'On'){throw 'Changed connection settings on discard'}
     Invoke-LakeClick '返回设置'
+    if($Probe) {
+        [void](Find-LakeNode '打开透明窗' Button)
+        Invoke-LakeClick '打开透明窗' -Delay 740
+        $unscaled=Measure-Canvas reopened right
+    }
     Invoke-LakeClick '调整画面'
     Test-ScaleGrip
 }

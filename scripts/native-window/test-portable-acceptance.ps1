@@ -32,7 +32,8 @@ Add-WindowCase 'onboarding' 'onboarding'
 Add-WindowCase 'onboarding-small' 'onboarding' @('-Width','780','-Height','580')
 foreach($k in 'rules','gift-threshold','options','templates','draft-location','room-change',
     'readings','voices','service-options','layout','general','master-gain','load-failure','motion','visible-restore'){
-    Add-WindowCase $k $k
+    if($k -eq 'layout'){Add-WindowCase $k $k @('-Probe',$probePath)}
+    else{Add-WindowCase $k $k}
 }
 Add-WindowCase 'services-en' 'service-options' @('-English')
 Add-WindowCase 'clear-offline' 'general' @('-Mode','Offline') 'Offline'
