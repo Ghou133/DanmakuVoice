@@ -128,6 +128,7 @@ pub(super) fn draw(
             "Each gift must meet the minimum. Matching gifts from one viewer are then announced together.",
         ),
     );
+    let mut anchor = egui::Rect::NOTHING;
     ui.add_enabled_ui(enabled, |ui| {
         let r = settings_ui::toggle(
             ui,
@@ -136,6 +137,7 @@ pub(super) fn draw(
             ui.available_width(),
         );
         witness(Control::Toggle, &r);
+        anchor = r.rect;
         let toggled = r.changed();
         let mut lost_focus = false;
         let mut ime = false;
@@ -171,6 +173,9 @@ pub(super) fn draw(
                     let field =
                         settings_ui::seconds(ui, id.with(i), &mut d.seconds[i], label, english, i);
                     witness(Control::Time(i), &field);
+                    if d.seconds[i] != d.original_text[i] || d.composing[i] {
+                        anchor = field.rect;
+                    }
                     ime |= super::ime_state(ui, &field, &mut d.composing[i]);
                     lost_focus |= field.lost_focus();
                 }
@@ -233,6 +238,7 @@ pub(super) fn draw(
         ui,
         super::DraftField::Group,
         d.dirty() || d.composing.contains(&true),
+        anchor,
     );
     ui.data_mut(|m| m.insert_temp(id, d));
     out

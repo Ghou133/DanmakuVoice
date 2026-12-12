@@ -1745,10 +1745,13 @@ impl Bridge {
                 self.rejected_rule = None;
             }
         }
+        let hidden = draft.and_then(|_| crate::rule_toggles::hidden_draft(ui));
         let label = if self.saving_rules {
             tr("正在保存…", "Saving…")
-        } else if draft.is_some() {
+        } else if hidden.is_some() {
             tr("返回草稿", "Review draft")
+        } else if draft.is_some() {
+            return false;
         } else {
             match &self.rule_receipt {
                 RuleReceipt::Undone(_) => tr("已撤销", "Undone"),
@@ -1794,7 +1797,7 @@ impl Bridge {
             ink.focus(ui, area, &r);
             color = ink.accent;
             if r.clicked() {
-                if let Some(field) = draft {
+                if let Some(field) = hidden {
                     field.show(ui);
                 } else if let Some(undo) = &undo {
                     self.queue_change(Command::Rules(RuleChange::Undo(undo.clone())));

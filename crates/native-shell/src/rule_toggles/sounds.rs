@@ -182,7 +182,7 @@ impl SoundSettings {
         let ink = Ink::new(ui);
         let browse = enabled && draft.is_none() && confirm.is_none();
         if self.assets.is_empty() && self.rules.is_empty() && draft.is_none() {
-            super::mark_draft(ui, super::DraftField::Sound, false);
+            super::mark_draft(ui, super::DraftField::Sound, false, egui::Rect::NOTHING);
             return empty_library(ui, english, enabled).then_some(Action::ChooseFile {
                 revision,
                 replace: None,
@@ -219,6 +219,7 @@ impl SoundSettings {
                 "Choose an audio file, then add its keyword.",
             ));
         }
+        let mut anchor = egui::Rect::NOTHING;
         let mut editor = |ui: &mut Ui, d: &mut Draft| {
             let mut intent_out = None;
             let current = d.revision == revision;
@@ -293,6 +294,7 @@ impl SoundSettings {
             }
             let ime_frame = super::ime_state(ui, &text, &mut d.composing);
             witness(FormControl::Keyword, &text);
+            anchor = text.rect;
             let discard = ui
                 .horizontal_wrapped(|ui| {
                     if let Some(asset) = self.assets.iter().find(|a| a.id == d.asset)
@@ -431,87 +433,99 @@ impl SoundSettings {
             draft = None;
         }
 
-        ui.add_space(4.);
-        ui.separator();
-        if sound_header(
-            ui,
-            |ui| {
-                ui.label(settings_ui::section_text(ui, tr("音效库", "Sound library")));
-            },
-            browse,
-            Some(
-                egui::Button::new(
-                    egui::RichText::new(tr("从电脑选择音频", "Choose audio file"))
-                        .color(ink.accent),
-                )
-                .frame_when_inactive(false),
-            ),
-        ) {
-            action = Some(Action::ChooseFile {
-                revision,
-                replace: None,
-            });
-        }
-        for asset in &self.assets {
-            ui.push_id(&asset.id, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&asset.name).size(13.5)).truncate())
-                    .on_hover_text(&asset.name);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding.x = 8.;
-                    if confirm.as_ref().is_some_and(|(_, id)| id == &asset.id) {
-                        if ui
-                            .add_enabled(
-                                enabled,
-                                egui::Button::new(tr("确认移除素材", "Confirm removal")),
-                            )
-                            .clicked()
-                        {
-                            action = Some(edit(SoundChange::DeleteAsset(asset.id.clone())));
-                            confirm = None;
-                        }
-                        if ui.button(tr("取消", "Cancel")).clicked() {
-                            confirm = None;
-                        }
-                    } else {
-                        if let Some(intent) = audition(ui, asset, browse) {
-                            action = Some(intent);
-                        }
-                        if ui
-                            .add_enabled(browse, egui::Button::new(tr("替换文件", "Replace file")))
-                            .clicked()
-                        {
-                            action = Some(Action::ChooseFile {
-                                revision,
-                                replace: Some(asset.id.clone()),
-                            });
-                        }
-                        let used = self.rules.iter().any(|r| r.asset_id == asset.id);
-                        if ui
-                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let button = ui.add_enabled(
-                                    browse && !used,
-                                    quiet_button(ink, tr("移除素材", "Remove asset")),
-                                );
-                                if used {
-                                    button.on_disabled_hover_text(tr(
-                                        "先移除使用它的关键词规则",
-                                        "Remove the linked rules first",
-                                    ))
-                                } else {
-                                    button
-                                }
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            confirm = Some((revision, asset.id.clone()));
-                        }
-                    }
+        // The draft already has its own chooser and preview. Don't show
+        // a second bank of disabled actions underneath a short editor.
+        if draft.is_none() {
+            ui.add_space(4.);
+            ui.separator();
+            if sound_header(
+                ui,
+                |ui| {
+                    ui.label(settings_ui::section_text(ui, tr("音效库", "Sound library")));
+                },
+                browse,
+                Some(
+                    egui::Button::new(
+                        egui::RichText::new(tr("从电脑选择音频", "Choose audio file"))
+                            .color(ink.accent),
+                    )
+                    .frame_when_inactive(false),
+                ),
+            ) {
+                action = Some(Action::ChooseFile {
+                    revision,
+                    replace: None,
                 });
-                ui.add_space(4.);
-            });
+            }
+            for asset in &self.assets {
+                ui.push_id(&asset.id, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&asset.name).size(13.5)).truncate(),
+                    )
+                    .on_hover_text(&asset.name);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 8.;
+                        if confirm.as_ref().is_some_and(|(_, id)| id == &asset.id) {
+                            if ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::Button::new(tr("确认移除素材", "Confirm removal")),
+                                )
+                                .clicked()
+                            {
+                                action = Some(edit(SoundChange::DeleteAsset(asset.id.clone())));
+                                confirm = None;
+                            }
+                            if ui.button(tr("取消", "Cancel")).clicked() {
+                                confirm = None;
+                            }
+                        } else {
+                            if let Some(intent) = audition(ui, asset, browse) {
+                                action = Some(intent);
+                            }
+                            if ui
+                                .add_enabled(
+                                    browse,
+                                    egui::Button::new(tr("替换文件", "Replace file")),
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::ChooseFile {
+                                    revision,
+                                    replace: Some(asset.id.clone()),
+                                });
+                            }
+                            let used = self.rules.iter().any(|r| r.asset_id == asset.id);
+                            if ui
+                                .with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let button = ui.add_enabled(
+                                            browse && !used,
+                                            quiet_button(ink, tr("移除素材", "Remove asset")),
+                                        );
+                                        if used {
+                                            button.on_disabled_hover_text(tr(
+                                                "先移除使用它的关键词规则",
+                                                "Remove the linked rules first",
+                                            ))
+                                        } else {
+                                            button
+                                        }
+                                    },
+                                )
+                                .inner
+                                .clicked()
+                            {
+                                confirm = Some((revision, asset.id.clone()));
+                            }
+                        }
+                    });
+                    ui.add_space(4.);
+                });
+            }
         }
-        super::mark_draft(ui, super::DraftField::Sound, draft.is_some());
+        super::mark_draft(ui, super::DraftField::Sound, draft.is_some(), anchor);
         ui.data_mut(|d| {
             d.remove::<Draft>(draft_id);
             if let Some(draft) = draft {

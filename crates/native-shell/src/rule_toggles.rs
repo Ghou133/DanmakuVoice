@@ -52,7 +52,10 @@ impl DraftField {
         }
     }
     pub(crate) fn show(self, ui: &Ui) {
-        ui.data_mut(|d| d.insert_temp(current_section(), Some(self.section())));
+        ui.data_mut(|d| {
+            d.insert_temp(current_section(), Some(self.section()));
+            d.insert_temp(draft_index().with("reveal"), self);
+        });
         ui.ctx().request_repaint();
     }
 }
@@ -64,24 +67,62 @@ fn draft_index() -> egui::Id {
     egui::Id::new("native-rule-drafts")
 }
 
+#[derive(Clone, Copy)]
+struct DraftAnchor {
+    field: DraftField,
+    visible: bool,
+}
+
 pub(crate) fn first_draft(ui: &Ui) -> Option<DraftField> {
     ui.data(|d| {
-        d.get_temp::<Vec<DraftField>>(draft_index())
-            .and_then(|v| v.first().copied())
+        d.get_temp::<Vec<DraftAnchor>>(draft_index())
+            .and_then(|v| v.first().map(|a| a.field))
     })
 }
 
-fn mark_draft(ui: &Ui, field: DraftField, dirty: bool) {
-    ui.data_mut(|d| {
-        let fields = d.get_temp_mut_or_default::<Vec<DraftField>>(draft_index());
-        if dirty {
-            if !fields.contains(&field) {
-                fields.push(field);
-            }
-        } else {
-            fields.retain(|f| *f != field);
+// The fixed header renders before the scrolling editors. Use the previous
+// layout until a field crosses the clip boundary. A visible input doesn't
+// need a second link pointing back to itself.
+pub(crate) fn hidden_draft(ui: &Ui) -> Option<DraftField> {
+    ui.data(|d| {
+        let section = d.get_temp::<Option<Section>>(current_section()).flatten();
+        d.get_temp::<Vec<DraftAnchor>>(draft_index())?
+            .iter()
+            .find(|a| !a.visible || section != Some(a.field.section()))
+            .map(|a| a.field)
+    })
+}
+
+fn mark_draft(ui: &Ui, field: DraftField, dirty: bool, bounds: egui::Rect) {
+    let clip = ui.clip_rect();
+    let visible = bounds.is_positive()
+        && bounds.top() >= clip.top() - 0.5
+        && bounds.bottom() <= clip.bottom() + 0.5;
+    let (reveal, changed) = ui.data_mut(|d| {
+        let target = draft_index().with("reveal");
+        let reveal = d.get_temp::<DraftField>(target) == Some(field);
+        if reveal {
+            d.remove::<DraftField>(target);
         }
+        let fields = d.get_temp_mut_or_default::<Vec<DraftAnchor>>(draft_index());
+        let before = fields.iter().find(|a| a.field == field).map(|a| a.visible);
+        if dirty {
+            if let Some(a) = fields.iter_mut().find(|a| a.field == field) {
+                a.visible = visible;
+            } else {
+                fields.push(DraftAnchor { field, visible });
+            }
+        } else if before.is_some() {
+            fields.retain(|a| a.field != field);
+        }
+        (reveal, before != dirty.then_some(visible))
     });
+    if reveal && dirty && bounds.is_positive() {
+        ui.scroll_to_rect(bounds, Some(egui::Align::Center));
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -291,7 +332,10 @@ impl RuleToggles {
             let title = if english { en } else { zh };
             let expanded = open == Some(section);
             let tr = |zh, en| if english { en } else { zh };
-            let draft = first_draft(ui).is_some_and(|field| field.section() == section);
+            let draft = ui.data(|d| {
+                d.get_temp::<Vec<DraftAnchor>>(draft_index())
+                    .is_some_and(|v| v.iter().any(|a| a.field.section() == section))
+            });
             let detail = match section {
                 _ if draft => tr("未保存", "Unsaved").into(),
                 Section::Events if expanded => tr("自动保存", "Auto-save").into(),
@@ -384,6 +428,11 @@ impl RuleToggles {
     ) -> Option<RulePanelEdit> {
         let id = ui.make_persistent_id("active-template");
         let mut selected: Option<RuleTemplate> = ui.data(|d| d.get_temp(id)).flatten();
+        if let Some(DraftField::Template(kind)) =
+            ui.data(|d| d.get_temp(draft_index().with("reveal")))
+        {
+            selected = Some(kind);
+        }
         let mut edit = RulePanelEdit {
             revision,
             ..Default::default()
@@ -829,6 +878,7 @@ fn amount_control(
         draft.composing
             || parse_amount(&draft.text) != Some(draft.source)
             || draft.text.trim_end().ends_with('.'),
+        field_rect,
     );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out

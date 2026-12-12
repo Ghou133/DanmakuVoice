@@ -211,7 +211,7 @@ pub(super) fn editor(
             draft.focus_on_open = true;
             ui.ctx().request_repaint();
         }
-        super::mark_draft(ui, super::DraftField::Template(kind), false);
+        super::mark_draft(ui, super::DraftField::Template(kind), false, preview.rect);
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;
     }
@@ -225,7 +225,7 @@ pub(super) fn editor(
         job.wrap.max_width = width;
         ui.painter().layout_job(job)
     };
-    let field = ui
+    let scroll = ui
         .add_enabled_ui(enabled, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(id.with("scroll"))
@@ -245,9 +245,9 @@ pub(super) fn editor(
                             .desired_width(f32::INFINITY),
                     )
                 })
-                .inner
         })
         .inner;
+    let field = scroll.inner;
     let r = field.response.response.labelled_by(label.id);
     witness(Control::Text, &r);
     let ime_frame = super::ime_state(ui, &r, &mut draft.composing);
@@ -385,6 +385,7 @@ pub(super) fn editor(
         ui,
         super::DraftField::Template(kind),
         draft.composing || draft.text != draft.base,
+        scroll.inner_rect,
     );
     ui.data_mut(|d| d.insert_temp(id, draft));
     out
