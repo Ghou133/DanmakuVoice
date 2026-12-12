@@ -108,14 +108,21 @@ pub(crate) fn count_label(messages: u64, english: bool, expanded: bool) -> &'sta
 fn duration_line(elapsed_ms: u64, english: bool) -> String {
     let hours = elapsed_ms / 3_600_000;
     let minutes = elapsed_ms / 60_000 % 60;
-    if english {
-        format!(
-            "Tonight {hours} hour{} {minutes} minute{}",
+    match (hours, minutes, english) {
+        (0, 0, true) => "Less than a minute so far".into(),
+        (0, 0, false) => "本场还不到 1 分钟".into(),
+        (0, 1, true) => "1 minute so far".into(),
+        (0, _, true) => format!("{minutes} minutes so far"),
+        (0, _, false) => format!("本场 {minutes} 分钟"),
+        (1, 0, true) => "1 hour so far".into(),
+        (_, 0, true) => format!("{hours} hours so far"),
+        (_, 0, false) => format!("本场 {hours} 小时"),
+        (_, _, true) => format!(
+            "{hours} hour{} {minutes} minute{} so far",
             if hours == 1 { "" } else { "s" },
             if minutes == 1 { "" } else { "s" }
-        )
-    } else {
-        format!("今晚 {hours} 小时 {minutes} 分")
+        ),
+        (_, _, false) => format!("本场 {hours} 小时 {minutes} 分钟"),
     }
 }
 
@@ -157,11 +164,6 @@ impl HistoryHead {
                 .color(ink),
         );
         let label = count_label(self.total, english, true);
-        let secondary = if ink.intensity() < secondary.intensity() {
-            egui::Color32::from_rgb(38, 30, 52)
-        } else {
-            secondary
-        };
         pane.label(egui::RichText::new(label).size(15.).color(secondary));
         pane.add_space(6.);
         if let Some(start) = self.platform_since_ms.or(self.since_ms)
@@ -1272,9 +1274,15 @@ mod tests {
             ),
             (902, Some(137), Some(3000))
         );
-        assert_eq!(duration_line(3_660_000, true), "Tonight 1 hour 1 minute");
-        assert_eq!(duration_line(120_000, true), "Tonight 0 hours 2 minutes");
-        assert_eq!(duration_line(120_000, false), "今晚 0 小时 2 分");
+        assert_eq!(duration_line(3_660_000, true), "1 hour 1 minute so far");
+        assert_eq!(duration_line(120_000, true), "2 minutes so far");
+        assert_eq!(duration_line(120_000, false), "本场 2 分钟");
+        assert_eq!(duration_line(59_999, false), "本场还不到 1 分钟");
+        assert_eq!(duration_line(0, true), "Less than a minute so far");
+        assert_eq!(duration_line(60_000, true), "1 minute so far");
+        assert_eq!(duration_line(3_600_000, true), "1 hour so far");
+        assert_eq!(duration_line(7_200_000, true), "2 hours so far");
+        assert_eq!(duration_line(7_320_000, false), "本场 2 小时 2 分钟");
     }
     #[test]
     fn switching_archives_drops_the_previous_broadcast_clock_and_people() {

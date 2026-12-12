@@ -226,6 +226,30 @@ const SKY_N: &[(f32, u32)] = &[
     (1., 0x4a2a4e),
 ];
 const WATER_D: &[(f32, u32)] = &[(0., 0x8d97c8), (0.4, 0x7482ba), (1., 0x5f6ca4)];
+// Daylight falls off underwater. Both endpoints share the surface mesh:
+// the sky, titlebar, horizon, reflections and all surface colors stay intact.
+const BELOW_DAY: [u32; 3] = [0x516194, 0x435485, 0x394975];
+
+fn water(m: &mut Mesh, area: Rect, night: bool, depth: f32) {
+    if night || depth <= 0. {
+        stops(m, area, if night { WATER_N } else { WATER_D });
+        return;
+    }
+    let first = m.vertices.len();
+    stops(m, area, WATER_D);
+    let t = depth::ramp(depth, 0.12, 0.92);
+    for (band, vertices) in m.vertices[first..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        for (index, vertex) in vertices.iter_mut().enumerate() {
+            let target = rgb(BELOW_DAY[band + usize::from(index >= 2)], 1.);
+            vertex.color = vertex.color.lerp_to_gamma(target, t);
+        }
+    }
+}
 const WATER_N: &[(f32, u32)] = &[(0., 0x1a1430), (0.42, 0x0d0d1c), (1., 0x07080f)];
 /// One untextured indexed draw for the entire decorative scene. Atlas, fonts and DPI
 /// remain owned by the host. Invisible windows should not call this function.
@@ -471,10 +495,11 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32, dept
         rgb(if night { 0x4a2a4e } else { 0xefc9c6 }, 1.),
         rgb(if night { 0x1a1430 } else { 0x8d97c8 }, 1.),
     );
-    stops(
+    water(
         &mut m,
         Rect::from_min_max(pos2(r.left(), water_y), r.max),
-        if night { WATER_N } else { WATER_D },
+        night,
+        depth,
     );
     let center = r.left() + 0.72 * w;
     let horizon_col = rgb(path, if night { 0.55 } else { 0.75 });

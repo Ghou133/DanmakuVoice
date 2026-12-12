@@ -149,6 +149,15 @@ pub(super) fn wheel(input: &egui::InputState) -> f32 {
         .sum()
 }
 
+pub(super) fn archive_ink(night: bool) -> (egui::Color32, egui::Color32) {
+    use egui::Color32 as C;
+    if night {
+        (C::from_rgb(231, 227, 249), C::from_rgb(169, 160, 192))
+    } else {
+        (C::from_rgb(250, 247, 255), C::from_rgb(224, 229, 255))
+    }
+}
+
 pub(super) fn archive_header(
     ui: &egui::Ui,
     id: egui::Id,
@@ -157,12 +166,8 @@ pub(super) fn archive_header(
     night: bool,
     enabled: bool,
 ) -> Option<egui::Response> {
-    use egui::{Align2, Color32, FontId, Rect, Stroke, vec2};
-    let ink = if night {
-        Color32::from_rgb(231, 227, 249)
-    } else {
-        Color32::from_rgb(54, 41, 68)
-    };
+    use egui::{Align2, FontId, Rect, Stroke, vec2};
+    let (ink, _) = archive_ink(night);
     let label = if english {
         "Back to the surface"
     } else {

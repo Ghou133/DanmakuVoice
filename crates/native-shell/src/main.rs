@@ -1653,15 +1653,13 @@ impl eframe::App for App {
                 },
                 |page| page.total,
             );
-            let ink = if scene.night {
-                Color32::from_rgb(231, 227, 249)
+            let (ink, muted) = if scene.deep || scene.night {
+                lake_depth::archive_ink(scene.night)
             } else {
-                Color32::from_rgb(63, 51, 76)
-            };
-            let muted = if scene.night {
-                Color32::from_rgb(169, 160, 192)
-            } else {
-                Color32::from_rgb(97, 82, 106)
+                (
+                    Color32::from_rgb(63, 51, 76),
+                    Color32::from_rgb(97, 82, 106),
+                )
             };
             let sx = r.width() / 1040.;
             let sy = r.height() / 740.;
@@ -2489,6 +2487,11 @@ impl eframe::App for App {
                         .id_salt("account-chat")
                         .max_rect(composer_bounds),
                 );
+                if scene.deep && !scene.night {
+                    composer.visuals_mut().weak_text_color = Some(muted);
+                    composer.visuals_mut().widgets.noninteractive.bg_stroke =
+                        egui::Stroke::new(1., muted.gamma_multiply(0.42));
+                }
                 b.chat.glass = self.glass.clone();
                 b.show_chat(&mut composer, english, scene.night, active && !self.reduced);
                 self.fallback.ensure(&ctx, b.chat.draft());
