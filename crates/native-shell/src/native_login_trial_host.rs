@@ -1244,7 +1244,12 @@ mod tests {
         let pos = eframe::egui::pos2(868., 22.);
         crate::navigation_tests::click_scene_at(&mut app, &ctx, pos);
         assert!(app.drawer);
-        click_settings_control(&mut app, &ctx, "未登录");
+        // The lake also says “直播间”. Hit the visible detail inside the
+        // settings shortcut and verify its heading and primary action.
+        click_settings_control(&mut app, &ctx, "登录或切换房间");
+        let (labels, _) = scene_frame(&mut app, &ctx, vec![]);
+        assert!(labels.iter().any(|s| s == "未登录"), "{labels:?}");
+        assert!(labels.iter().any(|s| s == "扫码登录"), "{labels:?}");
         assert!(inbox.try_recv().is_err());
         click_settings_control(&mut app, &ctx, "扫码登录");
         let first = take_login(&mut inbox);
