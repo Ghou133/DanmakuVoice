@@ -1593,11 +1593,15 @@ impl Bridge {
                 self.restore_reply = Some(RestoreReply::Prepared(prepared));
                 return None;
             }
-            Reply::Restored(view) => {
-                self.restore_reply = Some(RestoreReply::Applied(
-                    view.as_ref().map(|_| ()).map_err(Clone::clone),
-                ));
-                view
+            Reply::Restored(Err(error)) => {
+                // The restore pane localizes the reason and omits file details.
+                // Do not also print a raw database or file error in the header.
+                self.restore_reply = Some(RestoreReply::Applied(Err(error)));
+                return None;
+            }
+            Reply::Restored(Ok(view)) => {
+                self.restore_reply = Some(RestoreReply::Applied(Ok(())));
+                Ok(view)
             }
             Reply::Preset { receipt, view } => {
                 self.preset_reply = Some(receipt);
@@ -2901,6 +2905,18 @@ mod tests {
         assert!(matches!(
             bridge.restore_reply.take(),
             Some(RestoreReply::Applied(Ok(())))
+        ));
+        let previous = bridge.error.clone();
+        let failure = "synthetic restore error with a private path";
+        assert!(
+            bridge
+                .apply_reply(Reply::Restored(Err(failure.into())))
+                .is_none()
+        );
+        assert_eq!(bridge.error, previous);
+        assert!(matches!(
+            bridge.restore_reply.take(),
+            Some(RestoreReply::Applied(Err(message))) if message == failure
         ));
         drop(bridge);
         cleanup.finish(std::time::Duration::from_secs(3)).unwrap();

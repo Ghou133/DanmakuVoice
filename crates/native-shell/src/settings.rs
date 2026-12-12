@@ -296,8 +296,8 @@ pub(super) fn general(
     if !reviewing {
         ui.label(
             egui::RichText::new(tr(
-                "备份配置，不含登录信息、密钥和音效文件。",
-                "Backs up settings. Sign-in, keys and sound files are excluded.",
+                "备份播报规则、直播设置、连接、声音和观众绑定。不含登录信息、密钥和音效文件。",
+                "Includes rules, live settings, connections, voices and viewer bindings. Excludes sign-in data, keys and sound files.",
             ))
             .size(12.5)
             .color(ink.secondary),
