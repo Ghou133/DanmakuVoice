@@ -38,6 +38,10 @@ SUITES = {
                      for s in ("beside", "covered", "min", "tray") for k in ("idle", "stream", "burst")],
 }
 
+# A full matrix can also be collected with one fresh process per named
+# phase. A single such pair only supports a claim for that exact phase.
+SUITES.update({scene: [scene] for scene in SUITES["Full"]})
+
 MEASURES = ["cpu", "rootCpu", "ws", "commit", "gpu", "dedicated", "shared", "handles",
             "feed", "projections", "logic", "root", "child", "restore", "root_draw95",
             "child_draw95", "root_p50", "root_p95", "root_p99", "child_p50",
@@ -76,6 +80,10 @@ def validate(folder, pilot, suite="Full"):
         require(not options["only"] and options["suite"] == suite and names == SUITES[suite]
                 and 3 <= options["warmup"] <= 30 and 60 <= options["duration"] <= 300,
                 f"{folder}: expected complete {suite} suite, use --pilot for exploratory data")
+    if not pilot and suite in SUITES["Full"]:
+        require(not any(e["kind"] == "interrupted" for e in trace)
+                and all(e["details"]["foreground"] for e in trace if e["kind"] == "key-state"),
+                f"{folder}: foreground transfer during isolated scenario")
     restores = [e["details"] for e in trace if e["kind"] == "restore"]
     require([r["name"] for r in restores] == [n for n in names if n.split("-")[0]
             in ("covered", "beside", "min", "tray")], f"{folder}: missing or duplicate restores")

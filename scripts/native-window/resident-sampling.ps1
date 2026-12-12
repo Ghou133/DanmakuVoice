@@ -185,7 +185,17 @@ function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]
         $remain=$Seconds*1000-$clock.ElapsedMilliseconds
         if($remain -le 0){break}
         Start-Sleep -Milliseconds ([math]::Min(450,$remain))
-        $states.Add((Get-ResidentState))
+        $sample=Get-ResidentState
+        $states.Add($sample)
+        # A foreground transfer invalidates the complete isolated trial. Do
+        # not reclaim focus or silently discard intervals during recording.
+        if($abortOnTransfer -and (($sample.main.foreground -ne ($State -in 'editor','lake')) -or
+           ($sample.peer -ne ($State -in 'beside','covered')))){
+            Set-ResidentPhase 'between'
+            $states | ConvertTo-Json -Depth 6 -Compress | Set-Content "$run\$name-states.json"
+            Write-LakeTrace 'interrupted' @{name=$name;state=$sample}
+            throw "Foreground transfer during $name"
+        }
     }
     Set-ResidentPhase 'between'
     $p.Refresh()

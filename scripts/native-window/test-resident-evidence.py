@@ -71,5 +71,60 @@ class ResidentChecks(unittest.TestCase):
             ev.states_ok(states, "tray", True, 1, 3)
 
 
+class IsolatedScenarioChecks(unittest.TestCase):
+    runner = runpy.run_path(str(Path(__file__).with_name("run-resident-matrix.py")))
+
+    def test_schedule_uses_every_scenario_and_is_balanced(self):
+        schedule = self.runner["schedule"]()
+        self.assertEqual(len(schedule), 27 * 6)
+        self.assertEqual(set(scene for scene, _ in schedule), set(bench["SUITES"]["Full"]))
+        for name in bench["SUITES"]["Full"]:
+            self.assertEqual(bench["SUITES"][name], [name])
+            self.assertEqual([slot for scene, slot in schedule if scene == name],
+                             ["a1", "b1", "b2", "a2", "a3", "b3"])
+
+    def test_automatic_retry_requires_recorded_interruption(self):
+        scene = "covered-stream-on"
+        trace = [dict(kind="interrupted", details=dict(name=scene)),
+                 dict(kind="failed", details="Foreground transfer during " + scene),
+                 dict(kind="exit", details=0)]
+        retry = self.runner["lost_focus"]
+        self.assertTrue(retry(trace, scene))
+        self.assertFalse(retry(trace[1:], scene))
+        self.assertFalse(retry(trace, "tray-stream-on"))
+        self.assertFalse(retry(trace[:-1], scene))
+        self.assertFalse(retry([dict(kind="forced-test-cleanup")] + trace, scene))
+        trace[1]["details"] = "PCM sequence mismatch"
+        self.assertFalse(retry(trace, scene))
+
+    def test_matrix_requires_order_and_common_binaries(self):
+        matrix, validate = [], self.runner["validate_matrix"]
+        for i, scene in enumerate(self.runner["SCENES"]):
+            sequence, evidence = [], []
+            for j, v in enumerate("ABBAAB"):
+                sequence.append((i*12+j*2+1, i*12+j*2+2, v))
+                evidence.append(dict(variant=v, binary="bin-" + v, plan=dict(
+                    scripts={"driver": "digest"}, options=dict(suite=scene, only=False,
+                    phases=[scene], duration=72, warmup=7))))
+            matrix.append(dict(scope=scene, measurements=[{}]*6, pilot=False,
+                               sequence=sequence, evidence=evidence))
+        validate(matrix)
+        for wrong in (matrix[1:], matrix[::-1], [*matrix, matrix[0]]):
+            with self.assertRaises(ValueError):
+                validate(wrong)
+        evidence = matrix[-1]["evidence"][4]
+        evidence["binary"] = "another build"
+        with self.assertRaises(ValueError):
+            validate(matrix)
+        evidence["binary"] = "bin-A"
+        evidence["plan"]["options"]["only"] = True
+        with self.assertRaises(ValueError):
+            validate(matrix)
+        evidence["plan"]["options"]["only"] = False
+        matrix[-1]["sequence"][0] = matrix[-2]["sequence"][0]
+        with self.assertRaises(ValueError):
+            validate(matrix)
+
+
 if __name__ == "__main__":
     unittest.main()

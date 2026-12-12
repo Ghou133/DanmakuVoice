@@ -6,32 +6,41 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Pilot','Full','Short','Key','Front')][string]$Suite='Full',
+    [string]$Suite='Full',
     [ValidateRange(6,300)][int]$Duration=72,
     [ValidateRange(3,30)][int]$Warmup=7,
     [string]$Only
 )
 $ErrorActionPreference='Stop'
+$full=@(
+    'lake-idle-off','editor-idle-off','lake-stream-off'
+    foreach($surface in 'off','on'){
+        foreach($state in 'beside','covered','min','tray'){
+            foreach($kind in 'idle','stream','burst'){"$state-$kind-$surface"}
+        }
+    }
+)
+# A named single scenario starts a new process and room. Only list members
+# are eligible for a per-scenario pair. -Only never counts as such a run.
+if($Suite -cnotin @('Pilot','Full','Short','Key','Front') -and $Suite -cnotin $full){throw 'Unknown suite'}
+$isolated=$Suite -cin $full
+if($isolated -and $Only){throw 'Use a suite, not a single scenario, with -Only'}
+if($isolated -and $Duration -lt 60){throw 'A named isolated scenario requires at least 60 seconds'}
 $testFolder=$PSScriptRoot
 & "$testFolder\window.ps1" -Mode Bench -Exe $Exe -OutputDirectory $OutputDirectory -Visible -Test {
     . "$testFolder\resident.ps1"
     $residentAccessibleSetup=$true
+    $abortOnTransfer=$isolated
     . "$testFolder\foreground-peer.ps1"
     . "$testFolder\resident-sampling.ps1"
-    $phases=switch($Suite){
+    $phases=@(switch($Suite){
         'Pilot' {'min-idle-off','min-stream-off','tray-burst-off','min-idle-on','tray-stream-on','covered-burst-on','beside-stream-on','editor-idle-off','lake-stream-off'}
         'Short' {'min-stream-off','tray-burst-off','min-idle-on','tray-stream-on'}
         'Key' {'min-stream-off','tray-burst-off','min-idle-on','tray-stream-on','beside-stream-off','covered-stream-off'}
         'Front' {'lake-idle-off','editor-idle-off','lake-stream-off'}
-        'Full' {
-            'lake-idle-off','editor-idle-off','lake-stream-off'
-            foreach($surface in 'off','on'){
-                foreach($state in 'beside','covered','min','tray'){
-                    foreach($kind in 'idle','stream','burst'){"$state-$kind-$surface"}
-                }
-            }
-        }
-    }
+        'Full' {$full}
+        default {$Suite}
+    })
     if($Only){
         $chosen=$Only -split ','
         if(@($chosen | Where-Object {$_ -notin $phases}).Count){throw "Unknown phase(s) for $Suite"}
