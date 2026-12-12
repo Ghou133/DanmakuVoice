@@ -3606,7 +3606,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into();
             #[cfg(windows)]
             if let Some(visible) = bridge.as_ref().and_then(|b| b.root_visible.clone()) {
-                visibility::attach(cc, visible);
+                visibility::attach(
+                    cc,
+                    visible,
+                    tray.as_ref().map(tray::Tray::resume).unwrap_or_default(),
+                );
             }
             let mut motion = motion::Preference::attach(cc);
             let reduced = motion.refresh(false, motion::read);

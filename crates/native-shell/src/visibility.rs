@@ -1,11 +1,47 @@
 //! Win32 notifies the root even when eframe no longer runs a UI pass.
 //! The output viewport has an independent lifetime and is never observed here.
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::{
+    Arc,
+    atomic::{AtomicIsize, Ordering},
+};
 use tokio::sync::watch::Sender;
 use windows_sys::Win32::{
     Foundation::*,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
+
+const RESUME_FROM_TRAY: u32 = WM_APP + 204;
+
+/// eframe throttles repaint requests from hidden windows to 100 ms. Give
+/// an explicit user restore one normal turn on the window's own thread.
+/// The intent still goes through the same logic mailbox, never a second
+/// visibility control path. No timers are running while the tray is idle.
+#[derive(Clone, Default)]
+pub(crate) struct Resume(Arc<AtomicIsize>);
+
+impl Resume {
+    pub(crate) fn notify(&self) {
+        let hwnd = self.0.load(Ordering::Acquire) as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let mut pid = 0;
+            if GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == std::process::id()
+                && IsWindowVisible(hwnd) == 0
+            {
+                PostMessageW(hwnd, RESUME_FROM_TRAY, 0, 0);
+            }
+        }
+    }
+}
+
+struct Listener {
+    visible: Sender<bool>,
+    resume: Resume,
+}
 
 fn publish(root: &Sender<bool>, shown: bool, iconic: bool) {
     let visible = shown && !iconic;
@@ -23,15 +59,26 @@ unsafe extern "system" fn changed(
     // The subclass owns this sender until WM_NCDESTROY. Do not carry a
     // reference across DefSubclassProc, which may re-enter this callback.
     unsafe {
-        let sender = data as *mut Sender<bool>;
+        let listener = data as *mut Listener;
         match msg {
-            WM_SHOWWINDOW => publish(&*sender, w != 0, IsIconic(hwnd) != 0),
+            RESUME_FROM_TRAY => {
+                if IsWindowVisible(hwnd) == 0 {
+                    return DefSubclassProc(hwnd, WM_PAINT, 0, 0);
+                }
+                return 0;
+            }
+            WM_SHOWWINDOW => publish(&(*listener).visible, w != 0, IsIconic(hwnd) != 0),
             WM_SIZE | WM_WINDOWPOSCHANGED => {
-                publish(&*sender, IsWindowVisible(hwnd) != 0, IsIconic(hwnd) != 0);
+                publish(
+                    &(*listener).visible,
+                    IsWindowVisible(hwnd) != 0,
+                    IsIconic(hwnd) != 0,
+                );
             }
             WM_NCDESTROY => {
                 RemoveWindowSubclass(hwnd, Some(changed), id);
-                drop(Box::from_raw(sender));
+                let listener = Box::from_raw(listener);
+                listener.resume.0.store(0, Ordering::Release);
             }
             _ => {}
         }
@@ -39,14 +86,17 @@ unsafe extern "system" fn changed(
     }
 }
 
-pub(crate) fn attach(cc: &eframe::CreationContext<'_>, visible: Sender<bool>) {
+pub(crate) fn attach(cc: &eframe::CreationContext<'_>, visible: Sender<bool>, resume: Resume) {
     let Ok(handle) = cc.window_handle() else {
         return;
     };
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
         return;
     };
-    let sender = Box::into_raw(Box::new(visible));
+    let sender = Box::into_raw(Box::new(Listener {
+        visible,
+        resume: resume.clone(),
+    }));
     unsafe {
         if SetWindowSubclass(
             window.hwnd.get() as _,
@@ -57,6 +107,8 @@ pub(crate) fn attach(cc: &eframe::CreationContext<'_>, visible: Sender<bool>) {
         {
             // Continue delivering every update if visibility cannot be observed.
             drop(Box::from_raw(sender));
+        } else {
+            resume.0.store(window.hwnd.get(), Ordering::Release);
         }
     }
 }

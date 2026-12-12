@@ -33,6 +33,7 @@ pub enum TrayAction {
 
 struct Public {
     ctx: eframe::egui::Context,
+    resume: crate::visibility::Resume,
     pending: AtomicU8,
     english: AtomicBool,
 }
@@ -49,6 +50,9 @@ impl Public {
             // current viewport can be the overlay, which never drains tray
             // commands, especially with the lake minimized or occluded.
             self.ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+            if intent == SHOW {
+                self.resume.notify();
+            }
         }
     }
 
@@ -86,9 +90,14 @@ pub struct Tray {
     join: Option<JoinHandle<()>>,
 }
 impl Tray {
+    pub(crate) fn resume(&self) -> crate::visibility::Resume {
+        self.public.resume.clone()
+    }
+
     pub fn start(ctx: eframe::egui::Context, english: bool) -> Result<Self, String> {
         let public = Arc::new(Public {
             ctx,
+            resume: Default::default(),
             pending: AtomicU8::new(0),
             english: AtomicBool::new(english),
         });
@@ -422,6 +431,7 @@ mod tests {
         use eframe::egui::{ViewportCommand as V, ViewportId};
         let public = Public {
             ctx: Default::default(),
+            resume: Default::default(),
             pending: AtomicU8::new(0),
             english: AtomicBool::new(false),
         };

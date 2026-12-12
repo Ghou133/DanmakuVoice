@@ -58,7 +58,7 @@ function Get-ResidentState {
 
 function Get-ResidentUtcUs { [long](([datetime]::UtcNow.Ticks-621355968000000000)/10) }
 
-function Restore-ResidentLake([string]$Name,[string]$State){
+function Restore-ResidentLake([string]$Name,[string]$State,[int]$ExpectedHistory=-1){
     if($State -notin 'min','tray','covered','beside'){return}
     $before=Send-ResidentCommand @{reset=$true}
     $utc=Get-ResidentUtcUs
@@ -73,6 +73,9 @@ function Restore-ResidentLake([string]$Name,[string]$State){
     $frame=$after.samples.root | Where-Object {$_[0] -ge $before.now_us+$utc-$before.utc_us} | Select-Object -First 1
     $elapsed=if($frame){[math]::Round(($frame[1]-$before.now_us-$utc+$before.utc_us)/1000.0,3)}
     Write-LakeTrace 'restore' @{name=$Name;before=$before.id;after=$after.id;utc=$utc;firstDrawMs=$elapsed;main=(Get-LakeState)}
+    if($ExpectedHistory -ge 0 -and (!$frame -or $after.samples.projected_messages -ne $ExpectedHistory -or !(Get-LakeState).foreground)){
+        throw "Missing restored frame, history or focus for $Name"
+    }
 }
 
 function Measure-ResidentPhase([string]$State,[string]$Kind,[bool]$Overlay,[int]$Seconds,[int]$Warmup=7){
