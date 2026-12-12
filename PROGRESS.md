@@ -1,5 +1,14 @@
 # 唯一进度记录
 
+## 2026-12-12 · 细项、草稿与透明窗
+
+证据根为 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。本节为本地 Windows 实窗、MSVC 测试和合成边界，尚未算入最终 ZIP 验收。
+
+- `8778ede`、`b087229` 修整 OBS 预览入口和礼物编辑。`art/obs-style2`、`art/obs-turn1` 为实窗与注入字幕的目标窗口采集。五条文案分别改写、撤销和重开，单句恢复不动其余四句，见 `art/templates1`。`art/gift1` 空档案首进折叠，点金额全选 5，键入 10，未按回车，重开读回 10 元且免费礼物不读。
+- `8767119`、`3be5960` 统一声音页上方天空和读法小标题。直播间未填房号只保留一次提示。连接保存时标题不再跳动。`art/g2-zh-sheet.png`、`art/g2-en-sheet.png`、`art/svc-jump1-zh-sheet.png`、`art/svc-jump1-en-sheet.png`。`gallery-art1.log` 保留遗漏正式样式的测试失败，`gallery-art2.log` 122 项通过，`voice-fade-test1.log` 为测试纹理未释放，修复后 `voice-fade-test2.log` 22 项通过。
+- `39077cc`、`4ad2649`、`c1e3d10` 整理关键词编辑、定位离屏草稿、缩短错误提示。`art/kw-before1` → `art/kw2b`、`art/kw2b-s`、`art/kw3-s` 含固定 WAV 路径与内存音频，仅供 QA。替换后再次打开临时 SQLite 确认内容与绑定。`art/backup-kw1` 复查独立备份路径。普通入口复测 `art/rules-locate1`、`art/opt-locate1`、`art/templates-locate2`。`art/templates-locate1` 窗口失焦中断。`art/draft1` 文本未进入，`draft2` 目标在窗外，`draft5` 边缘命中未切页，不能算跨页。`art/draft6` 逐项核对目标可见、上页退出、再次定位、Esc 恢复。`template-hint2.log` 43 项及严格 Clippy 通过。
+- `16e4d55`、`fa83c80` 量出并移除透明窗阴影重复顶点，21 组有效三角形逐位一致。成本和限制见[性能记录](docs/NATIVE-PERFORMANCE.md)。`c1e3d10` 与本地等功能比较提交 `4d727d8` 已从各自归档构建测量程序。`f1ba61c` 对测量准备动作使用可访问性接口并核对状态，正常界面验收保留指针命中。
+
 ## 2026-12-12 · 字体层级、通用页与常驻内存
 
 本轮证据仍在 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。以下实窗包含开发构建和专用注入构建，只有标出普通入口的操作来自无参数启动。交付包验收单列。
