@@ -389,13 +389,13 @@ impl ReadingsPane {
                 } else {
                     0.
                 };
-                let field = ui.add(
+                let field = ui.add(crate::pacing::text(
                     egui::TextEdit::singleline(&mut self.query)
                         .hint_text(hint)
                         .frame(egui::Frame::NONE)
                         .margin(0)
                         .desired_width((ui.available_width() - extra).max(1.)),
-                );
+                ));
                 ui.ctx()
                     .accesskit_node_builder(field.id, |node| node.set_label(hint));
                 crate::rule_toggles::ime_state(ui, &field, &mut self.query_ime);
@@ -414,10 +414,12 @@ impl ReadingsPane {
                     }
                 } else if saved {
                     ui.colored_label(crate::settings_ui::Ink::new(ui).live, t("已保存", "Saved"));
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                    crate::pacing::deadline(
+                        ui.ctx(),
+                        std::time::Duration::from_secs_f64(
                             (self.saved_until - ui.input(|i| i.time)).max(0.),
-                        ));
+                        ),
+                    );
                 }
                 field
             },
@@ -1010,7 +1012,7 @@ impl Row {
         if show_start {
             field = field.layouter(&mut initial_layout);
         }
-        let input = cell.add(field);
+        let input = cell.add(crate::pacing::text(field));
         ui.ctx()
             .accesskit_node_builder(input.id, |node| node.set_label(hint));
         let stroke = if input.has_focus() {

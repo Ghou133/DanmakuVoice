@@ -362,10 +362,12 @@ impl Editor {
             });
             let name = ui.add_sized(
                 [ui.available_width(), 33.],
-                egui::TextEdit::singleline(&mut draft.working.name)
-                    .char_limit(100)
-                    .margin(egui::Margin::symmetric(9, 6))
-                    .desired_width(ui.available_width()),
+                crate::pacing::text(
+                    egui::TextEdit::singleline(&mut draft.working.name)
+                        .char_limit(100)
+                        .margin(egui::Margin::symmetric(9, 6))
+                        .desired_width(ui.available_width()),
+                ),
             );
             name.ctx
                 .accesskit_node_builder(name.id, |n| n.set_label(t("名称", "Name")));
@@ -421,10 +423,10 @@ impl Editor {
                     if now >= self.save_after {
                         return candidate;
                     }
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs_f64(
-                            self.save_after - now,
-                        ));
+                    crate::pacing::deadline(
+                        ui.ctx(),
+                        std::time::Duration::from_secs_f64(self.save_after - now),
+                    );
                 }
                 if dirty && (stale || self.error.is_some() || candidate.is_none()) {
                     ui.label(if let Some(error) = &self.error {

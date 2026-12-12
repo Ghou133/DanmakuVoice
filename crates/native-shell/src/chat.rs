@@ -319,17 +319,19 @@ impl Composer {
                 }
                 let field = ui.add_enabled(
                     available,
-                    TextEdit::singleline(&mut self.draft)
-                        .id(id)
-                        .text_color(egui::Color32::from_rgb(251, 249, 255))
-                        .return_key(None)
-                        .frame(egui::Frame::NONE)
-                        .font(egui::FontId::proportional(14.5))
-                        .min_size(egui::vec2(0., 24.))
-                        .vertical_align(egui::Align::Center)
-                        .margin(egui::Margin::symmetric(2, 1))
-                        .desired_width(width)
-                        .hint_text(tr("说点什么…", "Say something…")),
+                    crate::pacing::text(
+                        TextEdit::singleline(&mut self.draft)
+                            .id(id)
+                            .text_color(egui::Color32::from_rgb(251, 249, 255))
+                            .return_key(None)
+                            .frame(egui::Frame::NONE)
+                            .font(egui::FontId::proportional(14.5))
+                            .min_size(egui::vec2(0., 24.))
+                            .vertical_align(egui::Align::Center)
+                            .margin(egui::Margin::symmetric(2, 1))
+                            .desired_width(width)
+                            .hint_text(tr("说点什么…", "Say something…")),
+                    ),
                 );
                 field.widget_info(|| {
                     egui::WidgetInfo::labeled(

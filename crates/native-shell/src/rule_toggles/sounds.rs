@@ -191,10 +191,12 @@ impl SoundSettings {
                     let text = ui
                         .add_enabled(
                             enabled && current,
-                            egui::TextEdit::singleline(&mut d.trigger)
-                                .desired_width(width)
-                                .margin(egui::Margin::symmetric(8, 6))
-                                .hint_text(tr("弹幕里出现…", "Chat contains…")),
+                            crate::pacing::text(
+                                egui::TextEdit::singleline(&mut d.trigger)
+                                    .desired_width(width)
+                                    .margin(egui::Margin::symmetric(8, 6))
+                                    .hint_text(tr("弹幕里出现…", "Chat contains…")),
+                            ),
                         )
                         .labelled_by(label.id);
                     ui.weak("→");

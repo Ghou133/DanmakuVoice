@@ -1749,7 +1749,7 @@ impl eframe::App for App {
                     .header
                     .refresh(ctx.input(|input| input.time), scene.night);
                 if active {
-                    ctx.request_repaint_after(delay);
+                    pacing::deadline(&ctx, delay);
                 }
                 let room = self
                     .bridge

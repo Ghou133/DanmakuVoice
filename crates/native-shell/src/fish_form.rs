@@ -105,14 +105,14 @@ impl Form {
                 ));
             }
             if let Some(id) = connection {
-                ui.add(
+                ui.add(crate::pacing::text(
                     egui::TextEdit::singleline(&mut self.model)
                         .hint_text(tr("模型 ID 或网址", "Model ID or URL")),
-                );
-                ui.add(
+                ));
+                ui.add(crate::pacing::text(
                     egui::TextEdit::singleline(&mut self.name)
                         .hint_text(tr("声音名称", "Voice name")),
-                );
+                ));
                 if ui
                     .add_enabled(
                         !self.model.trim().is_empty(),

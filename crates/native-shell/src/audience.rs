@@ -284,13 +284,13 @@ impl Pane {
                         }
                         let response = ui
                             .horizontal(|ui| {
-                                let response = ui.add(
+                                let response = ui.add(crate::pacing::text(
                                     egui::TextEdit::singleline(&mut self.query)
                                         .id_salt(("audience-search", session))
                                         .desired_width((width - 78.).max(1.))
                                         .char_limit(100)
                                         .hint_text(tr("搜索用户名或 UID", "Search name or UID")),
-                                );
+                                ));
                                 close |= ui.small_button(tr("关闭", "Close")).clicked();
                                 response
                             })

@@ -285,7 +285,7 @@ impl Bridge {
                 self.room_edit = None;
                 return true;
             }
-            let input = ui.add(
+            let input = ui.add(crate::pacing::text(
                 egui::TextEdit::singleline(&mut edit.value)
                     .id(ui.make_persistent_id("room-draft"))
                     .char_limit(16)
@@ -294,7 +294,7 @@ impl Bridge {
                     .desired_width(ui.available_width())
                     .frame(egui::Frame::NONE)
                     .font(number_font),
-            );
+            ));
             ui.ctx()
                 .accesskit_node_builder(input.id, |n| n.set_label(tr("直播间号", "Room number")));
             ui.painter().hline(

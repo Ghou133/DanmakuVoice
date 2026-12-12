@@ -692,13 +692,15 @@ fn amount_control(
     let r = editor
         .place(
             field_rect,
-            egui::TextEdit::singleline(&mut draft.text)
-                .id(id.with("text"))
-                .horizontal_align(egui::Align::Center)
-                .vertical_align(egui::Align::Center)
-                .margin(egui::Margin::symmetric(5, 4))
-                .desired_width(54.)
-                .char_limit(64),
+            crate::pacing::text(
+                egui::TextEdit::singleline(&mut draft.text)
+                    .id(id.with("text"))
+                    .horizontal_align(egui::Align::Center)
+                    .vertical_align(egui::Align::Center)
+                    .margin(egui::Margin::symmetric(5, 4))
+                    .desired_width(54.)
+                    .char_limit(64),
+            ),
         )
         .on_hover_text(label);
     r.ctx
@@ -818,8 +820,7 @@ fn amount_control(
         } else if let Some(t) = draft.save_at
             && t > now
         {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(t - now));
+            crate::pacing::deadline(ui.ctx(), std::time::Duration::from_secs_f64(t - now));
         }
     } else if enabled
         && !stale

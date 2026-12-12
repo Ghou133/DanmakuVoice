@@ -87,12 +87,14 @@ impl Editor {
         crate::viewer_sheet::heading(ui, label, status, color);
         let response = ui.add_enabled(
             !name.trim().is_empty(),
-            egui::TextEdit::singleline(&mut value)
-                .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
-                .desired_width(ui.available_width())
-                .margin(egui::Margin::symmetric(11, 8))
-                .hint_text(name)
-                .char_limit(40),
+            crate::pacing::text(
+                egui::TextEdit::singleline(&mut value)
+                    .id(egui::Id::new((&self.session, "viewer-alias", sequence)))
+                    .desired_width(ui.available_width())
+                    .margin(egui::Margin::symmetric(11, 8))
+                    .hint_text(name)
+                    .char_limit(40),
+            ),
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(label);
@@ -296,7 +298,7 @@ impl Editor {
                 continue;
             }
             if Some(&d.viewer) == visible.as_ref() && d.due > now {
-                ctx.request_repaint_after(Duration::from_secs_f64(d.due - now));
+                crate::pacing::deadline(ctx, Duration::from_secs_f64(d.due - now));
                 continue;
             }
             self.sent = Some(d.clone());

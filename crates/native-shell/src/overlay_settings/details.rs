@@ -414,7 +414,9 @@ fn entry(ui: &mut Ui, label: &str, value: &mut String) {
         );
         let r = ui.add_sized(
             [ui.available_width(), 32.],
-            egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(9, 6)),
+            crate::pacing::text(
+                egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(9, 6)),
+            ),
         );
         r.ctx.accesskit_node_builder(r.id, |n| n.set_label(label));
     });

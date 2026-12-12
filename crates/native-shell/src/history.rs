@@ -173,10 +173,10 @@ impl HistoryHead {
                     .color(secondary),
             );
             if active {
-                pane.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(
-                        60_000 - elapsed % 60_000,
-                    ));
+                crate::pacing::deadline(
+                    pane.ctx(),
+                    std::time::Duration::from_millis(60_000 - elapsed % 60_000),
+                );
             }
         }
         if let Some(people) = self.people {

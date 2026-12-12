@@ -231,17 +231,19 @@ pub(super) fn editor(
                 .id_salt(id.with("scroll"))
                 .max_height(ui.text_style_height(&egui::TextStyle::Body) * 3.0 + 18.0)
                 .show(ui, |ui| {
-                    egui::TextEdit::multiline(&mut draft.text)
-                        .id(field_id)
-                        // Retain one over-limit character so an oversized paste is refused
-                        // rather than silently saved as an acceptable, truncated template.
-                        .margin(egui::Margin::symmetric(10, 8))
-                        .layouter(&mut highlight)
-                        .font(egui::FontId::proportional(15.))
-                        .char_limit(MAX_DRAFT_CHARS)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .show(ui)
+                    crate::pacing::show_text(
+                        ui,
+                        egui::TextEdit::multiline(&mut draft.text)
+                            .id(field_id)
+                            // Retain one over-limit character so an oversized paste is refused
+                            // rather than silently saved as an acceptable, truncated template.
+                            .margin(egui::Margin::symmetric(10, 8))
+                            .layouter(&mut highlight)
+                            .font(egui::FontId::proportional(15.))
+                            .char_limit(MAX_DRAFT_CHARS)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    )
                 })
                 .inner
         })

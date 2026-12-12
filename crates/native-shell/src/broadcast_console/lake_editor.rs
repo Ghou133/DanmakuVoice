@@ -113,7 +113,7 @@ impl LakeEditor {
                 };
                 let font =
                     egui::FontId::new(size, egui::FontFamily::Name(crate::fonts::BOLD.into()));
-                let field = ui.add(
+                let field = ui.add(crate::pacing::text(
                     egui::TextEdit::singleline(&mut self.title)
                         .id(title_id)
                         .font(font)
@@ -122,7 +122,7 @@ impl LakeEditor {
                         .desired_width(field_width)
                         .hint_text(tr("直播标题", "Broadcast title"))
                         .return_key(None),
-                );
+                ));
                 ui.painter().text(
                     top + egui::vec2(field_width, 10.),
                     egui::Align2::RIGHT_CENTER,

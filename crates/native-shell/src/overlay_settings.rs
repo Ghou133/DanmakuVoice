@@ -1340,10 +1340,12 @@ fn paint_artwork(
         face(15. * unit, crate::fonts::NUMERAL),
         lavender,
     );
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(
+    crate::pacing::deadline(
+        ui.ctx(),
+        std::time::Duration::from_millis(
             (60000 - clock.timestamp_millis().rem_euclid(60000)) as u64,
-        ));
+        ),
+    );
     let rule = Rect::from_two_pos(
         pos2(x - dir * 18. * unit, at(112.).y),
         pos2(x + dir * 110. * unit, at(112.).y + 1.),
@@ -1549,9 +1551,11 @@ fn paint_artwork(
         }
         let field = ui.put(
             rect,
-            egui::TextEdit::singleline(value)
-                .return_key(None)
-                .id(ui.id().with("canvas-text")),
+            crate::pacing::text(
+                egui::TextEdit::singleline(value)
+                    .return_key(None)
+                    .id(ui.id().with("canvas-text")),
+            ),
         );
         if begin.is_some() {
             field.request_focus();

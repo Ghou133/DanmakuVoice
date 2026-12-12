@@ -1,4 +1,32 @@
+use eframe::egui;
 use std::time::Duration;
+
+/// Timers fire *at* a discrete boundary (commit, expiry, clock tick). egui
+/// 0.36 normally subtracts one predicted frame from every delay. An early
+/// frame can't do any work here and would keep re-arming a zero-delay timer.
+/// Leave continuous animations and immediate input invalidations alone.
+pub fn deadline(ctx: &egui::Context, after: Duration) {
+    if after.is_zero() {
+        ctx.request_repaint();
+    } else {
+        let lead = ctx.input(|i| Duration::try_from_secs_f32(i.predicted_dt).unwrap_or_default());
+        ctx.request_repaint_after(after.saturating_add(lead));
+    }
+}
+
+/// TextEdit owns its caret timer. Restrict the compensation to just this
+/// editor so surrounding animations still get the predicted frame interval.
+/// Keep egui in charge of cursor shape, selection, IME and blink phase.
+pub fn show_text(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::text_edit::TextEditOutput {
+    let predicted = ui.input_mut(|input| std::mem::take(&mut input.predicted_dt));
+    let output = edit.show(ui);
+    ui.input_mut(|input| input.predicted_dt = predicted);
+    output
+}
+
+pub fn text<'a>(edit: egui::TextEdit<'a>) -> impl egui::Widget + 'a {
+    move |ui: &mut egui::Ui| show_text(ui, edit).response.response
+}
 
 /// Fresh data can be drawn completely in one pass. egui 0.36 gives zero
 /// delay requests a second pass for widgets whose geometry must settle.
@@ -24,6 +52,50 @@ pub fn next_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_and_save_do_not_spin_or_retime_surrounding_motion() {
+        let ctx = egui::Context::default();
+        let mut edit = String::from("10");
+        let mut frame = |time: f64, motion: bool, save: Option<u64>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let id = ui.make_persistent_id("amount");
+                ui.memory_mut(|m| m.request_focus(id));
+                let r = ui.add(text(egui::TextEdit::singleline(&mut edit).id(id)));
+                assert!(r.has_focus());
+                assert_eq!(ui.input(|i| i.predicted_dt), 0.016);
+                if let Some(ms) = save {
+                    deadline(ui.ctx(), Duration::from_millis(ms));
+                }
+                if motion {
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                }
+            });
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..5 {
+            frame(0., false, None);
+        }
+        for (now, expected) in [(0.25, 250), (0.495, 5), (0.5, 500), (0.996, 4)] {
+            let actual = frame(now, false, None);
+            assert!(
+                actual.abs_diff(Duration::from_millis(expected)) < Duration::from_micros(1),
+                "{now}: {actual:?}"
+            );
+        }
+        assert_eq!(frame(1.1, false, Some(6)), Duration::from_millis(6));
+        assert_eq!(
+            frame(1.2, true, Some(100)),
+            Duration::from_millis(33) - Duration::from_secs_f32(0.016)
+        );
+    }
+
     #[test]
     fn data_wakes_now_once_and_preserves_animation_requests() {
         use eframe::egui::{Context, ViewportId};

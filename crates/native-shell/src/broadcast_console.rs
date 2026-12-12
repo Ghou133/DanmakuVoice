@@ -492,7 +492,7 @@ impl ConsolePane {
                         ui.add_space(5.);
                         let label = tr("直播标题", "Broadcast title");
                         let caption = ui.label(egui::RichText::new(label).color(ink.secondary));
-                        let title_field = ui.add(
+                        let title_field = ui.add(crate::pacing::text(
                             egui::TextEdit::singleline(title)
                                 .font(egui::FontId::proportional(18.))
                                 .margin(egui::Margin::symmetric(10, 8))
@@ -504,7 +504,7 @@ impl ConsolePane {
                                     view.scope.room,
                                 )))
                                 .return_key(None),
-                        );
+                        ));
                         ui.painter().text(
                             egui::pos2(ui.max_rect().right(), caption.rect.center().y),
                             egui::Align2::RIGHT_CENTER,

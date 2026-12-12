@@ -134,13 +134,15 @@ pub(crate) fn seconds(
         .new_child(egui::UiBuilder::new().id_salt(id).max_rect(box_rect))
         .place(
             box_rect,
-            egui::TextEdit::singleline(value)
-                .id(id)
-                .horizontal_align(Align::Center)
-                .vertical_align(Align::Center)
-                .margin(egui::Margin::symmetric(5, 4))
-                .desired_width(58.)
-                .char_limit(49),
+            crate::pacing::text(
+                egui::TextEdit::singleline(value)
+                    .id(id)
+                    .horizontal_align(Align::Center)
+                    .vertical_align(Align::Center)
+                    .margin(egui::Margin::symmetric(5, 4))
+                    .desired_width(58.)
+                    .char_limit(49),
+            ),
         );
     field.ctx.accesskit_node_builder(field.id, |n| {
         n.set_label(format!(

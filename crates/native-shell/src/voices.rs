@@ -233,11 +233,11 @@ pub(crate) fn reference_file(
 }
 
 pub(crate) fn line_field(ui: &mut egui::Ui, field: egui::TextEdit<'_>) -> egui::Response {
-    ui.add(
+    ui.add(crate::pacing::text(
         field
             .margin(egui::Margin::symmetric(9, 7))
             .desired_width(ui.available_width().max(45.)),
-    )
+    ))
 }
 
 pub(crate) fn style_form(ui: &mut egui::Ui) {
@@ -735,7 +735,7 @@ impl VoicePanel {
             inventory::waveform(child, true);
             crate::settings_ui::hint(child, tr("试听文字", "Preview text"));
             if child
-                .add(
+                .add(crate::pacing::text(
                     egui::TextEdit::multiline(&mut sample)
                         .margin(egui::Margin::symmetric(10, 7))
                         .font(egui::FontId::new(
@@ -746,7 +746,7 @@ impl VoicePanel {
                         .char_limit(2000)
                         .desired_width(child.available_width().max(50.))
                         .hint_text(tr("试听文字", "Preview text")),
-                )
+                ))
                 .changed()
             {
                 *audition_text = Some(sample.clone());
@@ -890,8 +890,10 @@ impl VoicePanel {
                                 crate::settings_ui::hint(ui, label);
                                 let input = ui.add_sized(
                                     [width, 32.],
-                                    egui::TextEdit::singleline(&mut draft.0)
-                                        .margin(egui::Margin::symmetric(8, 6)),
+                                    crate::pacing::text(
+                                        egui::TextEdit::singleline(&mut draft.0)
+                                            .margin(egui::Margin::symmetric(8, 6)),
+                                    ),
                                 );
                                 input
                                     .ctx
@@ -1099,13 +1101,13 @@ impl VoicePanel {
                         let mut search = ui
                             .data(|data| data.get_temp::<String>(search_key))
                             .unwrap_or_default();
-                        ui.add(
+                        ui.add(crate::pacing::text(
                             egui::TextEdit::singleline(&mut search).hint_text(if english {
                                 "Search voices"
                             } else {
                                 "搜索声音"
                             }),
-                        );
+                        ));
                         let query = search.trim().to_lowercase();
                         ui.data_mut(|data| data.insert_temp(search_key, search));
                         for (voice, label) in &self.catalog {

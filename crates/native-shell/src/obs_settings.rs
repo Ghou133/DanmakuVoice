@@ -392,7 +392,7 @@ impl ObsPane {
                     ui.label(tr("Host", "地址"));
                     ui.add_sized(
                         [host, 31.],
-                        egui::TextEdit::singleline(&mut draft.values.host),
+                        crate::pacing::text(egui::TextEdit::singleline(&mut draft.values.host)),
                     );
                 });
                 ui.vertical(|ui| {
@@ -417,7 +417,10 @@ impl ObsPane {
                     ));
                     let mut path = draft.values.executable.clone().unwrap_or_default();
                     if ui
-                        .add_sized([width, 31.], egui::TextEdit::singleline(&mut path))
+                        .add_sized(
+                            [width, 31.],
+                            crate::pacing::text(egui::TextEdit::singleline(&mut path)),
+                        )
                         .changed()
                     {
                         draft.values.executable = (!path.is_empty()).then_some(path);
@@ -499,9 +502,9 @@ impl Draft {
                 if ui
                     .add_sized(
                         [ui.available_width(), 31.],
-                        egui::TextEdit::singleline(&mut *self.password)
+                        crate::pacing::text(egui::TextEdit::singleline(&mut *self.password)
                             .password(!self.show_password)
-                            .char_limit(256),
+                            .char_limit(256)),
                     )
                     .changed()
                 {
@@ -571,7 +574,7 @@ impl Draft {
                 });
                 if advanced && let Some(current) = self.bitrate {
                     ui.label(tr("Next stream bitrate (Kbps)", "下次开播码率（Kbps）"));
-                    ui.text_edit_singleline(&mut self.target);
+                    ui.add(crate::pacing::text(egui::TextEdit::singleline(&mut self.target)));
                     let value = self
                         .target
                         .trim()
