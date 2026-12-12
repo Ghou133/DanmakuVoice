@@ -79,7 +79,7 @@ mod voice_edit;
 mod voices;
 
 mod emote_assets;
-use danmaku_native_scene::{Scene, paint};
+use danmaku_native_scene::Scene;
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Rect, Sense, ViewportCommand, vec2};
 use std::{
     path::PathBuf,
@@ -1483,14 +1483,13 @@ impl eframe::App for App {
                     self.reduced || !active,
                 )
             });
-        let depth = self
-            .depth_motion
-            .frame(scene.deep, ctx.input(|i| i.time), self.reduced);
-        if active && depth.scenery < 1. {
+        let depth =
+            self.depth_motion
+                .frame(scene.deep, ctx.input(|i| i.time), self.reduced || !active);
+        if depth.moving {
             ctx.request_repaint_after(Duration::from_millis(16));
+            self.transition = None;
         }
-        let mut scenery = ui.painter().clone();
-        scenery.multiply_opacity(depth.scenery);
         if !active
             || self.reduced
             || scene.deep
@@ -1529,8 +1528,19 @@ impl eframe::App for App {
             )
         } else {
             self.transition = None;
-            paint(&scenery, r, scene)
+            danmaku_native_scene::paint_depth(ui.painter(), r, scene, depth.position)
         };
+        let initial_clip = ui.clip_rect();
+        if depth.moving {
+            let below_chrome = Rect::from_min_max(r.left_top() + vec2(0., 40.), r.max);
+            ui.set_clip_rect(initial_clip.intersect(below_chrome));
+            let session = self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.view.as_ref())
+                .map(|v| v.history.session());
+            self.depth_motion.paint_exit(ui, r, scene, session, depth);
+        }
         let foreground_start = danmaku_native_scene::LakeForeground::mark(ui.painter());
         let mut capture_foreground = false;
         if let Some(pose) = setup {
@@ -1540,9 +1550,7 @@ impl eframe::App for App {
             }
         } else if !self.options.scene_only {
             let window = r;
-            let r = r.translate(vec2(0., depth.offset));
-            let opacity = ui.opacity();
-            ui.multiply_opacity(depth.content);
+            let (r, content) = depth.layer(scene.deep, window);
             let history_link = ui.id().with("open-lake-history");
             let surface_link = ui.id().with("return-to-surface");
             let count = self
@@ -1576,7 +1584,6 @@ impl eframe::App for App {
             let rect = |x: f32, y: f32, w: f32, h: f32| {
                 Rect::from_min_size(r.min + vec2(x * sx, y * sy), vec2(w * sx, h * sy))
             };
-            let serif = |s| FontId::new(s, FontFamily::Name(fonts::DISPLAY.into()));
             let body = |s| FontId::proportional(s);
             let settings_modal = self.drawer
                 || (self.voice_open
@@ -1607,7 +1614,7 @@ impl eframe::App for App {
                 .bridge
                 .as_ref()
                 .is_some_and(|b| b.lake_editor.is_some());
-            let orb_clicked = !settings_modal && !scene.deep && {
+            let orb_clicked = !settings_modal && !scene.deep && !depth.moving && {
                 let response = ui.interact(l.orb, ui.id().with("orb"), Sense::click());
                 if response.hovered() || response.has_focus() {
                     let hint = if scene.night {
@@ -1755,7 +1762,11 @@ impl eframe::App for App {
                 self.audience.clear();
             }
             let foot_width = lake_peek::footer_width(r.width());
-            let foot_left = r.right() - 96. * sx - foot_width;
+            let foot_left = if scene.deep {
+                history::stats_rect(r).left()
+            } else {
+                r.right() - 96. * sx - foot_width
+            };
             let foot_bottom = r.bottom() - if r.width() <= 780. { 24. } else { 36. };
             let composer_bounds = Rect::from_min_size(
                 egui::pos2(foot_left, foot_bottom - 43.),
@@ -1763,17 +1774,20 @@ impl eframe::App for App {
             );
             let dock_origin = egui::pos2(foot_left - 16., foot_bottom - 98.);
             let card_on_lake = scene.deep && self.history.viewer_open();
-            let dock_opacity = ui.opacity();
-            if !scene.deep {
-                ui.multiply_opacity(depth.content);
-            }
             let switch = self
                 .bridge
                 .as_ref()
                 .and_then(|b| b.view.as_ref())
                 .filter(|_| !card_on_lake)
-                .map(|view| voices::dock(ui, dock_origin, view, scene.night));
-            ui.set_opacity(dock_opacity);
+                .map(|view| {
+                    voices::dock(
+                        ui,
+                        dock_origin,
+                        view,
+                        scene.night,
+                        (r.right() - dock_origin.x - 16.).max(145.),
+                    )
+                });
             let voice_button = switch.as_ref().map_or(
                 Rect::from_min_size(dock_origin, vec2(145., 32.)),
                 |response| response.rect,
@@ -1817,6 +1831,8 @@ impl eframe::App for App {
                 && !egui::Popup::is_any_open(&ctx)
                 && ctx.memory(|m| {
                     (m.focused().is_none()
+                        || (scene.deep
+                            && m.focused().is_some_and(|id| self.history.top_row_focus(id)))
                         || m.has_focus(if scene.deep {
                             surface_link
                         } else {
@@ -1824,7 +1840,10 @@ impl eframe::App for App {
                         }))
                         && m.top_modal_layer().is_none()
                         && !self.previous_focus.is_some_and(|id| {
-                            id != surface_link && id != history_link && m.had_focus_last_frame(id)
+                            id != surface_link
+                                && id != history_link
+                                && !(scene.deep && self.history.top_row_focus(id))
+                                && m.had_focus_last_frame(id)
                         })
                 })
             {
@@ -2046,8 +2065,7 @@ impl eframe::App for App {
                     painted = true;
                 }
                 if !painted && !editing_title {
-                    let mut caption_layout = l;
-                    caption_layout.horizon_y += depth.offset;
+                    let caption_layout = l;
                     if preparation.is_some() && lake_title_enabled {
                         let bottom = egui::pos2(l.caption_left, caption_layout.horizon_y - 16.);
                         let bounds =
@@ -2176,12 +2194,13 @@ impl eframe::App for App {
                     }
                 }
             } else {
-                p.text(
-                    rect(218., 105., 1., 1.).min,
-                    Align2::LEFT_TOP,
-                    tr("湖底", "Under the surface"),
-                    serif(24.),
-                    ink,
+                let back = lake_depth::archive_header(
+                    ui,
+                    surface_link,
+                    r,
+                    english,
+                    scene.night,
+                    !self.history.viewer_open(),
                 );
                 #[cfg(feature = "qa-fixtures")]
                 if self.options.fixture {
@@ -2206,13 +2225,18 @@ impl eframe::App for App {
                                 .max_rect(danmaku_native_scene::history_list_rect(r))
                                 .disabled(),
                         );
-                        self.history.show_archive(
+                        // Give the viewer's recent messages priority. A peek from the
+                        // surface may have no cached archive to show behind the glass.
+                        let ready = !b.pending && self.history.viewer_loaded();
+                        if let Some(read) = self.history.show_archive(
                             &mut backdrop,
                             &v.history,
                             english,
                             scene.night,
-                            false,
-                        );
+                            ready,
+                        ) {
+                            b.submit_history(read);
+                        }
                     }
                     if !card_open {
                         let mut child = ui.new_child(
@@ -2227,7 +2251,14 @@ impl eframe::App for App {
                             scene.night,
                         );
                     }
-                    self.show_viewer_panel(ui, r, scene.night, english, settings_modal, active);
+                    self.show_viewer_panel(
+                        ui,
+                        window,
+                        scene.night,
+                        english,
+                        settings_modal,
+                        active,
+                    );
                 } else if !self.options.fixture
                     && !self.options.synthetic_feed
                     && !self.options.controller_qa()
@@ -2253,25 +2284,18 @@ impl eframe::App for App {
                         body(12.5),
                         voices::water_ink(scene.night),
                     );
-                    job.wrap.max_width = (r.width() - 192. * sx) * 0.43;
+                    let now_column = history::stats_rect(r);
+                    job.wrap.max_width = now_column.width();
                     job.wrap.max_rows = 1;
                     let text = p.layout_job(job);
-                    let right = r.right() - if r.width() <= 820. { 24. } else { 96. * sx };
+                    let right = now_column.right();
                     let pos = egui::pos2(
                         right - text.size().x,
                         r.top() + 112. * sy + 9. - text.size().y / 2.,
                     );
                     p.galley(pos, text, muted);
                 }
-                if !self.history.viewer_open() {
-                    let response = lake_depth::link(
-                        ui,
-                        surface_link,
-                        tr("回到水面", "Back to the surface"),
-                        rect(96., 132., 1., 1.).min,
-                        muted,
-                        true,
-                    );
+                if let Some(response) = back {
                     if depth.changed && !settings_modal && !self.voice_open {
                         response.request_focus();
                     }
@@ -2346,7 +2370,17 @@ impl eframe::App for App {
                 b.show_chat(&mut composer, english, scene.night, active && !self.reduced);
                 self.fallback.ensure(&ctx, b.chat.draft());
             }
-            ui.set_opacity(opacity);
+            if self.options.deep != scene.deep && active && !self.reduced && !settings_modal {
+                let session = self
+                    .bridge
+                    .as_ref()
+                    .and_then(|b| b.view.as_ref())
+                    .map(|v| v.history.session());
+                self.depth_motion
+                    .depart(ui, foreground_start, window, scene, session, depth);
+            }
+            panel_motion::fade(ui, foreground_start, content);
+            ui.set_clip_rect(initial_clip);
             let r = window;
             if !self.options.qa_controller_receive {
                 egui::Area::new("window-chrome".into())

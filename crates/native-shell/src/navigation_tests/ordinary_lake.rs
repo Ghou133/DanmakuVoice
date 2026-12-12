@@ -338,6 +338,7 @@ fn exercise_lake(check_current_job: bool) {
                 .await
                 .unwrap();
             let resumed = wait_room(&mut app, &ctx, |room| room.history.messages == 130).await;
+            println!("resumed same session");
             assert_eq!(resumed.session, before.session);
             assert_eq!(resumed.history.session_id, before.history.session_id);
             let labels = scene_frame(&mut app, &ctx, vec![]).0;
@@ -369,6 +370,10 @@ fn exercise_lake(check_current_job: bool) {
             let labels = scene_frame(&mut app, &ctx, vec![]).0;
             assert!(labels.iter().any(|s| s == "正在重连"));
             click_settings_control(&mut app, &ctx, "停止接收");
+            println!(
+                "stop requested pending={}",
+                app.bridge.as_ref().unwrap().pending
+            );
             while app.bridge.as_ref().unwrap().room.is_some() {
                 scene_frame(&mut app, &ctx, vec![]);
                 tokio::task::yield_now().await;
@@ -378,6 +383,7 @@ fn exercise_lake(check_current_job: bool) {
                     .await
                     .is_err()
             );
+            println!("previous session closed");
             set_room(&mut db, 88);
             app.bridge.as_mut().unwrap().enter_room(entry(88, false));
             let current = dials.recv().await.unwrap();
@@ -389,8 +395,14 @@ fn exercise_lake(check_current_job: bool) {
             let fresh = wait_room(&mut app, &ctx, |room| room.history.messages == 1).await;
             assert_ne!(fresh.history.session_id, before.history.session_id);
             app.history.accept(delayed);
+            println!("new session, delayed history delivered");
             let labels = loop {
                 let labels = scene_frame(&mut app, &ctx, vec![]).0;
+                assert!(
+                    !(labels.iter().any(|label| label == "本场还没有弹幕")
+                        && labels.iter().any(|label| label.starts_with("1 ·"))),
+                    "an empty archive cannot hold back the first packet"
+                );
                 if labels.iter().any(|label| label == "replacement") {
                     break labels;
                 }

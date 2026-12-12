@@ -238,6 +238,23 @@ fn paint_entry(
     let time_x = (right - clock.size().x).max(x);
     let name = p.layout_no_wrap(row.viewer.to_owned(), FontId::proportional(12.5), meta);
     let desired_time = (x + name.size().x + 10.).min(time_x);
+    let clipped_name = x + name.size().x > desired_time - 4.;
+    let res = if compact
+        && (clipped_name || galley.elided || price_galley.as_ref().is_some_and(|g| g.elided))
+    {
+        res.on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            if clipped_name {
+                ui.strong(row.viewer);
+            }
+            ui.label(row.body);
+            if let Some((label, _)) = &price {
+                ui.label(*label);
+            }
+        })
+    } else {
+        res
+    };
     if desired_time > x {
         p.with_clip_rect(Rect::from_min_max(
             pos2(x, r.top()),

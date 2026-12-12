@@ -12,6 +12,7 @@ pub(crate) fn dock(
     origin: egui::Pos2,
     view: &crate::bridge::View,
     night: bool,
+    max_width: f32,
 ) -> egui::Response {
     use egui::{FontFamily, FontId, Rect, Stroke, vec2};
     let ink = water_ink(night);
@@ -29,9 +30,6 @@ pub(crate) fn dock(
             ink
         },
     );
-    job.wrap.max_width = 190.;
-    job.wrap.max_rows = 1;
-    let title = ui.painter().layout_job(job);
     let service = ui.painter().layout_no_wrap(
         view.voices
             .current_service(view.english)
@@ -40,6 +38,9 @@ pub(crate) fn dock(
         FontId::new(15., FontFamily::Name(crate::fonts::ITALIC.into())),
         ink,
     );
+    job.wrap.max_width = (max_width - 68. - service.size().x).clamp(24., 190.);
+    job.wrap.max_rows = 1;
+    let title = ui.painter().layout_job(job);
     let width = (title.size().x + service.size().x + 68.).max(145.);
     let rect = Rect::from_min_size(origin, vec2(width, 32.));
     let switch = ui.interact(rect, ui.id().with("voice-switch"), egui::Sense::click());

@@ -1,7 +1,9 @@
 //! An event-loop independent, deterministic lake scene. No network, files, UI polling,
 //! or primary/business state. All geometry is in logical pixels, including the titlebar.
+mod depth;
 pub mod emotes;
 mod glass;
+pub use depth::paint_depth;
 mod motion;
 pub use glass::{GlassBackdrop, Panel, panel_rect};
 mod history;
@@ -239,7 +241,7 @@ pub fn paint_setup(painter: &Painter, window: Rect, scene: Scene, drawer: f32) -
         ..scene
     };
     if window.is_finite() && window.is_positive() {
-        let mut mesh = scenery_with_reflection(window, layout, scene, layout.orb.center().x);
+        let mut mesh = scenery_with_reflection(window, layout, scene, layout.orb.center().x, 0.);
         append_orb(&mut mesh, layout, scene);
         painter.with_clip_rect(window).add(Shape::mesh(mesh));
     }
@@ -255,17 +257,26 @@ fn build(r: Rect, l: Layout, s: Scene) -> Mesh {
 }
 
 fn build_scenery(r: Rect, l: Layout, s: Scene) -> Mesh {
-    scenery_with_reflection(r, l, s, r.left() + 790. * r.width() / 1040.)
+    scenery_with_reflection(
+        r,
+        l,
+        s,
+        r.left() + 790. * r.width() / 1040.,
+        if s.deep { 1. } else { 0. },
+    )
 }
 
-fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> Mesh {
+fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32, depth: f32) -> Mesh {
     let mut m = Mesh::default();
     m.vertices.reserve(if s.deep { 512 } else { 8192 });
     m.indices.reserve(if s.deep { 768 } else { 30_000 });
     let w = r.width();
     let sx = w / 1040.;
     let sy = r.height() / 740.;
-    let p = |x, y| r.min + vec2(x * sx, y * sy);
+    let lift = 380. * sy * depth;
+    let p = |x, y| r.min + vec2(x * sx, y * sy - lift);
+    let sky = |x, y| r.min + vec2(x * sx, y * sy - lift * 0.74);
+    let surface = 1. - depth::ramp(depth, 0.04, 0.86);
     let h = l.horizon_y;
     let night = s.night;
     let deep = s.deep;
@@ -280,6 +291,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         Rect::from_min_max(r.min, pos2(r.right(), h)),
         if night { SKY_N } else { SKY_D },
     );
+    let sky_start = m.vertices.len();
     if !deep && night {
         let twinkle = 1. - 0.4 * ping(phase(t, 6.));
         for (x, y, a, z) in [
@@ -294,7 +306,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         ] {
             radial(
                 &mut m,
-                p(1040. * x, 430. * y),
+                sky(1040. * x, 430. * y),
                 Vec2::splat(z),
                 &[
                     (0., rgb(0xffffff, a * twinkle)),
@@ -303,7 +315,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
                 ],
             );
         }
-        motion::shooting_star(&mut m, p(180., 70.), t);
+        motion::shooting_star(&mut m, sky(180., 70.), t);
     }
     if !deep && !night {
         for (x, y, ww, hh, dt, a) in [
@@ -316,7 +328,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
             } else {
                 -80. + 240. * phase(t + dt, 140.)
             };
-            let center = p(x + ww / 2., y) + vec2(dx, hh / 2.);
+            let center = sky(x + ww / 2., y) + vec2(dx, hh / 2.);
             radial(
                 &mut m,
                 center,
@@ -333,7 +345,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
             (-50., 196., 11., 5., 38., 95., 0.15),
         ] {
             // The inline SVG's bottom sits on the 15dp line baseline.
-            let center = p(0., y) + vec2(x + 1180. * phase(t + dt, dur) + ww / 2., 15. - hh / 2.);
+            let center = sky(0., y) + vec2(x + 1180. * phase(t + dt, dur) + ww / 2., 15. - hh / 2.);
             let flap = 1. - 0.65 * ping(phase(t + flap_delay, 1.3));
             // SVG viewBox 0 0 18 8, xMidYMid meet, scaleY about the SVG center.
             let scale = f32::min(ww / 18., hh / 8.);
@@ -384,6 +396,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         }
     };
     mist(&mut m, -60., 430., 520., 0.);
+    depth::attenuate(&mut m, sky_start, surface);
     ridge(
         &mut m,
         r,
@@ -408,6 +421,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
             rgb(0x686ca2, 0.70)
         },
     );
+    let mist_start = m.vertices.len();
     if !night && !deep {
         let top = p(0., 420.).y;
         band(
@@ -430,7 +444,8 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         );
     }
     mist(&mut m, 520., 444., 600., 20.);
-    let water_y = if deep { h } else { p(0., 477.).y };
+    depth::attenuate(&mut m, mist_start, surface);
+    let water_y = if deep { h } else { p(0., 477.).y - sy * depth };
     band(
         &mut m,
         r.left(),
@@ -463,7 +478,8 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         pos2(center, h + 1.),
         [horizon_col, CLEAR, CLEAR, horizon_col],
     );
-    if deep {
+    if depth > 0. {
+        let light = depth::ramp(depth, 0.20, 0.93);
         for (x, end, width, a) in [
             (0.73, 0.65, 70., 0.10),
             (0.79, 0.66, 120., 0.07),
@@ -478,7 +494,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
                 top,
                 bot,
                 bot - hw,
-                [CLEAR, rgb(path, a), CLEAR, CLEAR],
+                [CLEAR, rgb(path, a * light), CLEAR, CLEAR],
             );
             strip(
                 &mut m,
@@ -486,11 +502,14 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
                 top + hw,
                 bot + hw,
                 bot,
-                [rgb(path, a), CLEAR, CLEAR, CLEAR],
+                [rgb(path, a * light), CLEAR, CLEAR, CLEAR],
             );
         }
+    }
+    if deep || surface <= 0. {
         return m;
     }
+    let reflection_start = m.vertices.len();
     let wrapped = if night && s.wrapped { 0.6 } else { 1. };
     let path_alpha = if night { 0.55 } else { 0.75 };
     motion::reflection_shimmer(
@@ -535,6 +554,7 @@ fn scenery_with_reflection(r: Rect, l: Layout, s: Scene, reflection_x: f32) -> M
         band(&mut m, x - 1., x + 1., bars_y - hh, bars_y, CLEAR, color);
         band(&mut m, x - 1., x + 1., bars_y, bars_y + hh, color, CLEAR);
     }
+    depth::attenuate(&mut m, reflection_start, surface);
     m
 }
 

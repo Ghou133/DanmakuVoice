@@ -261,6 +261,7 @@ pub struct HistoryPane {
     pub(super) motion: crate::panel_motion::Motion,
     pub(super) exit: crate::panel_motion::Exit,
     return_focus: Option<u64>,
+    focused_row: Option<egui::Id>,
     error: Option<String>,
 }
 
@@ -278,6 +279,14 @@ impl HistoryPane {
 
     pub fn at_top(&self) -> bool {
         self.scroll_y <= 1.
+    }
+
+    pub(super) fn top_row_focus(&self, id: egui::Id) -> bool {
+        self.at_top() && self.focused_row == Some(id)
+    }
+
+    pub(super) fn viewer_loaded(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|card| card.page.is_some())
     }
 
     pub(super) fn dismiss(&mut self) {
@@ -332,6 +341,11 @@ impl HistoryPane {
             if let Some(card) = &mut self.viewer {
                 card.page = None;
             }
+        }
+        // When a room changes while submerged, its empty page may beat the
+        // first packet. There is no scroll anchor to protect until row 1.
+        if self.anchor == 0 && head.total > 0 && self.viewer.is_none() {
+            self.reopen_archive(head);
         }
     }
     fn page_upper(&self, index: usize) -> u64 {
@@ -409,6 +423,8 @@ impl HistoryPane {
             return false;
         };
         self.observe(head);
+        // A lake peek can name a message newer than the last visit to the archive.
+        self.reopen_archive(head);
         self.select_viewer(key, item.sequence);
         if let Some(card) = &mut self.viewer {
             card.identity = Some((item.event.user_id, item.event.user_name.clone()));
@@ -765,6 +781,7 @@ impl HistoryPane {
                     })
             })
         });
+        self.focused_row = None;
         let mut missing = None;
         let mut viewer = None;
         if self.anchor == 0 {
@@ -777,6 +794,14 @@ impl HistoryPane {
         } else {
             // Fixed-height compact summaries; hover shows full text, click opens the viewer.
             let row_height = COMPACT_ROW_HEIGHT;
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.floating = true;
+            scroll.bar_width = 8.;
+            scroll.floating_width = 2.;
+            scroll.floating_allocated_width = 10.;
+            scroll.active_handle_opacity = 0.28;
+            scroll.dormant_handle_opacity = 0.09;
+            scroll.active_background_opacity = 0.;
             ui.spacing_mut().item_spacing.y = 6.;
             let rows_height = self.anchor as f32 * (row_height + 6.) - 6.;
             let leading = (ui.available_height() - 122. - rows_height).max(0.);
@@ -848,16 +873,10 @@ impl HistoryPane {
                             if restore == Some(item.sequence) {
                                 response.request_focus();
                             }
-                            if response
-                                .on_hover_ui(|ui| {
-                                    ui.set_max_width(ui.spacing().tooltip_width);
-                                    ui.label(body.as_ref());
-                                    if let Some(price) = &price {
-                                        ui.label(price);
-                                    }
-                                })
-                                .clicked()
-                            {
+                            if response.has_focus() || restore == Some(item.sequence) {
+                                self.focused_row = Some(response.id);
+                            }
+                            if response.clicked() {
                                 viewer = viewer_key(item).map(|key| (key, item.sequence));
                             }
                         } else {
@@ -1259,6 +1278,27 @@ mod tests {
         p.accept(response(r, seq, total, None));
         assert!(p.error.is_none());
     }
+    #[test]
+    fn live_peek_refreshes_the_archive_without_displacing_the_viewer_read() {
+        let mut pane = HistoryPane::default();
+        pane.observe(&head("open", 2));
+        feed(&mut pane, 2, 2);
+        assert!(pane.open_peek(&head("open", 7), &item(7, 2)));
+        assert_eq!(pane.anchor, 7);
+        assert!(pane.pages.is_empty() && !pane.viewer_loaded());
+        let card = pane.fetch(Key::Viewer("uid:2".into())).unwrap();
+        assert!(pane.fetch(Key::Feed(7)).is_none());
+        pane.accept(response(card, vec![item(7, 2)], 7, Some(1)));
+        assert!(pane.viewer_loaded());
+        feed(&mut pane, 7, 7);
+        assert!(pane.viewer_loaded());
+        pane.dismiss();
+        assert_eq!(pane.pages[0].1.items[0].sequence, 7);
+        assert_eq!(pane.return_focus, Some(7));
+        pane.observe(&head("next", 0));
+        assert!(pane.pages.is_empty() && pane.return_focus.is_none());
+    }
+
     #[test]
     fn viewer_card_keeps_gift_and_membership_descriptions_with_empty_chat_bodies() {
         let h = head("viewer-card-fixture", 2);
@@ -2083,6 +2123,40 @@ mod tests {
         assert!(duplicate.is_none());
         assert!(pane.pending.is_some());
         assert_eq!(pane.return_focus, None);
+    }
+
+    #[test]
+    fn first_packet_replaces_the_empty_page_in_either_reply_order() {
+        for early in [true, false] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, true).unwrap();
+            let mut pane = HistoryPane::default();
+            let draw = |pane: &mut HistoryPane, total| {
+                viewer_frame(&ctx, pane, &head("new", total), [780., 580.], false, true)
+            };
+            let empty = draw(&mut pane, 0).1.unwrap();
+            assert_eq!(empty.key, Key::Feed(0));
+            if early {
+                pane.accept(response(empty.clone(), vec![], 0, None));
+            }
+            let (labels, request) = draw(&mut pane, 1);
+            let current = request.unwrap();
+            assert_eq!(current.key, Key::Feed(1));
+            assert!(
+                !labels
+                    .iter()
+                    .any(|s| s == "本场还没有弹幕" || s.starts_with("1 ·"))
+            );
+            if !early {
+                pane.accept(response(empty, vec![], 0, None));
+            }
+            pane.accept(response(current, vec![item(1, 7)], 1, None));
+            let labels = draw(&mut pane, 1).0;
+            assert!(labels.iter().any(|s| s == "fixture only"), "{labels:?}");
+            assert_eq!(pane.anchor, 1);
+            draw(&mut pane, 2);
+            assert_eq!(pane.anchor, 1);
+        }
     }
 
     #[test]

@@ -1,37 +1,127 @@
-//! The legacy lake changes its horizon immediately and animates the arriving layer.
+//! One camera for the lake and its archive. Navigation can reverse while the
+//! waterline is in flight. Cached paint is never a second interactive surface.
 use eframe::egui;
 
 #[derive(Default)]
 pub(super) struct Motion {
     previous: Option<bool>,
-    start: Option<f64>,
+    start: Option<(f64, f32)>,
+    exit: Option<Exit>,
 }
 
+struct Exit {
+    paint: super::panel_motion::Exit,
+    window: egui::Rect,
+    dpi: f32,
+    session: Option<String>,
+    deep: bool,
+    night: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Pose {
     pub changed: bool,
-    pub scenery: f32,
-    pub content: f32,
-    pub offset: f32,
+    pub moving: bool,
+    pub position: f32,
+}
+
+impl Pose {
+    pub fn layer(self, deep: bool, window: egui::Rect) -> (egui::Rect, f32) {
+        let t = if deep {
+            (self.position - 0.36) / 0.56
+        } else {
+            1. - (self.position - 0.025) / 0.46
+        }
+        .clamp(0., 1.);
+        let shift = if deep {
+            1. - self.position
+        } else {
+            -self.position
+        };
+        (
+            window.translate(egui::vec2(0., 380. * window.height() / 740. * shift)),
+            t * t * (3. - 2. * t),
+        )
+    }
 }
 
 impl Motion {
+    fn sample(&self, now: f64) -> (f32, bool) {
+        let target = if self.previous == Some(true) { 1. } else { 0. };
+        let Some((start, from)) = self.start else {
+            return (target, false);
+        };
+        let distance = target - from;
+        let span = 0.56 * distance.abs().sqrt();
+        if span < 0.01 || now - start >= f64::from(span) {
+            return (target, false);
+        }
+        let t = ((now - start) as f32 / span).clamp(0., 1.);
+        let travel = super::drawer_motion::ease(t, (0.31, 0.), (0.24, 1.));
+        ((from + distance * travel).clamp(0., 1.), true)
+    }
+
     pub fn frame(&mut self, deep: bool, now: f64, reduced: bool) -> Pose {
-        let changed = self.previous.replace(deep).is_some_and(|old| old != deep);
-        if changed {
-            self.start = Some(now);
-        }
-        if reduced || self.start.is_some_and(|at| now - at >= 0.5) {
+        let changed = self.previous.is_some_and(|was| was != deep);
+        if reduced {
             self.start = None;
+        } else if changed {
+            self.start = Some((now, self.sample(now).0));
         }
-        let age = self.start.map_or(0.5, |at| now - at);
-        let phase = |duration: f64| (age / duration).clamp(0., 1.) as f32;
-        let content = super::drawer_motion::ease(phase(0.46), (0.2, 0.8), (0.2, 1.));
+        self.previous = Some(deep);
+        let (position, moving) = self.sample(now);
+        if !moving {
+            self.start = None;
+            self.exit = None;
+        }
         Pose {
             changed,
-            scenery: 0.55 + 0.45 * super::drawer_motion::ease(phase(0.5), (0.25, 0.1), (0.25, 1.)),
-            content,
-            offset: (1. - content) * if deep { 28. } else { -22. },
+            moving,
+            position,
         }
+    }
+
+    pub fn depart(
+        &mut self,
+        ui: &egui::Ui,
+        first: usize,
+        window: egui::Rect,
+        scene: danmaku_native_scene::Scene,
+        session: Option<&str>,
+        pose: Pose,
+    ) {
+        let (rect, alpha) = pose.layer(scene.deep, window);
+        self.exit = (alpha > 0.).then(|| Exit {
+            paint: super::panel_motion::Exit::capture(ui, first, rect.min),
+            window,
+            dpi: ui.painter().pixels_per_point(),
+            session: session.map(str::to_owned),
+            deep: scene.deep,
+            night: scene.night,
+        });
+    }
+
+    pub fn paint_exit(
+        &mut self,
+        ui: &egui::Ui,
+        window: egui::Rect,
+        scene: danmaku_native_scene::Scene,
+        session: Option<&str>,
+        pose: Pose,
+    ) {
+        let Some(exit) = &self.exit else { return };
+        let (rect, alpha) = pose.layer(exit.deep, window);
+        if alpha <= 0.
+            || exit.deep == scene.deep
+            || exit.night != scene.night
+            || exit.window != window
+            || exit.dpi != ui.painter().pixels_per_point()
+            || exit.session.as_deref() != session
+        {
+            self.exit = None;
+            return;
+        }
+        exit.paint.paint(ui.painter(), rect.min, alpha);
     }
 }
 
@@ -57,6 +147,72 @@ pub(super) fn wheel(input: &egui::InputState) -> f32 {
             _ => None,
         })
         .sum()
+}
+
+pub(super) fn archive_header(
+    ui: &egui::Ui,
+    id: egui::Id,
+    window: egui::Rect,
+    english: bool,
+    night: bool,
+    enabled: bool,
+) -> Option<egui::Response> {
+    use egui::{Align2, Color32, FontId, Rect, Stroke, vec2};
+    let ink = if night {
+        Color32::from_rgb(231, 227, 249)
+    } else {
+        Color32::from_rgb(54, 41, 68)
+    };
+    let label = if english {
+        "Back to the surface"
+    } else {
+        "回到水面"
+    };
+    let title = if english {
+        "Under the surface"
+    } else {
+        "湖底"
+    };
+    let p = ui.painter();
+    let text = p.layout_no_wrap(label.to_owned(), FontId::proportional(14.), ink);
+    let sx = window.width() / 1040.;
+    let center = window.min + vec2(96. * sx, 124. * window.height() / 740.);
+    let bounds = Rect::from_min_size(center - vec2(8., 17.), vec2(text.size().x + 42., 34.));
+    p.text(
+        bounds.right_center() + vec2(28. * sx, -1.),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(24., egui::FontFamily::Name(crate::fonts::DISPLAY.into())),
+        ink,
+    );
+    if !enabled {
+        return None;
+    }
+    let response = ui.interact(bounds, id, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let active = response.hovered() || response.has_focus();
+    if active {
+        p.rect_filled(bounds, 17., ink.gamma_multiply(0.08));
+    }
+    if response.has_focus() {
+        p.rect_stroke(
+            bounds,
+            17.,
+            Stroke::new(1., ink.gamma_multiply(0.6)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let c = center + vec2(9., if active { -1. } else { 0. });
+    p.add(egui::Shape::line(
+        vec![c + vec2(-5., 2.), c - vec2(0., 3.), c + vec2(5., 2.)],
+        Stroke::new(1.5, ink),
+    ));
+    let mut painter = p.clone();
+    if !active {
+        painter.multiply_opacity(0.82);
+    }
+    painter.galley(center + vec2(23., -text.size().y / 2.), text, ink);
+    Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
 }
 
 pub(super) fn link(
@@ -91,20 +247,51 @@ pub(super) fn link(
 mod tests {
     use super::*;
     #[test]
-    fn reversal_restarts_the_arriving_layer_and_reduced_motion_settles_it() {
+    fn reversal_follows_the_same_waterline_and_foreground_in_both_directions() {
         let mut motion = Motion::default();
-        assert_eq!(motion.frame(false, 0., false).content, 1.);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1040., 740.));
+        let initial = motion.frame(false, 0., false);
+        assert_eq!(initial.layer(false, window), (window, 1.));
+        assert!(!initial.moving && !initial.changed);
         let dive = motion.frame(true, 1., false);
-        assert!(dive.changed);
-        assert_eq!((dive.offset, dive.content, dive.scenery), (28., 0., 0.55));
-        assert!((0. ..28.).contains(&motion.frame(true, 1.12, false).offset));
-        let reverse = motion.frame(false, 1.12, false);
-        assert_eq!((reverse.offset, reverse.content), (-22., 0.));
-        assert_eq!(motion.frame(false, 1.63, false).scenery, 1.);
+        assert!(dive.changed && dive.moving);
+        assert_eq!(dive.position, 0.);
+        let partial = motion.frame(true, 1.14, false);
+        assert!((0.01..0.96).contains(&partial.position));
+        let reverse = motion.frame(false, 1.14, false);
+        assert_eq!(reverse.position, partial.position);
+        assert!(reverse.moving && reverse.changed);
+        assert!(motion.frame(false, 1.23, false).position < partial.position);
+        let up = motion.frame(false, 1.74, false);
+        assert_eq!(up.layer(false, window), (window, 1.));
+        assert!(!up.moving);
         let reduced = motion.frame(true, 2., true);
-        assert_eq!(
-            (reduced.offset, reduced.content, reduced.scenery),
-            (0., 1., 1.)
-        );
+        assert_eq!(reduced.layer(true, window), (window, 1.));
+        assert!(!reduced.moving);
+        motion.frame(false, 3., false);
+        let back = motion.frame(false, 3.21, false);
+        let again = motion.frame(true, 3.21, false);
+        assert_eq!(back.position, again.position);
+        assert_eq!(motion.frame(true, 3.98, false).position, 1.);
+    }
+
+    #[test]
+    fn archive_and_surface_stay_attached_to_water_without_overlapping_text() {
+        for size in [egui::vec2(780., 580.), egui::vec2(1040., 740.)] {
+            let window = egui::Rect::from_min_size(egui::pos2(14., 28.), size);
+            for i in 0..=100 {
+                let position = i as f32 / 100.;
+                let pose = Pose {
+                    changed: false,
+                    moving: true,
+                    position,
+                };
+                let (sky, a) = pose.layer(false, window);
+                let (water, b) = pose.layer(true, window);
+                let y = |r: egui::Rect, at: f32| r.top() + at * r.height() / 740.;
+                assert!((y(sky, 476.) - y(water, 96.)).abs() < 0.001);
+                assert!(a.min(b) < 0.08);
+            }
+        }
     }
 }
