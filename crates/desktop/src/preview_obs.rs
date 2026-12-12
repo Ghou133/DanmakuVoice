@@ -7,7 +7,8 @@ pub(super) fn count_overlay_tick() {
     FEED_WAKE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 use crate::OfflinePreview;
-pub use danmakuvoice_engine::obs::ObsSettings;
+use danmakuvoice_engine::obs::OverlayWindow;
+pub use danmakuvoice_engine::obs::{NATIVE_OVERLAY_EDGE, NATIVE_OVERLAY_TITLE, ObsSettings};
 pub use danmakuvoice_engine::obs::{
     OBS_MAX_BITRATE_KBPS, OBS_MIN_BITRATE_KBPS, ObsBitrate, ObsProbe,
 };
@@ -38,6 +39,26 @@ impl NativeOverlaySource {
         }
     }
 
+    /// Called by the owning renderer only after the real surface is shown.
+    pub fn window_ready(&self, class: &str) {
+        if let (Some(hub), Some(window)) = (self.hub.upgrade(), OverlayWindow::for_class(class)) {
+            hub.window_ready(window);
+        }
+    }
+
+    /// Explicit one-click placement. The browser server is never started here.
+    pub fn add_window_to_obs(&self) -> Option<OverlayAction> {
+        if !self.web_controls {
+            return None;
+        }
+        let hub = self.hub.upgrade()?;
+        hub.set_native_active(true);
+        Some(OverlayAction::AddWindow(WindowTicket {
+            hub: self.hub.clone(),
+            ready: hub.capture_receiver()?,
+        }))
+    }
+
     /// Artwork, history and reading progress are a single atomic observation.
     pub fn frame(&self) -> Option<(OverlaySettings, Value)> {
         self.shared_frame()
@@ -53,11 +74,23 @@ impl NativeOverlaySource {
     }
 }
 
+pub struct WindowTicket {
+    hub: std::sync::Weak<crate::overlay::OverlayHub>,
+    pub(super) ready: tokio::sync::watch::Receiver<Option<OverlayWindow>>,
+}
+
+impl WindowTicket {
+    pub(super) fn belongs_to(&self, hub: &std::sync::Arc<crate::overlay::OverlayHub>) -> bool {
+        self.hub.ptr_eq(&std::sync::Arc::downgrade(hub)) && self.ready.has_changed().is_ok()
+    }
+}
+
 pub enum OverlayAction {
     Save(OverlaySettings),
     Title(String),
     ResetToken,
     Sample(bool),
+    AddWindow(WindowTicket),
     Add,
     Sync,
 }
@@ -164,6 +197,13 @@ impl OfflinePreview {
                 "overlay.test",
                 json!({"kind":if paid {"super_chat"} else {"danmaku"}}),
             ),
+            OverlayAction::AddWindow(ticket) => {
+                drop(serial);
+                let found = self.app.add_capture_to_obs(revision, ticket).await?;
+                let mut snapshot = self.app.snapshot()?;
+                snapshot["result"] = found;
+                return Ok(snapshot);
+            }
             OverlayAction::Add | OverlayAction::Sync => {
                 let mut revision = revision;
                 if matches!(action, OverlayAction::Add) {
@@ -305,6 +345,7 @@ mod tests {
         let offline = OfflinePreview::open().unwrap();
         let local = offline.native_overlay_source().unwrap();
         assert!(!local.web_controls_available());
+        assert!(local.add_window_to_obs().is_none());
         assert!(!local.is_open());
         assert!(offline.start_native_overlay().await.is_none());
         local.set_open(true);

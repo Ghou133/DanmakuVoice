@@ -5,7 +5,7 @@
 //! attempts) from reading chat through the loopback port. The overlay is a
 //! display copy: it never changes rules, the playback queue or credentials.
 
-use danmakuvoice_engine::storage::OverlaySettings;
+use danmakuvoice_engine::{obs::OverlayWindow, storage::OverlaySettings};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -112,7 +112,9 @@ struct HubState {
     token_generation: u64,
     config: Value,
     // An explicit, process-local choice, never a saved account preference.
-    native_active: bool,
+    // Each opening owns one channel. Closing drops the only sender and
+    // invalidates outstanding OBS work, even across an immediate reopen.
+    native_window: Option<tokio::sync::watch::Sender<Option<OverlayWindow>>>,
     native_artwork: OverlaySettings,
     // Shared by all animation frames until the next actual replay mutation.
     native_replay: Option<Arc<Value>>,
@@ -175,7 +177,7 @@ impl OverlayHub {
 
     fn invalidate_output(&self, state: &mut HubState) {
         state.native_replay = None;
-        if state.native_active {
+        if state.native_window.is_some() {
             // Only signal a task. No window callbacks under the hub lock.
             let _ = self.output_changed.send(());
         }
@@ -207,23 +209,39 @@ impl OverlayHub {
     }
 
     pub(crate) fn native_active(&self) -> bool {
-        self.lock().native_active
+        self.lock().native_window.is_some()
     }
 
     pub(crate) fn set_native_active(&self, enabled: bool) {
         let mut state = self.lock();
-        if state.native_active != enabled {
-            state.native_active = enabled;
+        if state.native_window.is_some() != enabled {
+            state.native_window = enabled.then(|| tokio::sync::watch::channel(None).0);
             self.invalidate_output(&mut state);
             self.refresh_feed();
         }
     }
 
+    pub(crate) fn window_ready(&self, window: OverlayWindow) {
+        if let Some(ready) = &self.lock().native_window {
+            ready.send_if_modified(|value| {
+                if value.is_some() {
+                    return false;
+                }
+                *value = Some(window);
+                true
+            });
+        }
+    }
+
+    pub(crate) fn capture_receiver(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<OverlayWindow>>> {
+        Some(self.lock().native_window.as_ref()?.subscribe())
+    }
+
     pub(crate) fn native_frame(&self) -> Option<(OverlaySettings, Arc<Value>)> {
         let mut state = self.lock();
-        if !state.native_active {
-            return None;
-        }
+        state.native_window.as_ref()?;
         let replay = match &state.native_replay {
             Some(replay) => replay.clone(),
             None => {

@@ -987,6 +987,77 @@ impl Application {
             .await
     }
 
+    /// An explicit placement uses the saved local OBS connection, independent
+    /// of the browser listener, overlay token or stream controls.
+    pub(super) async fn add_capture_to_obs(
+        &self,
+        revision: u64,
+        mut ticket: super::preview_obs::WindowTicket,
+    ) -> Result<Value, String> {
+        let gate = self.lock()?.obs_activity.source_gate.clone();
+        let _gate = gate.lock().await;
+        let (request, (settings, password)) = {
+            let mut state = self.lock()?;
+            if !state.saved_account_qr
+                || !state.isolated_preview
+                || !state.network_disabled
+                || state.config_revision != revision
+                || state.config_snapshot.is_none()
+                || state.shutdown.is_cancelled()
+            {
+                return Err(OBS_ACTIVITY_CANCELLED.into());
+            }
+            if !ticket.belongs_to(&state.overlay_hub) {
+                return Err(ObsError::CaptureClosed.to_string());
+            }
+            if !state.obs_settings.is_local() {
+                return Err(ObsError::OverlayRemote.to_string());
+            }
+            let (mut request, link) = Self::begin_obs_probe_in(&mut state)?;
+            request.native_revision = Some(revision);
+            (request, link)
+        };
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            ticket.ready.wait_for(Option::is_some).await.ok()?.clone()
+        });
+        let target = tokio::select! {
+            biased;
+            _ = request.cancel.cancelled() => return Err(OBS_ACTIVITY_CANCELLED.into()),
+            target = ready => target.ok().flatten().ok_or_else(||ObsError::CaptureClosed.to_string())?,
+        };
+        let current = || {
+            self.lock().is_ok_and(|state| {
+                !request.cancel.is_cancelled()
+                    && !state.shutdown.is_cancelled()
+                    && state.obs_activity.epoch == request.epoch
+                    && state.obs_activity.probe_request == request.number
+                    && state.config_snapshot.is_some()
+                    && state.config_revision == revision
+                    && ticket.belongs_to(&state.overlay_hub)
+            })
+        };
+        if !current() {
+            return Err(OBS_ACTIVITY_CANCELLED.into());
+        }
+        let mut closing = ticket.ready.clone();
+        let result = tokio::select! {
+            biased;
+            _ = request.cancel.cancelled() => return Err(OBS_ACTIVITY_CANCELLED.into()),
+            _ = closing.changed() => return Err(ObsError::CaptureClosed.to_string()),
+            result = tokio::time::timeout(OBS_OVERLAY_LIMIT, obs::add_window_source(
+                &settings, password.as_deref().map(|p|p.as_str()), &target,current,
+            )) => result.unwrap_or(Err(ObsError::Timeout)),
+        };
+        self.record_probe_for(&request, result.as_ref().map(|r| &r.probe))?;
+        if !current() {
+            return Err(OBS_ACTIVITY_CANCELLED.into());
+        }
+        result
+            .and_then(|found| found.overlay)
+            .map(|found| json!(found))
+            .map_err(display)
+    }
+
     pub(super) async fn put_obs_overlay_mode(
         &self,
         update_only: bool,
@@ -2439,6 +2510,89 @@ mod tests {
         )
         .unwrap();
         assert_eq!(app.snapshot().unwrap()["obs"]["status"]["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn capture_is_bound_to_the_open_window_and_the_current_profile() {
+        use crate::{OfflinePreview, preview_obs::ObsSettingsEdit};
+        let root = tempfile::tempdir().unwrap();
+        let profile = Arc::new(OfflinePreview::open_account_profile(Some(root.path())).unwrap());
+        let fixture = obs_fixture(None, true).await;
+        let revision = profile.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let saved = profile
+            .edit_obs_settings(ObsSettingsEdit {
+                revision,
+                settings: ObsSettings {
+                    port: fixture.port,
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        let rev = saved["config_revision"].as_u64().unwrap();
+        let surface = profile.native_overlay_source().unwrap();
+        let old = surface.add_window_to_obs().unwrap();
+        assert!(surface.is_open());
+        surface.window_ready("TestWindow");
+        surface.set_open(false);
+        surface.set_open(true);
+        assert!(
+            profile
+                .overlay_action(rev, old)
+                .await
+                .unwrap_err()
+                .contains("DV-OB21")
+        );
+        let other = tempfile::tempdir().unwrap();
+        let second = OfflinePreview::open_account_profile(Some(other.path())).unwrap();
+        let foreign = second
+            .native_overlay_source()
+            .unwrap()
+            .add_window_to_obs()
+            .unwrap();
+        assert!(
+            profile
+                .overlay_action(rev, foreign)
+                .await
+                .unwrap_err()
+                .contains("DV-OB21")
+        );
+        let action = surface.add_window_to_obs().unwrap();
+        let pending = tokio::spawn({
+            let profile = profile.clone();
+            async move { profile.overlay_action(rev, action).await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(65), fixture.first_version.notified())
+                .await
+                .is_err()
+        );
+        assert!(fixture.requests.lock().unwrap().is_empty());
+        surface.window_ready("TestWindow");
+        tokio::time::timeout(Duration::from_secs(3), fixture.first_version.notified())
+            .await
+            .unwrap();
+        surface.set_open(false);
+        surface.set_open(true);
+        surface.window_ready("TestWindow");
+        let result = tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.unwrap_err().contains("DV-OB21"));
+        fixture.release_version.notify_one();
+        assert!(
+            fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(op, _)| op == "GetVersion")
+        );
+        assert!(!profile.app.lock().unwrap().overlay_settings.enabled);
+        assert!(profile.app.lock().unwrap().overlay_server.is_none());
     }
 
     #[tokio::test]
