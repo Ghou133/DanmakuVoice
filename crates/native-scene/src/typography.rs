@@ -35,23 +35,38 @@ pub fn format_caption(text: &str, window_width: f32) -> CaptionFormat {
             55
         }
     };
-    for (start, word) in text.split_word_bound_indices() {
-        if word.chars().all(char::is_whitespace)
-            && let Some((end, width)) = groups.last_mut()
+    // Never introduce a break before Chinese closing punctuation, after
+    // an opening quote, or on either side of a name separator. Keep byte
+    // offsets in the source so inline emotes and the PCM cursor still agree.
+    let mut after_open = false;
+    let mut joined = false;
+    let mut add = |start: usize, part: &str, width: usize, spaces: bool| {
+        total += width;
+        let end = start + part.len();
+        let closes = part.starts_with([
+            '，', '。', '、', '！', '？', '：', '；', '”', '’', '）', '》', '〉', '】', '」', '』',
+            '〕', '·',
+        ]);
+        if (spaces || closes || after_open)
+            && let Some(group) = groups.last_mut()
         {
-            let n = word.graphemes(true).map(weight).sum::<usize>();
-            *end = start + word.len();
-            *width += n;
-            total += n;
-        } else if !CJK.is_match(word) && word.chars().any(word_character) {
-            let n = word.graphemes(true).map(weight).sum();
-            groups.push((start + word.len(), n));
-            total += n;
+            group.0 = end;
+            group.1 += width;
+            joined |= !spaces;
+        } else {
+            groups.push((end, width));
+        }
+        if !spaces {
+            after_open = part.ends_with(['“', '‘', '（', '《', '〈', '【', '「', '『', '〔', '·']);
+        }
+    };
+    for (start, word) in text.split_word_bound_indices() {
+        let spaces = start > 0 && word.chars().all(char::is_whitespace);
+        if spaces || !CJK.is_match(word) && word.chars().any(word_character) {
+            add(start, word, word.graphemes(true).map(weight).sum(), spaces);
         } else {
             for (index, g) in word.grapheme_indices(true) {
-                let n = weight(g);
-                groups.push((start + index + g.len(), n));
-                total += n;
+                add(start + index, g, weight(g), false);
             }
         }
     }
@@ -62,29 +77,29 @@ pub fn format_caption(text: &str, window_width: f32) -> CaptionFormat {
     } else {
         3
     };
-    let target = total.div_ceil(lines * 100).max(1) * 100;
+    let mut remaining = total;
+    let mut target = total.div_ceil(lines * 100).max(1) * 100;
     let mut rendered = String::with_capacity(text.len() + 2);
     let mut line = 1;
     let mut len = 0usize;
     let mut start = 0;
-    for (index, &(end, n)) in groups.iter().enumerate() {
+    for (end, n) in groups {
         if line < lines
             && len > 0
             && len + n > target
             && (len + n).abs_diff(target) > len.abs_diff(target)
         {
             rendered.push('\n');
+            remaining -= len;
+            if joined {
+                target = remaining.div_ceil(lines - line);
+            }
             len = 0;
             line += 1;
         }
         rendered.push_str(&text[start..end]);
         start = end;
         len += n;
-        if index + 1 < groups.len() && line < lines && len >= target {
-            rendered.push('\n');
-            len = 0;
-            line += 1;
-        }
     }
     let scale = if window_width <= 780. {
         window_width / 1040.
@@ -193,6 +208,37 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn chinese_breaks_keep_quotes_and_stops_with_their_words() {
+        for text in [
+            "春江潮水连海平，海上明月共潮生 · 12",
+            "北辰问：“今晚有人吗？”",
+            "云上有一轮（很亮的）月亮",
+            "小兔子带来《月光曲》！",
+            "春江潮水连海平，海上明月共潮生",
+            "第一条👨‍👩‍👧‍👦弹幕，第二条　弹幕。",
+        ] {
+            for w in [780., 1040.] {
+                let caption = format_caption(text, w);
+                assert_eq!(caption.text.replace('\n', ""), text);
+                let lines: Vec<_> = caption.text.lines().collect();
+                assert!((2..=3).contains(&lines.len()));
+                for line in lines {
+                    let line = line.trim();
+                    assert!(!line.is_empty());
+                    assert!(
+                        !line.starts_with([
+                            '，', '、', '。', '：', '！', '？', '）', '》', '”', '·'
+                        ]),
+                        "{:?}",
+                        caption.text
+                    );
+                    assert!(!line.ends_with(['（', '《', '“']), "{:?}", caption.text);
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_matching_clock_with_queued_audio_highlights() {
         assert_eq!(matched_progress(Some(7), Some((8, 3, 10))), None);
