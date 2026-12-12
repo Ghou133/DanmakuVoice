@@ -1,6 +1,7 @@
 //! Opt-in, local resident-load harness. Only built by qa-resident.
 //! The driver operates the real controls. The asynchronous room peer, PCM
 //! sink and timing samples do not ship with the normal executable.
+pub(crate) mod chat_peer;
 use crate::bridge::{Bridge, Cleanup};
 use danmakuvoice::{
     LiveEvent, NativeRoomFrame, OfflinePreview,
@@ -193,9 +194,11 @@ async fn serve(listener: TcpListener) {
                 json!({"code":0,"data":{"info":{"uid":42},"property":{"danmu":{"length":40}},
                         "badge":{"is_room_admin":false,"permissions":[]}}})
             } else if route.starts_with("/xlive/web-ucenter/v2/emoticon/GetEmoticons") {
-                json!({"code":0,"data":{"data":[]}})
+                chat_peer::catalog().await
             } else if route.starts_with("/x/emote/user/panel/web") {
-                json!({"code":0,"data":{"packages":[]}})
+                chat_peer::account()
+            } else if route.starts_with("/msg/send?") && line.starts_with("POST ") {
+                chat_peer::post(&mut io).await
             } else {
                 json!({"code":-400})
             }
@@ -257,6 +260,7 @@ fn seed(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
 #[serde(default, deny_unknown_fields)]
 struct Command {
     id: u64,
+    chat: Option<chat_peer::Mode>,
     reset: bool,
     dump: bool,
     // Relative milliseconds, burst size, PCM duration in milliseconds.
@@ -373,6 +377,9 @@ fn drive(
         let Ok(cmd) = serde_json::from_str::<Command>(line.trim_start_matches('\u{feff}')) else {
             break;
         };
+        if let Some(mode) = cmd.chat {
+            chat_peer::set(mode);
+        }
         let Some(profile) = weak.upgrade() else { break };
         let Ok(live) = profile.resident_counters() else {
             break;
@@ -414,6 +421,9 @@ fn drive(
         let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
         if cmd.dump {
             result["samples"] = json!(counters);
+        }
+        if cmd.chat.is_some() {
+            result["posts"] = json!(chat_peer::sent());
         }
         let temp = dir.join(format!("{}.tmp", cmd.id));
         let dest = dir.join(format!("{}.json", cmd.id));

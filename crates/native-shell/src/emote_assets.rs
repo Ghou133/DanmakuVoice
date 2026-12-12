@@ -281,6 +281,12 @@ pub(crate) struct Assets {
 }
 impl Assets {
     pub(crate) fn catalog_texture(&mut self, ctx: &Context, raw: &str) -> Option<TextureId> {
+        #[cfg(feature = "qa-resident")]
+        if raw.starts_with(crate::resident::chat_peer::PREFIX) {
+            return self.texture_with(ctx, raw, true, |url| async move {
+                decode(&crate::resident::chat_peer::image(&url)?)
+            });
+        }
         #[cfg(test)]
         if let Some(fetch) = self.catalog_fixture {
             return self.texture_with(
@@ -401,7 +407,7 @@ impl Assets {
             let ctx = ctx.clone();
             let task = self.runtime.as_ref()?.spawn(async move {
                 let _ = tx.send(fetch(url).await);
-                ctx.request_repaint();
+                ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
             });
             self.entries.push_back((key, Slot::Pending(task, rx), pass));
             self.entries.len() - 1

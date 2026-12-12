@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+mod feedback;
 pub(super) mod picker;
 
 pub(super) const SEND_ID: &str = "lake-compose-send";
@@ -27,8 +28,9 @@ fn compose_button(
             ui.ctx()
                 .accesskit_node_builder(res.id, |n| n.set_expanded(selected));
         }
-        let ink = if selected || res.hovered() {
-            ui.visuals().hyperlink_color
+        let active = selected || res.hovered() || res.has_focus();
+        let ink = if active || (id == SEND_ID && enabled) {
+            egui::Color32::from_rgb(226, 205, 255)
         } else {
             ui.visuals().weak_text_color()
         };
@@ -36,6 +38,9 @@ fn compose_button(
         let c = rect.center();
         let p = |x, y| c + egui::vec2(x, y);
         let painter = ui.painter();
+        if active {
+            painter.circle_filled(c, 14., ink.gamma_multiply(0.12));
+        }
         if id == EMOTICONS_ID {
             painter.circle_stroke(c, 6.4, stroke);
             painter.circle_filled(p(-2.1, -1.5), 0.9, ink);
@@ -52,12 +57,13 @@ fn compose_button(
             ));
         }
         if res.has_focus() {
-            painter.rect_stroke(rect.expand(1.), 2., stroke, egui::StrokeKind::Outside);
+            painter.rect_stroke(rect.shrink(1.), 11., stroke, egui::StrokeKind::Inside);
         }
         if id == SEND_ID {
-            res.on_hover_text(label)
+            res.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
         } else {
-            res
+            res.on_hover_cursor(egui::CursorIcon::PointingHand)
         }
     })
     .inner
@@ -160,12 +166,15 @@ pub struct Composer {
     picker: bool,
     pack: usize,
     reset_scroll: bool,
-    opened_at: Option<f64>,
+    motion: crate::panel_motion::Motion,
+    picker_height: Option<f32>,
     selected_pack: Option<SelectedPack>,
     refresh_pack: bool,
     metadata_requested: bool,
     sent_text: Option<String>,
     sending: bool,
+    sticker_sent: bool,
+    refresh_error: bool,
     status: Option<Result<(), String>>,
 }
 
@@ -215,6 +224,8 @@ impl Composer {
             return;
         }
         self.refresh_pack = true;
+        self.sticker_sent = self.sending && self.sent_text.is_none() && result.is_ok();
+        self.refresh_error = !self.sending && result.is_err();
         if let Some(text) = self.sent_text.take()
             && result.is_ok()
             && self.draft == text
@@ -251,7 +262,9 @@ impl Composer {
                 let button_rect = |inset| {
                     egui::Rect::from_center_size(
                         egui::pos2(right - inset, center_y),
-                        egui::vec2(18., 23.),
+                        // Preserve the waterline icons' original centers.
+                        // The neighboring targets meet but never overlap.
+                        egui::vec2(30., 32.),
                     )
                 };
                 let count_space = if self.draft.is_empty() {
@@ -274,6 +287,26 @@ impl Composer {
                 };
                 let width = (ui.available_width() - 60. - count_space).max(48.);
                 let id = ui.make_persistent_id("message");
+                // The day lake is light behind the counter. Tint only the
+                // active editor and keep the resting waterline untouched.
+                if !night {
+                    let editing =
+                        !self.draft.is_empty() || self.picker || ui.memory(|m| m.has_focus(id));
+                    let t = ui.ctx().animate_bool_with_time(
+                        id.with("editing"),
+                        editing,
+                        if motion { 0.16 } else { 0. },
+                    );
+                    if t > 0. {
+                        let backing = ui.max_rect().expand2(egui::vec2(8., -2.));
+                        ui.painter().rect_filled(
+                            backing,
+                            12.,
+                            egui::Color32::from_rgba_unmultiplied(29, 25, 60, 120)
+                                .gamma_multiply(t),
+                        );
+                    }
+                }
                 if available && std::mem::take(&mut self.focus_mention) {
                     ui.memory_mut(|memory| memory.request_focus(id));
                     let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -288,6 +321,7 @@ impl Composer {
                     available,
                     TextEdit::singleline(&mut self.draft)
                         .id(id)
+                        .text_color(egui::Color32::from_rgb(251, 249, 255))
                         .return_key(None)
                         .frame(egui::Frame::NONE)
                         .font(egui::FontId::proportional(14.5))
@@ -319,13 +353,23 @@ impl Composer {
                 if field.gained_focus() {
                     self.picker = false;
                 }
+                if field.changed() && matches!(self.status, Some(Ok(()))) {
+                    self.status = None;
+                }
                 ime |= crate::rule_toggles::ime_state(ui, &field, &mut self.composing);
                 if field.lost_focus() {
                     self.composing = false;
                 }
                 let count = self.draft.encode_utf16().count();
                 if count != 0 {
-                    ui.label(format!("{count}/{}", view.message_limit));
+                    let mut counter =
+                        egui::RichText::new(format!("{count}/{}", view.message_limit))
+                            .size(13.)
+                            .color(egui::Color32::from_rgb(225, 218, 247));
+                    if count > view.message_limit {
+                        counter = counter.color(egui::Color32::from_rgb(255, 172, 192));
+                    }
+                    ui.label(counter);
                 }
                 let valid = available
                     && !ime
@@ -344,7 +388,6 @@ impl Composer {
                 {
                     self.picker = !self.picker;
                     if self.picker {
-                        self.opened_at = Some(ui.input(|i| i.time));
                         action = Some(NativeChatAction::Refresh);
                     }
                 }
@@ -399,17 +442,8 @@ impl Composer {
         };
         ui.painter()
             .line_segment([line.left_bottom(), line.right_bottom()], stroke);
-        if let Some(status) = &self.status {
-            ui.label(match status {
-                Ok(()) => tr("已发送", "Sent"),
-                Err(error) => error.as_str(),
-            });
-        }
-        if self.status.is_none()
-            && !self.picker
-            && let Some(error) = &view.error
-        {
-            ui.label(error);
+        if action.is_none() && !self.picker {
+            self.show_feedback(ui, line, view, english, night);
         }
         if self.picker
             && !ime
@@ -418,8 +452,17 @@ impl Composer {
             self.picker = false;
             ui.memory_mut(|m| m.request_focus(egui::Id::new(EMOTICONS_ID)));
         }
-        if self.picker {
-            if std::mem::take(&mut self.refresh_pack) {
+        let pose = self.motion.frame(
+            crate::panel_motion::Panel::Picker,
+            self.picker,
+            ui.input(|i| i.time),
+            !motion,
+        );
+        if pose.moving {
+            ui.ctx().request_repaint();
+        }
+        if self.picker || pose.opacity > 0. {
+            if self.picker && std::mem::take(&mut self.refresh_pack) {
                 self.pack = self
                     .selected_pack
                     .as_ref()
@@ -427,14 +470,23 @@ impl Composer {
                     .unwrap_or(self.pack)
                     .min(view.emoticons.len().saturating_sub(1));
             }
-            if let Some(token) =
-                self.show_picker(ui, view, english, available && !ime, night, motion)
-            {
-                self.sending = true;
-                self.picker = false;
-                action = Some(NativeChatAction::SendEmoticon(token));
-                ui.memory_mut(|m| m.request_focus(egui::Id::new(EMOTICONS_ID)));
+            let controls = picker::Controls {
+                english,
+                night,
+                motion,
+                pose,
+                enabled: self.picker && available && !ime && action.is_none(),
+            };
+            if let Some(next) = self.show_picker(ui, view, controls) {
+                if matches!(next, NativeChatAction::SendEmoticon(_)) {
+                    self.sending = true;
+                    self.picker = false;
+                    ui.memory_mut(|m| m.request_focus(egui::Id::new(EMOTICONS_ID)));
+                }
+                action = Some(next);
             }
+        } else {
+            self.picker_height = None;
         }
         if action.is_some() {
             self.status = None;

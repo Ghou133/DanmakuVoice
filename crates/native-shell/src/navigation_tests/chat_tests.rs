@@ -185,9 +185,23 @@ fn lake_chat_keeps_ime_and_failed_drafts_and_sends_once_to_the_owners_room() {
         .read_response(chat::picker::item_id("sixth"))
         .unwrap()
         .rect;
-    assert_eq!(first.left_top(), egui::pos2(599., 501.));
+    // The old 104-point inset exposed only a clipped part of the voice
+    // name. The bottom of the popup now clears the dock by 12 points.
+    assert_eq!(first.left_top(), egui::pos2(599., 459.));
     assert_eq!(sixth.left_top(), first.left_top() + vec2(0., 62.));
     assert_eq!(first.height(), 58.);
+    assert_eq!(sixth.bottom() + 15. + 12., 740. - 36. - 98.);
+    for id in ["allowed", "sixth"] {
+        let r = ctx.read_response(chat::picker::item_id(id)).unwrap();
+        assert!(r.interact_rect.contains_rect(r.rect.shrink(1.)));
+    }
+    let open = ctx
+        .read_response(egui::Id::new(chat::EMOTICONS_ID))
+        .unwrap();
+    let send = ctx.read_response(egui::Id::new(chat::SEND_ID)).unwrap();
+    assert_eq!(open.rect.size(), vec2(30., 32.));
+    assert_eq!(send.rect.size(), open.rect.size());
+    assert!(open.rect.right() <= send.rect.left());
     click_control(&mut app, &ctx, chat::picker::item_id("locked"), false);
     assert!(!app.bridge.as_ref().unwrap().pending);
     click_control(&mut app, &ctx, chat::picker::item_id("allowed"), true);
