@@ -1,6 +1,9 @@
 //! Bundled OFL display faces and optional Windows body faces.
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 
+#[cfg(windows)]
+mod installed;
+
 pub const DISPLAY: &str = "Lake Serif";
 pub const NUMERAL: &str = "Lake Numeral";
 pub const BLACK: &str = "Lake Black";
@@ -112,8 +115,11 @@ pub fn install(ctx: &egui::Context, use_installed_body_faces: bool) -> Result<()
             ("Microsoft YaHei UI", "msyh.ttc", 1),
             ("Segoe UI", "segoeui.ttf", 0),
         ] {
-            if let Ok(bytes) = std::fs::read(dir.join(file)) {
-                let mut data = FontData::from_owned(bytes);
+            #[cfg(windows)]
+            let data = installed::font(&dir, file);
+            #[cfg(not(windows))]
+            let data = std::fs::read(dir.join(file)).ok().map(FontData::from_owned);
+            if let Some(mut data) = data {
                 data.index = index;
                 defs.font_data.insert(name.into(), data.into());
                 body.insert(0, name.into());
@@ -189,11 +195,11 @@ impl SystemFallback {
                 let Some(root) = std::env::var_os("WINDIR") else {
                     continue;
                 };
-                let path = std::path::PathBuf::from(root).join("Fonts").join(name);
+                let dir = std::path::PathBuf::from(root).join("Fonts");
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
                     // The paths are fixed OS assets, never derived from user text.
-                    let Ok(bytes) = std::fs::read(path) else {
+                    let Some(data) = installed::font(&dir, name) else {
                         return;
                     };
                     let families = std::iter::once(FontFamily::Proportional)
@@ -206,7 +212,7 @@ impl SystemFallback {
                             priority: FontPriority::Lowest,
                         })
                         .collect();
-                    ctx.add_font(FontInsert::new(name, FontData::from_owned(bytes), families));
+                    ctx.add_font(FontInsert::new(name, data, families));
                     ctx.request_repaint();
                 });
             }
