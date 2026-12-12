@@ -1799,6 +1799,8 @@ impl eframe::App for App {
             if !scene.deep || self.drawer || self.voice_open {
                 self.history.clear_moderation();
             }
+            #[cfg(feature = "qa-resident")]
+            resident::root_read(self.bridge.as_ref().and_then(|b| b.room.as_deref()));
             let header_area = if scene.deep {
                 Rect::NOTHING
             } else {

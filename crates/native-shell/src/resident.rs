@@ -49,7 +49,37 @@ struct Counts {
     faults: u64,
 }
 
+// Kept across dump/reset so restoring a hidden window can be checked against
+// the active session. Only the root scene calls this, after consuming updates.
+// This is an observation of UI input, not a GPU presentation timestamp.
+#[derive(Serialize, Default)]
+struct UiRead {
+    at_us: u64,
+    session_id: String,
+    room_id: Option<u64>,
+    messages: u64,
+    last_sequence: Option<u64>,
+}
+pub(crate) fn root_read(frame: Option<&NativeRoomFrame>) {
+    let Some(meter) = METER.get() else { return };
+    let mut last = meter.ui.lock().unwrap();
+    let Some(frame) = frame else {
+        *last = None;
+        return;
+    };
+    let seen = last.get_or_insert_with(UiRead::default);
+    seen.at_us = now();
+    let history = &frame.history;
+    if seen.session_id != history.session_id {
+        seen.session_id.clone_from(&history.session_id);
+    }
+    seen.room_id = history.room_id;
+    seen.messages = history.messages;
+    seen.last_sequence = frame.recent_history.iter().map(|item| item.sequence).max();
+}
+
 struct Meter {
+    ui: Mutex<Option<UiRead>>,
     start: Instant,
     data: Mutex<Counts>,
     busy: AtomicBool,
@@ -344,6 +374,7 @@ pub(crate) fn open(
         .set(Meter {
             start: Instant::now(),
             data: Mutex::default(),
+            ui: Mutex::default(),
             busy: AtomicBool::new(false),
             index: AtomicU64::new(1),
         })
@@ -429,6 +460,7 @@ fn drive(
         } else {
             None
         };
+        let ui_read = json!(&*meter().ui.lock().unwrap());
         let epoch = Instant::now();
         let utc = chrono::Utc::now().timestamp_micros();
         let mut err = None;
@@ -444,7 +476,7 @@ fn drive(
                 err = Some("room not connected");
             }
         }
-        let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
+        let mut result = json!({"id":cmd.id,"utc_us":utc,"now_us":(epoch-meter().start).as_micros() as u64,"live":live,"ui":ui_read,"playing":playing,"pending":pending,"busy":busy,"dials":dial_count,"old_open":retired.len(),"error":err});
         if cmd.dump {
             result["samples"] = json!(counters);
         }
