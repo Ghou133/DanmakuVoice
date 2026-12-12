@@ -1,5 +1,6 @@
 use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
+mod details;
 mod native_window;
 mod overview;
 mod spine;
@@ -273,6 +274,7 @@ pub struct OverlayPane {
     baseline: Option<OverlaySettings>,
     canvas_edit: CanvasEdit,
     advanced: bool,
+    review: details::Review,
     pub launch_obs_settings: bool,
     last_save: Option<(OverlaySettings, OverlaySettings)>,
     pub error: Option<String>,
@@ -321,6 +323,15 @@ impl OverlayPane {
         };
     }
 
+    pub(crate) fn has_draft(&self, view: &View) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|(_, draft)| *draft != view.overlay.settings)
+    }
+    pub(crate) fn review_leave(&mut self) {
+        self.advanced = true;
+        self.review.discard = true;
+    }
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
@@ -349,22 +360,6 @@ impl OverlayPane {
             return (self.draft.is_some(), None);
         };
         let body_top = ui.next_widget_position().y;
-        if self.advanced
-            && ui
-                .add_enabled(
-                    enabled
-                        && self.canvas_edit.placement_due.is_none()
-                        && !self.canvas_edit.save_title
-                        && !self.canvas_edit.save_subtitle
-                        && !self.canvas_edit.save_appearance,
-                    egui::Button::new(tr("返回设置", "Back to settings")),
-                )
-                .clicked()
-            && self.canvas_edit.text.is_none()
-        {
-            self.draft = None;
-            return (true, None);
-        }
         if *rev != view.revision {
             *rev = view.revision;
             if let Some(previous) = self.baseline.replace(saved.settings.clone()) {
@@ -402,16 +397,52 @@ impl OverlayPane {
                 );
             }
         }
+        if enabled && self.canvas_edit.settled() && crate::settings_ui::back_key(ui) {
+            if self.review.discard {
+                self.review.discard = false;
+            } else if *draft != saved.settings {
+                self.review_leave();
+                return (true, None);
+            } else {
+                self.draft = None;
+                return (true, None);
+            }
+        }
         let mut action = None;
+        if self.advanced
+            && self.review.header(
+                ui,
+                view.english,
+                enabled && self.canvas_edit.settled(),
+                (
+                    *draft != saved.settings,
+                    web && draft.enabled && !saved.running,
+                ),
+                &mut action,
+                draft,
+            )
+        {
+            self.draft = None;
+            return (true, None);
+        }
         let heading_space = if ui.ctx().content_rect().height() <= 600. {
             60.
         } else {
             68.
         };
         let binding_space = heading_space - (ui.next_widget_position().y - body_top);
+        // A disabled egui slider loses keyboard focus. While a write of these
+        // exact settings is in flight, keep tuning the local copy. The send
+        // below is still gated by the worker receipt and coalesces edits.
+        let tuning = enabled
+            || self.last_save.as_ref().is_some_and(|(base, next)| {
+                *base == saved.settings
+                    && (base.vignette != next.vignette
+                        || base.history_opacity != next.history_opacity)
+            });
         let mut leave_preview = false;
         egui::ScrollArea::vertical()
-            .id_salt("overlay controls")
+            .id_salt(("overlay controls", self.advanced))
             .show(ui, |ui| {
                 let binding_top = ui.next_widget_position().y;
                 if !self.advanced {
@@ -466,199 +497,68 @@ impl OverlayPane {
                     !self.advanced,
                 );
                 if !self.advanced {
-                    self.advanced = preview_footer(ui, view, draft, &mut self.canvas_edit, enabled);
+                    self.advanced = preview_footer(ui, view, draft, &mut self.canvas_edit, tuning);
                     return;
                 }
-                ui.weak(format!("OBS  ·  {} × {}", saved.canvas[0], saved.canvas[1]));
-                ui.small(tr(
-                    "拖动摆放，拖右下角缩放，双击文字编辑",
-                    "Drag to place, drag the corner to resize, or double-click text to edit.",
-                ));
-                ui.add_enabled_ui(enabled, |ui| {
-                    let vignette = ui.add(
-                        egui::Slider::new(&mut draft.vignette, 0.0..=1.)
-                            .text(tr("暗角", "Vignette")),
-                    );
-                    let history = ui.add(
-                        egui::Slider::new(&mut draft.history_opacity, 0.3..=1.)
-                            .text(tr("历史清晰度", "History clarity")),
-                    );
-                    self.canvas_edit.save_appearance |= vignette.changed() || history.changed();
-                    if ui
-                        .add_enabled(
-                            web && *draft == saved.settings,
-                            egui::Button::new(tr("添加到 OBS", "Add to OBS")),
-                        )
-                        .clicked()
-                    {
-                        action = Some(OverlayAction::Add);
-                    }
-                });
-                if ui
-                    .selectable_label(self.advanced, tr("高级", "Advanced"))
-                    .clicked()
-                {
-                    self.advanced = !self.advanced;
-                }
-                if self.advanced {
-                    native_window::toggle(ui, output, view.english);
-                    ui.add_enabled_ui(enabled, |ui| {
-                        if web {
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.enabled,
-                                tr("启用网页叠加层", "Enable web overlay"),
-                            );
-                        }
-                        ui.label(tr("主标题", "Title"));
-                        ui.text_edit_singleline(&mut draft.title);
-                        ui.label(tr("副标题", "Subtitle"));
-                        ui.text_edit_singleline(&mut draft.tagline);
-                    });
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (corner, name) in [
-                                (OverlayCorner::TopLeft, tr("左上", "Top left")),
-                                (OverlayCorner::TopRight, tr("右上", "Top right")),
-                                (OverlayCorner::BottomLeft, tr("左下", "Bottom left")),
-                                (OverlayCorner::BottomRight, tr("右下", "Bottom right")),
-                            ] {
-                                ui.selectable_value(&mut draft.corner, corner, name);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut draft.offset_x)
-                                    .range(-8192..=8192)
-                                    .prefix("X "),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut draft.offset_y)
-                                    .range(-8192..=8192)
-                                    .prefix("Y "),
-                            );
-                        });
-                        ui.add(
-                            egui::Slider::new(&mut draft.scale, 0.5..=2.).text(tr("缩放", "Scale")),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.show_danmaku,
-                                tr("弹幕", "Chat"),
-                            );
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.show_gift,
-                                tr("礼物", "Gifts"),
-                            );
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.show_super_chat,
-                                tr("醒目留言", "Super Chat"),
-                            );
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.show_guard,
-                                tr("大航海", "Memberships"),
-                            );
-                            crate::settings_ui::check(
-                                ui,
-                                &mut draft.merge_duplicates,
-                                tr("合并重复", "Merge duplicates"),
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(tr("昵称", "Nicknames"));
-                            for (mode, label) in [
-                                (OverlayNames::None, tr("隐藏", "Hide")),
-                                (
-                                    OverlayNames::Special,
-                                    tr("仅特殊消息", "Special messages only"),
-                                ),
-                                (OverlayNames::All, tr("全部", "All")),
-                            ] {
-                                ui.selectable_value(&mut draft.names, mode, label);
-                            }
-                        });
-                        if saved.running || output.is_some_and(NativeOverlaySource::is_open) {
-                            ui.horizontal_wrapped(|ui| {
-                                for (paid, label) in [
-                                    (false, tr("预览弹幕", "Preview chat")),
-                                    (true, tr("预览醒目留言", "Preview Super Chat")),
-                                ] {
-                                    if ui
-                                        .add_enabled(
-                                            *draft == saved.settings,
-                                            egui::Button::new(label),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = Some(OverlayAction::Sample(paid));
-                                    }
-                                }
-                            });
-                        }
-                        ui.add_enabled_ui(web && saved.running, |ui| {
-                            if ui
-                                .add_enabled(
-                                    draft.title != saved.settings.title && {
-                                        let mut copy = draft.clone();
-                                        copy.title = saved.settings.title.clone();
-                                        copy == saved.settings
-                                    },
-                                    egui::Button::new(tr("仅保存主标题", "Save title only")),
+                use crate::settings_ui::{Ink, Readout, hint, percent};
+                let ink = Ink::new(ui);
+                ui.horizontal(|ui| {
+                    hint(ui, &format!("{} × {}", saved.canvas[0], saved.canvas[1]));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(tr("大预览", "Larger preview"))
+                                        .size(13.)
+                                        .color(ink.accent),
                                 )
-                                .clicked()
-                            {
-                                action = Some(OverlayAction::Title(draft.title.clone()));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button(tr("打开网页预览", "Open web preview")).clicked()
-                                {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&saved.url));
-                                }
-                                if ui.button(tr("复制来源地址", "Copy source URL")).clicked()
-                                {
-                                    ui.ctx().copy_text(saved.url.clone());
-                                }
-                                for (label, op) in [
-                                    (
-                                        tr("同步已有来源", "Sync existing source"),
-                                        OverlayAction::Sync,
-                                    ),
-                                    (
-                                        tr("重置来源地址", "Reset source URL"),
-                                        OverlayAction::ResetToken,
-                                    ),
-                                ] {
-                                    if ui
-                                        .add_enabled(
-                                            *draft == saved.settings,
-                                            egui::Button::new(label),
-                                        )
-                                        .clicked()
-                                    {
-                                        action = Some(op);
-                                    }
-                                }
-                            });
-                        });
+                                .frame_when_inactive(false),
+                            )
+                            .clicked()
+                        {
+                            self.advanced = false;
+                        }
                     });
-                }
+                });
+                hint(
+                    ui,
+                    tr(
+                        "画布操作与下面两项自动保存，双击画面可改字。",
+                        "Double-click text to edit. Canvas edits and the two sliders below autosave.",
+                    ),
+                );
+                ui.add_enabled_ui(tuning, |ui| {
+                    self.canvas_edit.save_appearance |= percent(
+                        ui,
+                        tr("暗角", "Vignette"),
+                        &mut draft.vignette,
+                        0.0..=1.,
+                        Readout::Editable,
+                    );
+                    self.canvas_edit.save_appearance |= percent(
+                        ui,
+                        tr("历史清晰度", "Older lines"),
+                        &mut draft.history_opacity,
+                        0.3..=1.,
+                        Readout::Editable,
+                    );
+                });
                 ui.add_enabled_ui(enabled, |ui| {
-                    if ui
-                        .add_enabled(
-                            *draft != saved.settings || web && draft.enabled && !saved.running,
-                            egui::Button::new(tr("保存叠加层设置", "Save overlay settings")),
-                        )
-                        .clicked()
-                    {
-                        action = Some(OverlayAction::Save(draft.clone()));
+                    details::Details {
+                        english: view.english,
+                        web,
+                        output,
+                        saved,
+                        review: &mut self.review,
                     }
+                    .show(ui, draft, &mut action);
                 });
             });
         if leave_preview {
+            if *draft != saved.settings {
+                self.review_leave();
+                return (true, None);
+            }
             self.draft = None;
             return (true, None);
         }
@@ -856,7 +756,6 @@ struct Palette {
     muted: Color32,
     dim: Color32,
     line: Color32,
-    pink: Color32,
     lilac: Color32,
     on_primary: Color32,
 }
@@ -877,11 +776,6 @@ impl Palette {
                 Color32::from_white_alpha(41)
             } else {
                 ink.gamma_multiply(0.2)
-            },
-            pink: if dark {
-                Color32::from_rgb(242, 167, 195)
-            } else {
-                Color32::from_rgb(184, 74, 122)
             },
             lilac: if dark {
                 Color32::from_rgb(200, 182, 240)
@@ -985,61 +879,15 @@ fn preview_footer(
             0.3,
         ),
     ] {
-        let (row, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), 46. - ui.spacing().item_spacing.y),
-            Sense::hover(),
-        );
-        let y = row.center().y + ui.spacing().item_spacing.y * 0.5;
-        ui.painter().text(
-            row.left_center(),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(13.),
-            palette.muted,
-        );
-        let end = row.right() - 52.;
-        let start = (end - 280.).max(row.left() + row.width().min(120.));
-        if end > start {
-            let track = Rect::from_min_max(pos2(start, y - 11.), pos2(end, y + 11.));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(track).id_salt(label));
-            if !enabled {
-                child.disable();
-            }
-            child.set_opacity(0.);
-            child.spacing_mut().slider_width = track.width();
-            let response = child
-                .add(
-                    egui::Slider::new(value, min..=1.)
-                        .step_by(0.01)
-                        .show_value(false),
-                )
-                .on_hover_text(label);
-            response.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(*value), label));
-            edit.save_appearance |= response.changed();
-            ui.painter()
-                .hline(start..=end, y, Stroke::new(1., palette.line));
-            let filled = egui::lerp(start..=end, (*value - min) / (1. - min));
-            gradient(
-                ui.painter(),
-                Rect::from_min_max(pos2(start, y - 1.), pos2(filled, y + 1.)),
-                palette.pink,
-                palette.lilac,
-                false,
+        ui.add_enabled_ui(enabled, |ui| {
+            edit.save_appearance |= crate::settings_ui::percent(
+                ui,
+                label,
+                value,
+                min..=1.,
+                crate::settings_ui::Readout::Caption,
             );
-            if response.hovered() || response.has_focus() || response.dragged() {
-                ui.painter()
-                    .circle_filled(pos2(filled, y), 4.5, palette.ink);
-            }
-        }
-        ui.painter().text(
-            row.right_center(),
-            Align2::RIGHT_CENTER,
-            format!("{:.0}%", *value * 100.),
-            face(15., crate::fonts::ITALIC),
-            palette.muted,
-        );
-        ui.painter()
-            .hline(row.x_range(), row.bottom(), Stroke::new(1., palette.line));
+        });
     }
     clicked
 }

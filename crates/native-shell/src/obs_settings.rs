@@ -8,6 +8,7 @@ use eframe::egui;
 pub struct ObsPane {
     draft: Option<Draft>,
     advanced: bool,
+    discard: bool,
 }
 
 struct Draft {
@@ -16,6 +17,7 @@ struct Draft {
     values: ObsSettings,
     password: ObsPassword,
     show_password: bool,
+    forget: bool,
     bitrate: Option<u32>,
     target: String,
     pending: Option<ObsAction>,
@@ -31,6 +33,7 @@ impl Draft {
             values: settings.clone(),
             password: ObsPassword::default(),
             show_password: false,
+            forget: false,
             bitrate: None,
             target: String::new(),
             pending: None,
@@ -140,9 +143,18 @@ impl Draft {
 impl ObsPane {
     pub fn open(&mut self, saved: &ObsSettings, revision: u64) {
         self.advanced = false;
+        self.discard = false;
         self.draft = Some(Draft::new(saved, revision));
     }
 
+    pub(crate) fn has_draft(&self, saved: &ObsSettings) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| d.values != d.original && &d.values != saved)
+    }
+    pub(crate) fn review_leave(&mut self) {
+        self.discard = true;
+    }
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
     }
@@ -255,17 +267,63 @@ impl ObsPane {
             *draft = Draft::new(saved, revision);
         }
         if ui
-            .button(if draft.values == draft.original {
-                tr("Back to settings", "返回设置")
-            } else {
-                tr("Discard changes and go back", "放弃更改并返回")
-            })
+            .add_enabled(
+                enabled,
+                egui::Button::new(tr("Back to settings", "返回设置"))
+                    .corner_radius(16)
+                    .min_size(egui::vec2(78., 32.)),
+            )
             .clicked()
+            || (enabled && crate::settings_ui::back_key(ui))
         {
-            self.draft = None;
-            return None;
+            if draft.values == draft.original {
+                self.draft = None;
+                return None;
+            }
+            self.discard = !self.discard;
         }
         let ink = crate::settings_ui::Ink::new(ui);
+        if draft.values == draft.original {
+            self.discard = false;
+        }
+        if self.discard {
+            let id = ui.id().with("show-discard");
+            let pass = ui.ctx().cumulative_pass_nr();
+            let seen = ui.data_mut(|d| {
+                let last = d.get_temp::<u64>(id);
+                d.insert_temp(id, pass);
+                last == Some(pass.saturating_sub(1))
+            });
+            if !seen {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            crate::settings_ui::hint(
+                ui,
+                tr(
+                    "Connection changes have not been saved.",
+                    "新的连接设置还没有保存。",
+                ),
+            );
+            let mut back = false;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr("Keep editing", "继续编辑")).clicked() {
+                    self.discard = false;
+                }
+                if ui
+                    .add(egui::Button::new(
+                        egui::RichText::new(tr("Discard changes and go back", "放弃更改并返回"))
+                            .color(ink.rose),
+                    ))
+                    .clicked()
+                {
+                    back = true;
+                }
+            });
+            if back {
+                self.draft = None;
+                return None;
+            }
+        }
         let compact = ui.ctx().content_rect().height() <= 600.;
         ui.add_space(if compact { 1. } else { 7. });
         ui.horizontal(|ui| {
@@ -347,42 +405,45 @@ impl ObsPane {
                 });
             });
             ui.add_space(2.);
-            if ui
-                .selectable_label(self.advanced, tr("Advanced", "高级"))
-                .clicked()
-            {
-                self.advanced = !self.advanced;
-            }
-            if self.advanced {
-                ui.weak(tr(
-                    "OBS executable (optional)",
-                    "OBS 可执行文件路径（可选）",
-                ));
-                let mut path = draft.values.executable.clone().unwrap_or_default();
-                if ui
-                    .add_sized([width, 31.], egui::TextEdit::singleline(&mut path))
-                    .changed()
-                {
-                    draft.values.executable = (!path.is_empty()).then_some(path);
-                }
-                crate::settings_ui::check(
-                    ui,
-                    &mut draft.values.enabled,
-                    tr("Sync with broadcasts", "开播联动 OBS"),
-                );
-                crate::settings_ui::check(
-                    ui,
-                    &mut draft.values.auto_launch,
-                    tr("Automatically launch OBS", "自动启动 OBS"),
-                );
-            }
+            crate::settings_ui::disclosure(
+                ui,
+                &mut self.advanced,
+                tr("Advanced", "高级"),
+                tr("Startup & bitrate", "启动、联动与码率"),
+                |ui| {
+                    ui.weak(tr(
+                        "OBS executable (optional)",
+                        "OBS 可执行文件路径（可选）",
+                    ));
+                    let mut path = draft.values.executable.clone().unwrap_or_default();
+                    if ui
+                        .add_sized([width, 31.], egui::TextEdit::singleline(&mut path))
+                        .changed()
+                    {
+                        draft.values.executable = (!path.is_empty()).then_some(path);
+                    }
+                    crate::settings_ui::toggle(
+                        ui,
+                        &mut draft.values.enabled,
+                        tr("Sync with broadcasts", "开播联动 OBS"),
+                        width,
+                    );
+                    crate::settings_ui::toggle(
+                        ui,
+                        &mut draft.values.auto_launch,
+                        tr("Automatically launch OBS", "自动启动 OBS"),
+                        width,
+                    );
+                },
+            );
         });
-        if ui
-            .add_enabled(
-                editable && draft.values != draft.original,
-                ink.primary(tr("Save OBS settings", "保存 OBS 设置")),
-            )
-            .clicked()
+        if draft.values != draft.original
+            && ui
+                .add_enabled(
+                    editable,
+                    ink.primary(tr("Save OBS settings", "保存 OBS 设置")),
+                )
+                .clicked()
         {
             draft.values = danmakuvoice::preview_obs::normalize_obs_settings(draft.values.clone());
             return Some(ObsSettingsEdit {
@@ -420,6 +481,7 @@ impl Draft {
             // A previous endpoint's password and observations must not follow an edit.
             self.password = ObsPassword::default();
             self.show_password = false;
+            self.forget = false;
             self.bitrate = None;
             self.target.clear();
             self.feedback.clear();
@@ -445,6 +507,7 @@ impl Draft {
                 {
                     self.bitrate = None;
                     self.target.clear();
+                    self.forget=false;
                     self.feedback.clear();
                 }
                 if !self.password.is_empty() {
@@ -457,16 +520,22 @@ impl Draft {
                     self.show_password = false;
                 }
                 let mut action = None;
-                if advanced
-                    && ui
-                        .button(if self.password.is_empty() {
-                            tr("Remove saved OBS password", "清除已保存的 OBS 密码")
-                        } else {
-                            tr("Save password for OBS link", "为 OBS 联动保存密码")
-                        })
-                        .clicked()
-                {
-                    action = Some(ObsAction::StorePassword);
+                if advanced && self.password.is_empty(){
+                    if ui.add(egui::Button::new(egui::RichText::new(tr("Remove saved OBS password","清除已保存的 OBS 密码")).color(ink.secondary).size(12.5)).frame_when_inactive(false)).clicked(){
+                        self.forget=true;
+                    }
+                    if self.forget {
+                        crate::settings_ui::hint(ui,tr("Remove the password saved here? OBS itself will keep its password.","只清除这里保存的密码，OBS 端密码不会改变。"));
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button(tr("Cancel","取消")).clicked(){self.forget=false;}
+                            if ui.add(egui::Button::new(egui::RichText::new(tr("Remove password","确认清除密码")).color(ink.rose))).clicked(){
+                                self.forget=false;
+                                action=Some(ObsAction::StorePassword);
+                            }
+                        });
+                    }
+                } else if advanced && ui.button(tr("Save password for OBS link", "为 OBS 联动保存密码")).clicked(){
+                    action=Some(ObsAction::StorePassword);
                 }
                 ui.add_space(4.);
                 ui.horizontal_wrapped(|ui| {

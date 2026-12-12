@@ -1,8 +1,10 @@
 //! Shared ink, spacing and interaction states for glass settings drawers.
 //! All style changes are scoped to the drawer UI, never to the lake canvas.
 mod controls;
+mod level;
+pub(crate) use level::{Readout, percent};
 mod navigation;
-pub(crate) use controls::{check, hint, seconds, toggle};
+pub(crate) use controls::{check, disclosure, hint, seconds, toggle};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
 };
@@ -69,6 +71,31 @@ impl Ink {
             );
         }
     }
+}
+
+/// Let the current or just-dismissed editor (including IME candidates),
+/// a drag and a popup keep their own Esc before navigating a nested pane.
+pub(crate) fn back_key(ui: &Ui) -> bool {
+    !ui.ctx().any_popup_open()
+        && !ui.data(|d| {
+            d.get_temp::<bool>("drawer-edit-key".into())
+                .unwrap_or(false)
+        })
+        && ui.input_mut(|i| {
+            i.focused
+                && !i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Ime(_)
+                            | egui::Event::Key {
+                                key: egui::Key::Escape,
+                                repeat: true,
+                                ..
+                            }
+                    )
+                })
+                && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        })
 }
 
 pub fn apply(ui: &mut Ui) {

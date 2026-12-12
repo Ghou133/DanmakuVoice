@@ -203,6 +203,36 @@ impl Window {
             .find_map(|s| super::tests::position(&s.shape, label))
     }
 
+    // Scroll the visible editor itself. A label in a clipped shape must never
+    // count as a successful hit after the controls are grouped into sections.
+    fn overlay_edge(&mut self, bottom: bool) {
+        let center = egui::pos2(167., 473.);
+        self.frame(vec![Event::PointerMoved(center)]);
+        self.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0., if bottom { -1120. } else { 1120. }),
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..45 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn visible_overlay(&mut self, label: &str) -> egui::Pos2 {
+        let hit = self
+            .frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let pos = super::tests::position(&s.shape, label)?;
+                s.clip_rect.contains(pos).then_some(pos)
+            })
+            .unwrap_or_else(|| panic!("no visible label for {label}"));
+        assert!(egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(360., 860.)).contains(hit));
+        hit
+    }
+
     fn click(&mut self, label: &str) {
         let pos = self
             .locate(label)
@@ -505,10 +535,14 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     w.click("高级");
     let view = || "启用网页叠加层";
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
-    w.click(view());
-    w.click("保存叠加层设置");
+    w.overlay_edge(true);
+    let toggle = w.visible_overlay(view());
+    w.click_at(toggle);
+    let save = w.visible_overlay("保存叠加层设置");
+    w.click_at(save);
     w.wait();
     assert!(w.bridge.view.as_ref().unwrap().overlay.running);
+    w.overlay_edge(false);
     // Both the canvas and the advanced text field display the current title.
     let field = w
         .frame(vec![])
@@ -528,6 +562,7 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         },
         Event::Text("C26 fixture".into()),
     ]);
+    w.overlay_edge(true);
     w.click("仅保存主标题");
     w.wait();
     assert_eq!(
@@ -560,10 +595,26 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         "同步已有来源",
         "重置来源地址",
     ] {
-        w.click(button);
+        w.overlay_edge(true);
+        let hit = w.visible_overlay(button);
+        w.click_at(hit);
+        if button == "重置来源地址" {
+            assert!(!w.bridge.pending);
+            let old = w.bridge.view.as_ref().unwrap().overlay.url.clone();
+            w.overlay_edge(true);
+            let cancel = w.visible_overlay("取消");
+            w.click_at(cancel);
+            assert!(!w.bridge.pending);
+            assert_eq!(w.bridge.view.as_ref().unwrap().overlay.url, old);
+            w.click("重置来源地址");
+            w.overlay_edge(true);
+            let confirm = w.visible_overlay("确认重置地址");
+            w.click_at(confirm);
+        }
         assert!(w.bridge.pending, "{button}");
         w.wait();
         if button == "预览弹幕" {
+            w.overlay_edge(false);
             assert!(
                 w.locate("这是一条测试弹幕，OBS 里看到它就说明已经连好了")
                     .is_some()
@@ -576,19 +627,25 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         );
     }
     assert_ne!(w.bridge.view.as_ref().unwrap().overlay.url, url);
-    w.click(view());
-    w.click("保存叠加层设置");
+    w.overlay_edge(true);
+    let toggle = w.visible_overlay(view());
+    w.click_at(toggle);
+    let save = w.visible_overlay("保存叠加层设置");
+    w.click_at(save);
     w.wait();
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(std::net::TcpStream::connect(host).is_err());
+    w.overlay_edge(true);
     w.click("添加到 OBS");
     w.wait();
     assert!(w.bridge.view.as_ref().unwrap().overlay.running);
     assert!(w.bridge.overlay_pane.error.is_none());
     done.store(true, Ordering::Release);
     assert_eq!(server.join().unwrap(), 1);
+    w.overlay_edge(true);
     w.click("同步已有来源");
     w.wait();
+    w.overlay_edge(false);
     let error = w
         .bridge
         .overlay_pane
@@ -596,6 +653,7 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
         .clone()
         .expect("disconnected source sync failed");
     assert!(w.locate(&error).is_some(), "sync failure is visible");
+    w.overlay_edge(true);
     assert!(
         w.locate("同步已有来源").is_some(),
         "manual retry remains available"
@@ -801,8 +859,29 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     assert!(w.bridge.pending);
     w.wait();
     for label in ["暗角", "历史清晰度"] {
-        let pos = w.locate(label).unwrap();
-        w.click_at(egui::pos2(43., pos.y));
+        let pos = w.visible_overlay(label);
+        let rail = w
+            .frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::LineSegment { points, stroke } = &s.shape
+                    && stroke.width == 3.
+                    && (points[0].y - pos.y).abs() < 1.
+                    && points[1].x - points[0].x > 80.
+                    && s.clip_rect.contains(points[0])
+                    && s.clip_rect.contains(points[1])
+                {
+                    Some(*points)
+                } else {
+                    None
+                }
+            })
+            .expect("visible slider on the label row");
+        let touch = rail[0].lerp(rail[1], 0.22);
+        w.pointer(touch, true);
+        assert!(!w.bridge.pending, "no write while dragging");
+        w.pointer(touch, false);
         assert!(w.bridge.pending, "appearance saves on release");
         w.wait();
     }
@@ -966,8 +1045,27 @@ fn wide_readability_slider_saves_after_release_and_reopens() {
     assert!(!w.bridge.pending);
     w.pointer(position, false);
     assert!(w.bridge.pending);
+    // A busy frame before the SQLite receipt must not drop slider focus.
+    // The click is one point below the default, so step away from it.
+    w.frame(vec![]);
+    w.frame(vec![Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    w.wait();
+    let clicked = w.bridge.view.as_ref().unwrap().overlay.settings.vignette;
+    assert_ne!(clicked, initial.vignette);
+    w.frame(vec![]);
+    assert!(w.bridge.pending, "one queued keyboard step");
     w.wait();
     let saved = w.bridge.view.as_ref().unwrap().overlay.settings.clone();
+    assert_eq!(
+        (saved.vignette * 100.).round(),
+        (clicked * 100.).round() - 1.
+    );
     assert_ne!(saved.vignette, initial.vignette);
     assert_eq!(saved.history_opacity, initial.history_opacity);
     w.click("‹");

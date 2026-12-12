@@ -160,6 +160,72 @@ pub(crate) fn hint(ui: &mut Ui, text: &str) -> Response {
     )
 }
 
+pub(crate) fn disclosure(
+    ui: &mut Ui,
+    open: &mut bool,
+    title: &str,
+    summary: &str,
+    body: impl FnOnce(&mut Ui),
+) {
+    let ink = Ink::new(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::click());
+    if r.clicked() {
+        *open = !*open;
+    }
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), *open, title)
+    });
+    r.ctx
+        .accesskit_node_builder(r.id, |n| n.set_description(summary));
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, 10., ink.wash);
+    }
+    ink.focus(ui, rect, &r);
+    let title = line(
+        p,
+        rect.left_center() + vec2(4., 0.),
+        rect.width() * 0.42,
+        title,
+        FontId::proportional(14.),
+        ink.accent,
+    );
+    let start = title.right_center() + vec2(12., 0.);
+    line(
+        p,
+        start,
+        rect.right() - start.x - 26.,
+        summary,
+        FontId::proportional(12.),
+        ink.secondary,
+    );
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        r.id.with("fold"),
+        *open,
+    );
+    state.set_open(*open);
+    let t = state.openness(ui.ctx());
+    let c = rect.right_center() - vec2(11., 0.);
+    let rot = egui::emath::Rot2::from_angle(t * std::f32::consts::FRAC_PI_2);
+    p.add(egui::Shape::line(
+        vec![
+            c + rot * vec2(-2., -4.),
+            c + rot * vec2(2., 0.),
+            c + rot * vec2(-2., 4.),
+        ],
+        Stroke::new(1.35, ink.accent),
+    ));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    state.show_body_unindented(ui, |ui| {
+        if !*open {
+            ui.disable();
+        }
+        ui.multiply_opacity(t);
+        body(ui);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,13 @@ use std::time::{Duration, Instant};
 impl App {
     pub(super) fn needs_exit_flush(&self) -> bool {
         self.bridge.as_ref().is_some_and(|b| b.pending)
+            || self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.view.as_ref().map(|v| (b, v)))
+                .is_some_and(|(b, v)| {
+                    b.overlay_pane.has_draft(v) || self.obs_pane.has_draft(&v.obs_settings)
+                })
             || self.readings.is_some()
             || self.voice_editor.unsaved()
             || self.voice_editor.saving()
@@ -82,6 +89,10 @@ impl App {
             return;
         }
         if let Some(v) = &b.view {
+            if b.overlay_pane.has_draft(v) || self.obs_pane.has_draft(&v.obs_settings) {
+                self.review_exit(ctx);
+                return;
+            }
             if self.aliases.has_drafts() {
                 if let Some(edit) = self.aliases.flush(ctx, v) {
                     let revision = v.revision;

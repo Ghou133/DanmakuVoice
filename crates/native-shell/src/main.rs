@@ -739,6 +739,24 @@ impl App {
             self.drive_exit(ctx);
             return;
         }
+        if self.drawer_page == drawer::Page::Obs
+            && let Some(b) = &mut self.bridge
+            && let Some(v) = &b.view
+            && (b.overlay_pane.has_draft(v) || self.obs_pane.has_draft(&v.obs_settings))
+        {
+            if b.pending {
+                return;
+            }
+            if b.overlay_pane.has_draft(v) {
+                b.overlay_pane.review_leave();
+            } else {
+                self.obs_pane.review_leave();
+            }
+            self.leave = Default::default();
+            self.drawer = true;
+            ctx.request_repaint();
+            return;
+        }
         if let Some(page) = &mut self.readings
             && let Some(b) = &mut self.bridge
             && let Some(v) = &b.view
