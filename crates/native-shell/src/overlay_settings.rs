@@ -1,6 +1,10 @@
 use crate::bridge::View;
 use danmakuvoice::preview_obs::NativeOverlaySource;
+#[cfg(any(test, windows))]
+mod cadence;
 mod details;
+#[cfg(any(test, windows))]
+mod dirty;
 #[cfg(all(windows, not(test)))]
 mod layered;
 mod native_window;
@@ -1473,7 +1477,11 @@ fn paint_artwork(
         );
     }
     let motion = ui.style().animation_time > 0.;
-    feed.schedule(ui.ctx(), motion);
+    // The output surface has its own nonblocking display clock. The
+    // thumbnail and full editor keep following the main window.
+    if ui.ctx().viewport_id() != native_window::output_id() {
+        feed.schedule(ui.ctx(), motion);
+    }
     let mut row_y = at(list_top).y;
     for (i, (row, line)) in feed.rows.iter().zip(lines).enumerate() {
         let age = feed.rows.len() - 1 - i;

@@ -72,7 +72,7 @@ pub(super) fn overview_toggle(
     }
 }
 
-fn output_id() -> ViewportId {
+pub(super) fn output_id() -> ViewportId {
     ViewportId::from_hash_of("danmakuvoice-native-overlay")
 }
 
@@ -135,8 +135,6 @@ impl OverlayView {
             .with_position(capture_window::origin());
         ctx.show_viewport_deferred(output_id(), viewport, move |ui, class| {
             let ctx = ui.ctx().clone();
-            #[cfg(all(windows, not(test)))]
-            capture_window::pace(&ctx);
             #[cfg(feature = "qa-resident")]
             let _frame_sample = crate::resident::Frame::begin(true);
             if class != egui::ViewportClass::Deferred
@@ -171,13 +169,17 @@ impl OverlayView {
             #[cfg(all(windows, not(test)))]
             {
                 super::layered::finish(ui, hwnd, source.clone());
-                // paint_artwork schedules the nearest actual animation,
-                // expiry or minute boundary. Mirror it for a busy sibling.
+                // Time-based artwork shares the system refresh clock.
+                // Discrete expiry, data and minute changes wake independently.
                 let minute = (60000 - wall_ms.rem_euclid(60000)) as u64;
-                let delay = feed
-                    .next_frame_ms(ui.style().animation_time > 0.)
-                    .map_or(minute, |delta| delta.min(minute));
-                capture_window::painted(&ctx, std::time::Duration::from_millis(delay));
+                let delay = feed.next_frame_ms(ui.style().animation_time > 0.);
+                let animating =
+                    delay.is_some_and(|ms| ms == 0 || (!feed.tickets.is_empty() && ms < minute));
+                capture_window::painted(
+                    &ctx,
+                    std::time::Duration::from_millis(delay.unwrap_or(minute).min(minute)),
+                    animating,
+                );
             }
         });
     }

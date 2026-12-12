@@ -28,7 +28,7 @@ const SHOW_DUE_FRAME: u32 = WM_APP + 203;
 struct Surface {
     hwnd: isize,
     by: Option<Instant>,
-    animation: Option<Instant>,
+    clock: super::super::cadence::Cadence,
 }
 
 pub(super) fn forget(ctx: &Context) {
@@ -44,35 +44,55 @@ pub(super) fn dirty(ctx: &Context) {
     });
 }
 
-pub(super) fn painted(ctx: &Context, next: Duration) {
-    ctx.data_mut(|d| {
-        if let Some(mut s) = d.get_temp::<Surface>(key())
-            && let Some(due) = Instant::now().checked_add(next)
+fn refresh_period() -> Option<Duration> {
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: DWM writes only to the supplied buffer. Since Windows 8.1
+    // timing queries use a null HWND for the desktop compositor.
+    if unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut timing) } >= 0 {
+        let hz = timing.rateRefresh;
+        if let Some(period) =
+            super::super::cadence::refresh_period(hz.uiNumerator, hz.uiDenominator)
         {
-            // Keep an earlier data wake that raced this paint callback.
-            s.by = Some(s.by.map_or(due, |previous| previous.min(due)));
-            s.animation = (next <= Duration::from_millis(16)).then(Instant::now);
-            d.insert_temp(key(), s);
+            return Some(period);
         }
+    }
+    // When the compositor has no timing yet, query the active display mode.
+    // This call reads only the current primary mode. It never changes it.
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    };
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: fixed-size buffer with dmDriverExtra = 0, no driver extension.
+    if unsafe { EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut mode) } == 0 {
+        return None;
+    }
+    super::super::cadence::refresh_period(mode.dmDisplayFrequency, 1)
+}
+
+pub(super) fn painted(ctx: &Context, next: Duration, animation: bool) {
+    let now = Instant::now();
+    let due = ctx.data_mut(|d| {
+        let mut surface = d.get_temp::<Surface>(key())?;
+        let deadline = surface.clock.until(now, next, animation, refresh_period);
+        // An incoming message can race the paint callback.
+        let due = surface.by.map_or(deadline, |earlier| earlier.min(deadline));
+        surface.by = Some(due);
+        d.insert_temp(key(), surface);
+        Some(due)
     });
-}
-
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    fn DwmFlush() -> i32;
-}
-
-/// A continuous offscreen swap chain can spin the UI thread in the driver
-/// waiting for the previous present. Yield to the compositor only during
-/// consecutive animation frames. First content, standalone updates and
-/// restoration after a pause never wait for a previous animation.
-pub(super) fn pace(ctx: &Context) {
-    let last = ctx.data(|d| d.get_temp::<Surface>(key()).and_then(|s| s.animation));
-    if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
-        // No hub or egui lock spans this call. Keep GL vsync enabled and
-        // normal repaint requests intact even when DWM is unavailable.
-        unsafe {
-            DwmFlush();
+    if let Some(due) = due {
+        let delay = due.saturating_duration_since(Instant::now());
+        if delay.is_zero() {
+            crate::pacing::data_ready(ctx, super::output_id());
+        } else {
+            crate::pacing::deadline(ctx, delay);
         }
     }
 }
@@ -280,7 +300,7 @@ pub(super) fn present(ctx: &Context) -> Option<isize> {
             Surface {
                 hwnd: hwnd as isize,
                 by: None,
-                animation: None,
+                clock: Default::default(),
             },
         )
     });

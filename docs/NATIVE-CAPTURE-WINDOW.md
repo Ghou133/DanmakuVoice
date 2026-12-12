@@ -12,6 +12,16 @@
 - 关闭透明窗只停止本次输出，保留 OBS 场景。下次启动重新开启透明窗。原有网页配置可通过高级选项里的「添加网页来源」继续使用。两个来源显示同一内容时只保留一个可见。
 - 使用 [obs-websocket 的创建来源请求](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md#createinput) 以及 [Windows 窗口采集](https://obsproject.com/kb/window-capture-sources)，按[完整标题匹配](https://github.com/obsproject/obs-studio/blob/33.0.3/libobs/util/windows/window-helpers.c#L436-L459)。窗口设置页不启动内嵌浏览器。独立的网页授权窗口仍按需加载。
 
+## 更新画面与核对帧时间
+
+画面按原尺寸绘制。程序保留上一帧绘制指令，逐个比较颜色、字形、形状和裁剪框。先合并旧位置与新位置，再留出字形取整和边缘抗锯齿的余量，只把变化区域的预乘像素读回原有位图，按 [Windows 分层窗口的更新区域](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-updatelayeredwindowinfo) 提交。淡出与删除也包含旧位置。初次显示、尺寸或比例改变、图层变换不明时更新整幅。静止时不重复传输。透明窗和预览继续共用布局。
+
+动画读取 [桌面合成时序](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo)，不可用时查询[当前显示模式](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw)。只有动画进行时才复核刷新周期。消息唤醒、淡出到期和时钟跨分钟独立调度。避免在事件线程中循环等待上一次合成。若两处都未给出有效值，则保留原有绘制请求。
+
+程序回调、Windows 捕获到不同画面、OBS 实际播出是三种观测。一份单独的 Windows 捕获探针只记录项目窗口的像素和系统帧时间戳，另跑性能样本，避免录制开销。不能把桌面标称刷新率或回调次数当作直播输出帧率。
+
+实窗脚本 `test-overlay-motion.ps1` 同时检查第一条采集流的末帧和同一 HWND 重新开始采集的首屏。两条流都必须恢复等待状态。探针在读取像素后立即归还捕获帧，每次会话保存逐帧统计及最多 80 个原始文件。若变化超过 80 帧，保存前 79 与最后一个，编号沿用统计表。连续帧时序另走不录制模式。
+
 ## Windows 实现
 
 - 第一次绘制时才显示已定位的采集窗。它在整个虚拟桌面的右沿之外，显示器变化后重算。禁止激活、鼠标穿透、无边框。独立隐藏的所有者不跟主窗最小化。使用所属弹窗样式，让根所有者和活动弹窗查询都指向独立所有者。隐藏所有者使用工具窗样式，采集目标自身保留为可见顶层窗口。
