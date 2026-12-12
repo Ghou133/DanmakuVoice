@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 mod account_settings;
+mod loading;
 mod owner;
 mod recovery;
 
@@ -339,6 +340,7 @@ enum RuleReceipt {
 }
 
 pub struct Bridge {
+    source: Option<loading::Source>,
     owner: owner::Monitor,
     pub(crate) root_visible: Option<tokio::sync::watch::Sender<RoomDisplay>>,
     picker_requested: bool,
@@ -486,14 +488,7 @@ impl Bridge {
         cleanup: Cleanup,
         parent: Option<PathBuf>,
     ) -> Self {
-        Self::open_worker(
-            ctx,
-            cleanup,
-            false,
-            AuditionOutput::SelectedDevice,
-            true,
-            move || OfflinePreview::open_account_profile(parent.as_deref()),
-        )
+        loading::Source::new(true, parent, cleanup).start(ctx)
     }
 
     pub fn open_saved(
@@ -501,14 +496,7 @@ impl Bridge {
         cleanup: Cleanup,
         parent: Option<PathBuf>,
     ) -> Self {
-        Self::open_worker(
-            ctx,
-            cleanup,
-            false,
-            AuditionOutput::SelectedDevice,
-            false,
-            move || OfflinePreview::open_saved(parent.as_deref()),
-        )
+        loading::Source::new(false, parent, cleanup).start(ctx)
     }
 
     pub(crate) fn open_with_output(
@@ -1136,6 +1124,7 @@ impl Bridge {
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
+            source: None,
             version_row,
             tx: Some(tx),
             login,

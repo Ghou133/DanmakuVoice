@@ -347,6 +347,10 @@ impl App {
             self.backup_pane.close();
             b.diagnostics.close();
         }
+        if b.view.is_none() {
+            b.first_read(ui, english);
+            return;
+        }
         if let Some(error) = &b.error
             && !(self.drawer_page == Page::Room && b.room_edit.is_some())
         {
@@ -373,10 +377,7 @@ impl App {
         if b.console_pane.is_open() && b.show_console(ui) {
             return;
         }
-        let Some(v) = &b.view else {
-            ui.spinner();
-            return;
-        };
+        let Some(v) = &b.view else { return };
         match self.drawer_page {
             Page::Home => {
                 if let Some(next) = home::show(

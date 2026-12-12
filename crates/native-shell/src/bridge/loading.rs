@@ -1,0 +1,191 @@
+//! A failed first read has no active command loop. A user-initiated retry
+//! opens exactly the same profile, after the previous worker has terminated.
+use super::{AuditionOutput, Bridge, Cleanup, OfflinePreview, PathBuf};
+use crate::settings_ui::{self, Ink};
+use eframe::egui;
+use std::time::Duration;
+
+pub(super) struct Source {
+    account: bool,
+    parent: Option<PathBuf>,
+    cleanup: Cleanup,
+}
+
+impl Source {
+    pub(super) fn new(account: bool, parent: Option<PathBuf>, cleanup: Cleanup) -> Self {
+        Self {
+            account,
+            parent,
+            cleanup,
+        }
+    }
+    pub(super) fn start(self, ctx: egui::Context) -> Bridge {
+        let parent = self.parent.clone();
+        let account = self.account;
+        let mut bridge = Bridge::open_worker(
+            ctx,
+            self.cleanup.clone(),
+            false,
+            AuditionOutput::SelectedDevice,
+            account,
+            move || {
+                if account {
+                    OfflinePreview::open_account_profile(parent.as_deref())
+                } else {
+                    OfflinePreview::open_saved(parent.as_deref())
+                }
+            },
+        );
+        bridge.source = Some(self);
+        bridge
+    }
+}
+
+/// Database errors can include local paths and fragments of the saved JSON.
+/// Show a known, stable code with recovery guidance, never those fragments.
+fn reason(error: &str, english: bool) -> (&'static str, &'static str) {
+    let tr = |zh, en| if english { en } else { zh };
+    if error.ends_with("[DV-S03]") {
+        (
+            "DV-S03",
+            tr(
+                "配置格式有误。\n请保留原档案，再用备份修复。",
+                "Invalid settings. Keep the original profile\nbefore restoring from a backup.",
+            ),
+        )
+    } else if error.ends_with("[DV-S04]") {
+        (
+            "DV-S04",
+            tr(
+                "请使用与这份档案兼容的版本打开。",
+                "Use a version that supports this profile.",
+            ),
+        )
+    } else if error.ends_with("[DV-S01]") {
+        (
+            "DV-S01",
+            tr(
+                "请确认档案目录可用，并且有读写权限。",
+                "Check that the profile folder is available and writable.",
+            ),
+        )
+    } else if error.ends_with("[DV-S02]") {
+        (
+            "DV-S02",
+            tr(
+                "请检查档案是否正被占用，稍后再试。",
+                "Check whether another app is using this profile, then try again.",
+            ),
+        )
+    } else {
+        (
+            "",
+            tr(
+                "请先检查档案目录和可用空间。",
+                "Check the profile folder and available space.",
+            ),
+        )
+    }
+}
+
+impl Bridge {
+    pub(crate) fn first_read(&mut self, ui: &mut egui::Ui, english: bool) {
+        let tr = |zh, en| if english { en } else { zh };
+        let ink = Ink::new(ui);
+        if self.pending {
+            ui.add_space(28.);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                settings_ui::hint(ui, tr("正在读取档案", "Opening profile"));
+            });
+            return;
+        }
+        let (code, detail) = reason(self.error.as_deref().unwrap_or_default(), english);
+        let finished = self.source.as_ref().is_some_and(|s| {
+            s.cleanup
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+        });
+        if self.source.is_some() && !finished {
+            ui.ctx().request_repaint_after(Duration::from_millis(55));
+        }
+        ui.add_space((ui.available_height() * 0.18).clamp(24., 95.));
+        let retry = ui
+            .vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 65.),
+                    egui::Sense::hover(),
+                );
+                let c = r.center();
+                let p = ui.painter();
+                let at = |x, y| c + egui::vec2(x, y);
+                p.circle_filled(at(4., -4.), 16., ink.accent.gamma_multiply(0.25));
+                p.circle_filled(at(16., -11.), 3., ink.rose);
+                for (y, half) in [(5., 54.), (11., 26.), (17., 12.)] {
+                    p.hline(
+                        c.x - half..=c.x + half,
+                        c.y + y,
+                        egui::Stroke::new(1.3, ink.accent.gamma_multiply(0.68)),
+                    );
+                }
+                ui.add_space(10.);
+                ui.heading(tr("无法打开档案", "Cannot open profile"));
+                if !code.is_empty() {
+                    ui.label(egui::RichText::new(code).size(12.).color(ink.rose));
+                }
+                ui.add_space(7.);
+                let w = ui.available_width();
+                ui.add_sized(
+                    [(w - 32.).max(1.), 22.],
+                    egui::Label::new(egui::RichText::new(detail).size(13.5).color(ink.secondary))
+                        .wrap(),
+                );
+                ui.add_space(17.);
+                if self.source.is_none() {
+                    settings_ui::hint(ui, tr("请关闭后重新打开。", "Close the app and reopen it."));
+                    return false;
+                }
+                ui.add_enabled_ui(finished, |ui| {
+                    ui.add_sized([146., 36.], ink.primary(tr("重新读取", "Retry")))
+                })
+                .inner
+                .clicked()
+            })
+            .inner;
+        if retry && let Some(source) = self.source.take() {
+            // Do not replace a running worker or silently switch the account
+            // boundary. A terminated worker is the only one we can retire.
+            if source.cleanup.finish(Duration::ZERO).is_ok() {
+                *self = source.start(ui.ctx().clone());
+            } else {
+                self.error = Some(String::new());
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn storage_guidance_does_not_echo_input_values() {
+        for en in [false, true] {
+            for suffix in ["DV-S01", "DV-S02", "DV-S03", "DV-S04", "unclassified"] {
+                let (code, hint) = reason(&format!("fixture only [{suffix}]"), en);
+                assert!(!hint.is_empty() && !hint.contains("fixture"));
+                assert_eq!(
+                    code,
+                    if suffix.starts_with("DV-") {
+                        suffix
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+    }
+}
