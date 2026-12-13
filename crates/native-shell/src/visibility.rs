@@ -14,6 +14,9 @@ use windows_sys::Win32::{
 
 mod frame_gate;
 mod ime_escape;
+mod surface;
+
+pub(crate) use surface::LakeSurface;
 
 const RESUME_FROM_TRAY: u32 = WM_APP + 204;
 const RESTORE_KEYBOARD: u32 = WM_APP + 205;
@@ -78,48 +81,6 @@ impl Resume {
                 && IsWindowVisible(hwnd) == 0
             {
                 PostMessageW(hwnd, RESUME_FROM_TRAY, 0, 0);
-            }
-        }
-    }
-}
-
-/// Glow clears the swap chain *before* building the UI in single-viewport
-/// mode. Some WGL compositors can briefly present just this clear. The root
-/// already draws an opaque, full-client scene. Suppress that redundant write
-/// on its own context only. egui_glow 0.36.2 Painter::prepare_painting
-/// explicitly restores the RGBA write mask before the first mesh.
-#[derive(Default)]
-pub(crate) struct LakeSurface {
-    window: isize,
-    context: isize,
-}
-
-impl LakeSurface {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentContext;
-        let Ok(handle) = cc.window_handle() else {
-            return Self::default();
-        };
-        let RawWindowHandle::Win32(window) = handle.as_raw() else {
-            return Self::default();
-        };
-        // SAFETY: borrow the root context identity on its GUI thread.
-        Self {
-            window: window.hwnd.get(),
-            context: unsafe { wglGetCurrentContext() } as isize,
-        }
-    }
-
-    pub(crate) fn before_clear(&self) {
-        use windows_sys::Win32::Graphics::{Gdi::WindowFromDC, OpenGL::*};
-        // SAFETY: never switch contexts. EGL, a lost context or another
-        // window use the unmodified renderer path.
-        unsafe {
-            if self.context != 0 && wglGetCurrentContext() as isize == self.context {
-                let dc = wglGetCurrentDC();
-                if !dc.is_null() && WindowFromDC(dc) as isize == self.window {
-                    glColorMask(0, 0, 0, 0);
-                }
             }
         }
     }

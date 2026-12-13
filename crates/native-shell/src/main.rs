@@ -1237,8 +1237,12 @@ impl eframe::App for App {
         if let Some(gl) = gl {
             self.glass.release(gl);
         }
+        #[cfg(windows)]
+        self.surface.release();
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.surface.begin_frame();
         let ctx = ui.ctx().clone();
         // With an independent capture viewport open, eframe can still call
         // root ui() for the tiny iconic Win32 client (even 157 x 25 points).
