@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "danmakuvoice-desktop-core",
  "danmakuvoice-engine",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice-desktop-core"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice-doubao-auth-window"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "danmakuvoice-engine",
  "tao",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice-engine"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice-native"
-version = "0.3.8"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "danmakuvoice-native-interaction"
-version = "0.3.8"
+version = "0.4.0"
 
 [[package]]
 name = "darling"

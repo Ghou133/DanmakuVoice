@@ -12,9 +12,9 @@
 
 以下文案按 Partner Center“商店一览”的字段整理，可直接复制。上传前请在 Partner Center 中核对各字段的当前字数限制。截图素材见文末“截图”一节。
 
-- 对应构建：水月重设计（本地分支 `lake-redesign`，提交 `453985e` 起）。主界面、设置抽屉和初次设置都已换新；旧的待读列表、控制坞、音频输出设备选择和平铺设置页不再存在，文案不再提及。
+- 本次提交使用原生 Windows 界面，湖面保留晨雾与夜幕，设置入口以当前原生抽屉为准。
 - 商店一览的公开内容（名称、介绍、描述、功能、截图及说明、搜索词、版本新增内容、版权）**不出现“豆包”“哔哩哔哩”**，也不写 B站、Bilibili、Doubao（2026-10-18 用户要求）。直播平台写作“受支持的直播平台／直播间”，语音服务写作“支持的云端语音服务”“自行部署的本地语音服务”。GitHub README 不受此限制。
-- 本次准备应用版本 0.3.8，包版本 1.3.8.0；Partner Center 的“版本新增内容”在下述变化正文前加 `0.3.8` 版本行。
+- 本次准备应用版本 0.4.0，包版本 1.4.0.0。下列中英文版本说明均含版本号。仅更新原条目，面向全部既有市场。
 
 ## 简体中文（zh-CN）
 
@@ -24,7 +24,7 @@
 
 ### 简短介绍
 
-把直播间弹幕读成你喜欢的声音。正在读的那一句倒映在湖面上；为熟悉的观众设置专属读法和声音，还能把弹幕叠加层放进 OBS。免费、开源、无广告。
+把直播间弹幕读成你喜欢的声音。正在读的那一句倒映在湖面上。为熟悉的观众设置专属读法和声音，还能把弹幕叠加层放进 OBS。免费、开源、无广告。
 
 ### 描述
 
@@ -33,32 +33,32 @@
 超绝可爱弹幕姬是一款免费开源的 Windows 弹幕语音播报工具。它接收受支持直播间的弹幕、礼物、醒目留言和上舰消息，按你定的规则用你选的声音读出来，让主播不用一直盯着屏幕也能接住每一条互动。
 
 【倒影朗读】
-正在读的那一句浮在湖面上，水里是它的倒影；倒影随播放进度逐字亮起。鼠标移到水面，刚读过的几句会浮上来；往下滚潜进水下，就能翻看本场的全部弹幕，礼物和醒目留言一眼就能找到。
+正在读的那一句浮在湖面上，倒影随播放进度逐字亮起。把鼠标移到水面，刚读过的几句会浮上来。往下滚潜进水下，就能翻看本场的弹幕、礼物和醒目留言。
 
 【声音随手换】
-点右下角的声音名字，切换音色、开关播报，鼠标移上去可以先试听。名字下面那条水线就是音量，滚轮调节，点一下静音。
+点右下角的声音名字，切换音色、开关播报。选声音前可以先试听。名字下面那条水线就是音量，滚轮调节，点一下静音。
 
 【云端或本地】
-可连接支持的云端语音服务，也可以接入自行部署的本地语音服务；本地服务没开时，点一下就会帮你启动。所有声音放在同一张列表里，原地试听、改名字、调语速和音量。
+使用支持的云端语音服务，或接入自己部署的本地语音服务。在「声音」里添加、试听和编辑音色，调整语速和音量。
 
 【观众专属】
 点一下弹幕，就能设置这位观众的名字怎么读、用哪个声音，还能看到 TA 今晚说过的话。熟悉的观众一开口就认得出。
 
 【记住的读法】
-观众名字、正文用词和表情的读法收在一页，搜索、添加都在原地完成。读哪些消息、礼物和醒目留言的金额门槛、播报模板、关键词音效，都在“高级”里，平时不用管。
+在「观众与读法」里，可以搜索和修改人名、词语和表情的读法。打开「播报规则」选择要听的消息，按需调整礼物门槛、播报模板和关键词音效。
 
 【开播与 OBS】
-登录后可以在主界面开播、下播，原地修改标题和分区，发送弹幕和表情；按账号权限禁言、拉黑或任免房管。连接 OBS 后，一键把弹幕叠加层放进直播场景，直接拖动摆放和缩放，改动自动同步；开播时也可以同步控制 OBS 推流。
+登录后可以在主界面开播、下播，修改标题和分区，发送弹幕和表情。按账号权限禁言、拉黑或任免房管。在「OBS 叠加层」里预览、调整位置和大小。可以采集透明窗，也能沿用网页来源。连接 OBS 后可一键添加来源，按需联动推流。
 
 【简单上手】
-扫码登录受支持的直播平台账号，自动连接自己的直播间，选好声音就能开始。关掉播报时弹幕照常显示。点太阳或月亮切换晨雾与夜幕，简体中文／English 界面，设置改动自动保存，可选开机启动。
+想先看看湖面，可以跳过登录。准备好接收弹幕时，扫码登录受支持的直播平台账号，连接自己的直播间。关闭播报后仍能看弹幕。晨雾与夜幕随时切换，支持简体中文和英文，可选开机启动。
 
 【放心使用】
-免费、开源、无广告，不含应用内购买。登录凭据和 API Key 只在本机按当前 Windows 用户加密保存；应用不内置开发者的数据收集或使用统计。待播报的文字只会发送给你选择的语音服务。
+免费、开源、无广告，不含应用内购买。登录凭据和 API Key 只在本机按当前 Windows 用户加密保存。应用不内置开发者的数据收集或使用统计。待播报的文字只会发送给你选择的语音服务。
 
-请注意：第三方语音服务可能需要独立账号、API Key 或自行部署，服务商可能另行收费。本应用不包含本地语音模型，也不提供第三方账号或额度。OBS 需另行安装。请仅使用你有权使用的账号、音色和音频素材。
+第三方语音服务可能需要独立账号、API Key 或自行部署，服务商可能另行收费。本应用不包含本地语音模型，也不提供第三方账号或额度。OBS 需另行安装。请仅使用你有权使用的账号、音色和音频素材。
 
-本应用由独立第三方开发。兼容范围、使用前提与配置步骤详见项目 GitHub 文档。源代码以 AGPL-3.0-only 许可公开：https://github.com/Ghou133/DanmakuVoice
+本应用由独立第三方开发。兼容范围、使用前提与配置步骤详见项目 GitHub 文档。源代码以 AGPL-3.0-only 许可公开，详见 https://github.com/Ghou133/DanmakuVoice/tree/store-v1.4.0.0
 
 ### 产品功能（每行一项）
 
@@ -81,9 +81,11 @@ DanmakuVoice；超绝可爱弹幕姬；弹幕；弹幕姬；语音播报；直�
 
 ### 版本新增内容
 
-- 增加官方网页登录方式，方便完成登录验证
-- 改进扫码登录错误提示与恢复引导
-- 支持复制脱敏诊断信息，方便排查问题
+0.4.0
+- 湖面、字幕和设置换用原生窗口，保留晨雾、夜幕和逐字倒影。
+- 直播间、声音和播报规则更容易找到。修复切页时画面可能停住的问题。
+- 新增 OBS 透明窗，原有网页来源可以继续使用。
+- 从商店直接更新即可沿用原档案。授权已过期时，按提示重新登录。
 
 ### 截图说明（与截图依次对应）
 
@@ -91,11 +93,10 @@ DanmakuVoice；超绝可爱弹幕姬；弹幕；弹幕姬；语音播报；直�
 2. 换个声音，点一下就好。名字下面那条水线就是音量，滚轮一拨就好。
 3. 熟悉的观众，熟悉的声音。点一下弹幕，设置这位观众的名字怎么读、用哪个声音。
 4. 往下滚，翻看今晚。本场的弹幕都沉在湖里，礼物和醒目留言一眼就能找到。
-5. 云端或本地，都能接。所有声音一张列表，原地试听和编辑。
-6. 名字和词，都读得对。观众名字、正文用词和表情的读法收在一页。
-7. 弹幕，也放进直播画面。连接 OBS 后点一下添加，再直接拖动摆放。
-8. 开播之前，先写好标题。点太阳或月亮切换晨雾和夜幕。
-9. 一分钟，开始播报。扫码登录自己的直播间，选好声音就能开始。
+5. 挑选第一个声音，也可以先测试扬声器。
+6. 在「播报规则」里选择想听的消息，调整模板、连送和关键词音效。
+7. 预览直播画面，决定哪些昵称可以显示。透明窗和网页来源都能用。
+8. 在「观众与读法」里给熟悉的观众设置读法，添加词语和表情。
 
 ### 版权与商标信息
 
@@ -103,7 +104,7 @@ DanmakuVoice；超绝可爱弹幕姬；弹幕；弹幕姬；语音播报；直�
 
 ### 其他许可条款
 
-本应用以 GNU Affero General Public License v3.0 only 许可发布，完整源代码与第三方许可见 https://github.com/Ghou133/DanmakuVoice
+本应用以 GNU Affero General Public License v3.0 only 许可发布，完整源代码与第三方许可见 https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.4.0.0
 
 ## English (en-US)
 
@@ -122,32 +123,32 @@ Hear your live chat in the voice you love.
 DanmakuVoice (超绝可爱弹幕姬) is an independent, free, open-source text-to-speech companion for supported live rooms on Windows. It receives chat messages, gifts, Super Chats and memberships from a live room and reads them aloud using your rules and your chosen voice, so streamers can keep up with every viewer without watching the screen.
 
 REFLECTIONS
-The line being read floats above a lake, and its reflection lights up progressively with playback. Hover over the water to bring up the last few lines; scroll down to dive in and browse every message from this session, with gifts and Super Chats easy to spot.
+The line being read floats above a lake, and its reflection lights up progressively with playback. Hover over the water to bring up the last few lines. Scroll down to dive in and browse every message from this session, with gifts and Super Chats easy to spot.
 
 A NEW VOICE IN ONE CLICK
-Click the voice name in the corner to switch voices or turn speech on and off, and audition a voice before you pick it. The waterline under the name is the volume: scroll to adjust, click to mute.
+Click the voice name in the corner to switch voices or turn speech on and off, and audition a voice before you pick it. The waterline under the name controls the volume. Scroll to adjust it or click to mute.
 
 CLOUD OR LOCAL
-Connect supported cloud speech services with your own account or API key, or use your self-hosted speech services; a stopped local service starts with one click. All voices sit in one list where you audition, rename and set speed and volume in place.
+Connect a supported cloud speech service with your own account or API key, or use a local service you host yourself. Open Voices to add, preview and edit voices and adjust their speed and volume.
 
 A VOICE FOR EVERY REGULAR
 Click a message to set how a viewer's name is pronounced and which voice reads them, and see what they said tonight.
 
 SAVED READINGS
-Viewer names, words and emoticons share one page, with search and editing right there. Which messages are read, gift and Super Chat thresholds, speech templates and keyword sounds wait under Advanced.
+Find names, words and emoticons in Viewers & readings. In Speech rules, choose which messages to hear and customize gift thresholds, spoken text and keyword sounds.
 
 GO LIVE WITH OBS
-Once signed in, go live, end the stream, edit the title and area, and send chat messages and emotes from the main screen. Mute, block or appoint moderators when your account has permission. Connect OBS to add the chat overlay to your scene with one click, then drag and resize it in place; changes sync automatically, and going live can also start streaming in OBS.
+Once signed in, go live, end the stream, edit the title and category, and send messages and emotes. Mute, block or appoint moderators when your account has permission. Preview and position chat in OBS overlay. Choose window capture or keep a browser source. Connect OBS to add a source in one click or opt in to streaming controls.
 
 EASY TO USE
-Scan to sign in with your supported live-platform account, connect to your own room, pick a voice and start. Turning speech off keeps chat on screen. Click the sun or moon to switch between Mist and Night, use the Simplified Chinese or English interface, and let settings save automatically, with optional start with Windows.
+Explore the lake before signing in. To receive chat, scan the QR code with a supported live-platform account and connect to your room. Turning off speech keeps chat on screen. Switch between Mist and Night, choose Simplified Chinese or English, and decide whether to start with Windows.
 
 PRIVATE BY DESIGN
 Free, open source, no ads and no in-app purchases. Sign-in data and API keys are encrypted on this PC for the current Windows user. There is no developer-run telemetry. Text to be spoken is sent only to the voice service you choose.
 
-Please note: third-party voice services may require their own account, API key or self-hosting, and providers may charge for them. DanmakuVoice does not include local voice models or third-party accounts or credits. OBS is installed separately. Only use accounts, voices and audio you have the right to use.
+Third-party voice services may require their own account, API key or self-hosting, and providers may charge for them. DanmakuVoice does not include local voice models or third-party accounts or credits. OBS is installed separately. Only use accounts, voices and audio you have the right to use.
 
-DanmakuVoice is an independent third-party project. See the GitHub documentation for compatibility, prerequisites and setup. Source code (AGPL-3.0-only): https://github.com/Ghou133/DanmakuVoice
+DanmakuVoice is an independent third-party project. See the GitHub documentation for compatibility, prerequisites and setup. Find the AGPL-3.0-only source at https://github.com/Ghou133/DanmakuVoice/tree/store-v1.4.0.0
 
 ### Product features
 
@@ -170,9 +171,11 @@ danmaku; live chat; text to speech; TTS; streaming; stream tool; DanmakuVoice
 
 ### What's new in this version
 
-- Add an official web sign-in option for completing verification
-- Improve QR sign-in error messages and recovery guidance
-- Add a way to copy redacted diagnostic information for troubleshooting
+0.4.0
+- The lake, captions and settings now use native rendering, with the same Mist and Night themes and reflections that light up as chat is read.
+- Find your live room, voices and speech rules in the redesigned settings. Fixed a rendering issue that could leave a page frozen.
+- Capture the new transparent window in OBS or keep your existing browser source.
+- Update in place through the Store to keep your profile. An expired session may require you to sign in again.
 
 ### Screenshot captions
 
@@ -180,11 +183,10 @@ danmaku; live chat; text to speech; TTS; streaming; stream tool; DanmakuVoice
 2. A new voice in one click. The waterline beneath the voice name is the volume: just scroll.
 3. Every regular, their own voice. Click a message to set how a viewer's name is read and which voice reads them.
 4. Scroll down through tonight. Every message from this session rests in the lake; gifts and Super Chats stand out.
-5. Cloud or local, your choice. All voices sit in one list, auditioned and edited in place.
-6. Every name, read right. Viewer names, words and emoticons share one page.
-7. Put your chat on stream. Connect OBS, add the overlay with one click and drag it into place.
-8. Set the title, then go live. Click the sun or moon to switch themes.
-9. Ready in a minute. Scan to sign in to your own live room, pick a voice and start.
+5. Choose your first voice or test your speakers.
+6. Pick which messages to hear and customize templates, gift combos and keyword sounds.
+7. Preview the overlay and choose whose names to show. Use window capture or a browser source.
+8. Give regulars their own pronunciations and add words and emoticons in Viewers & readings.
 
 ### Copyright and trademark info
 
@@ -192,11 +194,15 @@ danmaku; live chat; text to speech; TTS; streaming; stream tool; DanmakuVoice
 
 ### Additional license terms
 
-Licensed under the GNU Affero General Public License v3.0 only. Complete source code and third-party licenses: https://github.com/Ghou133/DanmakuVoice
+Licensed under the GNU Affero General Public License v3.0 only. Find the complete source and third-party licenses at https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.4.0.0
 
 ## 截图
 
-本次 0.3.4 商店截图位于 `Claude outputs/store-screenshots-0.3.4-20261020/`（该目录不进入公开提交），每种语言 9 张，1920×1080 PNG，文件名顺序即上传顺序，与上面的“截图说明”一一对应：`store-zh-CN-01…09`、`store-en-01…09`。默认生成目录仍为 `Claude outputs/store-screenshots/`，可用 `DV_STORE_OUTPUT` 指定独立目录。README 用的首图和功能图在 `docs/images/`。
+0.4.0 的设置图使用原生窗口和合成档案。保留的湖面宣传图来自相同主题的旧版，不能用作原生验收证据。
+
+下面记录 0.3.4 的历史制作方式，仅供核对。
+
+0.3.4 商店截图位于 `Claude outputs/store-screenshots-0.3.4-20261020/`（该目录不进入公开提交），每种语言 9 张，1920×1080 PNG，文件名顺序即上传顺序，与上面的“截图说明”一一对应：`store-zh-CN-01…09`、`store-en-01…09`。默认生成目录仍为 `Claude outputs/store-screenshots/`，可用 `DV_STORE_OUTPUT` 指定独立目录。README 用的首图和功能图在 `docs/images/`。
 
 重新生成：
 
@@ -212,25 +218,21 @@ $env:NODE_PATH = (npm root -g); node scripts/render-store-screenshots.cjs
 
 审核说明只交给微软认证人员，不出现在商店页面。按用户 2026-10-18 的决定，这里保留 Bilibili，以便审核人员知道用哪个账号登录；商店公开内容仍不写平台名。版本号和源码链接在打包时填写。
 
-This is a free, open-source Windows desktop utility for receiving Bilibili live-room messages and playing text-to-speech or user-selected audio. It does not host a social network. After sign-in, the main screen can start or end the signed-in account's own live room, edit its title and area, send text/emote messages to that room, and perform mute, live-room block or moderator actions when the platform grants the account permission. Incoming live chat is third-party user-generated content; the existing age questionnaire declares user content conservatively. Local keyword playback rules are separate from these platform moderation actions. The app does not provide its own reporting service.
+DanmakuVoice is an open-source x64 Windows desktop app. It reads messages from Bilibili live rooms aloud. Third-party live chat is user-generated content. With platform permission a signed-in user can send messages and emotes, manage participants, edit their room, and start or end a broadcast. Speech filters are local and separate from moderation.
 
-No developer account, payment, or administrator privileges are needed to open the app. Completing first-run setup and receiving chat require the reviewer's own Bilibili account with a live room: choose Start, scan the QR code with the Bilibili app, and confirm sign-in. At the voice step, choose "View messages for now" to skip speech setup; chat is still received and shown. To check audio output without any speech account, open Settings (gear icon) > Voices: with no voice added, the page shows "No voices yet", and "Play test tone" at the bottom plays a short local tone through the real decoder and the Windows default output device. Hearing speech requires the reviewer's own supported cloud provider account or API key (Settings > Voices > +), or a separately installed local TTS service and model; no developer credentials are included. The UI supports Simplified Chinese and English (Settings > General > Language). Microsoft Edge WebView2 Runtime is required.
+No account is required to review the UI. Select "进入湖面，下次直接打开" (Open lake and start here next time). Open the gear icon, then 通用 (General) for language or 声音 (Voices) > 测试扬声器 (Test speakers) for a local audio test. Speech rules and the OBS overlay preview also work without signing in.
 
-The runFullTrust capability is required by the Rust/Tauri desktop application for its WebView2 window, system audio output, user-selected files, and spawning its bundled FFmpeg decoder. Optional local TTS services are started only when the user configures or wakes them. FFmpeg is launched directly from the installed MSIX directory; no executable is downloaded or extracted to AppData for the Store build. StartupTask is disabled by default and is enabled only through the user's setting. Updates are managed by Microsoft Store.
+To receive chat, use Live room to scan the sign-in QR code with your own Bilibili account and live room. Speech requires a supported provider account or API key, or a separately installed local service and model. No developer credentials are included. Only optional official web sign-in needs WebView2.
 
-OBS features are optional. Settings > OBS connects to the user's own OBS WebSocket; "Add to OBS" places a token-protected overlay, served only on 127.0.0.1, into the current scene. Syncing OBS streaming with going live is off by default (Settings > OBS > Advanced). Capture, encoding and RTMP publishing remain in OBS.
+The existing runFullTrust capability supports native desktop windows, audio, selected files, the tray and the installed FFmpeg decoder. Local services require user configuration. This update keeps the original package identity, Windows data virtualization and optional StartupTask, off by default. It opens the same Store profile without importing credentials from other installs. A configured account and matching room can resume chat reception at launch. This does not start a broadcast.
 
-Only runFullTrust is requested, matching the approved capability set. Windows manages Store app data virtualization. Store and portable builds do not promise a shared physical database or retention after uninstall. Package identity is unchanged. No old database is overwritten and no credentials are automatically imported.
+OBS is optional. Use a transparent window or a token-protected browser source on 127.0.0.1. The user's OBS WebSocket allows adding a source and optional streaming controls. OBS handles capture and publishing.
 
-The submission includes FFmpeg (LGPL-2.1-or-later), original third-party license notices, bundled serif fonts with their copyright and SIL OFL 1.1 notices, and a link to the exact complete source archive. The application's own source is AGPL-3.0-only. Source and support: https://github.com/Ghou133/DanmakuVoice
-Corresponding complete source for package 1.3.8.0 (app 0.3.8): https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.3.8.0
-The exact source commit is recorded in the submission package's SUBMISSION-README.txt and in the source release. Publish and verify the matching source archive before submitting the package.
-
-This update adds an official web sign-in option, improves QR sign-in diagnostics and recovery guidance, and allows users to copy redacted diagnostic information. Supported platforms, speech providers and the approved capability set are unchanged. Certification and publication require a separate Microsoft decision.
+The package includes FFmpeg (LGPL-2.1-or-later), notices, font licenses and SOURCE-AVAILABILITY.txt. Complete source for 0.4.0 (1.4.0.0), AGPL-3.0-only, is at https://github.com/Ghou133/DanmakuVoice/releases/tag/store-v1.4.0.0
 
 ### runFullTrust 说明（500 字以内）
 
-Rust/Tauri desktop app: WebView2 window, audio output, user-selected files and bundled FFmpeg decoder. Optional local TTS processes and the token-protected 127.0.0.1 OBS overlay start only when enabled. Bilibili broadcast actions require the user's own account and explicit input. Standard user permissions; no admin rights. Store build uses FFmpeg from its installed package. No executable downloads. StartupTask is off by default. Updates use Microsoft Store.
+Native Rust desktop app with native windows, a system tray icon, audio output, user-selected files and the packaged FFmpeg decoder. WebView2 is used only for optional official web sign-in. Local TTS services require configuration. Optional OBS integration uses a transparent window or a token-protected loopback web source. Starting a broadcast requires user action. No admin rights or executable downloads. StartupTask is off by default. Updates use Microsoft Store.
 
 ### 认证历史
 
