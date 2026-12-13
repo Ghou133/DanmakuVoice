@@ -60,6 +60,11 @@ $dim=if($Narrow){@{Width=780;Height=580}}else{@{}}
                 throw "Invalid visibility or pointer movement during $tag"
             }
             if($blank.Count){throw "Uniform frame in $tag at $($blank[0].ms) ms"}
+            # The compositor can send duplicates or damage-only updates. Check
+            # the application's recorded root paint calls, not total WGC frames.
+            if($Bench -and $info.uiPerSecond -gt 64){
+                throw "Unexpected root redraw rate in $tag ($($info.uiPerSecond)/s)"
+            }
             if($changes.Count -lt ($ms/1000*15) -or $gaps[-1] -gt 350 -or
               [int]$changes[-1].ms -lt ($ms-350) -or [int]$changes[0].ms -gt 350 -or $water.Count -lt 5){
                 throw "A visible lake stalled in $tag"

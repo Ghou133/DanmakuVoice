@@ -1,5 +1,17 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-13 · 常驻修订差异
+
+以下路径相对 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212\followup20`，均为本批打包前证据。Windows 实窗使用合成档案、程序自身的临时测试窗口和受控输入。
+
+| 功能 | 结果与边界 | 可复核证据 |
+|---|---|---|
+| 旁边窗口获得焦点，鼠标不动 | 可见湖面继续，合成字幕变化。完全覆盖停绘，移开遮挡自动恢复 | `eye-b1`，`motion35-beside` |
+| 设置开合、切页、来回滚动 | 120 Hz 实窗，1040×740、780×580 和开输出三种条件，主窗每秒约 59 次重绘 | `eye-b0`，`motion35-pages`、`motion35-narrow`、`motion35-obs` |
+| 采集开关与一键添加 | 透明窗开关整行可点。模拟场景验证复用、冲突、已关闭图层、重试。真实 OBS 待验 | `obs34edge-*`、`en34` |
+| 画面编辑与兼容来源 | 「调整画面」打开预览编辑。「画面与网页来源」直接进入完整设置。左右边缘、拖拽、键盘与窗口采集读回均测 | `layout34-0`、`layout34-1` |
+| 旧档案首次迁移 | 仅普通启动、新建便携档案。支持仓库旧版 v6 数据库。测试中桌面及商店数据均为合成数据。自动迁移避开凭据、登录态和自动控制 OBS | `migration35/{normal,store,choice,reselect,retry,skip,explicit}` |
+
 ## 2026-12-13 · Windows x64 内部试用版 `cff9dad`
 
 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。成品 `art/package19/result.json`，离线重建 `art/rebuilt19/result.json`。以下按任务与证据区分，较早候选结果留在原处。
