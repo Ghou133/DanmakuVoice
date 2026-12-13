@@ -1,5 +1,16 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-13 · 当前交付 `d82bee7`
+
+下表相对 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。历史性能和全量页面记录仍见 `2e66958`。
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| 旧 WebView 非空 WAL | 上个交付报 DV-M01 的相同三份合成文件，修复版读取已提交设置，第二次打开未重复沿用 | `art/migration-replay39.png`、`followup20/same-input39` |
+| 桌面和商店来源 | 普通及冷重建各 11 次启动，覆盖索引存在与缺失、被占用、重试计数、改选、重开、跳过。24 份合成来源 34 个文件没有被改写。个人设置内容与商店升级待验 | `migrate-ship39-zip-evidence.json`、`migrate-ship39-cold-evidence.json` |
+| 焦点、叠加层、编辑与授权 | 10 组普通实窗和 4 组重建实窗通过。含 4 种入口的透明窗开关、20 次图形采集、23 次键盘目标核对、选中草稿切换、读取失败重试、礼物与音量回读、授权窗按需打开与关闭。真实 OBS、登录和中文候选未测 | `art/package39`、`art/rebuilt39` |
+| 回归与重建 | 首轮并行 3 项失败，定向与原参数完整复测通过，原因未定。离线重建 6 个文件一致 | `safe-d82bee7.log`、`safe-idle-d82bee7.log`、`validated-d82bee7.json`、`r-recovery/offline-rebuild.json` |
+
 ## 2026-12-13 · 首次建档修订
 
 | 场景 | 验证结果 | 证据 |

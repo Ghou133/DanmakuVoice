@@ -1,5 +1,14 @@
 # 唯一进度记录
 
+## 2026-12-13 · 迁移及托盘修复版已交付 `d82bee7`
+
+- 交付源码 `d82bee77033e6236479a288f68a212907f5c7e14`。Windows x64 MSVC 内部 Release，本地未签名，未上传。位于 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212\delivery-recovery`。双击 `DanmakuVoice\DanmakuVoice-native-preview.exe`。独立解压请选 `DanmakuVoice-d82bee7703-windows-x64.zip`，源码为 `DanmakuVoice-d82bee7703-source-offline.zip`。不覆盖旧程序。此前误选空白档案时，可换新目录首次启动。
+- 成品 ZIP SHA-256 `BC9C6354249ACFDAA482A655B1667FA0EC5F90CE48FA0060205739860A0A7C94`，源码 ZIP `68275442CB7A310E348FA4FBA04B6C89CB70BBA6C242ABA9E644D9EBACD16575`，EXE `766FA265A5F4A0923D3CCBAD6E76116E30E7DB0B05F6DC0D992FB5D068A13442`。核对 `SHA256SUMS.txt` 11 条、`交付与重建.md` 命令语法、`迁移与托盘复测.html` 的 4 张项目截图和 6 条链接。机器可读结果见 `验证结果.json`。673 个项目文件、680 份锁定归档、266 项 Windows 构建索引通过复核，空 Cargo 缓存及全新目标目录离线重建 180.652 秒，6 个文件逐字节一致。
+- 修复 `de473bf`、`6af21c6`、`20fc53c`。旧版入口和本次成品在 780 × 580、200% 系统缩放下使用逐字节相同的三份合成文件。前者重试后 DV-M01，后者首次沿用，重开不重复。证据根下 `followup20/before38-full2`、`followup20/same-input39` 和 `art/migration-replay39.png`。另在成品及重建版各 11 次迁移相关启动，各核对 12 份合成来源 17 个文件的散列和修改时间。见 `followup20/migrate-ship39-{zip,cold}`。
+- Windows 实窗合计 42 次启动、163 次点击，含上述迁移和同档案对照。普通包另外 10 组、重建版 4 组全部通过，分别见 `art/package39`、`art/rebuilt39`。键盘焦点核对 23 次，焦点与选区切换状态核对 33 次。授权窗口按需开关 4 次，未登录。四种入口的透明窗和托盘恢复通过。Windows Graphics Capture 合计 20 次，真实 OBS 未测。
+- 首轮与 Release 编译同时进行时，安全套件内试听、观众声音和换房 3 项模拟界面测试失败。见 `safe-d82bee7.log`。同提交单线程定向复跑 3 项通过，未与编译并行时按原参数重跑安全本地 17 组 669 项通过、6 项忽略，首次失败具体原因待查。见 `m39-3isolated.log`、`safe-idle-d82bee7.log`。全仓 1,161 项通过、16 项忽略，原生混合 404 项通过、3 项忽略。格式、两套严格 Clippy、打包 52 项、窗口与性能工具 25 项及文件锁检查通过。见 `validated-d82bee7.json`。
+- 个人旧档案仅按许可检查文件状态与数据库版本，未执行真实迁移。实际登录、直播、在线语音、声卡、真实中文候选、其他系统 DPI、商店升级、OBS 和游戏仍待核对。常驻性能与全面页面对照保留上一版口径，未将 `2e66958` 的数字标成本版新测值。
+
 ## 2026-12-13 · 首次迁移补丁遇到另一个托盘恢复问题
 
 - 未采用候选 `23b2b9c`。全仓检查通过，空 Cargo 缓存重建六个文件相同，普通 ZIP 在 `followup20/migrate-ship38-zip` 通过 11 次迁移场景启动。给两版普通入口同一组已封存的合成文件时，`2e66958` 报 DV-M01，`23b2b9c` 能直接沿用，第二次启动不会重复迁移。见 `followup20/before38-full2` 与 `followup20/same-input38`。
