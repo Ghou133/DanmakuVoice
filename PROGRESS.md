@@ -1,5 +1,17 @@
 # 唯一进度记录
 
+## 2026-12-13 · Windows x64 内部试用版 `cff9dad`
+
+- 分支 `next/native-rust`。程序、代码、便携包和离线包都取自 `cff9dad6aaef778e09527e33572c3ded818804ff`。本条及同批文档是打包后追加的实测结果，不改变交付代码。旧树只读。未推送、签名或发布。
+- 证据目录 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。打开 `delivery-release\DanmakuVoice\DanmakuVoice-native-preview.exe` 或解压 `DanmakuVoice-cff9dad6aa-windows-x64.zip` 到新的可写目录。离线源码为 `DanmakuVoice-cff9dad6aa-source-offline.zip`。同目录有 `SHA256SUMS.txt`、`试用与离线重建.md`、`复测说明.md` 和 `验收报告.html`。详细对照见证据目录的 `review/index.html`。较早候选目录不作为交付件。
+- SHA-256 已用 Python 和 PowerShell 分别核对 11 个文件。便携包 `E267F7DCA54688FC78C6FF87BD279FBF41E0A445EF731F51406C95DB448477BA`，源码包 `E891800D122CBEF5D1B1C86D0D318195F1A6F473E6E6DB57D8FD9EF7CEC899A7`。报告内 44 个页面和 3,239 处不同的本地资源路径通过链接检查。
+- 干净归档，Windows MSVC Release，静态 CRT。格式、默认与测量配置的严格 Clippy 均通过。离线整仓 1,139 通过、16 忽略。安全本地回归 17 组 661 通过、6 忽略。混合测量配置 397 通过、3 忽略。打包脚本 52 项、性能脚本 25 项及真实文件锁检查通过。各组有重叠。见 `validated-cff9dad.json`。
+- 源码核对 665 个 Git 文件、680 份锁定依赖和 266 份 Windows 构建索引。空 Cargo 缓存重建和验证 182.552 秒，六个文件与便携包逐一相同，见 `r-release/offline-rebuild.json` 和 `r-release-versus-bare-ship19.json`。编译器和 Windows SDK 由本机提供。授权 DLL 只按需加载。
+- 成品实窗 `art/package19` 共 38/38 组，53 次启动，345 张界面图、455 张连续帧。619 次点击核对控件范围，124 次按键核对前台。另在 `art/rebuilt19` 跑重建版 4/4 组。前台、选区与草稿恢复通过。两种版本合计 6 次打开和关闭授权窗，未登录。失败原貌保留在 `art/accept`，修复见下方。
+- 主窗四种启动方式均能启停屏幕外的原生透明窗。Windows 图形捕获和模拟一键添加分别验证。设置任务、视觉对照和切窗记录见 `review/{tasks,desktop,design,motion,focus,targets,capture}.html`。详见[功能矩阵](docs/native-feature-matrix.md)和[性能记录](docs/NATIVE-PERFORMANCE.md)。
+- 性能按一场约 100 条简化。最小化、每 36 秒一条时，旧版隔离副本和新版测量程序的平均单核 CPU 为 67.59% → 0.15%，最忙 GPU 引擎 4.03% → 0%，私有工作集 98.63 → 96.76 MiB 仍在波动内。私有提交下降，显存上升。原版与新版比较见 `review/original.html`，原生起点与便携包见 `review/idle.html`，同功能测量版另见 `review/performance.html`。首轮高压在约 58 分钟、已完成 52,500 条后发生 0xC0000005，诊断版 60,000 条未复现。原因仍未知。未将长测当作日常流量。
+- 仍需本人环境核对真实账号、直播、声音服务及输出、OBS 和游戏、实际候选窗和多屏缩放。`art/ime19-zip` 观察到中文输入已开，五键直接进入编辑框，没有出现预编辑。仅合成候选逻辑通过。未读取个人档案、未写系统启动项。
+
 ## 2026-12-13 · 便携程序名和实窗拖动复核
 
 - 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。`ac0064e` 修正离线测试中整体还原进程环境丢失空值的问题。失败 `packaging-cf1f27d.log` 及独立复现 `env-observe17.log` 保留。合并运行 52 项通过。
