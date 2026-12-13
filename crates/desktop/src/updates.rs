@@ -62,6 +62,25 @@ struct Asset {
 fn parse_release(bytes: &[u8], current: &str) -> Result<UpdateInfo, String> {
     let release: Release =
         serde_json::from_slice(bytes).map_err(|_| "GitHub 返回的版本信息格式无效，请稍后重试")?;
+    // The public repository also publishes Store source archives. A four-part
+    // MSIX version is never a portable upgrade, regardless of attached assets.
+    if let Some(store) = release.tag_name.strip_prefix("store-v") {
+        let valid = store
+            .strip_suffix(".0")
+            .and_then(|number| Version::parse(number).ok())
+            .is_some_and(|v| {
+                v.major != 0
+                    && v.pre.is_empty()
+                    && v.build.is_empty()
+                    && [v.major, v.minor, v.patch]
+                        .into_iter()
+                        .all(|n| u16::try_from(n).is_ok())
+            });
+        if !valid {
+            return Err("GitHub 版本号格式无效".into());
+        }
+        return Ok(UpdateInfo::no_release());
+    }
     let version = Version::parse(
         release
             .tag_name
@@ -254,8 +273,38 @@ mod tests {
     }
 
     #[test]
+    fn store_source_releases_never_offer_a_portable_download() {
+        for tag in ["store-v1.3.8.0", "store-v1.4.0.0", "store-v2.0.0.0"] {
+            let mut data = release(tag);
+            data["assets"] = json!([{
+                "name":"DanmakuVoice-source.zip", "state":"uploaded", "size":42,
+                "browser_download_url":format!("{REPOSITORY}/releases/download/{tag}/DanmakuVoice-source.zip")
+            }]);
+            // Even an accidentally attached binary belongs to a different channel.
+            for response in [data, release(tag)] {
+                let info = parse_release(&serde_json::to_vec(&response).unwrap(), "0.3.8").unwrap();
+                assert_eq!(info.status, "no_release");
+                assert!(info.download_url.is_none() && info.latest_version.is_none());
+                assert_eq!(info.release_url, RELEASES);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_bad_tags_and_untrusted_downloads() {
-        for tag in ["latest", "v1", "v1.2.3/../../other", "v01.2.3"] {
+        for tag in [
+            "latest",
+            "v1",
+            "v1.2.3/../../other",
+            "v01.2.3",
+            "store-v0.1.0.0",
+            "store-v1.4.0",
+            "store-v1.4.0.1",
+            "store-v01.4.0.0",
+            "store-v1.4.65536.0",
+            "store-v1.4.0.0/other",
+            "store-v1.4.0-alpha.0",
+        ] {
             assert!(parse_release(&serde_json::to_vec(&release(tag)).unwrap(), "0.2.0").is_err());
         }
         for field in ["draft", "prerelease"] {
@@ -427,7 +476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the public GitHub release; run explicitly after publication"]
+    #[ignore = "requires a public portable vX.Y.Z release, not a Store source publication"]
     async fn published_release_is_current() {
         let info = UpdateChecker::default().check(false).await.unwrap();
         assert_eq!(info.status, "up_to_date");

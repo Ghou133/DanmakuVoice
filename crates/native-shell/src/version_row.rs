@@ -86,7 +86,7 @@ impl VersionRow {
         } else if status == "up_to_date" {
             tr("已是最新版本", "You're up to date").into()
         } else if status == "no_release" {
-            tr("暂无正式发布版本", "No stable release available").into()
+            tr("暂无便携版更新", "No portable update available").into()
         } else {
             idle = true;
             tr("检查更新", "Check for updates").into()

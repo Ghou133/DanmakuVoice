@@ -368,7 +368,7 @@ fn ordinary_version_rows_share_injected_check_results_across_pages() {
     for (result, hint) in [
         (Err("injected".into()), "Couldn't check — try again"),
         (release("up_to_date", false), "You're up to date"),
-        (release("no_release", false), "No stable release available"),
+        (release("no_release", false), "No portable update available"),
         (release("available", false), "Check for updates"),
         (
             release("available", true),
