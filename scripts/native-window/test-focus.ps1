@@ -55,6 +55,7 @@ $size=if($Narrow){@{Width=780;Height=580}}else{@{Width=1040;Height=740}}
             Write-LakeTrace 'transfer-mismatch' @{step=$Step;main=$state;peer=$peer.Handle.ToInt64();peerForeground=$other}
             throw "Unexpected desktop state at $Step"
         }
+        if(!$Away){Assert-LakeKeyboardFocus $Step}
         $edit=Assert-Draft $target $true (!$Away)
         Write-LakeTrace 'transfer' ([ordered]@{step=$Step;main=$state;peer=$peer.Handle.ToInt64()
             peerForeground=$other;draft=$edit.value;selection=$edit.selection;focus=$edit.focus})

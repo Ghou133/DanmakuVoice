@@ -38,9 +38,11 @@ with sqlite3.connect(path.as_uri()+'?mode=rw',uri=True) as db:
     if($LASTEXITCODE){throw "Fixture verification failed at $State"}
     if($State -ne 'invalid'){ Write-LakeTrace 'rules-fixture' $State }
 }
-function Assert-ReadFailure {
+function Assert-ReadFailure([switch]$AfterRetry) {
     [void](Find-LakeNode '无法打开档案' Text)
-    [void](Find-LakeNode 'DV-S03' Text)
+    # The second failure keeps the code and now confirms the retry in the same label.
+    $expected = if($AfterRetry){'已重试 1 次，仍未成功  ·  DV-S03'}else{'DV-S03'}
+    [void](Find-LakeNode $expected Text)
     [void](Find-LakeNode '重新读取' Button)
     $bad=Get-LakeEntries|Where-Object { $_.name -match 'fixture-value-must-not-appear|missing field|正在读取档案|播报规则' }
     if($bad){throw 'Exposed invalid setting, mixed successful state, or spinner left after failure'}
@@ -51,7 +53,7 @@ function Assert-ReadFailure {
     Assert-ReadFailure
     Save-LakePage failed
     Invoke-LakeClick '重新读取' -Delay 900
-    Assert-ReadFailure
+    Assert-ReadFailure -AfterRetry
     Save-LakePage failed-again
     Set-TestRulesState recover
     Invoke-LakeClick '重新读取' -Delay 950

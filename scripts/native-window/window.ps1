@@ -71,6 +71,20 @@ public static class LakeWin {
         if(!ClientToScreen(h,ref l))throw new Exception("No client origin");
         r.x=l.x; r.y=l.y; return r;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiState {
+        public uint size, flags;
+        public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+        public int left, top, right, bottom;
+    }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiState gui);
+    public static bool[] FocusState(IntPtr h) {
+        var thread=ThreadId(h);
+        var gui = new GuiState { size=(uint)Marshal.SizeOf<GuiState>() };
+        if(thread==0 || !GetGUIThreadInfo(thread, ref gui))
+            throw new Exception("Cannot read the test window focus state");
+        return new bool[] { gui.active==h, gui.focus==h, gui.focus==IntPtr.Zero };
+    }
     public static IntPtr[] Windows(int pid) {
         var result = new List<IntPtr>();
         EnumWindows((h,lp)=>{ if(Owner(h)==pid) result.Add(h); return true; },IntPtr.Zero);
@@ -242,6 +256,15 @@ function Set-LakeFront([IntPtr]$Handle=$h) {
         Start-Sleep -Milliseconds 120
     }
     if([LakeWin]::GetForegroundWindow() -ne $Handle){throw 'Cannot confirm foreground ownership'}
+}
+function Assert-LakeKeyboardFocus([string]$Step) {
+    Assert-LakeHandle $h
+    $state=Get-LakeState
+    $focus=[LakeWin]::FocusState($h)
+    Write-LakeTrace 'keyboard-focus' @{step=$Step;foreground=$state.foreground;active=$focus[0];keyboard=$focus[1];empty=$focus[2]}
+    if(!$state.foreground -or !$state.visible -or $state.iconic -or !$focus[0] -or !$focus[1]){
+        throw "Restored test window has no keyboard focus at $Step"
+    }
 }
 function Set-LakeSize([int]$W,[int]$Hgt) {
     $scale=[LakeWin]::GetDpiForWindow($h)/96.0

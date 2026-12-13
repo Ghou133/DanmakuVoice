@@ -16,6 +16,30 @@ mod frame_gate;
 mod ime_escape;
 
 const RESUME_FROM_TRAY: u32 = WM_APP + 204;
+const RESTORE_KEYBOARD: u32 = WM_APP + 205;
+
+// Windows can reactivate a restored top-level window with no keyboard
+// target. winit then reports focus=false, so even the first unambiguous
+// click can go to the following hover. Run once after activation has
+// unwound. Never call SetForegroundWindow or take focus from another HWND.
+fn restore_keyboard(hwnd: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
+    };
+    // SAFETY: dispatched on this live root HWND's GUI thread. Recheck
+    // ownership now, since focus may have moved since the posted message.
+    unsafe {
+        if IsWindowVisible(hwnd) != 0
+            && IsIconic(hwnd) == 0
+            && IsWindowEnabled(hwnd) != 0
+            && GetActiveWindow() == hwnd
+            && GetFocus().is_null()
+            && GetForegroundWindow() == hwnd
+        {
+            SetFocus(hwnd);
+        }
+    }
+}
 
 /// eframe throttles repaint requests from hidden windows to 100 ms. Give
 /// an explicit user restore one normal turn on the window's own thread.
@@ -222,7 +246,17 @@ unsafe extern "system" fn changed(
                 }
                 return 0;
             }
+            RESTORE_KEYBOARD => {
+                restore_keyboard(hwnd);
+                return 0;
+            }
+            WM_ACTIVATE if w as u16 != WA_INACTIVE as u16 => {
+                PostMessageW(hwnd, RESTORE_KEYBOARD, 0, 0);
+            }
             WM_SHOWWINDOW => {
+                if w != 0 {
+                    PostMessageW(hwnd, RESTORE_KEYBOARD, 0, 0);
+                }
                 (*listener).gate.resume();
                 (*listener).refresh(hwnd, id, w != 0, false);
             }

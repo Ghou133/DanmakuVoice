@@ -92,6 +92,7 @@ $ErrorActionPreference='Stop'
             Assert-Output tray -Capture
             Send-LakeTray 1
             Set-LakeFront
+            Assert-LakeKeyboardFocus 'restored-from-tray'
             Invoke-LakeClick '设置'
             Invoke-LakeClick $Page
         }
