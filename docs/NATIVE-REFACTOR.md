@@ -5,6 +5,11 @@
 
 ## 当前开发队列
 
+### 2026-12-13 · 首先验证直播间入口的实际出画
+
+- 主窗绘制修复 `4bf8fdb`、回归 `0995541`。同一合成档案下真实窗口能出现两种失效表象，单帧停留和两帧重复都可能通过之前的控件断言。新增普通验收 `room-presentation`、`room-presentation-small`。详见[本批记录](../PROGRESS.md)。
+- 复跑时用 `scripts/native-window/build-capture.ps1` 生成窗口采集探针。向 `test-portable-acceptance.ps1` 传入普通 EXE、新证据目录、探针和上述两项，另跑 `room-change` 验证保存失败与重试。只采集脚本创建的临时进程。用户旧进程的触发条件未能直接追踪，不能将受控故障当作同一个人的复验。
+
 ### 2026-12-13 · 迁移和托盘版本 `d82bee7` 通过内部验收
 
 - 本机 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212\delivery-recovery` 含成品、完整离线源码、验证结果及并排图。普通包与冷重建版本各完成 11 次迁移窗口启动。另对同一组合成文件核对首次迁移和重启。四种入口的透明窗开关、托盘返回后实际键盘焦点及第一次点击已通过。详情见[进度记录](../PROGRESS.md)。
