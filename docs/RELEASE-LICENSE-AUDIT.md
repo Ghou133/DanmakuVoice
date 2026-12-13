@@ -2,7 +2,11 @@
 
 当前 `.github/workflows/windows-portable.yml` 验证 Windows 构建并生成未签名 Microsoft Store 提交包，不自动发布 GitHub Release、提交审核或签名。商店操作和签名验收见 [STORE-PUBLISHING.md](STORE-PUBLISHING.md)。历史便携版和本地开发包仍使用下面的配对工具，不能混同为已发布版本。
 
-## 来源与材料
+## 原生商店包
+
+`package-native-msix.ps1` 从同一干净提交生成源码 ZIP，在空缓存下重建两个 Windows x64 目标。`qa_native_licenses.py` 分别核对主程序和授权组件的依赖图、锁定归档、字体和补充声明。`package_native_msix.py` 从已核验的原始归档逐份比对许可文本并重新核验 MSIX 的完整文件集合。原始许可证与依赖版本对应表位于 `third-party/Rust/inventory.json`，SDK 的许可和通知来自固定哈希的官方包。材料核对不代表签名、商店认证或上游法律审查。
+
+## 历史桌面版和便携包的来源与材料
 
 正式版本须从同一干净提交构建；`package-portable.ps1 -RequireCleanCheckout` 记录构建提交、Cargo.lock、FFmpeg 哈希并检查 PE 依赖。`package-source.ps1 -RequireCleanCheckout` 从对应提交归档，保留完整 Cargo.lock 解析所需的 `.crate`、FFmpeg 对应源码、许可及构建脚本。构建工具链与 Windows SDK 需另行安装。
 

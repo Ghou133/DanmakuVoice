@@ -14,27 +14,29 @@
 
 ## 构建与分发
 
-`.github/workflows/windows-portable.yml` 保留原文件名以延续构建历史，现生成 `DanmakuVoice-store-submission` artifact，不再调用自动 GitHub Release 发布器。
+`.github/workflows/windows-portable.yml` 保留原工作流文件名。原生提交由 `scripts/package-native-msix.ps1` 生成。流水线不签名、不安装、不自行推送版本或提交商店。
 
-1. Windows 工作流完成 fmt、clippy、Rust／UI／Python 测试、真实 FFmpeg 解码以及锁定源码核验。
-2. 原 `package-portable.ps1` 仅用于内部编译、PE 依赖检查和许可证收集；中间 EXE／审计 ZIP 不作为新的公开下载。
-3. `package-msix.ps1` 生成清单，包含主程序、FFmpeg、图标和第三方许可；使用 Windows SDK MakeAppx 完整语义验证并逐文件核验包内容。
-4. 正式分发前将同提交 `DanmakuVoice-source.zip` 提供在 `store-v<MSIX 版本>` 对应的公开源码位置，例如应用 `0.2.2` 对应 `store-v1.2.2.0`；先核对链接与实际完整源码，再进行提交，不覆盖旧便携版的标签／源码。源码公开同样需要用户发布指令。不要发布未签名 MSIX 给普通用户。
-5. 上传 `DanmakuVoice-store-submission.msix` 到 Partner Center 的 Packages。只有通过微软审核并签名的商店分发包才供用户安装。无需自签证书或关闭 SAC。
+1. 在 `next/native-rust` 单独提交修复，保留 `main` 作为原版本。先等修复提交的 Windows 验证通过，再提交应用版本及中英文商店说明。
+2. 使用干净提交、固定的 Windows x64 MSVC Rust 工具链和 Windows SDK。运行 fmt、严格 Clippy、Rust 回归、脚本和界面测试。预备完整 Cargo 锁定归档、经 SHA-256 核验的 FFmpeg 9.0.2 源码与两份许可、Microsoft.Web.WebView2 1.0.3800.47 的原始 NuGet 包。获取命令及固定哈希见工作流。
+3. `package-source.ps1 -NativePreview -RequireCleanCheckout` 归档对应提交。`test-offline-rebuild.ps1` 在空 Cargo 缓存及独立目标目录使用源码包离线构建，并检查主程序依赖、字体、图标、解码器和独立授权 DLL。此处的 `NativePreview` 是普通原生构建目标，未启用任何测试功能。
+4. `package_native_msix.py` 核对来源，收集 EXE、授权 DLL、FFmpeg、资源和许可。MakeAppx 做语义验证，重新生成文件清单，逐项比对包内文件并拒绝多余内容。完整材料见 [RELEASE-LICENSE-AUDIT.md](RELEASE-LICENSE-AUDIT.md)。
+5. 正式提交前校验 `submission.json`、`SHA256SUMS.txt`、包身份及版本递增。发布版本标签 `store-v<包版本>` 和唯一下载附件 `DanmakuVoice-source.zip`，核对公开附件的 SHA-256 与包内 `SOURCE-AVAILABILITY.txt`。未签名 MSIX 和 EXE 不作为公开安装包。
+6. 向现有条目 `9P4DFD8HGN03` 提交 `DanmakuVoice-store-submission.msix`，保留定价、市场和原应用身份。本次直接申请全量更新。分别记录已提交、审核中、已发布及实际安装验收状态。
 
-本地可在已核验的 EXE／审计 ZIP／完整源码基础上执行：
+在已准备好锁定材料的 Windows 环境中运行以下 PowerShell 7 命令。`C:\dv\materials` 包含 `ffmpeg-9.0.2.tar.xz`、`COPYING.LGPLv2.1`、`LICENSE.md` 和上面的 SDK 原包。输出与工作目录必须尚不存在。
 
 ```powershell
-./scripts/package-msix.ps1 -AuditZip <audit.zip> -ApplicationExe <DanmakuVoice.exe> -FfmpegBinary <ffmpeg.exe> -SourceZip <source.zip> -Commit <完整提交> -Version 0.2.2
+$version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])"
+./scripts/package-native-msix.ps1 -Commit (git rev-parse HEAD) -Version $version -FfmpegDirectory C:\dv\materials -WebView2Sdk C:\dv\materials\webview2-sdk.nupkg -WorkDirectory C:\dv\work -OutputDirectory C:\dv\out
 ```
 
-`-DevelopmentSnapshot` 只用于本地未提交工作验证，输出显式标记为 development，不能上传为正式版本。输入审计包／源码需先用同名开发快照开关生成并配对，不能把基础提交当作工作树的精确源码。完整材料及命令边界见 [RELEASE-LICENSE-AUDIT.md](RELEASE-LICENSE-AUDIT.md)。
+旧版同版本号的修复验证必须加 `-ValidationOnly`。这只会生成 `DanmakuVoice-validation-only.msix`，不可提交。商店版不接受便携档案或测试命令行参数。
 
 ## 安装后的行为
 
 通过 Windows API 获取真实包身份，直接调用包根目录的 `ffmpeg.exe`。缺失／损坏报 `DV-C09`，不回退到 AppData 解包版本。MSIX 的包信任不应扩展解释为任意缓存中的独立 EXE 也已签名。
 
-“关于”页改由 Store 管理更新；开机启动使用清单声明的 Windows StartupTask，默认关闭，必须由用户明确启用。不向包目录写配置，不自动搬运或导入旧版凭据。WebView2 及用户自己配置的外部 TTS 环境仍需实际验证；本应用的签名不会替外部服务签名。
+商店版由 Microsoft Store 管理更新。开机启动复用 `DanmakuVoiceStartup`，新安装默认关闭，旧安装按系统状态显示。商店版核对应用包族并打开原档案，不导入其他副本的凭据。主窗和透明窗不加载 WebView2。按需打开官方网页登录窗口才使用独立授权 DLL。
 
 默认逻辑数据目录由系统 Known Folder API 定位至当前用户的 `AppData\Local\DanmakuVoice`；商店版沿用已通过 1.3.0.0 的 Windows 默认文件和注册表虚拟化，不声明 `unvirtualizedResources` 或任何虚拟化排除。商店版与便携版不承诺共用物理数据库，卸载后配置可能被系统删除；普通配置导出不是完整备份。升级保持产品身份不变，不自动覆盖旧副本或导入凭据。发布前核对实际 MSIX 清单，并区分隔离数据回归与真实签名商店升级验收。依据 [Microsoft 的文件虚拟化说明](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)，Known Folder 返回逻辑路径不等于关闭 I/O 虚拟化。
 

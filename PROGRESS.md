@@ -1,5 +1,12 @@
 # 唯一进度记录
 
+## 2026-12-14 · 原商店身份升级和离线构建已接通
+
+- 发布计划调整为 `next/native-rust` 独立推送修复、验证后单独提交版本，向原应用申请全量更新。`main` 保持原样。先公开与包一致的源码，仅向商店提交未签名 MSIX。
+- `4b305d4` 核对包族，复用原逻辑目录、SQLite v6、账号控制器、已启用的网页来源和 `DanmakuVoiceStartup`。商店入口不接受档案选择参数。便携版仍不迁移凭据。Windows 临时数据定向测试 78 通过、2 项手动检查忽略，严格 Clippy 通过。首次构造了空白网页标识，控制器按设计生成新地址，原断言失败。改用已有随机地址并断言整条 URL 不变，核对旧房间、音量、OBS 选项、重复打开、损坏数据和设置回写。`store40/app-test.log` 与 `app-test3.log` 分开保留。
+- `74594a0` 从干净源码包在空 Cargo 缓存和目标目录重建 MSVC Release，用时 183.47 秒。主程序和授权组件分别核对 255、191 个包，无缺失材料。`store40/out-v1/submission.json` 记录 Windows SDK MakeAppx 验证的 498 个文件、266 个第三方 Rust 包和完整源码 SHA-256。92 项 Python、208 项 JS 检查通过。验证包与上一版同号，禁止作为更新提交。
+- 真实签名更新、服务端授权是否过期、OBS 采集、真实播放和回退未测。历史窗口失败保留如下。未读取个人档案或实际操作外部服务。
+
 ## 2026-12-14 · 直播间修复试用包 `05a2f85`，暂缓商店推送
 
 - Windows x64 MSVC 内部 Release `05a2f8580ea826ac22d6e320b58b88e5fce3c1ca`。已合并主窗输出修复 `4bf8fdb`、画面检查 `0995541` 和点击修复 `5d5c171`。入口 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212\delivery-room\DanmakuVoice\DanmakuVoice-native-preview.exe`。同目录上一级有 ZIP、离线源码、`交付与重建.md`、`验证结果.json`、`直播间复测.html`、`直播间实录.png` 和 `SHA256SUMS.txt`。仅本地，未签名、未安装、未推送、未发布。
