@@ -12,6 +12,7 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
+mod frame_gate;
 mod ime_escape;
 
 const RESUME_FROM_TRAY: u32 = WM_APP + 204;
@@ -58,11 +59,54 @@ impl Resume {
     }
 }
 
+/// Glow clears the swap chain *before* building the UI in single-viewport
+/// mode. Some WGL compositors can briefly present just this clear. The root
+/// already draws an opaque, full-client scene. Suppress that redundant write
+/// on its own context only. egui_glow 0.36.2 Painter::prepare_painting
+/// explicitly restores the RGBA write mask before the first mesh.
+#[derive(Default)]
+pub(crate) struct LakeSurface {
+    window: isize,
+    context: isize,
+}
+
+impl LakeSurface {
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentContext;
+        let Ok(handle) = cc.window_handle() else {
+            return Self::default();
+        };
+        let RawWindowHandle::Win32(window) = handle.as_raw() else {
+            return Self::default();
+        };
+        // SAFETY: borrow the root context identity on its GUI thread.
+        Self {
+            window: window.hwnd.get(),
+            context: unsafe { wglGetCurrentContext() } as isize,
+        }
+    }
+
+    pub(crate) fn before_clear(&self) {
+        use windows_sys::Win32::Graphics::{Gdi::WindowFromDC, OpenGL::*};
+        // SAFETY: never switch contexts. EGL, a lost context or another
+        // window use the unmodified renderer path.
+        unsafe {
+            if self.context != 0 && wglGetCurrentContext() as isize == self.context {
+                let dc = wglGetCurrentDC();
+                if !dc.is_null() && WindowFromDC(dc) as isize == self.window {
+                    glColorMask(0, 0, 0, 0);
+                }
+            }
+        }
+    }
+}
+
 struct Listener {
     visible: Sender<RoomDisplay>,
     resume: Resume,
     context: eframe::egui::Context,
     watching: std::cell::Cell<bool>,
+    gate: frame_gate::Gate,
 }
 
 // Looking away from the lake is normal during a stream. Only put it to
@@ -165,18 +209,31 @@ unsafe extern "system" fn changed(
             return 0;
         }
         match msg {
+            frame_gate::DUE => {
+                (*listener).gate.wake(hwnd, w);
+                return 0;
+            }
+            WM_PAINT if (*listener).gate.defer(hwnd) => {
+                return 0;
+            }
             RESUME_FROM_TRAY => {
                 if IsWindowVisible(hwnd) == 0 {
                     return DefSubclassProc(hwnd, WM_PAINT, 0, 0);
                 }
                 return 0;
             }
-            WM_SHOWWINDOW => (*listener).refresh(hwnd, id, w != 0, false),
+            WM_SHOWWINDOW => {
+                (*listener).gate.resume();
+                (*listener).refresh(hwnd, id, w != 0, false);
+            }
             WM_TIMER if w == id => {
                 (*listener).refresh(hwnd, id, IsWindowVisible(hwnd) != 0, false);
                 return 0;
             }
             WM_SIZE | WM_WINDOWPOSCHANGED | WM_SETFOCUS | WM_KILLFOCUS => {
+                if msg != WM_WINDOWPOSCHANGED {
+                    (*listener).gate.resume();
+                }
                 (*listener).refresh(hwnd, id, IsWindowVisible(hwnd) != 0, msg == WM_KILLFOCUS);
             }
             WM_NCDESTROY => {
@@ -209,6 +266,7 @@ pub(crate) fn attach(
         resume: resume.clone(),
         context: cc.egui_ctx.clone(),
         watching: Default::default(),
+        gate: frame_gate::Gate::new(window.hwnd.get() as _),
     }));
     unsafe {
         if SetWindowSubclass(

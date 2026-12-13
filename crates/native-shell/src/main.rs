@@ -385,6 +385,8 @@ impl LeaveQueue {
     }
 }
 struct App {
+    #[cfg(windows)]
+    surface: visibility::LakeSurface,
     header: lake_header::Clock,
     caption: lake_caption::Presentation,
     #[cfg(feature = "native-receive-trial")]
@@ -1112,8 +1114,12 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        // Glow uses the same clear color for every viewport. The opaque
-        // main window paints its lake; the capture window must retain alpha.
+        // In multi-viewport mode Glow clears immediately before drawing.
+        // Keep that path untouched for the transparent output's alpha.
+        #[cfg(windows)]
+        if !self.bridge.as_ref().is_some_and(|b| b.overlay_open()) {
+            self.surface.before_clear();
+        }
         [0.; 4]
     }
 
@@ -3909,6 +3915,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut motion = motion::Preference::attach(cc);
             let reduced = motion.refresh(false, motion::read);
             Ok(Box::new(App {
+                #[cfg(windows)]
+                surface: visibility::LakeSurface::new(cc),
                 header: Default::default(),
                 caption: Default::default(),
                 #[cfg(feature = "native-receive-trial")]
@@ -4000,6 +4008,8 @@ mod navigation_tests {
 
     pub(super) fn scene_harness(deep: bool) -> App {
         App {
+            #[cfg(windows)]
+            surface: Default::default(),
             header: Default::default(),
             caption: Default::default(),
             #[cfg(feature = "native-receive-trial")]
