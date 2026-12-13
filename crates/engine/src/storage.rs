@@ -115,6 +115,12 @@ pub enum StorageError {
     InvalidConfigurationBackup,
     #[error("直播姬设备标识无效，请检查本机数据目录 [DV-S49]")]
     InvalidLivehimeDevice,
+    #[error("无法写入迁移档案 [DV-N02]")]
+    LegacyDestination,
+    #[error("无法安全读取旧版数据库日志 [DV-N05]")]
+    LegacyJournal,
+    #[error("旧版音效文件缺失或校验失败 [DV-N07]")]
+    LegacySound,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
