@@ -4,8 +4,8 @@
 
 1. 将便携 ZIP 完整解压到一个新的可写目录，保留 EXE 和同级的授权 DLL。不要在 ZIP 内双击，不要覆盖旧版目录。
 2. 双击 `DanmakuVoice-native-preview.exe`。可跳过登录进入湖面。设置在右上角的齿轮里。首次使用没有声音预设时，先到「声音」添加。试听和设为默认分开操作。
-3. 普通档案保存在程序旁的 `DanmakuVoice-native-internal`。请先退出旧版。首次建档会尝试沿用旧版的房间、播报规则、声音预设、词典、音效、外观及叠加层设置。两份旧档案同时存在时，可选桌面版或商店版。账号要重新登录，密钥和密码要重新填写。原来的档案不会更动。
-4. 旧版仍在使用、无法读取或版本不匹配时，可以「重新读取」或「使用空白档案」。已建档或主动清空后不会反复迁移。如需一份全新的独立测试档案，可在程序目录用 PowerShell 运行 `& .\DanmakuVoice-native-preview.exe --account-profile (New-Item -ItemType Directory -Path ".\独立测试" -ErrorAction Stop).FullName`，使用新目录名。
+3. 普通档案保存在程序旁的 `DanmakuVoice-native-internal`。若旧版正在运行，请先退出。保留原目录里的数据库和日志文件。首次建档会尝试沿用旧版的房间、播报规则、声音预设、词典、音效、外观及叠加层设置。两份旧档案同时存在时，可选桌面版或商店版。账号要重新登录，密钥和密码要重新填写。原来的档案不会更动。
+4. 此前遇到 `DV-M01` 时，直接从修复版的新解压目录启动即可。正常遗留的 SQLite 日志会一起读取，无需手动处理。若仍有提示，请按[错误码](ERROR-CODES.md)处理后点「重新读取」。只有确定放弃本目录的自动迁移时才点「使用空白档案」。已有新档案或主动清空后不会再次迁移。如需一份全新的独立测试档案，可在程序目录用 PowerShell 运行 `& .\DanmakuVoice-native-preview.exe --account-profile (New-Item -ItemType Directory -Path ".\独立测试" -ErrorAction Stop).FullName`，使用新目录名。
 5. 主窗、设置和原生透明窗都由桌面程序绘制。部分官方网页登录按需使用单独的 WebView2 授权窗口。关闭窗口不会把已经打开的官方网页当作登录成功。
 
 ## 只给观众看弹幕
