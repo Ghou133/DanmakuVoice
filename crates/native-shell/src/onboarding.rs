@@ -1043,6 +1043,29 @@ mod tests {
             "connections":[{"settings":{"provider":"doubao"},"has_credential":doubao}],"qr":{"status":"idle"}}),None).unwrap()
     }
 
+    #[test]
+    fn saved_room_requires_completed_setup_and_current_account_binding() {
+        let mut v = snapshot(Some(42), Some(77), false);
+        v.dismissed = true;
+        assert!(v.reconnect_entry(8).is_none());
+        v.done = true;
+        let entry = v.reconnect_entry(8).unwrap();
+        assert_eq!((entry.uid, entry.room, entry.revision), (42, 77, 8));
+        assert!(!entry.speech);
+        v.owner = Some(10);
+        assert!(v.reconnect_entry(8).is_none());
+        v.owner = None;
+        assert!(v.reconnect_entry(8).is_none());
+        v.verified_watch = true;
+        v.speech_enabled = true;
+        assert!(v.reconnect_entry(9).unwrap().speech);
+        v.uid = None;
+        assert!(v.reconnect_entry(9).is_none());
+        v.uid = Some(42);
+        v.room = None;
+        assert!(v.reconnect_entry(9).is_none());
+    }
+
     // Use the previous frame's widget bounds instead of hard-coded OS coordinates.
     pub(super) fn press(
         g: &mut Guide,

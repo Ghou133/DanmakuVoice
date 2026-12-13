@@ -1327,6 +1327,13 @@ impl eframe::App for App {
                         self.guide = Some(onboarding::Guide::resume(&v.onboarding));
                         self.drawer = true;
                         self.options.setup = true;
+                    } else if matches!(self.options.local_profile, Some(ProfileHome::Installed))
+                        && !self.options.setup
+                        && let Some(entry) = v.onboarding.reconnect_entry(v.revision)
+                    {
+                        // Same installed profile only. Later refreshes, including a manual
+                        // disconnect, must never request another connection on their own.
+                        b.resume_room(entry);
                     }
                     println!(
                         "native_engine_ready_ms={}",

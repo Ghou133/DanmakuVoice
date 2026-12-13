@@ -116,15 +116,28 @@ async fn wait_room(
 
 #[test]
 fn ordinary_lake_continuity() {
-    exercise_lake(false)
+    exercise_lake(LakeCase::Continuity)
 }
 
 #[test]
 fn current_live_job_in_history_clears_on_cancel() {
-    exercise_lake(true)
+    exercise_lake(LakeCase::CurrentJob)
 }
 
-fn exercise_lake(check_current_job: bool) {
+#[test]
+fn installed_profile_resumes_once_without_closing_settings_or_undoing_stop() {
+    exercise_lake(LakeCase::Startup)
+}
+
+enum LakeCase {
+    Continuity,
+    CurrentJob,
+    Startup,
+}
+
+fn exercise_lake(case: LakeCase) {
+    let check_current_job = matches!(case, LakeCase::CurrentJob);
+    let startup = matches!(case, LakeCase::Startup);
     let parent = tempfile::tempdir().unwrap();
     drop(OfflinePreview::open_saved(Some(parent.path())).unwrap());
     let mut db = DataStore::open(parent.path().join("DanmakuVoice-native-internal")).unwrap();
@@ -144,7 +157,13 @@ fn exercise_lake(check_current_job: bool) {
     let mut app = scene_harness(false);
     app.drawer = true;
     app.options.account_profile = true;
-    app.options.local_profile = Some(ProfileHome::Directory(parent.path().into()));
+    // The bridge below always owns the temporary profile, including in the
+    // installed UI mode. Never open the real installation in a test.
+    app.options.local_profile = Some(if startup {
+        ProfileHome::Installed
+    } else {
+        ProfileHome::Directory(parent.path().into())
+    });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -165,7 +184,7 @@ fn exercise_lake(check_current_job: bool) {
             while !app.first_snapshot || app.bridge.as_ref().unwrap().pending {
                 scene_frame(&mut app, &ctx, vec![]);
                 assert!(Instant::now() < deadline);
-                std::thread::yield_now();
+                tokio::task::yield_now().await;
             }
 
             let entry = |room, speech| NativeRoomEntry {
@@ -176,12 +195,15 @@ fn exercise_lake(check_current_job: bool) {
                     .as_u64()
                     .unwrap(),
             };
-            click_settings_control(&mut app, &ctx, "直播间");
-            click_settings_control(&mut app, &ctx, "连接直播间 77");
-            assert!(
-                app.bridge.as_ref().unwrap().room_cancel.is_some(),
-                "entry not queued"
-            );
+            if !startup {
+                assert!(app.bridge.as_ref().unwrap().room.is_none());
+                click_settings_control(&mut app, &ctx, "直播间");
+                click_settings_control(&mut app, &ctx, "连接直播间 77");
+                assert!(
+                    app.bridge.as_ref().unwrap().room_cancel.is_some(),
+                    "entry not queued"
+                );
+            }
             wait_room(&mut app, &ctx, |room| room.running).await;
             let feed = dials.recv().await.unwrap();
             println!("initial dial");
@@ -197,6 +219,29 @@ fn exercise_lake(check_current_job: bool) {
             assert!(samples.iter().all(|sample| *sample > 0.));
             let speaking = wait_room(&mut app, &ctx, |room| room.caption_speaking()).await;
             assert_eq!(speaking.caption_fraction(), Some(0.125));
+            if startup {
+                assert!(app.drawer, "a startup reply dismissed settings");
+                click_settings_control(&mut app, &ctx, "直播间");
+                click_settings_control(&mut app, &ctx, "停止接收");
+                for _ in 0..4 {
+                    loop {
+                        scene_frame(&mut app, &ctx, vec![]);
+                        tokio::task::yield_now().await;
+                        if !app.bridge.as_ref().unwrap().pending {
+                            break;
+                        }
+                    }
+                    let bridge = app.bridge.as_ref().unwrap();
+                    assert!(bridge.error.is_none(), "{:?}", bridge.error);
+                    assert!(bridge.room.is_none() && bridge.room_cancel.is_none());
+                }
+                assert_eq!(pcm.queued_samples(), 0);
+                assert!(matches!(
+                    dials.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                ));
+                return;
+            }
             for number in 2..=129 {
                 feed.events
                     .send(LiveEvent::danmaku(

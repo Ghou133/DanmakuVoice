@@ -1,5 +1,12 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-14 · 启动接收
+
+| 路径 | 证据 | 限制 |
+|---|---|---|
+| 商店入口恢复接收 | `ordinary_lake::installed_profile_resumes_once_without_closing_settings_or_undoing_stop` 从临时档案恢复至内存 PCM，点击设置中的停止接收，连续刷新无第二次拨号 | 模拟传输，真实授权有效期及签名包待验 |
+| 未完成引导、缺失或不匹配账号和房间 | `saved_room_requires_completed_setup_and_current_account_binding` 验证跳过欢迎页不等于完成，核对静音开关 | 便携版仍需主动连接 |
+
 ## 2026-12-14 · 原商店应用升级准备
 
 | 路径 | 已验证 | 待确认 |

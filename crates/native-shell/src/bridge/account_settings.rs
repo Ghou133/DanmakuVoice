@@ -514,6 +514,7 @@ impl Bridge {
                     number,
                 },
                 cancel.clone(),
+                super::RoomTrigger::User,
             ));
             if self.pending {
                 edit.submitted = true;

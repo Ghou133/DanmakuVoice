@@ -897,7 +897,15 @@ mod tests {
             first["local_services"]["dots"]
         );
         let slot = &saved["local_services"]["gpt_sovits"];
-        assert_eq!(slot["directory"], root.to_str().unwrap());
+        // A Windows runner may hand tempfile an 8.3 alias for the user directory.
+        // Persist the full resolved path without a device prefix, including on reopen.
+        let resolved = root.canonicalize().unwrap();
+        let expected = resolved.to_str().unwrap();
+        #[cfg(windows)]
+        let expected = expected
+            .replacen(r"\\?\UNC\", r"\\", 1)
+            .replacen(r"\\?\", "", 1);
+        assert_eq!(slot["directory"], expected);
         assert_eq!(slot["owned"], false);
         assert_eq!(slot["state"], "unknown");
         assert_eq!(saved["queue"], first["queue"]);

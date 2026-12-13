@@ -121,6 +121,11 @@ enum FishHost {
     Form,
     Picker,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoomTrigger {
+    User,
+    Startup,
+}
 enum Command {
     Fish(
         u64,
@@ -145,7 +150,11 @@ enum Command {
         danmakuvoice::native_console::ConsoleAction,
     ),
     ViewerModeration(crate::viewer_moderation::Request),
-    EnterRoom(danmakuvoice::NativeRoomRequest, CancellationToken),
+    EnterRoom(
+        danmakuvoice::NativeRoomRequest,
+        CancellationToken,
+        RoomTrigger,
+    ),
     StopRoom(danmakuvoice::NativeRoomSession),
     Refresh,
     ResumeDoubao(u64),
@@ -295,7 +304,7 @@ enum Reply {
         reception: Result<(RoomSubscription, Option<String>), String>,
         view: Result<Box<View>, String>,
     },
-    RoomStarted(Result<RoomSubscription, String>),
+    RoomStarted(Result<RoomSubscription, String>, RoomTrigger),
     RoomStopped(danmakuvoice::NativeRoomSession, Result<Box<View>, String>),
     Console(
         ConsoleHost,
@@ -1002,7 +1011,7 @@ impl Bridge {
                     Command::Setting(a) => send(Reply::View(
                         runtime.block_on(controller.apply(a)).and_then(View::read),
                     )),
-                    Command::EnterRoom(entry, cancel) => {
+                    Command::EnterRoom(entry, cancel, trigger) => {
                         let result = enter(&runtime, &controller, entry, &cancel).map(
                             |(mut updates, failure)| {
                                 if let Some(task) = room_task.take() {
@@ -1030,7 +1039,7 @@ impl Bridge {
                         );
                         match entry {
                             danmakuvoice::NativeRoomRequest::Enter(_) => {
-                                send(Reply::RoomStarted(result.map(|(sub, _)| sub)))
+                                send(Reply::RoomStarted(result.map(|(sub, _)| sub), trigger))
                             }
                             danmakuvoice::NativeRoomRequest::Edit { session, .. } => {
                                 let retired = controller
@@ -1215,6 +1224,12 @@ impl Bridge {
         }
     }
     pub(crate) fn enter_room(&mut self, entry: danmakuvoice::NativeRoomEntry) {
+        self.request_room(entry, RoomTrigger::User);
+    }
+    pub(crate) fn resume_room(&mut self, entry: danmakuvoice::NativeRoomEntry) {
+        self.request_room(entry, RoomTrigger::Startup);
+    }
+    fn request_room(&mut self, entry: danmakuvoice::NativeRoomEntry, trigger: RoomTrigger) {
         if self.pending || self.login.is_none() || self.room_cancel.is_some() || self.room.is_some()
         {
             return;
@@ -1223,6 +1238,7 @@ impl Bridge {
         self.queue_change(Command::EnterRoom(
             danmakuvoice::NativeRoomRequest::Enter(entry),
             token.clone(),
+            trigger,
         ));
         if self.pending {
             self.room_cancel = Some(token);
@@ -1592,7 +1608,7 @@ impl Bridge {
                 self.view = Some(view.clone());
                 return Some(view);
             }
-            Reply::RoomStarted(result) => {
+            Reply::RoomStarted(result, trigger) => {
                 let canceled = self.room_cancel.take().is_some_and(|c| c.is_cancelled());
                 match result {
                     Ok(room) => {
@@ -1600,7 +1616,8 @@ impl Bridge {
                         if canceled {
                             self.stop_room();
                         } else {
-                            self.entered = true;
+                            // A background connection must not dismiss a drawer opened meanwhile.
+                            self.entered = trigger == RoomTrigger::User;
                         }
                         self.error = None;
                     }
