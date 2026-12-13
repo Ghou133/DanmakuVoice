@@ -1,7 +1,7 @@
-//! A completed click and the subsequent hover can arrive together at
+//! A button release and the subsequent hover can arrive together at
 //! 60 Hz. egui 0.36 hit-tests the whole input batch at one position.
 //! A later mouse move (including WM_MOUSEMOVE on capture release) must not
-//! redirect that click to the next control.
+//! redirect a click or change the last value of a dragged control.
 use eframe::egui::{self, Event, PointerButton, Pos2, RawInput};
 
 #[derive(Default)]
@@ -32,8 +32,8 @@ impl ClickTarget {
         let Some(&Event::PointerMoved(last)) = events.last() else {
             return;
         };
-        // Only postpone the hover after a complete tap. A drag, a wheel,
-        // another button, a touch or a focus transition are left to egui.
+        // Split off only a trailing hover. Keep all motion preceding the
+        // release in this batch, so the final drag position is preserved.
         let Some(up) = events
             .iter()
             .rposition(|e| !matches!(e, Event::PointerMoved(_)))
@@ -56,14 +56,19 @@ impl ClickTarget {
             .iter()
             .rev()
             .find(|e| !matches!(e, Event::PointerMoved(_)));
-        if let Some(Event::PointerButton {
-            button: PointerButton::Primary,
-            pressed: true,
-            pos: down,
-            ..
-        }) = held
-            && down.distance(pos) <= ctx.options(|o| o.input_options.max_click_dist)
-        {
+        let completing = match held {
+            Some(Event::PointerButton {
+                button: PointerButton::Primary,
+                pressed: true,
+                pos: down,
+                ..
+            }) => down.distance(pos) <= ctx.options(|o| o.input_options.max_click_dist),
+            // A press on a previous frame can be a slow click or a drag.
+            // Never infer a new gesture from an orphaned button-up.
+            None => ctx.input(|i| i.pointer.primary_down()),
+            _ => false,
+        };
+        if completing {
             events.truncate(up + 1);
             self.after = Some(last);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -116,7 +121,7 @@ mod tests {
         assert!(!hover[0].1 && !hover[1].1 && hover[1].2);
     }
     #[test]
-    fn preserve_drags_and_pointer_leave() {
+    fn preserve_single_batch_drags_pointer_leave_and_unmatched_releases() {
         let ctx = egui::Context::default();
         let mut target = ClickTarget::default();
         let a = egui::pos2(10., 20.);

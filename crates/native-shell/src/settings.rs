@@ -774,6 +774,41 @@ mod tests {
     }
 
     #[test]
+    fn master_gain_keeps_the_release_position_when_capture_also_moves_the_pointer() {
+        let mut state = view();
+        state.volume = 71;
+        state.muted = false;
+        let ctx = Context::default();
+        let rect = frame(&ctx, "volume", &state, true, vec![]).rect;
+        let at = |x| pos2(rect.left() + x, rect.center().y);
+        let start = at(118.);
+        let stop = at(62.);
+        let hover = at(-50.);
+        let draw_gain = |events| frame(&ctx, "volume", &state, true, events);
+        assert!(draw_gain(pointer(start, true)).action.is_none());
+        let drag = draw_gain(vec![Event::PointerMoved(stop)]);
+        let expected = drag.painted_volume();
+        assert!(drag.action.is_none() && (1..71).contains(&expected));
+
+        // Windows can append a fresh hover when capture is released. It
+        // belongs to the next interaction, even if both reach one 60 Hz tick.
+        let mut hook = crate::click_target::ClickTarget::default();
+        let mut raw = RawInput {
+            events: pointer(stop, false),
+            ..Default::default()
+        };
+        raw.events.push(Event::PointerMoved(hover));
+        hook.prepare(&ctx, &mut raw);
+        let released = draw_gain(raw.events);
+        assert_eq!(released.painted_volume(), expected);
+        assert!(matches!(released.action, Some(PreviewAction::VolumePercent(v)) if v == expected));
+        let mut next = RawInput::default();
+        hook.prepare(&ctx, &mut next);
+        assert!(draw_gain(next.events).action.is_none());
+        assert_eq!(ctx.input(|i| i.pointer.hover_pos()), Some(hover));
+    }
+
+    #[test]
     fn master_gain_fast_click_commits_once_and_allows_keyboard_adjustment() {
         let mut state = view();
         state.volume = 0;

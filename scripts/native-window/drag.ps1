@@ -55,7 +55,7 @@ function Set-LakeDragClient {
     Write-LakeTrace 'drag-client' @{insideBefore=$was;insideNow=$ok;hwnd=$h.ToInt64()}
     if(!$ok -or $client.w -ne $now.w -or $client.h -ne $now.h){throw 'Pointer outside the test client or size changed'}
 }
-function Invoke-LakeDrag([int]$StartPoint,[int]$EndPoint,[scriptblock]$WhileHeld) {
+function Invoke-LakeDrag([int]$StartPoint,[int]$EndPoint,[scriptblock]$WhileHeld,[switch]$HoverBack) {
     Assert-LakeDragCapture $false
     $client=[LakeWin]::Client($h)
     foreach($pt in @($StartPoint,$EndPoint)){
@@ -74,6 +74,9 @@ function Invoke-LakeDrag([int]$StartPoint,[int]$EndPoint,[scriptblock]$WhileHeld
         if($WhileHeld){& $WhileHeld}
     } finally {
         Send-LakeMessage 0x202 0 $EndPoint
+        # Reproduce a hover queued on capture release, without moving the
+        # system pointer or sending input outside the same checked client.
+        if($HoverBack){Send-LakeMessage 0x200 0 $StartPoint}
     }
     Assert-LakeDragCapture $false
 }

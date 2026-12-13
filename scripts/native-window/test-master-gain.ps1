@@ -31,22 +31,32 @@ if($cur -le 0 -or $muted -ne 0 -or $clicked -notin 65..73 -or $inc -ne ($clicked
     throw "Volume or key changed incorrectly $cur $muted $clicked $inc"
 }
 Set-LakeDragClient
-function Send-GainDrag([bool]$Escape){
+function Send-GainDrag([bool]$Escape,[switch]$HoverBack){
     $c=[LakeWin]::Client($h)
     $bounds=(Find-LakeNode '播报音量' Slider).Current.BoundingRectangle
     $y=[int]($bounds.Y-$c.y+$bounds.Height/2) -shl 16
     $from=$y -bor [int]($bounds.X-$c.x+$bounds.Width*.73)
     $to=$y -bor [int]($bounds.X-$c.x+$bounds.Width*.36)
-    Write-LakeTrace 'drag' @{start=$from;end=$to;escape=$Escape}
-    Invoke-LakeDrag $from $to {
-        if((Get-LakeGain) -notin 30..38){throw 'Drag preview failed'}
-        if($Escape){Send-LakeKey 27}
+    $range=30..38
+    if($HoverBack){
+        $from,$to=$to,$from
+        $range=74..82
     }
+    $observed=@{}
+    Write-LakeTrace 'drag' @{start=$from;end=$to;escape=$Escape;hoverBack=[bool]$HoverBack}
+    Invoke-LakeDrag $from $to {
+        $observed.value=Get-LakeGain
+        if($observed.value -notin $range){throw 'Drag preview failed'}
+        if($Escape){Send-LakeKey 27}
+    } -HoverBack:$HoverBack
     Start-Sleep -Milliseconds 660
+    if(!$Escape -and (Get-LakeGain) -ne $observed.value){throw 'Release and last drag value differ'}
 }
 Send-GainDrag $true
 Save-LakePage cancel
 if((Get-LakeGain) -ne $inc){throw 'Escape delivered to drawer or changed the gain'}
+Send-GainDrag $false -HoverBack
+Save-LakePage hover-back
 Send-GainDrag $false
 Save-LakePage set
 $final=Get-LakeGain
