@@ -1090,6 +1090,19 @@ impl App {
     }
 }
 
+impl App {
+    /// Keyboard ownership is independent of the presentation clock. A streamer
+    /// can watch the lake on a second screen while another window owns input.
+    fn lake_exposed(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.viewport().visible() != Some(false))
+            && self
+                .bridge
+                .as_ref()
+                .and_then(|b| b.root_visible.as_ref())
+                .is_none_or(|tx| tx.borrow().visible)
+    }
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // Glow uses the same clear color for every viewport. The opaque
@@ -1109,7 +1122,7 @@ impl eframe::App for App {
         let active =
             ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
         self.reduced = self.motion.refresh(active, motion::read);
-        if !active || self.reduced {
+        if !self.lake_exposed(ctx) || self.reduced {
             self.caption.settle();
         }
         if self.reduced {
@@ -1431,8 +1444,8 @@ impl eframe::App for App {
             .filter(|room| {
                 room.running && self.options.account_profile && !self.options.controller_qa()
             });
-        self.history.assets.motion_allowed =
-            !self.reduced && ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        let exposed = self.lake_exposed(&ctx);
+        self.history.assets.motion_allowed = !self.reduced && exposed;
         self.history.assets.scope(
             asset_room.map(|r| r.session),
             asset_room.map_or("", |r| r.history.session_id.as_str()),
@@ -1539,7 +1552,7 @@ impl eframe::App for App {
             room.and_then(|r| r.featured().map(|event| lake_caption::identity(r, event)));
         let age = self.caption.observe(
             identity,
-            active && !self.reduced && !scene.deep && !self.drawer && !self.voice_open,
+            exposed && !self.reduced && !scene.deep,
             ctx.input(|i| i.time),
         );
         if self.last_day.is_some_and(|day| day != self.options.day) && !self.reduced {
@@ -1797,7 +1810,7 @@ impl eframe::App for App {
                             trial.draw_receive(ui, &snapshot, scene.deep);
                         });
                 });
-                if let Some(delay) = pacing::next_frame(active, false, self.reduced, active_anim) {
+                if let Some(delay) = pacing::next_frame(exposed, false, self.reduced, active_anim) {
                     ctx.request_repaint_after(delay);
                 }
                 return;
@@ -1813,7 +1826,7 @@ impl eframe::App for App {
                 let delay = self
                     .header
                     .refresh(ctx.input(|input| input.time), scene.night);
-                if active {
+                if exposed {
                     pacing::deadline(&ctx, delay);
                 }
                 let room = self
@@ -2124,12 +2137,7 @@ impl eframe::App for App {
                 let featured = room.and_then(|room| room.featured());
                 let caption_progress = room
                     .filter(|room| !self.options.fixture && room.caption_speaking())
-                    .and_then(|room| {
-                        if active && !self.reduced && !settings_modal && !self.voice_open {
-                            ctx.request_repaint_after(Duration::from_millis(33));
-                        }
-                        room.caption_fraction()
-                    });
+                    .and_then(|room| room.caption_fraction());
                 let incoming = featured.map(|event| history::lake_event_text(event, english));
                 let preparation = self
                     .bridge
@@ -3373,14 +3381,14 @@ impl eframe::App for App {
         {
             speech_notice::show(&ctx, b.room.as_deref(), english, scene.night);
         }
+        // A settings sheet can still leave most of the lake visible. Keep
+        // the water, letters and reflection on one clock even without input.
         let surface_moving = !scene.deep
-            && !self.drawer
-            && !self.voice_open
             && !self.options.setup
             && self.options.capture.is_none()
             && self.options.scene_time_ms.is_none();
         if let Some(delay) =
-            pacing::next_frame(active, false, self.reduced, active_anim || surface_moving)
+            pacing::next_frame(exposed, false, self.reduced, active_anim || surface_moving)
         {
             ctx.request_repaint_after(delay);
         }
@@ -4589,18 +4597,21 @@ mod navigation_tests {
     }
 
     #[test]
-    fn focused_surface_resumes_decorative_frames_after_background() {
+    fn visible_lake_animates_without_focus_but_sleeps_when_covered_or_minimized() {
         let ctx = egui::Context::default();
         fonts::install(&ctx, true).unwrap();
         let mut app = scene_harness(false);
         app.reduced = false;
         let mut frame = eframe::Frame::_new_kittest();
-        for (focused, minimized, reduced, moving) in [
-            (true, false, false, true),
-            (false, false, false, false),
-            (true, true, false, false),
-            (true, false, false, true),
-            (true, false, true, false),
+        for (focused, minimized, occluded, reduced, moving) in [
+            (true, false, false, false, true),
+            (false, false, false, false, true),
+            (false, false, true, false, false),
+            (false, false, false, false, true),
+            (true, true, false, false, false),
+            (true, false, false, false, true),
+            (true, false, false, true, false),
+            (false, false, false, true, false),
         ] {
             app.reduced = reduced;
             // Drain repaint requests from the preceding state before sampling the timer.
@@ -4610,11 +4621,9 @@ mod navigation_tests {
                     focused,
                     ..Default::default()
                 };
-                input
-                    .viewports
-                    .get_mut(&egui::ViewportId::ROOT)
-                    .unwrap()
-                    .minimized = Some(minimized);
+                let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                viewport.minimized = Some(minimized);
+                viewport.occluded = Some(occluded);
                 let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
                 out.textures_delta.clear();
                 delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
@@ -4622,7 +4631,7 @@ mod navigation_tests {
             assert_eq!(
                 delay <= Duration::from_millis(33),
                 moving,
-                "focused={focused} minimized={minimized} reduced={reduced} delay={delay:?}"
+                "focused={focused} minimized={minimized} occluded={occluded} reduced={reduced} delay={delay:?}"
             );
         }
     }

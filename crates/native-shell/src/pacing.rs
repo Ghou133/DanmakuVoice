@@ -38,15 +38,15 @@ pub fn data_ready(ctx: &eframe::egui::Context, viewport: eframe::egui::ViewportI
 }
 
 /// Winit/egui draw on demand. Only schedule another frame for a visible
-/// animation. Losing focus, minimizing, reduced-motion and static frames must
-/// not create an app-driven polling/repaint loop.
+/// animation. A visible, unfocused lake still animates. An obscured lake,
+/// minimization, reduced motion and static frames do not arm this clock.
 pub fn next_frame(
-    focused: bool,
+    exposed: bool,
     minimized: bool,
     reduced: bool,
     animating: bool,
 ) -> Option<Duration> {
-    (focused && !minimized && !reduced && animating).then(|| Duration::from_millis(33))
+    (exposed && !minimized && !reduced && animating).then(|| Duration::from_millis(33))
 }
 
 #[cfg(test)]
@@ -132,13 +132,13 @@ mod tests {
     }
     #[test]
     fn wake_only_visible_animation() {
-        for focus in [false, true] {
+        for exposed in [false, true] {
             for min in [false, true] {
                 for reduced in [false, true] {
                     for anim in [false, true] {
                         assert_eq!(
-                            next_frame(focus, min, reduced, anim).is_some(),
-                            focus && !min && !reduced && anim
+                            next_frame(exposed, min, reduced, anim).is_some(),
+                            exposed && !min && !reduced && anim
                         );
                     }
                 }
@@ -153,7 +153,7 @@ mod tests {
     fn logical_timer_drains_and_rearms_across_visibility_and_accessibility_transitions() {
         #[derive(Clone, Copy, Debug, Default)]
         struct State {
-            focused: bool,
+            exposed: bool,
             minimized: bool,
             reduced: bool,
             animating: bool,
@@ -183,14 +183,14 @@ mod tests {
                 }
             }
             let delay = next_frame(
-                state.focused,
+                state.exposed,
                 state.minimized,
                 state.reduced,
                 state.animating,
             );
-            // The current caller collapses focus/minimize into `active` before
+            // The current caller collapses exposure/minimize into `active` before
             // passing it along. Keep that host input shape in the replay, too.
-            let active = state.focused && !state.minimized;
+            let active = state.exposed && !state.minimized;
             assert_eq!(
                 next_frame(active, false, state.reduced, state.animating),
                 delay,
@@ -209,7 +209,7 @@ mod tests {
         };
 
         let idle = State {
-            focused: true,
+            exposed: true,
             ..State::default()
         };
         let active = State {
@@ -217,11 +217,11 @@ mod tests {
             ..idle
         };
         let inactive = State {
-            focused: false,
+            exposed: false,
             ..active
         };
-        // Focus and minimized can coexist for one OS-state update; minimized
-        // wins even if the focus field still contains its former value.
+        // An old visibility event and minimization can coexist for one OS-state update; minimized
+        // wins even if the exposure field still contains its former value.
         let minimized = State {
             minimized: true,
             ..active
@@ -238,7 +238,7 @@ mod tests {
             None,
             "initial background idle",
         );
-        play(10, Wake::Event(idle), false, None, "focus while static");
+        play(10, Wake::Event(idle), false, None, "expose a static page");
         play(
             20,
             Wake::Event(active),
@@ -246,20 +246,20 @@ mod tests {
             Some(53),
             "start visible animation",
         );
-        play(42, Wake::Event(inactive), false, Some(53), "lose focus");
+        play(42, Wake::Event(inactive), false, Some(53), "fully covered");
         play(
             53,
             Wake::Timer,
             false,
             None,
-            "drain pending focus-loss frame",
+            "drain the final covered frame",
         );
         play(
             70,
             Wake::Event(active),
             true,
             Some(103),
-            "refocus during animation",
+            "uncover without focus during animation",
         );
         play(
             103,
@@ -273,7 +273,7 @@ mod tests {
             Wake::Event(minimized),
             false,
             Some(136),
-            "minimize with stale focus",
+            "minimize with stale visibility",
         );
         play(
             136,

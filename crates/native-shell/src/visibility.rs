@@ -61,11 +61,88 @@ impl Resume {
 struct Listener {
     visible: Sender<RoomDisplay>,
     resume: Resume,
+    context: eframe::egui::Context,
+    watching: std::cell::Cell<bool>,
 }
 
-fn publish(root: &Sender<RoomDisplay>, shown: bool, iconic: bool) {
+// Looking away from the lake is normal during a stream. Only put it to
+// sleep when the foreground rectangle actually hides the whole client.
+// Unknown geometry / shaped or translucent windows err on the visible side.
+// No external titles, pixels, process identities or window lists are needed.
+fn contains(front: RECT, lake: RECT) -> bool {
+    lake.right > lake.left
+        && lake.bottom > lake.top
+        && front.left <= lake.left
+        && front.top <= lake.top
+        && front.right >= lake.right
+        && front.bottom >= lake.bottom
+}
+
+fn covers(front: HWND, lake: HWND) -> bool {
+    use windows_sys::Win32::Graphics::{
+        Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+        Gdi::GetWindowRgnBox,
+    };
+    if front.is_null() || front == lake {
+        return false;
+    }
+    // SAFETY: all three outputs are stack owned. Handles are borrowed for
+    // a single geometry check and are never stored or messaged.
+    unsafe {
+        let mut panel = RECT::default();
+        let mut bounds = RECT::default();
+        let mut region = RECT::default();
+        let style = GetWindowLongW(front, GWL_EXSTYLE) as u32;
+        if style & (WS_EX_LAYERED | WS_EX_TRANSPARENT) != 0
+            || GetWindowLongW(lake, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+            || IsWindowVisible(front) == 0
+            || IsIconic(front) != 0
+            || GetWindowRect(lake, &mut panel) == 0
+            || GetWindowRect(front, &mut bounds) == 0
+            || !contains(bounds, panel)
+            || GetWindowRgnBox(front, &mut region) != 0
+        {
+            return false;
+        }
+        // Exclude invisible resize margins. The native shell runs per-monitor DPI aware.
+        let ok = DwmGetWindowAttribute(
+            front,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&raw mut bounds).cast(),
+            size_of::<RECT>() as u32,
+        );
+        ok >= 0 && contains(bounds, panel) && GetForegroundWindow() == front
+    }
+}
+
+impl Listener {
+    // A covered window won't receive a paint when the covering window
+    // merely moves. Check just its bounds while unfocused. This Win32 timer
+    // never paints, wakes the renderer only on reveal, and is disarmed for
+    // minimized, hidden and focused windows.
+    fn refresh(&self, hwnd: HWND, id: usize, shown: bool, losing_focus: bool) {
+        // SAFETY: the subclass and its timer belong to this HWND's GUI thread.
+        unsafe {
+            let shown = shown && IsIconic(hwnd) == 0;
+            let front = GetForegroundWindow();
+            let check = shown && (losing_focus || hwnd != front);
+            if check && !self.watching.get() {
+                self.watching.set(SetTimer(hwnd, id, 150, None) != 0);
+            } else if !check && self.watching.replace(false) {
+                KillTimer(hwnd, id);
+            }
+            let exposed = shown && !(self.watching.get() && covers(front, hwnd));
+            if publish(&self.visible, exposed, false) && exposed {
+                self.context
+                    .request_repaint_of(eframe::egui::ViewportId::ROOT);
+            }
+        }
+    }
+}
+
+fn publish(root: &Sender<RoomDisplay>, shown: bool, iconic: bool) -> bool {
     let visible = shown && !iconic;
-    root.send_if_modified(|current| std::mem::replace(&mut current.visible, visible) != visible);
+    root.send_if_modified(|current| std::mem::replace(&mut current.visible, visible) != visible)
 }
 
 unsafe extern "system" fn changed(
@@ -94,17 +171,20 @@ unsafe extern "system" fn changed(
                 }
                 return 0;
             }
-            WM_SHOWWINDOW => publish(&(*listener).visible, w != 0, IsIconic(hwnd) != 0),
-            WM_SIZE | WM_WINDOWPOSCHANGED => {
-                publish(
-                    &(*listener).visible,
-                    IsWindowVisible(hwnd) != 0,
-                    IsIconic(hwnd) != 0,
-                );
+            WM_SHOWWINDOW => (*listener).refresh(hwnd, id, w != 0, false),
+            WM_TIMER if w == id => {
+                (*listener).refresh(hwnd, id, IsWindowVisible(hwnd) != 0, false);
+                return 0;
+            }
+            WM_SIZE | WM_WINDOWPOSCHANGED | WM_SETFOCUS | WM_KILLFOCUS => {
+                (*listener).refresh(hwnd, id, IsWindowVisible(hwnd) != 0, msg == WM_KILLFOCUS);
             }
             WM_NCDESTROY => {
                 RemoveWindowSubclass(hwnd, Some(changed), id);
                 let listener = Box::from_raw(listener);
+                if listener.watching.get() {
+                    KillTimer(hwnd, id);
+                }
                 listener.resume.0.store(0, Ordering::Release);
             }
             _ => {}
@@ -127,6 +207,8 @@ pub(crate) fn attach(
     let sender = Box::into_raw(Box::new(Listener {
         visible,
         resume: resume.clone(),
+        context: cc.egui_ctx.clone(),
+        watching: Default::default(),
     }));
     unsafe {
         if SetWindowSubclass(
@@ -142,6 +224,47 @@ pub(crate) fn attach(
             resume.0.store(window.hwnd.get(), Ordering::Release);
         }
     }
+}
+
+#[test]
+fn cover_requires_a_nonempty_lake_and_every_edge() {
+    let lake = RECT {
+        left: -1000,
+        top: 8,
+        right: -220,
+        bottom: 588,
+    };
+    assert!(contains(lake, lake));
+    assert!(contains(
+        RECT {
+            left: -1020,
+            top: 0,
+            right: 0,
+            bottom: 600
+        },
+        lake
+    ));
+    for gap in [
+        RECT { left: -999, ..lake },
+        RECT {
+            right: -221,
+            ..lake
+        },
+        RECT { top: 9, ..lake },
+        RECT {
+            bottom: 587,
+            ..lake
+        },
+    ] {
+        assert!(!contains(gap, lake));
+    }
+    assert!(!contains(
+        lake,
+        RECT {
+            right: -1000,
+            ..lake
+        }
+    ));
 }
 
 #[test]
