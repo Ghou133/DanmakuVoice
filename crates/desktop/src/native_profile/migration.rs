@@ -3,15 +3,35 @@
 //! paths and temporary test launches never discover a second profile.
 use super::{OWNER, Profile};
 use crate::embedded_ffmpeg::{plain_directory, plain_file};
-use danmakuvoice_engine::storage::DataStore;
+use danmakuvoice_engine::storage::{DataStore, StorageError};
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
 const DATABASE: &str = "danmakuvoice.sqlite3";
-const MIGRATION: &str = "旧版设置尚未迁移 [DV-M01]";
-const WRITE: &str = "无法保存迁移后的档案 [DV-M02]";
+const READ: &str = "无法打开旧版档案 [DV-N01]";
+const WRITE: &str = "无法保存迁移后的档案 [DV-N02]";
+#[cfg(any(windows, test))]
+const CHOICE: &str = "请选择旧版档案 [DV-N03]";
+
+// Only a recognized category may cross the first-run boundary. A raw
+// SQLite, file or deserialization error can include private user data.
+fn describe(error: StorageError) -> &'static str {
+    match error {
+        #[cfg(windows)]
+        StorageError::Io(ref e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+            "旧版档案正被占用 [DV-N04]"
+        }
+        StorageError::Io(_) => READ,
+        StorageError::UnsupportedSchema(_) => "旧版档案版本不兼容 [DV-N06]",
+        StorageError::LegacyDestination => WRITE,
+        StorageError::LegacyJournal => "旧版日志无法读取 [DV-N05]",
+        StorageError::LegacySound | StorageError::AssetMissing(_) => "旧版音效不完整 [DV-N07]",
+        StorageError::CredentialsInUrl => "旧版服务地址含有额外信息 [DV-N09]",
+        _ => "旧版设置未通过校验 [DV-N08]",
+    }
+}
 
 // Pinned to the existing Store identity in docs/STORE-PUBLISHING.md.
 // Do not enumerate installed applications or unrelated container directories.
@@ -54,26 +74,29 @@ fn select_source(local: &Path, origin: LegacySettings) -> Result<Option<PathBuf>
         let mut path = local.to_owned();
         for part in segments {
             path.push(part);
-            if !exists(&path, true).map_err(|_| MIGRATION)? {
+            if !exists(&path, true).map_err(|_| READ)? {
                 return Ok(None);
             }
         }
         Ok(exists(&path.join(DATABASE), false)
-            .map_err(|_| MIGRATION)?
+            .map_err(|_| READ)?
             .then_some(path))
     };
     let desktop = || locate(&["DanmakuVoice"]);
     let store = || locate(&["Packages", FAMILY, "LocalCache", "Local", "DanmakuVoice"]);
     let chosen = match origin {
-        LegacySettings::Auto => match (desktop()?, store()?) {
-            (Some(_), Some(_)) => return Err("请选择旧版档案 [DV-M03]".into()),
-            (d, s) => d.or(s),
+        LegacySettings::Auto => match (desktop(), store()) {
+            // A bad path for one edition must not hide the other edition.
+            // Do not silently choose either one on the user's behalf.
+            (Ok(None), other) | (other, Ok(None)) => other?,
+            (Ok(Some(_)), _) | (_, Ok(Some(_))) => return Err(CHOICE.into()),
+            (Err(e), Err(_)) => return Err(e),
         },
         LegacySettings::Desktop => desktop()?,
         LegacySettings::Store => store()?,
     };
     if origin != LegacySettings::Auto && chosen.is_none() {
-        return Err(MIGRATION.into());
+        return Err(READ.into());
     }
     Ok(chosen)
 }
@@ -118,17 +141,19 @@ impl Profile {
         let Some(legacy) = discover()? else {
             return Ok(false);
         };
-        if !exists(&legacy, true).map_err(|_| MIGRATION)?
-            || !exists(&legacy.join(DATABASE), false).map_err(|_| MIGRATION)?
+        if !exists(&legacy, true).map_err(|_| READ)?
+            || !exists(&legacy.join(DATABASE), false).map_err(|_| READ)?
         {
-            return Ok(false);
+            // Discovery saw the file. Never commit a permanent blank profile
+            // if the selected source disappeared before we could open it.
+            return Err(READ.into());
         }
         let parent = path.parent().ok_or(WRITE)?;
         let tmp = tempfile::Builder::new()
             .prefix(".danmaku-new-")
             .tempdir_in(parent)
             .map_err(|_| WRITE)?;
-        DataStore::stage_portable_settings(&legacy, tmp.path()).map_err(|_| MIGRATION)?;
+        DataStore::stage_portable_settings(&legacy, tmp.path()).map_err(describe)?;
         let assets = tmp.path().join("assets");
         let output = path.join("assets");
         let sounds = fs::read_dir(&assets).map_err(|_| WRITE)?.next().is_some();
@@ -226,7 +251,7 @@ mod tests {
         let load =
             || OfflinePreview::open_portable_from(home.path(), || Ok(Some(legacy.path().into())));
         let err = load().err().unwrap();
-        assert!(err.ends_with("[DV-M01]") && !err.contains("broken fixture"));
+        assert!(err.ends_with("[DV-N08]") && !err.contains("broken fixture"));
         assert!(
             !home
                 .path()
@@ -261,19 +286,77 @@ mod tests {
         assert_eq!(find(Auto).unwrap(), None);
         let store = install(&packages.join(FAMILY).join("LocalCache/Local"));
         assert_eq!(find(Auto).unwrap().as_ref(), Some(&store));
-        assert!(find(Desktop).unwrap_err().ends_with("[DV-M01]"));
+        assert!(find(Desktop).unwrap_err().ends_with("[DV-N01]"));
         let direct = install(path);
-        assert!(find(Auto).unwrap_err().ends_with("[DV-M03]"));
+        assert!(find(Auto).unwrap_err().ends_with("[DV-N03]"));
         assert_eq!(find(Store).unwrap(), Some(store));
         assert_eq!(find(Desktop).unwrap(), Some(direct));
+    }
+
+    #[test]
+    fn unavailable_edition_does_not_block_the_other_or_trick_auto_into_starting_fresh() {
+        use LegacySettings::*;
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path();
+        let direct = local.join("DanmakuVoice");
+        let store = local
+            .join("Packages")
+            .join(FAMILY)
+            .join("LocalCache/Local/DanmakuVoice");
+        fs::create_dir_all(&store).unwrap();
+        // A directory where the Store database should be is not a valid source.
+        fs::create_dir(store.join(DATABASE)).unwrap();
+        assert_eq!(select_source(local, Auto).unwrap_err(), READ);
+        drop(DataStore::open(&direct).unwrap());
+        assert_eq!(select_source(local, Auto).unwrap_err(), CHOICE);
+        assert_eq!(select_source(local, Store).unwrap_err(), READ);
+        assert_eq!(select_source(local, Desktop).unwrap().unwrap(), direct);
+        let (_, changed) =
+            OfflinePreview::open_portable_from(dir.path(), || select_source(local, Desktop))
+                .unwrap();
+        assert!(changed);
+    }
+
+    #[test]
+    fn vanished_selection_stays_retryable_without_creating_a_blank_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("DanmakuVoice");
+        let open = || OfflinePreview::open_portable_from(dir.path(), || Ok(Some(old.clone())));
+        assert_eq!(open().err().unwrap(), READ);
+        assert!(!old.exists());
+        assert!(
+            !dir.path()
+                .join(super::super::DIRECTORY)
+                .join(DATABASE)
+                .exists()
+        );
+        drop(DataStore::open(&old).unwrap());
+        assert!(open().unwrap().1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_real_sharing_conflict_asks_for_the_old_writer_to_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("DanmakuVoice");
+        let writer = DataStore::open(&legacy).unwrap();
+        let open = || OfflinePreview::open_portable_from(dir.path(), || Ok(Some(legacy.clone())));
+        assert!(open().err().unwrap().ends_with("[DV-N04]"));
+        drop(writer);
+        fs::write(legacy.join(format!("{DATABASE}-wal")), b"broken journal").unwrap();
+        assert!(open().err().unwrap().ends_with("[DV-N05]"));
+        fs::remove_file(legacy.join(format!("{DATABASE}-wal"))).unwrap();
+        assert!(open().unwrap().1);
     }
 
     #[test]
     fn missing_previous_profile_does_not_create_any_legacy_files() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("not-installed");
-        let (_, migrated) =
-            OfflinePreview::open_portable_from(dir.path(), || Ok(Some(missing.clone()))).unwrap();
+        let (_, migrated) = OfflinePreview::open_portable_from(dir.path(), || {
+            select_source(&missing, LegacySettings::Auto)
+        })
+        .unwrap();
         assert!(!migrated && !missing.exists());
     }
 }

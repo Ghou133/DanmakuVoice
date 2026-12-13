@@ -18,6 +18,7 @@ pub(super) enum Mode {
 
 pub(super) struct Source {
     mode: Mode,
+    retries: u32,
     migrated: Arc<OnceLock<Instant>>,
     parent: Option<PathBuf>,
     cleanup: Cleanup,
@@ -27,6 +28,7 @@ impl Source {
     pub(super) fn new(mode: Mode, parent: Option<PathBuf>, cleanup: Cleanup) -> Self {
         Self {
             mode,
+            retries: 0,
             migrated: Default::default(),
             parent,
             cleanup,
@@ -64,72 +66,141 @@ impl Source {
 
 /// Database errors can include local paths and fragments of the saved JSON.
 /// Show a known, stable code with recovery guidance, never those fragments.
-fn reason(error: &str, english: bool) -> (&'static str, &'static str) {
+fn reason(error: &str, english: bool) -> (&'static str, &'static str, &'static str) {
     let tr = |zh, en| if english { en } else { zh };
-    if error.ends_with("[DV-M03]") {
-        (
-            "DV-M03",
+    let open = tr("无法打开档案", "Cannot open profile");
+    let suffix = error
+        .rsplit_once('[')
+        .and_then(|(_, tail)| tail.strip_suffix(']'));
+    match suffix {
+        Some("DV-N01") => (
+            "DV-N01",
+            tr("读不到旧版档案", "Profile unavailable"),
             tr(
-                "两份设置都会留在原处。\n账号和密钥不会迁移。",
-                "Both profiles stay in place. Accounts and keys stay with the original apps.",
+                "请确认旧版设置仍在原处，\n并检查文件夹的读取权限。",
+                "Check that the old profile is still in place\nand that you can read its folder.",
             ),
-        )
-    } else if error.ends_with("[DV-M01]") {
-        (
-            "DV-M01",
+        ),
+        Some("DV-N02") => (
+            "DV-N02",
+            tr("没能保存新档案", "Could not save profile"),
             tr(
-                "请先关闭旧版，再试一次。\n使用空白档案也会保留原来的数据。",
-                "Close the previous app and retry. Starting fresh keeps your original data.",
+                "请检查便携目录的空间和写入权限。\n旧版档案仍在原处。",
+                "Check free space and write access.\nThe previous profile is unchanged.",
             ),
-        )
-    } else if error.ends_with("[DV-M02]") {
-        (
-            "DV-M02",
+        ),
+        Some("DV-N03") => (
+            "DV-N03",
+            tr("想沿用哪一份设置？", "Choose a profile"),
             tr(
-                "请检查便携目录的空间和写入权限。\n旧版数据仍在原处。",
-                "Check free space and write access. The previous profile is unchanged.",
+                "两份旧档案都会保留。\n账号和密钥需要重新填写。",
+                "Both originals stay in place.\nSign in again and re-enter any keys.",
             ),
-        )
-    } else if error.ends_with("[DV-S03]") {
-        (
+        ),
+        Some("DV-N04") => (
+            "DV-N04",
+            tr("旧版档案正被使用", "Profile in use"),
+            tr(
+                "请退出正在使用这份档案的程序，\n再点「重新读取」。",
+                "Close the app using this profile,\nthen select Retry.",
+            ),
+        ),
+        Some("DV-N05") => (
+            "DV-N05",
+            tr("旧版日志需要恢复", "Log needs recovery"),
+            tr(
+                "请保留数据库和日志文件。\n可用旧版打开档案，正常退出后重试。",
+                "Keep the database and its log together.\nOpen and close the old app, then retry.",
+            ),
+        ),
+        Some("DV-N06") => (
+            "DV-N06",
+            tr("暂不支持这份档案的版本", "Unsupported profile version"),
+            tr(
+                "请先保留旧版档案。\n换用兼容版本后再试。",
+                "Keep the original profile.\nTry again with a compatible version.",
+            ),
+        ),
+        Some("DV-N07") => (
+            "DV-N07",
+            tr("部分音效无法读取", "Sound file unavailable"),
+            tr(
+                "请在旧版检查关键词音效，\n恢复缺失的文件或重新选择音效。",
+                "Check keyword sounds in the old app.\nRestore or replace missing files.",
+            ),
+        ),
+        Some("DV-N08") => (
+            "DV-N08",
+            tr("旧版设置未通过检查", "Settings could not be verified"),
+            tr(
+                "请先保留旧档案。\n可在旧版中用备份恢复设置后重试。",
+                "Keep the original profile. Restore a backup\nin the old app before retrying.",
+            ),
+        ),
+        Some("DV-N09") => (
+            "DV-N09",
+            tr("请检查旧版服务地址", "Check service addresses"),
+            tr(
+                "服务地址不能含有账号、密钥或查询参数。\n请在旧版中修改后重试。",
+                "Remove credentials and query strings\nfrom service URLs in the old app.",
+            ),
+        ),
+        Some("DV-S03") => (
             "DV-S03",
+            open,
             tr(
                 "配置格式有误。\n请保留原档案，再用备份修复。",
                 "Invalid settings. Keep the original profile\nbefore restoring from a backup.",
             ),
-        )
-    } else if error.ends_with("[DV-S04]") {
-        (
+        ),
+        Some("DV-S04") => (
             "DV-S04",
+            open,
             tr(
                 "请使用与这份档案兼容的版本打开。",
                 "Use a version that supports this profile.",
             ),
-        )
-    } else if error.ends_with("[DV-S01]") {
-        (
+        ),
+        Some("DV-S01") => (
             "DV-S01",
+            open,
             tr(
                 "请确认档案目录可用，并且有读写权限。",
                 "Check that the profile folder is available and writable.",
             ),
-        )
-    } else if error.ends_with("[DV-S02]") {
-        (
+        ),
+        Some("DV-S02") => (
             "DV-S02",
+            open,
             tr(
                 "请检查档案是否正被占用，稍后再试。",
                 "Check whether another app is using this profile, then try again.",
             ),
-        )
-    } else {
-        (
+        ),
+        _ => (
             "",
+            open,
             tr(
                 "请先检查档案目录和可用空间。",
                 "Check the profile folder and available space.",
             ),
-        )
+        ),
+    }
+}
+
+fn feedback(code: &str, retries: u32, english: bool) -> String {
+    if retries == 0 {
+        return code.to_owned();
+    }
+    let label = if english {
+        format!("Retry {retries} failed")
+    } else {
+        format!("已重试 {retries} 次，仍未成功")
+    };
+    if code.is_empty() {
+        label
+    } else {
+        format!("{label}  ·  {code}")
     }
 }
 
@@ -149,7 +220,7 @@ impl Bridge {
             });
             return;
         }
-        let (code, detail) = reason(self.error.as_deref().unwrap_or_default(), english);
+        let (code, title, detail) = reason(self.error.as_deref().unwrap_or_default(), english);
         let finished = self.source.as_ref().is_some_and(|s| {
             s.cleanup
                 .0
@@ -161,13 +232,14 @@ impl Bridge {
         if self.source.is_some() && !finished {
             ui.ctx().request_repaint_after(Duration::from_millis(55));
         }
-        ui.add_space((ui.available_height() * 0.18).clamp(24., 95.));
+        let retries = self.source.as_ref().map_or(0, |s| s.retries);
+        ui.add_space(((ui.available_height() - 342.) * 0.5).clamp(4., 124.));
         let portable = self
             .source
             .as_ref()
             .is_some_and(|s| matches!(s.mode, Mode::Portable(_)));
-        let choose = portable && code == "DV-M03";
-        let can_skip = portable && matches!(code, "DV-M01" | "DV-M03");
+        let choose = portable && code == "DV-N03";
+        let can_skip = portable && code.starts_with("DV-N") && code != "DV-N02";
         let can_reselect = can_skip
             && self.source.as_ref().is_some_and(|s| {
                 matches!(
@@ -196,15 +268,13 @@ impl Bridge {
                     );
                 }
                 ui.add_space(10.);
-                ui.heading(if choose {
-                    tr("想沿用哪一份设置？", "Choose a profile")
-                } else if can_skip {
-                    tr("还没能沿用旧版设置", "Unable to transfer settings")
-                } else {
-                    tr("无法打开档案", "Cannot open profile")
-                });
-                if !choose && !code.is_empty() {
-                    ui.label(egui::RichText::new(code).size(12.).color(ink.rose));
+                ui.heading(title);
+                if !choose && (!code.is_empty() || retries > 0) {
+                    ui.label(
+                        egui::RichText::new(feedback(code, retries, english))
+                            .size(12.)
+                            .color(ink.rose),
+                    );
                 }
                 ui.add_space(7.);
                 let w = ui.available_width();
@@ -256,13 +326,21 @@ impl Bridge {
                         pressed
                     };
                     if can_skip {
-                        ui.add_space(6.);
+                        ui.add_space(4.);
                         skip = ui
                             .add_sized(
                                 [166., 34.],
                                 egui::Button::new(tr("使用空白档案", "Start fresh")).frame(false),
                             )
                             .clicked();
+                        ui.label(
+                            egui::RichText::new(tr(
+                                "使用空白档案后，此目录不再自动迁移。旧档案会保留。",
+                                "Starting fresh keeps the original and skips future imports here.",
+                            ))
+                            .size(11.5)
+                            .color(ink.secondary),
+                        );
                     }
                     retry
                 })
@@ -275,6 +353,11 @@ impl Bridge {
             // Do not replace a running worker or silently switch the account
             // boundary. A terminated worker is the only one we can retire.
             if source.cleanup.finish(Duration::ZERO).is_ok() {
+                source.retries = if retry {
+                    source.retries.saturating_add(1)
+                } else {
+                    0
+                };
                 if skip {
                     // Same locked native destination, with discovery explicitly
                     // declined. Subsequent opens see an existing native database.
@@ -302,12 +385,23 @@ mod tests {
                 "DV-S02",
                 "DV-S03",
                 "DV-S04",
-                "DV-M01",
-                "DV-M02",
+                "DV-N01",
+                "DV-N02",
+                "DV-N03",
+                "DV-N04",
+                "DV-N05",
+                "DV-N06",
+                "DV-N07",
+                "DV-N08",
+                "DV-N09",
                 "unclassified",
             ] {
-                let (code, hint) = reason(&format!("fixture only [{suffix}]"), en);
+                let (code, title, hint) = reason(&format!("fixture only [{suffix}]"), en);
                 assert!(!hint.is_empty() && !hint.contains("fixture"));
+                assert!(!title.is_empty() && !title.contains("fixture"));
+                assert_eq!(feedback(code, 0, en), code);
+                assert!(feedback(code, 2, en).contains('2'));
+                assert_ne!(feedback(code, 1, en), feedback(code, 2, en));
                 assert_eq!(
                     code,
                     if suffix.starts_with("DV-") {
