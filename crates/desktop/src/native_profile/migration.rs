@@ -36,7 +36,7 @@ fn describe(error: StorageError) -> &'static str {
 // Pinned to the existing Store identity in docs/STORE-PUBLISHING.md.
 // Do not enumerate installed applications or unrelated container directories.
 #[cfg(any(windows, test))]
-const FAMILY: &str = "CurePirsm.334999D231AD4_srm51y1gxbpqm";
+pub(crate) const FAMILY: &str = "CurePirsm.334999D231AD4_srm51y1gxbpqm";
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum LegacySettings {

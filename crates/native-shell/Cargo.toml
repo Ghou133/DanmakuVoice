@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Isolated native desktop candidate (no account or production data access)"
+description = "Native Windows desktop for DanmakuVoice"
 
 [dependencies]
 async-trait = { version = "0.1", optional = true }

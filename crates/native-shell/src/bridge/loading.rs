@@ -11,6 +11,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
+    Installed,
     Portable(LegacySettings),
     Account,
     Offline,
@@ -45,6 +46,7 @@ impl Source {
             AuditionOutput::SelectedDevice,
             mode != Mode::Offline,
             move || match mode {
+                Mode::Installed => OfflinePreview::open_installation(),
                 Mode::Portable(origin) => {
                     let (profile, changed) = OfflinePreview::open_portable_profile(
                         parent.as_deref().ok_or("没有便携档案目录 [DV-S01]")?,

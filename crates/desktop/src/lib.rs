@@ -75,9 +75,9 @@ pub enum PreviewAction {
     DismissNativeWelcome,
 }
 
-/// Real-controller offline preview, isolated from user configuration and accounts.
-/// Profile locations are selected internally; the caller cannot supply
-/// a production directory. This deliberately does not schedule host startup jobs.
+/// Native controller. Its default preview is isolated and offline. Only the
+/// registered app can reopen its own Store profile. No constructor schedules
+/// host startup jobs or accepts a production directory.
 pub struct OfflinePreview {
     #[cfg(windows)]
     startup_ticket: std::sync::Mutex<Option<uuid::Uuid>>,
@@ -128,6 +128,18 @@ impl OfflinePreview {
         Self::open_saved_mode(parent, true)
     }
 
+    /// An update of the same installed application opens its existing database
+    /// directly. It never runs portable discovery, backup restore or import.
+    pub fn open_installation() -> Result<Self, String> {
+        Self::installed_controller(native_profile::Profile::installed()?)
+    }
+
+    fn installed_controller(profile: native_profile::Profile) -> Result<Self, String> {
+        let mut preview = Self::from_profile(profile, true)?;
+        preview.startup_home = Some(None);
+        Ok(preview)
+    }
+
     /// A double click can pick up the last installed version's settings
     /// once. The return flag belongs to this launch, never to future opens.
     pub fn open_portable_profile(
@@ -172,7 +184,7 @@ impl OfflinePreview {
     }
 
     pub fn is_saved_profile(&self) -> bool {
-        matches!(self._profile, native_profile::Profile::Saved { .. })
+        !matches!(self._profile, native_profile::Profile::Temporary(_))
     }
 
     fn from_profile(profile: native_profile::Profile, sign_in: bool) -> Result<Self, String> {

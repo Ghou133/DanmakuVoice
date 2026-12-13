@@ -1,6 +1,7 @@
 //! The saved internal profile uses its own marked directory under an explicit
 //! parent (portable desktop) or Windows LocalAppData (legacy explicit mode).
 //! Preview, QA and login-trial paths continue to allocate temporary profiles.
+//! The original registered app keeps its own SQLite directory across updates.
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -16,13 +17,14 @@ const SIGNATURE: &[u8] = b"DanmakuVoice native internal profile v1\n";
 pub(crate) enum Profile {
     Temporary(tempfile::TempDir),
     Saved { path: PathBuf, _owner: File },
+    Installed { path: PathBuf, _owner: File },
 }
 
 impl Profile {
     pub(crate) fn path(&self) -> &Path {
         match self {
             Self::Temporary(dir) => dir.path(),
-            Self::Saved { path, .. } => path,
+            Self::Saved { path, .. } | Self::Installed { path, .. } => path,
         }
     }
 
@@ -76,6 +78,69 @@ impl Profile {
         if bytes != SIGNATURE {
             return Err("已有目录不是原生试用配置".into());
         }
+        Self::check_files(&path)?;
+        Ok(Self::Saved {
+            path,
+            _owner: owner,
+        })
+    }
+
+    /// No directory argument is exposed to callers, even in a development build.
+    pub(super) fn installed() -> Result<Self, String> {
+        if !crate::package::original_store()? {
+            return Err("此安装包与原商店应用不匹配 [DV-X15]".into());
+        }
+        Self::installed_at(crate::app_data::default_directory()?)
+    }
+
+    fn installed_at(path: PathBuf) -> Result<Self, String> {
+        let unavailable = "无法打开应用档案 [DV-S01]";
+        if !path.is_absolute() {
+            return Err(unavailable.into());
+        }
+        fs::create_dir_all(&path).map_err(|_| unavailable)?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| unavailable)?;
+        if !crate::embedded_ffmpeg::plain_directory(&meta) {
+            return Err(unavailable.into());
+        }
+        let lock = path.join(".danmakuvoice.lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let owner = match options.create_new(true).open(&lock) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !crate::embedded_ffmpeg::plain_file(
+                    &fs::symlink_metadata(&lock).map_err(|_| unavailable)?,
+                ) {
+                    return Err(unavailable.into());
+                }
+                options
+                    .create_new(false)
+                    .open(lock)
+                    .map_err(|_| unavailable)?
+            }
+            Err(_) => return Err(unavailable.into()),
+        };
+        if !crate::embedded_ffmpeg::plain_file(&owner.metadata().map_err(|_| unavailable)?) {
+            return Err(unavailable.into());
+        }
+        owner
+            .try_lock()
+            .map_err(|_| "已有窗口在使用应用档案 [DV-S02]")?;
+        Self::check_files(&path)?;
+        Ok(Self::Installed {
+            path,
+            _owner: owner,
+        })
+    }
+
+    fn check_files(path: &Path) -> Result<(), String> {
         // Check the files opened at startup before handing the directory
         // to SQLite and the shared desktop controller.
         for (name, directory) in [
@@ -96,13 +161,10 @@ impl Profile {
                     } else {
                         crate::embedded_ffmpeg::plain_file(&m)
                     } => {}
-                _ => return Err("原生试用配置含重定向或无效文件".into()),
+                _ => return Err("应用档案含重定向或无效文件 [DV-S01]".into()),
             }
         }
-        Ok(Self::Saved {
-            path,
-            _owner: owner,
-        })
+        Ok(())
     }
 }
 
@@ -111,6 +173,103 @@ mod tests {
     use super::*;
     use crate::preview_readings::{ReadingEdit, ReadingGroup, ReadingPair};
     use crate::{OfflinePreview, PreviewAction};
+
+    #[tokio::test]
+    async fn installed_update_reopens_the_original_store_without_projecting_a_second_profile() {
+        use danmakuvoice_engine::{
+            obs::ObsSettings,
+            storage::{DataStore, DesktopPreferences, OverlaySettings},
+        };
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("DanmakuVoice");
+        let mut before = DataStore::open(&path).unwrap();
+        let mut live = before.load_live_settings().unwrap();
+        live.room_id = Some(424242);
+        before.save_live_settings(&live).unwrap();
+        before
+            .save_desktop_preferences(&DesktopPreferences {
+                onboarding_done: true,
+                master_volume: 0.25,
+                ..Default::default()
+            })
+            .unwrap();
+        let obs = ObsSettings {
+            enabled: true,
+            port: 4567,
+            auto_launch: false,
+            ..Default::default()
+        };
+        let overlay = OverlaySettings {
+            enabled: true,
+            offset_x: 25,
+            port: 48731,
+            token: uuid::Uuid::new_v4().simple().to_string(),
+            title: "Test lake".into(),
+            ..Default::default()
+        };
+        before.save_obs_settings(&obs).unwrap();
+        before.save_overlay_settings(&overlay).unwrap();
+        drop(before);
+        let reopen = || OfflinePreview::installed_controller(Profile::installed_at(path.clone())?);
+        let current = reopen().unwrap();
+        assert!(current.is_saved_profile());
+        assert_eq!(current._profile.path(), path);
+        assert_eq!(current.startup_home, Some(None));
+        assert!(matches!(reopen(), Err(e) if e.contains("DV-S02")));
+        let view = current.snapshot_since(None).unwrap();
+        assert_eq!(view["onboarding_done"], true);
+        assert_eq!(view["setup"]["room_id"], 424242);
+        assert_eq!(view["live"]["running"], false);
+        assert_eq!(view["live"]["connecting"], false);
+        assert_eq!(view["preferences"]["master_volume"], 0.25);
+        assert_eq!(view["obs"]["settings"]["enabled"], true);
+        assert_eq!(view["obs"]["settings"]["port"], 4567);
+        assert_eq!(view["obs"]["settings"]["auto_launch"], false);
+        assert_eq!(view["overlay"]["settings"]["offset_x"], 25);
+        assert_eq!(view["overlay"]["settings"]["enabled"], true);
+        let original_url = format!(
+            "http://127.0.0.1:{}/overlay?token={}",
+            overlay.port, overlay.token
+        );
+        assert!(view["overlay"]["url"] == original_url);
+        current
+            .apply(PreviewAction::VolumePercent(75))
+            .await
+            .unwrap();
+        drop(current);
+        let after = DataStore::open(&path).unwrap();
+        assert_eq!(after.load_live_settings().unwrap().room_id, live.room_id);
+        assert_eq!(
+            after.load_desktop_preferences().unwrap().master_volume,
+            0.75
+        );
+        assert_eq!(after.load_obs_settings().unwrap(), obs);
+        assert!(after.load_overlay_settings().unwrap() == overlay);
+        drop(after);
+        assert!(reopen().is_ok());
+        assert!(!base.path().join(DIRECTORY).exists() && !path.join(OWNER).exists());
+    }
+
+    #[test]
+    fn installed_entry_does_not_adopt_unknown_roots_or_replace_damaged_data() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("DanmakuVoice");
+        let open = || OfflinePreview::installed_controller(Profile::installed_at(dir.clone())?);
+        assert!(Profile::installed_at(PathBuf::from("relative")).is_err());
+        if crate::package::installed_root().unwrap().is_none() {
+            assert!(OfflinePreview::open_installation().is_err());
+        }
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("danmakuvoice.sqlite3");
+        fs::write(&file, b"not a database").unwrap();
+        assert!(open().is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"not a database");
+        let new = OfflinePreview::installed_controller(
+            Profile::installed_at(base.path().join("new")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(new.snapshot_since(None).unwrap()["onboarding_done"], false);
+    }
 
     #[test]
     fn saved_account_window_holds_the_writer_during_qr() {

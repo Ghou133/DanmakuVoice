@@ -484,6 +484,10 @@ impl Bridge {
         Self::open_with_output(ctx, cleanup, demo_voice, AuditionOutput::SelectedDevice)
     }
 
+    pub fn open_installed(ctx: eframe::egui::Context, cleanup: Cleanup) -> Self {
+        loading::Source::new(loading::Mode::Installed, None, cleanup).start(ctx)
+    }
+
     pub fn open_portable(ctx: eframe::egui::Context, cleanup: Cleanup, parent: PathBuf) -> Self {
         loading::Source::new(
             loading::Mode::Portable(Default::default()),

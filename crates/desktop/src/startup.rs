@@ -48,14 +48,22 @@ impl crate::OfflinePreview {
         if self.startup_home.is_none() {
             return Err("离线预览不能修改启动设置".into());
         }
+        if crate::package::installed_root()?.is_some() {
+            if !matches!(
+                self._profile,
+                crate::native_profile::Profile::Installed { .. }
+            ) {
+                return Err("仅商店应用可修改此启动项".into());
+            }
+            return self.update_startup(revision, change, || {
+                Ok((store_startup_enabled, set_store_preference))
+            });
+        }
         let _guard = NativeRunGuard::acquire()?;
         self.native_startup_with(
             revision,
             change,
             || {
-                if crate::package::installed_root()?.is_some() {
-                    return Err("此包尚无独立的原生 StartupTask，不支持修改".into());
-                }
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 if !native_preview_executable(&exe) {
                     return Err("仅支持本内部版本的原生可执行文件".into());
@@ -80,32 +88,53 @@ impl crate::OfflinePreview {
             .startup_home
             .as_ref()
             .ok_or("离线预览不能修改启动设置")?;
+        self.update_startup(revision, change, || {
+            let exe = target()?;
+            if !exe.is_absolute() {
+                return Err("启动程序路径无效".into());
+            }
+            let expected = native_command(&exe, parent.as_deref()).map_err(|e| e.to_string())?;
+            if expected.len() >= 260 {
+                return Err("启动命令超出 Windows Run 长度限制".into());
+            }
+            let command = expected.clone();
+            let probe = move || match read()? {
+                None => Ok(false),
+                Some(value) if value == expected => Ok(true),
+                _ => Err(io::Error::other(
+                    "已有其他原生程序或配置的启动登记，不会覆盖",
+                )),
+            };
+            Ok((probe, move |enabled: bool| {
+                write(enabled.then_some(command))
+            }))
+        })
+    }
+
+    fn update_startup<R, W>(
+        &self,
+        revision: u64,
+        change: Option<NativeStartup>,
+        backend: impl FnOnce() -> Result<(R, W), String>,
+    ) -> Result<NativeStartup, String>
+    where
+        R: FnMut() -> io::Result<bool>,
+        W: FnOnce(bool) -> io::Result<()>,
+    {
         let mut active = self.startup_ticket.lock().map_err(|_| "启动设置暂不可用")?;
         let previous = active.take();
         if !self.app.valid_startup_revision(revision)? {
             return Err("设置已更新，请重新读取".into());
         }
-        let exe = target()?;
-        if !exe.is_absolute() {
-            return Err("启动程序路径无效".into());
-        }
-        let expected = native_command(&exe, parent.as_deref()).map_err(|e| e.to_string())?;
-        if expected.len() >= 260 {
-            return Err("启动命令超出 Windows Run 长度限制".into());
-        }
-        let mut probe = || match read().map_err(|e| e.to_string())? {
-            None => Ok(false),
-            Some(value) if value == expected => Ok(true),
-            _ => Err("已有其他原生程序或配置的启动登记，不会覆盖".to_owned()),
-        };
-        let mut enabled = probe()?;
+        let (mut probe, write) = backend()?;
+        let mut enabled = probe().map_err(|e| e.to_string())?;
         if let Some(old) = change {
             if previous != Some(old.ticket) || old.revision != revision || old.enabled != enabled {
                 return Err("启动状态已变化，请重新读取".into());
             }
             let wanted = !enabled;
-            let result = write(wanted.then(|| expected.clone()));
-            enabled = probe()?;
+            let result = write(wanted);
+            enabled = probe().map_err(|e| e.to_string())?;
             result.map_err(|e| e.to_string())?;
             if enabled != wanted {
                 return Err("Windows 未确认启动设置".into());
@@ -140,6 +169,11 @@ pub(crate) fn clear_native_run(parent: Option<&Path>) -> Result<(), String> {
         System::Registry::RegOpenKeyTransactedW,
     };
     if crate::package::installed_root()?.is_some() {
+        if crate::package::original_store()?
+            && store_startup_enabled().map_err(|e| e.to_string())?
+        {
+            set_store_preference(false).map_err(|e| e.to_string())?;
+        }
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -325,8 +359,7 @@ pub fn is_enabled(exe: &Path, data_dir: &Path) -> io::Result<bool> {
         .map_err(io::Error::other)?
         .is_some()
     {
-        let state = store_task()?.State().map_err(io::Error::other)?;
-        return Ok(store_enabled(state));
+        return store_startup_enabled();
     }
     let expected = command_line(exe, data_dir)?;
     Ok(read_run(VALUE_NAME)?.is_some_and(|value| value == expected))
@@ -419,6 +452,12 @@ fn route_preference(
     } else {
         portable(enabled)
     }
+}
+
+fn store_startup_enabled() -> io::Result<bool> {
+    Ok(store_enabled(
+        store_task()?.State().map_err(io::Error::other)?,
+    ))
 }
 
 fn set_store_preference(enabled: bool) -> io::Result<()> {
@@ -569,6 +608,46 @@ mod tests {
                 entry.as_ref().filter(|value| **value != expected)
             );
         }
+    }
+
+    #[test]
+    fn installed_startup_requires_a_fresh_read_and_checks_windows_after_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let current = crate::OfflinePreview::open_account_profile(Some(temp.path())).unwrap();
+        let revision = current.snapshot_since(None).unwrap()["config_revision"]
+            .as_u64()
+            .unwrap();
+        let enabled = std::cell::Cell::new(true);
+        let writes = std::cell::Cell::new(0);
+        let backend = || {
+            Ok((
+                || Ok(enabled.get()),
+                |wanted| {
+                    writes.set(writes.get() + 1);
+                    enabled.set(wanted);
+                    Ok(())
+                },
+            ))
+        };
+        let first = current.update_startup(revision, None, backend).unwrap();
+        assert!(first.enabled());
+        assert_eq!(writes.get(), 0);
+        enabled.set(false);
+        assert!(
+            current
+                .update_startup(revision, Some(first), backend)
+                .is_err()
+        );
+        assert_eq!(writes.get(), 0);
+        let ticket = current.update_startup(revision, None, backend).unwrap();
+        let applied = current
+            .update_startup(revision, Some(ticket), backend)
+            .unwrap();
+        assert!(applied.enabled());
+        assert_eq!(writes.get(), 1);
+        let refused =
+            current.update_startup(revision, Some(applied), || Ok((|| Ok(true), |_| Ok(()))));
+        assert!(matches!(refused, Err(e) if e.contains("未确认")));
     }
 
     #[test]

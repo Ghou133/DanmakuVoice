@@ -99,6 +99,7 @@ const NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR: &str =
 
 #[derive(Clone)]
 enum ProfileHome {
+    Installed,
     UserLocal,
     Directory(PathBuf),
     /// Only the no-argument entry may check for an installed v0.3 profile.
@@ -140,7 +141,29 @@ impl Options {
     }
 
     fn parse() -> Result<Self, String> {
-        Self::parse_args(std::env::args_os().skip(1))
+        Self::launch(
+            danmakuvoice::installed_package_root()?.is_some(),
+            std::env::args_os().skip(1),
+        )
+    }
+
+    fn launch(
+        packaged: bool,
+        mut args: impl Iterator<Item = std::ffi::OsString>,
+    ) -> Result<Self, String> {
+        if !packaged {
+            return Self::parse_args(args);
+        }
+        if args.next().is_some() {
+            return Err("请从开始菜单打开应用。商店版不接受命令行参数。".into());
+        }
+        Ok(Self {
+            engine: true,
+            tray: true,
+            account_profile: true,
+            local_profile: Some(ProfileHome::Installed),
+            ..Self::default()
+        })
     }
 
     fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
@@ -3844,6 +3867,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if let Some(home) = options.local_profile.clone() {
                     let parent = match home {
+                        ProfileHome::Installed => {
+                            return bridge::Bridge::open_installed(
+                                cc.egui_ctx.clone(),
+                                thread_cleanup.clone(),
+                            );
+                        }
                         ProfileHome::UserLocal => None,
                         ProfileHome::Directory(p) => Some(p),
                         ProfileHome::Portable(p) => {
@@ -3919,7 +3948,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None
             };
             let controller_status = if options.local_profile.is_some() {
-                "正在打开原生试用配置"
+                "正在打开应用档案"
             } else if bridge.is_some() {
                 "正在读取独立临时配置"
             } else {
@@ -4856,6 +4885,30 @@ mod fixture_arguments {
         ));
         assert!(!parse(&["--local-profile"]).unwrap().account_profile);
         assert!(parse(&["--account-profile", "--capture", "scan.png"]).is_err());
+    }
+
+    #[test]
+    fn packaged_launch_always_uses_the_app_profile_without_preview_switches() {
+        let installed = crate::Options::launch(true, std::iter::empty()).unwrap();
+        assert!(installed.tray && installed.engine && installed.account_profile);
+        assert!(matches!(
+            installed.local_profile,
+            Some(crate::ProfileHome::Installed)
+        ));
+        for switch in [
+            "--account-profile",
+            "--local-profile",
+            "--offline-engine",
+            "--capture",
+            "--fixture",
+        ] {
+            assert!(crate::Options::launch(true, std::iter::once(switch.into())).is_err());
+        }
+        let ordinary = crate::Options::launch(false, std::iter::empty()).unwrap();
+        assert!(matches!(
+            ordinary.local_profile,
+            Some(crate::ProfileHome::Portable(_))
+        ));
     }
 
     #[test]
