@@ -50,7 +50,7 @@ pub(super) fn paint(ui: &Ui, pose: Pose) {
     let age = pose.wind_age;
     let wind = (1. - smooth(age / 1.16)) * 0.65;
     if age < 1.16 {
-        ui.ctx().request_repaint();
+        crate::pacing::animate(ui.ctx());
     }
     let hi = 0.708 + 0.12 * wind;
     // A soft pool of light spans the sheet up to its real rounded border.

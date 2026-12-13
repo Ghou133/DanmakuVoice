@@ -135,7 +135,7 @@ impl App {
         let welcome = step == onboarding::Step::Welcome;
         let panel = panel_rect(window, Panel::Settings);
         if pose.body < 1. || (pose.scene - if welcome { 0. } else { 1. }).abs() > 0.00001 {
-            ui.ctx().request_repaint();
+            crate::pacing::animate(ui.ctx());
         }
         let compact = window.width() <= 800.;
         let left = window.left()

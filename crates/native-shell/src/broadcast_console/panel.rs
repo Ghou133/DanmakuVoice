@@ -20,7 +20,7 @@ pub(super) fn intro(
         (age / 0.83).min(1.)
     };
     if t < 1. {
-        ui.ctx().request_repaint();
+        crate::pacing::animate(ui.ctx());
     }
     let width = ui.available_width();
     let (area, _) = ui.allocate_exact_size(vec2(width, 140.), Sense::hover());

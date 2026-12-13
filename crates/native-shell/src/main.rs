@@ -1584,7 +1584,7 @@ impl eframe::App for App {
             self.depth_motion
                 .frame(scene.deep, ctx.input(|i| i.time), self.reduced || !active);
         if depth.moving {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            pacing::animate(&ctx);
             self.transition = None;
         }
         if !active
@@ -2645,7 +2645,7 @@ impl eframe::App for App {
                 || pose.scrim != u8::from(settings_open) as f32
                 || pose.page_alpha < 1. && settings_open
             {
-                ctx.request_repaint();
+                pacing::animate(&ctx);
             }
             let mut surface = (settings_open || pose.sheet > 0.)
                 .then(|| drawer::Surface::new(ui, r, panel, scene.night, pose, &self.glass));
@@ -2673,7 +2673,7 @@ impl eframe::App for App {
                 self.reduced || !active,
             );
             if picker.moving {
-                ctx.request_repaint();
+                pacing::animate(&ctx);
             }
             let amount = picker.opacity;
             let picker_visible = !settings_open && (picker_open || amount > 0.);

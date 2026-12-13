@@ -357,7 +357,7 @@ impl Pane {
             !self.animated,
         );
         if pose.moving {
-            ctx.request_repaint();
+            crate::pacing::animate(&ctx);
         }
         let night = ui.visuals().dark_mode;
         if !self.open() {

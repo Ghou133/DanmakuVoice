@@ -37,6 +37,16 @@ pub fn data_ready(ctx: &eframe::egui::Context, viewport: eframe::egui::ViewportI
     ctx.request_repaint_after_for(Duration::from_nanos(1), viewport);
 }
 
+// egui 0.36 subtracts one predicted 60 Hz frame before scheduling.
+// This leaves ~16.3 ms between animation turns on the native integration.
+// Avoid the extra immediate pass and uncapped repaint loop while input
+// and worker notifications can still invalidate a frame immediately.
+const ANIMATION_DELAY: Duration = Duration::from_millis(33);
+
+pub fn animate(ctx: &egui::Context) {
+    ctx.request_repaint_after(ANIMATION_DELAY);
+}
+
 /// Winit/egui draw on demand. Only schedule another frame for a visible
 /// animation. A visible, unfocused lake still animates. An obscured lake,
 /// minimization, reduced motion and static frames do not arm this clock.
@@ -46,12 +56,32 @@ pub fn next_frame(
     reduced: bool,
     animating: bool,
 ) -> Option<Duration> {
-    (exposed && !minimized && !reduced && animating).then(|| Duration::from_millis(33))
+    (exposed && !minimized && !reduced && animating).then_some(ANIMATION_DELAY)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_animation_clocks_do_not_rearm_an_immediate_frame() {
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            animate(ui.ctx());
+            animate(ui.ctx());
+            ui.ctx()
+                .request_repaint_after(next_frame(true, false, false, true).unwrap());
+        });
+        out.textures_delta.clear();
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            (Duration::from_millis(16)..Duration::from_millis(17)).contains(&delay),
+            "{delay:?}"
+        );
+    }
 
     #[test]
     fn caret_and_save_do_not_spin_or_retime_surrounding_motion() {

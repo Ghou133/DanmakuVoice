@@ -470,7 +470,7 @@ impl Composer {
             !motion,
         );
         if pose.moving {
-            ui.ctx().request_repaint();
+            crate::pacing::animate(ui.ctx());
         }
         if self.picker || pose.opacity > 0. {
             if self.picker && std::mem::take(&mut self.refresh_pack) {
