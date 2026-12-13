@@ -127,6 +127,26 @@ impl OfflinePreview {
         Self::open_saved_mode(parent, true)
     }
 
+    /// A double click can pick up the last installed version's settings
+    /// once. The return flag belongs to this launch, never to future opens.
+    pub fn open_portable_profile(parent: &std::path::Path) -> Result<(Self, bool), String> {
+        Self::open_portable_from(parent, native_profile::migration::legacy_home)
+    }
+
+    fn open_portable_from(
+        parent: &std::path::Path,
+        discover: impl FnOnce() -> Option<std::path::PathBuf>,
+    ) -> Result<(Self, bool), String> {
+        if !parent.is_absolute() {
+            return Err("请选择绝对配置目录".into());
+        }
+        let profile = native_profile::Profile::saved(parent)?;
+        let imported = profile.migrate_if_new(discover)?;
+        let mut preview = Self::from_profile(profile, true)?;
+        preview.startup_home = Some(Some(parent.to_owned()));
+        Ok((preview, imported))
+    }
+
     pub fn account_qr(&self) -> NativeAccountQr<'_> {
         NativeAccountQr(&self.app)
     }

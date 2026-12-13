@@ -484,12 +484,16 @@ impl Bridge {
         Self::open_with_output(ctx, cleanup, demo_voice, AuditionOutput::SelectedDevice)
     }
 
+    pub fn open_portable(ctx: eframe::egui::Context, cleanup: Cleanup, parent: PathBuf) -> Self {
+        loading::Source::new(loading::Mode::Portable, Some(parent), cleanup).start(ctx)
+    }
+
     pub fn open_account(
         ctx: eframe::egui::Context,
         cleanup: Cleanup,
         parent: Option<PathBuf>,
     ) -> Self {
-        loading::Source::new(true, parent, cleanup).start(ctx)
+        loading::Source::new(loading::Mode::Account, parent, cleanup).start(ctx)
     }
 
     pub fn open_saved(
@@ -497,7 +501,7 @@ impl Bridge {
         cleanup: Cleanup,
         parent: Option<PathBuf>,
     ) -> Self {
-        loading::Source::new(false, parent, cleanup).start(ctx)
+        loading::Source::new(loading::Mode::Offline, parent, cleanup).start(ctx)
     }
 
     pub(crate) fn open_with_output(

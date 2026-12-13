@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod migration;
+
 const DIRECTORY: &str = "DanmakuVoice-native-internal";
 const OWNER: &str = ".danmakuvoice-native-profile";
 const SIGNATURE: &[u8] = b"DanmakuVoice native internal profile v1\n";

@@ -100,6 +100,8 @@ const NATIVE_RECEIVE_TRIAL_ISOLATION_ERROR: &str =
 enum ProfileHome {
     UserLocal,
     Directory(PathBuf),
+    /// Only the no-argument entry may check for an installed v0.3 profile.
+    Portable(PathBuf),
 }
 
 #[derive(Default)]
@@ -228,7 +230,7 @@ impl Options {
                 engine: true,
                 tray: true,
                 account_profile: true,
-                local_profile: Some(ProfileHome::Directory(parent.to_owned())),
+                local_profile: Some(ProfileHome::Portable(parent.to_owned())),
                 ..Self::default()
             });
         }
@@ -3392,7 +3394,13 @@ impl eframe::App for App {
             && self.history.moderation_toast.is_none()
             && let Some(b) = &self.bridge
         {
-            speech_notice::show(&ctx, b.room.as_deref(), english, scene.night);
+            if b.room.as_deref().is_none_or(|room| !room.running)
+                && let Some(since) = b.migrated_at()
+            {
+                speech_notice::imported(&ctx, english, scene.night, since);
+            } else {
+                speech_notice::show(&ctx, b.room.as_deref(), english, scene.night);
+            }
         }
         // A settings sheet can still leave most of the lake visible. Keep
         // the water, letters and reflection on one clock even without input.
@@ -3831,6 +3839,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let parent = match home {
                         ProfileHome::UserLocal => None,
                         ProfileHome::Directory(p) => Some(p),
+                        ProfileHome::Portable(p) => {
+                            return bridge::Bridge::open_portable(
+                                cc.egui_ctx.clone(),
+                                thread_cleanup.clone(),
+                                p,
+                            );
+                        }
                     };
                     if options.account_profile {
                         bridge::Bridge::open_account(
@@ -4807,11 +4822,27 @@ mod fixture_arguments {
             selected.local_profile,
             Some(crate::ProfileHome::UserLocal)
         ));
+        let path = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
+        let explicit = Options::parse_args(
+            [
+                std::ffi::OsString::from("--account-profile"),
+                path.clone().into_os_string(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert!(
+            matches!(explicit.local_profile,Some(crate::ProfileHome::Directory(dir)) if dir==path)
+        );
         let portable = parse(&[]).unwrap();
         assert!(portable.account_profile && portable.engine && portable.tray);
         assert!(matches!(
             portable.local_profile,
-            Some(crate::ProfileHome::Directory(path))
+            Some(crate::ProfileHome::Portable(path))
                 if path == std::env::current_exe().unwrap().parent().unwrap()
         ));
         assert!(!parse(&["--local-profile"]).unwrap().account_profile);
