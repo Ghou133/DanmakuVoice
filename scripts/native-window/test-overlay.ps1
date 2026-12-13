@@ -52,9 +52,29 @@ $ErrorActionPreference='Stop'
     Invoke-LakeClick '设置'
     Invoke-LakeClick $Page
     Save-LakePage obs
+    function Assert-OverlayRow([bool]$open) {
+        $name=if($open){'关闭透明窗'}else{'打开透明窗'}
+        $description=if($open){'本次已开启'}else{'本次未开启'}
+        $action=(Find-LakeNode $name Button).Current
+        $r=$action.BoundingRectangle
+        $client=[LakeWin]::Client($h)
+        $dpi=[LakeWin]::GetDpiForWindow($h)/96
+        if(!$action.IsEnabled -or $action.IsOffscreen -or $r.Width -lt 309*$dpi -or $r.Height -lt 50*$dpi -or
+            $r.Left -lt $client.x -or $r.Top -lt $client.y -or $r.Right -gt $client.x+$client.w -or $r.Bottom -gt $client.y+$client.h){
+            throw "Incomplete session switch $name"
+        }
+        foreach($label in $description,'DanmakuVoice · Overlay'){
+            $text=(Find-LakeNode $label Text).Current
+            if($text.IsOffscreen -or !$r.Contains($text.BoundingRectangle)){throw "Missing session detail $label"}
+        }
+        Write-LakeTrace 'switch-row' @{name=$name;description=$description;width=$r.Width/$dpi;height=$r.Height/$dpi}
+    }
     foreach($pass in 1,2) {
         if((Get-LakeWindow 'DanmakuVoice · Overlay') -ne 0){throw 'Unexpected output before toggle'}
-        Invoke-LakeClick '打开透明窗' -Delay 740
+        Assert-OverlayRow $false
+        $edge=if($pass -eq 1){0.94}else{0.045}
+        Invoke-LakeClick '打开透明窗' -Fraction $edge -Delay 740
+        Assert-OverlayRow $true
         [void](Find-LakeNode '关闭透明窗' Button)
         if(!(Get-LakeState).foreground){throw 'Lost foreground during activation'}
         Assert-Output "normal-$pass" -Capture
@@ -75,7 +95,8 @@ $ErrorActionPreference='Stop'
             Invoke-LakeClick '设置'
             Invoke-LakeClick $Page
         }
-        Invoke-LakeClick '关闭透明窗' -Delay 640
+        Invoke-LakeClick '关闭透明窗' -Fraction (1-$edge) -Delay 640
+        Assert-OverlayRow $false
         if((Get-LakeWindow 'DanmakuVoice · Overlay') -ne 0){throw 'Still active after closing'}
         [void](Find-LakeNode '打开透明窗' Button)
     }

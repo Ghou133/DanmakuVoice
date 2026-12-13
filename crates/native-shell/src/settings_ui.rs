@@ -10,7 +10,7 @@ pub(crate) use controls::{check, disclosure, hint, seconds, toggle};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
 };
-pub(crate) use navigation::{Mark, route};
+pub(crate) use navigation::{Mark, route, status_route};
 
 /// Replace a saved number when editing begins. The caller owns the initial
 /// focus decision and excludes drafts and active IME composition.

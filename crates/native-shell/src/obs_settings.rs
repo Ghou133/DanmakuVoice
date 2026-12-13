@@ -284,23 +284,18 @@ impl ObsPane {
         let tr = |en, zh| if english { en } else { zh };
         let Some(draft) = &mut self.draft else {
             let status = if connected {
-                tr(
-                    "Connected · Manage OBS connection",
-                    "已连接 · 管理 OBS 连接",
-                )
+                tr("Connected", "已连接")
             } else if saved.enabled {
-                tr("Disconnected · Check connection", "未连接 · 检查连接设置")
+                tr("Disconnected", "连接已断开")
             } else {
-                tr(
-                    "Not connected · Optional control",
-                    "未连接 · 可选的 OBS 联动",
-                )
+                tr("Not connected", "未连接")
             };
-            if skin::route(
+            if skin::status_route(
                 ui,
                 skin::Mark::Link,
                 tr("OBS settings", "OBS 设置"),
                 status,
+                connected,
                 enabled,
             ) {
                 self.open(saved, revision);

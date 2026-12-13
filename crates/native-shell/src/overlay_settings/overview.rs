@@ -7,6 +7,47 @@ use super::{
 use crate::settings_ui::{Ink, Mark, route};
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, Ui, vec2};
 
+/// A single primary action, with one hit rectangle across the drawer.
+fn add_to_scene(ui: &mut Ui, label: &str, compact: bool, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let ink = Ink::new(ui);
+        let h = if compact { 35. } else { 39. };
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        let time = ui.style().animation_time;
+        let t = ui.ctx().animate_bool_with_time(
+            r.id.with("lit"),
+            r.enabled() && (r.hovered() || r.has_focus()),
+            time,
+        );
+        let tap = ui.ctx().animate_bool_with_time(
+            r.id.with("pressed"),
+            time > 0. && r.is_pointer_button_down_on(),
+            time.min(0.08),
+        );
+        let p = ui.painter();
+        p.rect_filled(
+            rect.shrink2(vec2(tap * 1.8, tap)),
+            h / 2.,
+            ink.accent.lerp_to_gamma(ink.rose, 0.24 * t),
+        );
+        ink.focus(ui, rect, &r);
+        let text = p.layout_no_wrap(label.to_owned(), FontId::proportional(14.), ink.on_accent);
+        let origin = rect.center() - text.size() / 2. + vec2(10., 0.);
+        p.galley(origin, text, ink.on_accent);
+        let c = egui::pos2(origin.x - 14., rect.center().y);
+        let pen = Stroke::new(1.55, ink.on_accent);
+        for arm in [vec2(5., 0.), vec2(0., 5.)] {
+            let delta = arm * (1. + 0.12 * t - 0.2 * tap);
+            p.line_segment([c - delta, c + delta], pen);
+        }
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
+}
+
 impl OverlayPane {
     pub(super) fn overview(
         &mut self,
@@ -21,7 +62,6 @@ impl OverlayPane {
         let compact = ui.ctx().content_rect().height() <= 600.;
         let ink = Ink::new(ui);
         let mut action = None;
-        let open = output.is_some_and(NativeOverlaySource::is_open);
         let width = ui.available_width();
         let canvas = vec2(saved.canvas[0].max(1.), saved.canvas[1].max(1.));
         let ratio = (width / canvas.x).min(if compact { 126. } else { 191. } / canvas.y);
@@ -111,73 +151,10 @@ impl OverlayPane {
         ink.focus(ui, area, &preview);
         let edit_layout = preview.clicked() && enabled;
         preview.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if let Some(source) = output {
-            ui.add_space(if compact { 1. } else { 9. });
-            ui.horizontal(|ui| {
-                let dot = if open { ink.live } else { ink.quiet };
-                let (point, _) = ui.allocate_exact_size(vec2(10., 14.), Sense::hover());
-                ui.painter().circle_filled(point.center(), 4., dot);
-                ui.label(
-                    egui::RichText::new(if open {
-                        tr("本次已开启", "On this session")
-                    } else {
-                        tr("本次未开启", "Off this session")
-                    })
-                    .color(if open { ink.live } else { ink.secondary })
-                    .size(13.),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(native_window::TITLE)
-                            .size(13.5)
-                            .color(ink.accent),
-                    );
-                });
-            });
-            ui.horizontal(|ui| {
-                let w = if web { (ui.available_width()-ui.spacing().item_spacing.x)*0.5 } else { ui.available_width() };
-                native_window::overview_toggle(ui,source,view.english,w,web);
-                if web {
-                    let label=tr("一键添加到 OBS","Add to OBS");
-                    let place=ui.add_enabled(enabled && !ui.ctx().embed_viewports(),
-                        ink.primary(label).min_size(vec2(w,34.)))
-                        .on_hover_text(tr("打开透明窗，添加到本机 OBS 当前场景。需要启用 WebSocket。",
-                            "Open the overlay and add it to the current OBS scene using the local WebSocket connection."));
-                    if place.clicked(){
-                        action=self.placement.begin(ui,output);
-                    }
-                }
-            });
-            let status =
-                self.placement
-                    .message(ui, view.english, source.is_open(), saved.obs_connected);
-            let (text, color, detail) = match status {
-                Some(note) => (
-                    note.brief,
-                    if note.error.is_some() {
-                        ink.rose
-                    } else {
-                        ink.live
-                    },
-                    note.error,
-                ),
-                None => (
-                    tr(
-                        "窗口采集 · 透明窗不显示在桌面，可独立打开",
-                        "Window Capture · Off desktop, works offline",
-                    )
-                    .to_owned(),
-                    ink.secondary,
-                    None,
-                ),
-            };
-            ui.add(egui::Label::new(egui::RichText::new(&text).size(12.5).color(color)).truncate())
-                .on_hover_text(detail.as_ref().unwrap_or(&text));
-        }
         ui.add_space(if compact { 0. } else { 5. });
-        ui.separator();
         ui.horizontal(|ui| {
-            ui.label(tr("昵称", "Names"));
+            ui.add_space(4.);
+            ui.label(tr("观众昵称", "Names"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 for (mode, label) in [
@@ -224,21 +201,50 @@ impl OverlayPane {
                 action = Some(OverlayAction::Save(draft.clone()));
             }
         }
+        ui.add_space(if compact { 0. } else { 5. });
         ui.separator();
-        let advanced = if web {
-            let detail = if saved.running {
-                tr(
-                    "网页来源已开启 · 画面与地址",
-                    "Browser source on · Layout and URL",
+        if let Some(source) = output {
+            native_window::overview_toggle(ui, source, view.english, true);
+            if web {
+                let label = tr("一键添加到 OBS", "Add to OBS");
+                let place=add_to_scene(ui, label, compact, enabled && !ui.ctx().embed_viewports())
+                    .on_hover_text(tr(
+                        "打开透明窗，添加到本机 OBS 当前场景。需要启用 WebSocket。",
+                        "Open the overlay and add it to the current OBS scene using the local WebSocket connection.",
+                    ));
+                if place.clicked() {
+                    action = self.placement.begin(ui, output);
+                }
+            }
+            if let Some(note) =
+                self.placement
+                    .message(ui, view.english, source.is_open(), saved.obs_connected)
+            {
+                let color = if note.error.is_some() {
+                    ink.rose
+                } else {
+                    ink.live
+                };
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&note.brief).size(12.5).color(color))
+                        .truncate(),
                 )
+                .on_hover_text(note.error.as_ref().unwrap_or(&note.brief));
+            }
+            ui.add_space(if compact { 2. } else { 10. });
+        }
+        let advanced = if web {
+            let state = if saved.running {
+                tr("网页已开启", "Web on")
             } else {
-                tr("画面细节 · 网页来源已关闭", "Layout · Browser source off")
+                tr("网页已关闭", "Web off")
             };
-            route(
+            crate::settings_ui::status_route(
                 ui,
                 Mark::Web,
-                tr("兼容与高级", "Advanced & compatibility"),
-                detail,
+                tr("画面与网页来源", "Layout & web source"),
+                state,
+                saved.running,
                 enabled,
             )
         } else {

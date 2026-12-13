@@ -76,15 +76,15 @@ function Test-PreviewTarget {
     [void](Find-LakeNode '暗角深浅' Slider)
     Invoke-LakeClick '返回设置' -Fraction 0.94 -Delay 600
     [void](Find-LakeNode '调整画面' Button)
-    # Advanced & compatibility goes straight to the full form. Probe one
+    # Layout & web source goes straight to the full form. Probe one
     # edge at each size, and keep both thumbnail hits and the Advanced
     # footer path below as distinct coverage.
-    $link=(Find-LakeNode '兼容与高级' Button).Current.BoundingRectangle
+    $link=(Find-LakeNode '画面与网页来源' Button).Current.BoundingRectangle
     if($link.Width -lt 309*$dpi -or $link.Height -lt 50*$dpi -or
        $link.Right -gt $r.x+$r.w -or $link.Bottom -gt $r.y+$r.h -or
        $link.Top -lt $bounds.Bottom){throw 'Missing or clipped advanced route'}
     $edge=if($compact){0.95}else{0.05}
-    Invoke-LakeClick '兼容与高级' -Fraction $edge -Delay 600
+    Invoke-LakeClick '画面与网页来源' -Fraction $edge -Delay 600
     [void](Find-LakeNode '大预览' Button)
     [void](Find-LakeNode '暗角' Slider)
     [void](Find-LakeNode '历史清晰度' Slider)

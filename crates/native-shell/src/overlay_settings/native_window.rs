@@ -11,15 +11,14 @@ mod capture_window;
 
 pub(super) fn toggle(ui: &mut egui::Ui, source: Option<&NativeOverlaySource>, english: bool) {
     let Some(source) = source else { return };
-    overview_toggle(ui, source, english, 96., false);
+    overview_toggle(ui, source, english, false);
 }
 
 pub(super) fn overview_toggle(
     ui: &mut egui::Ui,
     source: &NativeOverlaySource,
     english: bool,
-    width: f32,
-    secondary: bool,
+    full_row: bool,
 ) {
     let open = source.is_open();
     let label = match (english, open) {
@@ -38,15 +37,96 @@ pub(super) fn overview_toggle(
         (true, false) => "This environment does not support separate windows.",
     };
     let ink = crate::settings_ui::Ink::new(ui);
-    let button = if open || secondary {
-        egui::Button::new(label)
-            .min_size(vec2(width, 34.))
-            .corner_radius(17)
+    let supported = supported || open;
+    let change = if full_row {
+        ui.add_enabled_ui(supported, |ui| {
+            use crate::settings_ui::{line, section_font, switch_track};
+            let height = if ui.ctx().content_rect().height() <= 600. {
+                51.
+            } else {
+                62.
+            };
+            let (rect, r) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
+            let status = match (open, english) {
+                (true, false) => "本次已开启",
+                (false, false) => "本次未开启",
+                (true, true) => "On this session",
+                (false, true) => "Off this session",
+            };
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+            });
+            ui.ctx().accesskit_node_builder(r.id, |node| {
+                node.set_description(format!("{status} · {TITLE}"))
+            });
+            let fade = ui.ctx().animate_bool_with_time(
+                r.id.with("light"),
+                r.hovered() || r.has_focus(),
+                ui.style().animation_time,
+            );
+            if fade > 0. {
+                ui.painter()
+                    .rect_filled(rect, 11., ink.wash.gamma_multiply(fade));
+            }
+            ink.focus(ui, rect, &r);
+            let point = rect.left_center() + vec2(4., -10.);
+            let title = if english {
+                "Overlay window"
+            } else {
+                "透明窗"
+            };
+            let name = line(
+                ui.painter(),
+                point,
+                rect.width() - 155.,
+                title,
+                section_font(ui, 16.),
+                ink.text,
+            );
+            let color = if open { ink.live } else { ink.secondary };
+            let center = name.right_center() + vec2(12., 1.);
+            ui.painter().circle_filled(center, 2., color);
+            // Use the measured ink width. Ui::place otherwise centers these
+            // labels over the whole row, detached from the title on the left.
+            for (value, size, brush, origin) in [
+                (status, 12., color, center + vec2(7., 0.)),
+                (
+                    TITLE,
+                    12.5,
+                    ink.secondary,
+                    rect.left_center() + vec2(4., 11.),
+                ),
+            ] {
+                let ink_width = ui
+                    .painter()
+                    .layout_no_wrap(value.to_owned(), egui::FontId::proportional(size), brush)
+                    .size()
+                    .x;
+                let width = (ink_width + 2.).min(rect.right() - origin.x - 49.).max(1.);
+                let band = Rect::from_min_size(origin - vec2(0., 10.), vec2(width, 20.));
+                ui.place(
+                    band,
+                    egui::Label::new(egui::RichText::new(value).size(size).color(brush))
+                        .truncate()
+                        .sense(egui::Sense::hover()),
+                );
+            }
+            switch_track(ui, &r, rect.right_center() - vec2(22., 0.), open);
+            r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        })
+        .inner
     } else {
-        ink.primary(label).min_size(vec2(width, 34.))
+        let button = if open {
+            egui::Button::new(label)
+                .min_size(vec2(96., 34.))
+                .corner_radius(17)
+        } else {
+            ink.primary(label)
+        };
+        ui.add_enabled(supported, button)
     };
-    if ui
-        .add_enabled(supported || open, button)
+    if change
         .on_hover_text(help)
         .on_disabled_hover_text(help)
         .clicked()

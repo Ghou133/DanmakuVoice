@@ -593,7 +593,7 @@ fn overlay_buttons_keep_disabled_port_closed_then_preview_and_manage_sources() {
     });
     let mut w = Window::open(port);
     w.overlay = true;
-    w.click("兼容与高级");
+    w.click("画面与网页来源");
     assert!(w.locate("大预览").is_some());
     let view = || "启用网页叠加层";
     assert!(!w.bridge.view.as_ref().unwrap().overlay.running);
@@ -731,7 +731,7 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
     for (language, entry, back, control, save, corner) in [
         (
             LanguagePreference::English,
-            "Advanced & compatibility",
+            "Layout & web source",
             "Back to settings",
             "Top right",
             "Save overlay settings",
@@ -739,7 +739,7 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
         ),
         (
             LanguagePreference::Chinese,
-            "兼容与高级",
+            "画面与网页来源",
             "返回设置",
             "左下",
             "保存叠加层设置",
@@ -814,7 +814,7 @@ fn c19_overlay_saves_from_both_language_routes_without_starting_services() {
 fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("兼容与高级");
+    w.click("画面与网页来源");
     assert!(w.locate("大预览").is_some());
     fn block(w: &mut Window) -> egui::Rect {
         w.frame(vec![])
@@ -1030,7 +1030,7 @@ fn overlay_placement_and_appearance_controls_save_without_opening_a_listener() {
 fn retry_after_sqlite_failure_only_writes_the_failed_placement() {
     let mut w = Window::open(1);
     w.overlay = true;
-    w.click("兼容与高级");
+    w.click("画面与网页来源");
     assert!(w.locate("大预览").is_some());
     w.click("礼物");
     let db = rusqlite::Connection::open_with_flags(

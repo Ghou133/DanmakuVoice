@@ -82,8 +82,38 @@ fn mark(p: &Painter, c: Pos2, kind: Mark, ink: Ink) {
 }
 
 pub(crate) fn route(ui: &mut Ui, kind: Mark, label: &str, detail: &str, enabled: bool) -> bool {
+    draw_route(ui, kind, label, detail, enabled, None)
+}
+
+/// The value of an output is short enough to align with its label.
+/// The entire row is one keyboard and pointer target.
+pub(crate) fn status_route(
+    ui: &mut Ui,
+    kind: Mark,
+    label: &str,
+    status: &str,
+    active: bool,
+    enabled: bool,
+) -> bool {
+    draw_route(ui, kind, label, status, enabled, Some(active))
+}
+
+fn draw_route(
+    ui: &mut Ui,
+    kind: Mark,
+    label: &str,
+    detail: &str,
+    enabled: bool,
+    status: Option<bool>,
+) -> bool {
     let ink = Ink::new(ui);
-    let height = if detail.is_empty() {
+    let height = if status.is_some() {
+        if ui.ctx().content_rect().height() <= 600. {
+            51.
+        } else {
+            56.
+        }
+    } else if detail.is_empty() {
         42.
     } else if ui.ctx().content_rect().height() <= 600. {
         52.
@@ -121,26 +151,39 @@ pub(crate) fn route(ui: &mut Ui, kind: Mark, label: &str, detail: &str, enabled:
     mark(&p, r.left_center() + vec2(16., 0.), kind, ink);
     let x = r.left_center() + vec2(40. + t * 2., 0.);
     let w = (r.right() - 24. - x.x).max(1.);
-    let dy = if detail.is_empty() { 0. } else { 11. };
-    line(
-        &p,
-        x - vec2(0., dy),
-        w,
-        label,
-        super::section_font(ui, 16.),
-        ink.text,
-    );
     let mut tooltip = false;
-    if !detail.is_empty() {
-        let r = line(
-            &p,
-            x + vec2(0., 13.),
-            w,
+    if let Some(active) = status {
+        let side = p.text(
+            r.right_center() - vec2(27., 0.),
+            egui::Align2::RIGHT_CENTER,
             detail,
             FontId::proportional(12.5),
-            ink.secondary,
+            if active { ink.live } else { ink.secondary },
         );
-        tooltip = r.width() + 4. > w;
+        let space = side.left() - x.x - 9.;
+        let title = line(&p, x, space, label, super::section_font(ui, 15.), ink.text);
+        tooltip = title.width() + 4. > space;
+    } else {
+        let dy = if detail.is_empty() { 0. } else { 11. };
+        line(
+            &p,
+            x - vec2(0., dy),
+            w,
+            label,
+            super::section_font(ui, 16.),
+            ink.text,
+        );
+        if !detail.is_empty() {
+            let r = line(
+                &p,
+                x + vec2(0., 13.),
+                w,
+                detail,
+                FontId::proportional(12.5),
+                ink.secondary,
+            );
+            tooltip = r.width() + 4. > w;
+        }
     }
     chevron(
         &p,
@@ -154,7 +197,11 @@ pub(crate) fn route(ui: &mut Ui, kind: Mark, label: &str, detail: &str, enabled:
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     if tooltip {
-        response.on_hover_text(detail);
+        if status.is_some() {
+            response.on_hover_text(format!("{label} · {detail}"));
+        } else {
+            response.on_hover_text(detail);
+        }
     }
     clicked
 }

@@ -58,8 +58,8 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
         $btn=Find-LakeNode $name Button
         $rect=$btn.Current.BoundingRectangle
         $client=[LakeWin]::Client($h)
-        if(!$btn.Current.IsEnabled -or $btn.Current.IsOffscreen -or $rect.Width -lt 115*($client.w/$Width) -or
-            $rect.Height -lt 31*($client.w/$Width) -or $rect.Right -gt $client.x+$client.w -or
+        if(!$btn.Current.IsEnabled -or $btn.Current.IsOffscreen -or $rect.Width -lt 309*($client.w/$Width) -or
+            $rect.Height -lt 34*($client.w/$Width) -or $rect.Right -gt $client.x+$client.w -or
             $rect.Bottom -gt $client.y+$client.h){throw 'Placement action is not fully visible'}
         Invoke-LakeClick $name -Fraction $Hit -Delay 810
         [void](Find-LakeNode $Expected Text)
