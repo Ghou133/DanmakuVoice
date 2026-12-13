@@ -1,5 +1,13 @@
 # 唯一进度记录
 
+## 2026-12-13 · 便携程序名和实窗拖动复核
+
+- 证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。`ac0064e` 修正离线测试中整体还原进程环境丢失空值的问题。失败 `packaging-cf1f27d.log` 及独立复现 `env-observe17.log` 保留。合并运行 52 项通过。
+- 候选包 `ac0064e` 空缓存重建文件一致，实窗检查 `art/accept` 首轮通过 35/38。通用页、OBS 缩放和音量拖动三项失败，不将这份包作为交付件。`art/rebuilt` 另测该候选源码的重建程序 4 组。
+- `b3d9e38` 修复启动设置只识别编译原名，未识别便携 EXE 的问题。开关状态和清理共用文件名判定，保留路径、档案和版本校验。严格 Clippy 和 15 项定向测试通过。`art/option19-check` 识别 330 × 42 逻辑点的启动开关，底部版本行恢复正常。实窗只查看，未开关 Windows 启动项。原图 `art/startup-19.png`。
+- `62fe8a1` 校验测试窗口实际持有的鼠标捕获，在指针位于窗外时仅移动本项目的测试窗。未移动真实鼠标、未发送全局输入。`art/gain19-placebo` 和 `art/gain19-batch` 在同一候选程序上保持失败。使用原始按下、移动、松开消息的 `art/gain19-alone` 和 `art/resize19-alone` 分别核对音量预览、Esc 取消、松手、重开和采集画布实际缩放、键盘与 SQLite。未降低命中、数值、像素或持久化要求。
+- `perf/comp16.json` 九轮 1080p 合成前台竞争的帧间隔 P99 为 8.66～8.70 毫秒，`perf/wgc16.json` 六轮 Windows 采集的活动段变化间隔 P99 从 33.3 到 16.7 毫秒。见 `review/competition.html`。实际游戏和 OBS 联测待授权。
+
 ## 2026-12-13 · 小直播间常驻和稳定性复核
 
 - 按用户指定的一场约 100 条，精简为四种常用任务和一个透明窗连续输出对照。高压运行用于排错。详细证据见 [性能记录](docs/NATIVE-PERFORMANCE.md)，证据根 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。
