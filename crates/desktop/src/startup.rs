@@ -17,6 +17,16 @@ const VALUE_NAME: &str = "DanmakuVoice";
 const MAX_VALUE_BYTES: u32 = 32 * 1024;
 const NATIVE_VALUE: &str = "DanmakuVoice-native-internal.AccountProfile";
 
+// Release builds keep Cargo's name until staged in the portable ZIP.
+// Reading, updating and removing a setting must accept the same two names.
+// Ownership still requires the full command, including the exact profile path.
+fn native_preview_executable(exe: &Path) -> bool {
+    exe.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+        name.eq_ignore_ascii_case("danmakuvoice-native.exe")
+            || name.eq_ignore_ascii_case("DanmakuVoice-native-preview.exe")
+    })
+}
+
 pub struct NativeStartup {
     enabled: bool,
     ticket: uuid::Uuid,
@@ -47,11 +57,7 @@ impl crate::OfflinePreview {
                     return Err("此包尚无独立的原生 StartupTask，不支持修改".into());
                 }
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                if !exe
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.eq_ignore_ascii_case("danmakuvoice-native.exe"))
-                {
+                if !native_preview_executable(&exe) {
                     return Err("仅支持本内部版本的原生可执行文件".into());
                 }
                 Ok(exe)
@@ -137,11 +143,7 @@ pub(crate) fn clear_native_run(parent: Option<&Path>) -> Result<(), String> {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    if !exe
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("danmakuvoice-native.exe"))
-    {
+    if !native_preview_executable(&exe) {
         return Ok(());
     }
     let expected = native_command(&exe, parent).map_err(|error| error.to_string())?;
@@ -502,6 +504,41 @@ fn store_enabled(state: windows::ApplicationModel::StartupTaskState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_preview_recognizes_the_shipped_name_but_does_not_claim_another_copy() {
+        let package = Path::new(r"C:\试用 A\DanmakuVoice-native-preview.exe");
+        let build = Path::new(r"C:\试用 A\danmakuvoice-native.exe");
+        let home = package.parent();
+        for exe in [
+            package,
+            build,
+            Path::new(r"C:\test\DANMAKUVOICE-NATIVE-PREVIEW.EXE"),
+        ] {
+            assert!(native_preview_executable(exe));
+        }
+        for name in [
+            "DanmakuVoice.exe",
+            "DanmakuVoice-native-preview.exe.bak",
+            "DanmakuVoice-native-preview-2.exe",
+            "old-DanmakuVoice-native.exe",
+            "custom.exe",
+        ] {
+            assert!(!native_preview_executable(Path::new(name)));
+        }
+        let command = native_command(package, home).unwrap();
+        assert_eq!(
+            String::from_utf16(&command).unwrap(),
+            r#""C:\试用 A\DanmakuVoice-native-preview.exe" --account-profile "C:\试用 A""#
+        );
+        for other in [
+            native_command(build, home),
+            native_command(package, Some(Path::new(r"C:\试用 B"))),
+            native_command(package, None),
+        ] {
+            remove_exact(&command, Some(other.unwrap()), || panic!("foreign command")).unwrap();
+        }
+    }
 
     #[test]
     fn c22_fake_registry_preserves_every_unowned_value() {

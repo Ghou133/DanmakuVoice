@@ -16,6 +16,13 @@ $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
     Save-LakePage general
     $r=[LakeWin]::Client($h)
     $scale=[LakeWin]::GetDpiForWindow($h)/96.0
+    # Verify the ordinary portable name resolves to a usable setting. This is
+    # a read-only observation. Never click it or change the host at sign-in.
+    $startup=@(Get-LakeEntries | Where-Object { $_.kind -eq 'CheckBox' -and $_.name -ceq '开机时启动' })
+    if($startup.Count -ne 1 -or !$startup[0].enabled -or $startup[0].off -or
+       $startup[0].checked -notin @('Off','On') -or $startup[0].box[3] -lt 30*$scale){
+        throw 'Packaged startup control is missing, clipped or unavailable'
+    }
     $version=@(Get-LakeEntries | Where-Object { $_.kind -eq 'Button' -and $_.name -match '^超绝可爱弹幕姬 [0-9]+\.' })
     if($version.Count -ne 1 -or $version[0].box[3] -lt 39*$scale -or
        ($version[0].box[1]+$version[0].box[3]) -gt ($r.h-30*$scale)) {
