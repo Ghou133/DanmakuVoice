@@ -3,6 +3,7 @@
 # value, a real release and reopen must agree with the control's range.
 param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory)
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot\drag.ps1"
 $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true;Width=780;Height=580}
 & "$PSScriptRoot\window.ps1" @pass -Test {
 Set-LakeFront
@@ -29,6 +30,7 @@ Save-LakePage keyed
 if($cur -le 0 -or $muted -ne 0 -or $clicked -notin 65..73 -or $inc -ne ($clicked+1)){
     throw "Volume or key changed incorrectly $cur $muted $clicked $inc"
 }
+Set-LakeDragClient
 function Send-GainDrag([bool]$Escape){
     $c=[LakeWin]::Client($h)
     $bounds=(Find-LakeNode '播报音量' Slider).Current.BoundingRectangle
@@ -36,14 +38,10 @@ function Send-GainDrag([bool]$Escape){
     $from=$y -bor [int]($bounds.X-$c.x+$bounds.Width*.73)
     $to=$y -bor [int]($bounds.X-$c.x+$bounds.Width*.36)
     Write-LakeTrace 'drag' @{start=$from;end=$to;escape=$Escape}
-    Send-LakeMessage 0x200 0 $from
-    Send-LakeMessage 0x201 1 $from
-    Start-Sleep -Milliseconds 110
-    Send-LakeMessage 0x200 1 $to
-    Start-Sleep -Milliseconds 140
-    if((Get-LakeGain) -notin 30..38){throw 'Drag preview failed'}
-    if($Escape){Send-LakeKey 27}
-    Send-LakeMessage 0x202 0 $to
+    Invoke-LakeDrag $from $to {
+        if((Get-LakeGain) -notin 30..38){throw 'Drag preview failed'}
+        if($Escape){Send-LakeKey 27}
+    }
     Start-Sleep -Milliseconds 660
 }
 Send-GainDrag $true

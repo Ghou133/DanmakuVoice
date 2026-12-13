@@ -65,6 +65,7 @@ $runInfo=[ordered]@{
     started=[DateTime]::UtcNow;exe=$exePath;sha256=$exeHash;dll=$dllHash
     probe=(Get-FileHash -LiteralPath $probePath).Hash;selected=$selected;totalAvailable=$cases.Count
     imageAudit=(Get-FileHash -LiteralPath $imageAudit).Hash
+    drag=(Get-FileHash -LiteralPath "$PSScriptRoot\drag.ps1").Hash
     scripts=[ordered]@{}
 }
 foreach($name in $selected){$runInfo.scripts[$name]=(Get-FileHash -LiteralPath $cases[$name].script).Hash}

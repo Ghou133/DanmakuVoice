@@ -2,6 +2,7 @@
 # No OBS instance or browser source. Never starts a listener.
 param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$OutputDirectory,[string]$Probe)
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot\drag.ps1"
 $pass=@{Exe=$Exe;OutputDirectory=$OutputDirectory;Mode='Direct';Visible=$true}
 # For a saved empty overlay the whole design, soft shadow included, fits
 # one quadrant at the tested scale. The opposite area must be fully clear.
@@ -93,16 +94,7 @@ function Test-PreviewTarget {
     [void](Find-LakeNode '打开透明窗' Button)
 }
 function Test-ScaleGrip {
-    # Centre the project window on its monitor for a sustained capture.
-    # Do not move the physical cursor or inject global desktop input.
-    Assert-LakeHandle $h
-    Add-Type -AssemblyName System.Windows.Forms
-    $area=[Windows.Forms.Screen]::FromHandle($h).WorkingArea
-    $c=[LakeWin]::Client($h)
-    $left=$area.Left+[int](($area.Width-$c.w)/2)
-    $top=$area.Top+[int](($area.Height-$c.h)/2)
-    if(![LakeWin]::SetWindowPos($h,0,$left,$top,0,0,0x15)){throw 'Cannot place preview'}
-    Start-Sleep -Milliseconds 300
+    Set-LakeDragClient
     $c=[LakeWin]::Client($h)
     $scale=[LakeWin]::GetDpiForWindow($h)/96
     $slider=Find-LakeNode '叠加层缩放' Slider
@@ -118,12 +110,7 @@ function Test-ScaleGrip {
     $from=($y -shl 16) -bor $x
     $to=([int]($y-10*$scale) -shl 16) -bor [int]($x-26*$scale)
     Write-LakeTrace 'corner-scale' @{x=$x;y=$y;dpiScale=$scale;rect=$rect.ToString();from=$from;to=$to}
-    Send-LakeMessage 0x200 0 $from
-    Send-LakeMessage 0x201 1 $from
-    Start-Sleep -Milliseconds 125
-    Send-LakeMessage 0x200 1 $to
-    Start-Sleep -Milliseconds 145
-    Send-LakeMessage 0x202 0 $to
+    Invoke-LakeDrag $from $to
     Start-Sleep -Milliseconds 700
     $dragged=Get-Level '叠加层缩放'
     if($dragged -ge $before -or $dragged -lt 50){throw "Corner drag did not shrink the source $before -> $dragged"}
