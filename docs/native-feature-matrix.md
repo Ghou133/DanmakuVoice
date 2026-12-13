@@ -1,5 +1,20 @@
 # Windows 原生功能对照与验收
 
+## 2026-12-13 · 交付包 `2e66958` 验收
+
+下表相对 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212`。普通 EXE 和冷重建副本用相同源码与独立临时档案。验收中提到的账号、房间和观众均为合成数据或空档案。
+
+| 功能 | 实测结论 | 证据 |
+|---|---|---|
+| 普通启动、设置与小控件 | 38 组实窗通过。中文和英文、晨雾和夜幕、1040 × 740 和 780 × 580，系统缩放 200%。与旧版按页面并排，字体与时钟差异分列 | `review-win64/desktop.html`、`review-win64/details.html` |
+| 实际点击与交互 | 619 次点击均落在热区，124 次按键和 33 次滚轮核验。重建版另计 28 次点击。快速移回后音量保持，重启读回 34% | `review-win64/targets.html`、`review-win64/fixes.html` |
+| 草稿与门槛 | 真实拒写后 77 保持，重试后 88 重启读回。礼物门槛在折叠摘要下展开，输入 10 后无需回车，重开 10 元且免费关闭 | `art/package37/room-change`、`art/package37/gift-threshold` |
+| 窗口和授权 | 两种构建共 44 个切窗检查点、6 次授权开关。启动时未加载授权 DLL。未登录。真实中文候选探针失败，只收到了直接键入的 5 个字符 | `review-win64/focus.html`、`art/ime-ship37-zip` |
+| 旧版设置 | 合成桌面与商店目录、自动迁移、改选、重试、跳过、重开和指定新档案共 16 次启动。旧库散列一致，无账号密钥继承。真实商店升级待验 | `followup20/migrate-ship37-zip`、`followup20/migrate-ship37-cold` |
+| 可见动效 | 120 Hz 屏幕。三段设置操作共 1,077 个变化帧，未捕获整窗空白。鼠标不动的失焦窗口仍出画。合成字幕测量副本主窗此时约 58 次/秒 | `review-win64/frames.html`、`review-win64/motion.html` |
+| 透明输出 | 普通、独立、临时、仅本地均可开关，最小化及托盘时仍收到透明像素。16 份 WGC 记录、5 项位置核对与 9 个动效片段。添加到当前场景使用本机模拟端，真实 OBS 待验 | `review-win64/capture.html` |
+| 常驻与语音 | 18 轮旧版配对、8 轮普通版测量。每边 24 条计量段合成消息，逐条核对历史、队列及 PCM。实际直播和声卡待验 | `review-win64/original.html`、`review-win64/idle.html` |
+
 ## 2026-12-13 · 常驻修订差异
 
 以下路径相对 `E:\AITTS\DanmakuVoice-next-evidence\msvc-20261212\followup20`，均为本批打包前证据。Windows 实窗使用合成档案、程序自身的临时测试窗口和受控输入。
