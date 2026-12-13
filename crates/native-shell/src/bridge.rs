@@ -485,7 +485,12 @@ impl Bridge {
     }
 
     pub fn open_portable(ctx: eframe::egui::Context, cleanup: Cleanup, parent: PathBuf) -> Self {
-        loading::Source::new(loading::Mode::Portable, Some(parent), cleanup).start(ctx)
+        loading::Source::new(
+            loading::Mode::Portable(Default::default()),
+            Some(parent),
+            cleanup,
+        )
+        .start(ctx)
     }
 
     pub fn open_account(

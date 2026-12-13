@@ -13,20 +13,69 @@ const DATABASE: &str = "danmakuvoice.sqlite3";
 const MIGRATION: &str = "旧版设置尚未迁移 [DV-M01]";
 const WRITE: &str = "无法保存迁移后的档案 [DV-M02]";
 
-pub(crate) fn legacy_home() -> Option<PathBuf> {
+// Pinned to the existing Store identity in docs/STORE-PUBLISHING.md.
+// Do not enumerate installed applications or unrelated container directories.
+#[cfg(any(windows, test))]
+const FAMILY: &str = "CurePirsm.334999D231AD4_srm51y1gxbpqm";
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum LegacySettings {
+    #[default]
+    Auto,
+    Desktop,
+    Store,
+}
+
+pub(crate) fn legacy_home(origin: LegacySettings) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+            return Ok(None);
+        };
+        let local = PathBuf::from(root);
         if !local.is_absolute()
-            || !matches!(local.components().next()?,Component::Prefix(p) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
+            || !matches!(local.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
         {
-            return None;
+            return Ok(None);
         }
-        Some(local.join("DanmakuVoice"))
+        select_source(&local, origin)
     }
     #[cfg(not(windows))]
-    None
+    {
+        let _ = origin;
+        Ok(None)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn select_source(local: &Path, origin: LegacySettings) -> Result<Option<PathBuf>, String> {
+    let locate = |segments: &[&str]| -> Result<Option<PathBuf>, String> {
+        let mut path = local.to_owned();
+        for part in segments {
+            path.push(part);
+            if !exists(&path, true).map_err(|_| MIGRATION)? {
+                return Ok(None);
+            }
+        }
+        Ok(exists(&path.join(DATABASE), false)
+            .map_err(|_| MIGRATION)?
+            .then_some(path))
+    };
+    let desktop = || locate(&["DanmakuVoice"]);
+    let store = || locate(&["Packages", FAMILY, "LocalCache", "Local", "DanmakuVoice"]);
+    let chosen = match origin {
+        LegacySettings::Auto => match (desktop()?, store()?) {
+            (Some(_), Some(_)) => return Err("请选择旧版档案 [DV-M03]".into()),
+            (d, s) => d.or(s),
+        },
+        LegacySettings::Desktop => desktop()?,
+        LegacySettings::Store => store()?,
+    };
+    if origin != LegacySettings::Auto && chosen.is_none() {
+        return Err(MIGRATION.into());
+    }
+    Ok(chosen)
 }
 
 fn exists(path: &Path, directory: bool) -> io::Result<bool> {
@@ -54,7 +103,7 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
 impl Profile {
     pub(crate) fn migrate_if_new(
         &self,
-        discover: impl FnOnce() -> Option<PathBuf>,
+        discover: impl FnOnce() -> Result<Option<PathBuf>, String>,
     ) -> Result<bool, String> {
         let Self::Saved { path, .. } = self else {
             return Ok(false);
@@ -66,7 +115,7 @@ impl Profile {
                 return Ok(false);
             }
         }
-        let Some(legacy) = discover() else {
+        let Some(legacy) = discover()? else {
             return Ok(false);
         };
         if !exists(&legacy, true).map_err(|_| MIGRATION)?
@@ -126,7 +175,7 @@ mod tests {
         drop(old);
         let original = fs::read(legacy.join(DATABASE)).unwrap();
         let (first, imported) =
-            OfflinePreview::open_portable_from(tmp.path(), || Some(legacy.clone())).unwrap();
+            OfflinePreview::open_portable_from(tmp.path(), || Ok(Some(legacy.clone()))).unwrap();
         assert!(imported);
         assert_eq!(
             first.snapshot_since(None).unwrap()["preferences"]["master_volume"],
@@ -175,7 +224,7 @@ mod tests {
         let legacy = tempfile::tempdir().unwrap();
         fs::write(legacy.path().join(DATABASE), b"broken fixture").unwrap();
         let load =
-            || OfflinePreview::open_portable_from(home.path(), || Some(legacy.path().into()));
+            || OfflinePreview::open_portable_from(home.path(), || Ok(Some(legacy.path().into())));
         let err = load().err().unwrap();
         assert!(err.ends_with("[DV-M01]") && !err.contains("broken fixture"));
         assert!(
@@ -196,11 +245,35 @@ mod tests {
     }
 
     #[test]
+    fn only_this_store_identity_is_eligible_and_two_databases_need_a_choice() {
+        use LegacySettings::*;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let install = |base: &Path| {
+            let home = base.join("DanmakuVoice");
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join(DATABASE), b"probe never opens a database").unwrap();
+            home
+        };
+        let packages = path.join("Packages");
+        install(&packages.join("unrelated/LocalCache/Local"));
+        let find = |origin| select_source(path, origin);
+        assert_eq!(find(Auto).unwrap(), None);
+        let store = install(&packages.join(FAMILY).join("LocalCache/Local"));
+        assert_eq!(find(Auto).unwrap().as_ref(), Some(&store));
+        assert!(find(Desktop).unwrap_err().ends_with("[DV-M01]"));
+        let direct = install(path);
+        assert!(find(Auto).unwrap_err().ends_with("[DV-M03]"));
+        assert_eq!(find(Store).unwrap(), Some(store));
+        assert_eq!(find(Desktop).unwrap(), Some(direct));
+    }
+
+    #[test]
     fn missing_previous_profile_does_not_create_any_legacy_files() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("not-installed");
         let (_, migrated) =
-            OfflinePreview::open_portable_from(dir.path(), || Some(missing.clone())).unwrap();
+            OfflinePreview::open_portable_from(dir.path(), || Ok(Some(missing.clone()))).unwrap();
         assert!(!migrated && !missing.exists());
     }
 }

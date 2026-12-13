@@ -14,12 +14,19 @@ import sys,sqlite3,json,hashlib
 from pathlib import Path
 root=Path(sys.argv[1])
 action=sys.argv[2]
-old=root/'local'/'DanmakuVoice'
+store=action.startswith('store-')
+action=action.removeprefix('store-')
+where=root/'local'
+if store:
+    where=where/'Packages'/'CurePirsm.334999D231AD4_srm51y1gxbpqm'/'LocalCache'/'Local'
+old=where/'DanmakuVoice'
+marker=root/('store.sha' if store else 'old.sha')
+volume=0.625 if store else 0.375
 new=root/'app'/'DanmakuVoice-native-internal'
 db='danmakuvoice.sqlite3'
 p=old/db
 if action in ('install','invalid'):
-    old.mkdir()
+    old.mkdir(parents=True)
     c=sqlite3.connect(p)
     c.executescript('''
      CREATE TABLE settings(key TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -31,22 +38,24 @@ if action in ('install','invalid'):
      CREATE TABLE reference_profiles(connection_id TEXT,role_key TEXT,provider TEXT,profile_json TEXT);
      INSERT INTO protected_secrets VALUES('fixture-only',x'0123');
     ''')
-    data=dict(desktop=dict(onboarding_done=True,appearance='light',master_volume=0.375,broadcaster_uid=12,authenticated=True),
+    data=dict(desktop=dict(onboarding_done=True,appearance='light',master_volume=volume,broadcaster_uid=12,authenticated=True),
       live=dict(room_id=77),overlay=dict(enabled=True,names='none',title='月光小站',token='e'*32),obs=dict(enabled=True,port=4678))
     c.executemany('INSERT INTO settings VALUES(?,?)',[(k,json.dumps(v)) for k,v in data.items()])
     c.execute('PRAGMA user_version='+('6' if action=='install' else '99'))
     c.commit()
     c.close()
-    (root/'old.sha').write_text(hashlib.sha256(p.read_bytes()).hexdigest())
+    marker.write_text(hashlib.sha256(p.read_bytes()).hexdigest())
 else:
-    assert (root/'old.sha').read_text()==hashlib.sha256(p.read_bytes()).hexdigest()
+    assert marker.read_text()==hashlib.sha256(p.read_bytes()).hexdigest()
     assert list(old.iterdir())==[p]
-    if action=='repair':
+    if action=='intact':
+        pass
+    elif action=='repair':
         assert not (new/db).exists()
         c=sqlite3.connect(p)
         c.execute('PRAGMA user_version=6')
         c.close()
-        (root/'old.sha').write_text(hashlib.sha256(p.read_bytes()).hexdigest())
+        marker.write_text(hashlib.sha256(p.read_bytes()).hexdigest())
     elif action=='explicit':
         assert not (new/db).exists()
     else:
@@ -58,7 +67,7 @@ else:
             assert rows.get('desktop',{}).get('master_volume',1)==1
             assert rows.get('live',{}).get('room_id')!=77
         else:
-            assert rows['desktop']['master_volume']==0.375 and not rows['desktop'].get('broadcaster_uid')
+            assert rows['desktop']['master_volume']==volume and not rows['desktop'].get('broadcaster_uid')
             assert rows['live']['room_id']==77
             assert rows['overlay']['names']==('all' if action=='edited' else 'none')
             assert rows['overlay']['title']=='月光小站' and not rows['overlay']['enabled'] and rows['overlay']['token']!='e'*32
@@ -112,3 +121,47 @@ Invoke-SettingsFixture "$base\skip" 'fresh'
     Invoke-LakeClick '进入湖面，下次直接打开'
 }
 Invoke-SettingsFixture "$base\explicit" 'explicit'
+
+# No package enumeration. Exercise the exact per-package location under
+# the sandbox, with different, independently fingerprinted databases.
+& $window -Exe $Exe -OutputDirectory "$base\store" -Mode Direct -Visible -Prepare {
+    Invoke-SettingsFixture $root 'store-install'
+} -Test {
+    Set-LakeFront
+    [void](Find-LakeNode '切换到夜间' Button)
+    Save-LakePage inherited
+}
+Invoke-SettingsFixture "$base\store" 'store-migrated'
+foreach($brokenStore in $false,$true){
+    $name=if($brokenStore){'reselect'}else{'choice'}
+    & $window -Exe $Exe -OutputDirectory "$base\$name" -Width 780 -Height 580 -Mode Direct -Visible -Prepare {
+        Invoke-SettingsFixture $root 'install'
+        if($brokenStore){Invoke-SettingsFixture $root 'store-invalid'}
+        else{Invoke-SettingsFixture $root 'store-install'}
+    } -Test {
+        Set-LakeFront
+        [void](Find-LakeNode '沿用桌面版' Button)
+        [void](Find-LakeNode '沿用商店版' Button)
+        Save-LakePage choice
+        Invoke-SettingsFixture $root 'explicit'
+        Invoke-SettingsFixture $root 'store-explicit'
+        Invoke-LakeClick '沿用商店版' -Delay 700
+        if($brokenStore){
+            [void](Find-LakeNode '重新选择' Button)
+            Save-LakePage damaged
+            Invoke-SettingsFixture $root 'explicit'
+            Invoke-LakeClick '重新选择' -Delay 710
+            Invoke-LakeClick '沿用桌面版' -Delay 740
+        }
+        Invoke-LakeClick '关闭设置'
+        [void](Find-LakeNode '切换到夜间' Button)
+        Save-LakePage carried
+    }
+    if($brokenStore){
+        Invoke-SettingsFixture "$base\$name" 'migrated'
+        Invoke-SettingsFixture "$base\$name" 'store-intact'
+    }else{
+        Invoke-SettingsFixture "$base\$name" 'store-migrated'
+        Invoke-SettingsFixture "$base\$name" 'intact'
+    }
+}

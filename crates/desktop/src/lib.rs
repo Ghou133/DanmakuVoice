@@ -15,6 +15,7 @@ mod app_data;
 mod embedded_ffmpeg;
 mod local_service;
 mod native_profile;
+pub use native_profile::migration::LegacySettings;
 mod native_qr_pixels;
 mod overlay;
 mod package;
@@ -129,13 +130,16 @@ impl OfflinePreview {
 
     /// A double click can pick up the last installed version's settings
     /// once. The return flag belongs to this launch, never to future opens.
-    pub fn open_portable_profile(parent: &std::path::Path) -> Result<(Self, bool), String> {
-        Self::open_portable_from(parent, native_profile::migration::legacy_home)
+    pub fn open_portable_profile(
+        parent: &std::path::Path,
+        origin: LegacySettings,
+    ) -> Result<(Self, bool), String> {
+        Self::open_portable_from(parent, || native_profile::migration::legacy_home(origin))
     }
 
     fn open_portable_from(
         parent: &std::path::Path,
-        discover: impl FnOnce() -> Option<std::path::PathBuf>,
+        discover: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>,
     ) -> Result<(Self, bool), String> {
         if !parent.is_absolute() {
             return Err("请选择绝对配置目录".into());
