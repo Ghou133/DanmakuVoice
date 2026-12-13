@@ -67,7 +67,9 @@ mod tests {
     fn simultaneous_animation_clocks_do_not_rearm_an_immediate_frame() {
         let ctx = egui::Context::default();
         for _ in 0..4 {
-            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
         }
         let mut out = ctx.run_ui(Default::default(), |ui| {
             animate(ui.ctx());

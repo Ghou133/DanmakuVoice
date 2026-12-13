@@ -1,6 +1,8 @@
 //! Rounded backdrop samples only pixels already drawn to the app's active GL
 //! framebuffer. There is no desktop/screen capture or GPU-to-CPU readback.
+mod capture;
 use crate::rgb;
+use capture::Capture;
 use egui::{Color32, PaintCallback, Painter, Rect, Stroke, StrokeKind, pos2};
 use egui_glow::{
     CallbackFn,
@@ -40,6 +42,7 @@ const VERTEX: &str =
 const FRAGMENT: &str = r#"
 out vec4 out_color;
 uniform sampler2D previous;
+uniform float first_lod;
 uniform vec4 source_px;  // absolute bottom-left, sampled size
 uniform vec4 panel_px;   // absolute bottom-left, size
 uniform vec4 radius_sigma_weight; // radius, blur sigma, blur weight, brightness
@@ -71,7 +74,7 @@ void main(){
   // 25 taps from a prefiltered mip level, independent of DPI or blur radius.
   for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++){
     vec2 uv=(xy+vec2(x,y)*sigma-source_px.xy)/source_px.zw;
-    c+=weights[x+2]*weights[y+2]*textureLod(previous,uv,clamp(log2(sigma*.5),0.,5.)).rgb;
+    c+=weights[x+2]*weights[y+2]*textureLod(previous,uv,clamp(log2(sigma*.5),0.,5.)-first_lod).rgb;
   }
   float a=coverage*radius_sigma_weight.z;
   out_color=shadow+vec4(a*min(c*radius_sigma_weight.w/256.,vec3(1.)),a);
@@ -84,8 +87,8 @@ struct Resources {
     last_blurred: bool,
     prog: glow::Program,
     vao: glow::VertexArray,
-    tex: glow::Texture,
-    size: [i32; 2],
+    capture: Capture,
+    first_lod: Option<glow::UniformLocation>,
     source: Option<glow::UniformLocation>,
     panel: Option<glow::UniformLocation>,
     radius: Option<glow::UniformLocation>,
@@ -95,7 +98,7 @@ struct Resources {
 impl Resources {
     unsafe fn destroy(self, gl: &glow::Context) {
         unsafe {
-            gl.delete_texture(self.tex);
+            self.capture.destroy(gl);
             gl.delete_vertex_array(self.vao);
             gl.delete_program(self.prog);
         }
@@ -154,7 +157,7 @@ impl Resources {
                     return Err(e);
                 }
             };
-            let tex = match gl.create_texture() {
+            let capture = match Capture::create(gl) {
                 Ok(v) => v,
                 Err(e) => {
                     gl.delete_vertex_array(vao);
@@ -165,8 +168,8 @@ impl Resources {
             Ok(Self {
                 prog,
                 vao,
-                tex,
-                size: [0, 0],
+                capture,
+                first_lod: gl.get_uniform_location(prog, "first_lod"),
                 max_texture: gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE),
                 last_blurred: false,
                 source: gl.get_uniform_location(prog, "source_px"),
@@ -236,14 +239,31 @@ impl GlassBackdrop {
         self.paint_rounded_sheet(p, panel, night, 22);
     }
     pub fn paint_rounded_sheet(&self, p: &Painter, panel: Rect, night: bool, radius: u8) {
-        self.paint_material(p, panel, night, radius, false);
+        self.paint_material(p, panel, night, radius, None);
     }
 
     pub fn paint_settings_sheet(&self, p: &Painter, panel: Rect, night: bool) {
-        self.paint_material(p, panel, night, 22, true);
+        // The sheet slides horizontally. Sample the same rectangle for
+        // every frame and only switch to the wide extent during expansion.
+        let window = p.ctx().content_rect();
+        let normal = panel_rect(window, Panel::Settings);
+        let extent = if panel.width() > normal.width() + 0.01 {
+            panel_rect(window, Panel::ConnectedObs)
+        } else {
+            normal
+        };
+        self.paint_material(p, panel, night, 22, Some(extent));
     }
 
-    fn paint_material(&self, p: &Painter, panel: Rect, night: bool, radius: u8, settings: bool) {
+    fn paint_material(
+        &self,
+        p: &Painter,
+        panel: Rect,
+        night: bool,
+        radius: u8,
+        extent: Option<Rect>,
+    ) {
+        let settings = extent.is_some();
         if !panel.is_positive() {
             return;
         }
@@ -289,65 +309,21 @@ impl GlassBackdrop {
                     let bottom = sh - (panel.bottom() * scale).round() as i32;
                     let right = (panel.right() * scale).round() as i32;
                     let top = sh - (panel.top() * scale).round() as i32;
-                    let x = (left - pad).max(0);
+                    let start = extent.map_or(left, |rect| (rect.left() * scale).round() as i32);
+                    let x = (start.min(left) - pad).max(0);
                     let y = (bottom - pad).max(0);
                     let w = (right + pad).min(sw) - x;
                     let h = (top + pad).min(sh) - y;
                     if !copy_allowed(w, h, cache.max_texture) {
                         return;
                     }
-                    gl.active_texture(glow::TEXTURE0);
-                    gl.bind_texture(glow::TEXTURE_2D, Some(cache.tex));
-                    if cache.size != [w, h] {
-                        gl.tex_image_2d(
-                            glow::TEXTURE_2D,
-                            0,
-                            glow::RGBA8 as i32,
-                            w,
-                            h,
-                            0,
-                            glow::RGBA,
-                            glow::UNSIGNED_BYTE,
-                            glow::PixelUnpackData::Slice(None),
-                        );
-                        gl.tex_parameter_i32(
-                            glow::TEXTURE_2D,
-                            glow::TEXTURE_MIN_FILTER,
-                            glow::LINEAR_MIPMAP_LINEAR as i32,
-                        );
-                        gl.tex_parameter_i32(
-                            glow::TEXTURE_2D,
-                            glow::TEXTURE_MAG_FILTER,
-                            glow::LINEAR as i32,
-                        );
-                        // The fragment shader clamps every tap to LOD 5. Do not
-                        // generate the unobservable smaller images after every
-                        // framebuffer copy. Keep all 25 trilinear samples.
-                        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 5);
-                        for param in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                            gl.tex_parameter_i32(
-                                glow::TEXTURE_2D,
-                                param,
-                                glow::CLAMP_TO_EDGE as i32,
-                            );
-                        }
-                        if gl.get_error() != glow::NO_ERROR {
-                            cache.size = [0, 0];
-                            gl.bind_texture(glow::TEXTURE_2D, None);
-                            return;
-                        }
-                        cache.size = [w, h];
-                    }
-                    // Only the composited application viewport. No desktop DC, files, or readPixels.
-                    gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
-                    gl.generate_mipmap(glow::TEXTURE_2D);
-                    if gl.get_error() != glow::NO_ERROR {
-                        gl.bind_texture(glow::TEXTURE_2D, None);
+                    let Some(first) = cache.capture.bind(gl, [x, y, w, h], sigma) else {
                         return;
-                    }
+                    };
                     gl.use_program(Some(cache.prog));
                     gl.bind_vertex_array(Some(cache.vao));
                     gl.uniform_1_i32(cache.sampler.as_ref(), 0);
+                    gl.uniform_1_f32(cache.first_lod.as_ref(), first as f32);
                     gl.uniform_4_f32(
                         cache.source.as_ref(),
                         x as f32,

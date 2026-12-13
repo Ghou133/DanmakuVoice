@@ -1104,6 +1104,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // egui uses this width even for the very first, nearly empty glyph
+        // atlas. Grow rows on demand at the original DPI and raster size.
+        // Smaller hardware limits still win. This does not size the viewport.
+        raw.max_texture_side = raw.max_texture_side.map(|limit| limit.min(4096));
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // Glow uses the same clear color for every viewport. The opaque
         // main window paints its lake; the capture window must retain alpha.
