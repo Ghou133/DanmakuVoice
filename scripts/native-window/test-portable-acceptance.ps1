@@ -28,6 +28,8 @@ function Add-WindowCase([string]$Key,[string]$Script,[string[]]$Options=@(),[str
 }
 Add-WindowCase 'focus' 'focus'
 Add-WindowCase 'focus-small' 'focus' @('-Narrow')
+Add-WindowCase 'room-presentation' 'room-presentation' @('-Probe',$probePath)
+Add-WindowCase 'room-presentation-small' 'room-presentation' @('-Narrow','-Probe',$probePath)
 Add-WindowCase 'auth' 'auth' @('-Mode','Direct')
 Add-WindowCase 'auth-account' 'auth' @('-Mode','Account') 'Account'
 Add-WindowCase 'onboarding' 'onboarding'
@@ -65,6 +67,8 @@ $runInfo=[ordered]@{
     started=[DateTime]::UtcNow;exe=$exePath;sha256=$exeHash;dll=$dllHash
     probe=(Get-FileHash -LiteralPath $probePath).Hash;selected=$selected;totalAvailable=$cases.Count
     imageAudit=(Get-FileHash -LiteralPath $imageAudit).Hash
+    roomAudit=(Get-FileHash -LiteralPath "$PSScriptRoot\verify-room-presentation.py").Hash
+    roomFixture=(Get-FileHash -LiteralPath "$PSScriptRoot\migration-fixture.ps1").Hash
     drag=(Get-FileHash -LiteralPath "$PSScriptRoot\drag.ps1").Hash
     scripts=[ordered]@{}
 }
