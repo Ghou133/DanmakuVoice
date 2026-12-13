@@ -42,6 +42,12 @@ jobs:
   windows:
     needs: minimal-ffmpeg
     runs-on: windows-2022
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      DANMAKUVOICE_TEST_ISOLATE_HOST: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: pwsh
@@ -71,6 +77,8 @@ jobs:
           path: ${{ runner.temp }}/ffmpeg-input
       - name: Check formatting
         run: cargo fmt --all --check
+      - name: Fetch locked archives for all source resolvers
+        run: cargo fetch --locked
       - name: Check desktop UI helpers
         run: |
           node --check crates/desktop/ui/app.js
@@ -83,54 +91,31 @@ jobs:
       - name: Smoke-test 8-bit WAV on the minimal FFmpeg
         run: python scripts/verify-minimal-ffmpeg.py --candidate (Join-Path $env:RUNNER_TEMP 'ffmpeg-input/ffmpeg.exe') --wav-smoke-only
       - name: Check all Rust targets
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --offline --locked -- -D warnings
       - name: Run offline tests with real minimal FFmpeg
         env:
           DANMAKUVOICE_TEST_FFMPEG: ${{ runner.temp }}\ffmpeg-input\ffmpeg.exe
-        run: cargo test --workspace --locked
-      - name: Build internal executable and verify matching source
+        run: cargo test --workspace --offline --locked
+      - name: Verify native packaging and build an x64 submission from the matching source ZIP
         run: |
           $inputDir = Join-Path $env:RUNNER_TEMP 'ffmpeg-input'
-          ./scripts/package-portable.ps1 `
-            -FfmpegBinary (Join-Path $inputDir 'ffmpeg.exe') `
-            -FfmpegSourceArchive (Join-Path $inputDir 'ffmpeg-9.0.2.tar.xz') `
-            -FfmpegCopying (Join-Path $inputDir 'COPYING.LGPLv2.1') `
-            -FfmpegLicenseDescription (Join-Path $inputDir 'LICENSE.md') `
-            -OutputZip 'dist/DanmakuVoice-audit-ci.zip' `
-            -OutputExe 'dist/DanmakuVoice.exe' `
-            -RequireCleanCheckout
-          ./scripts/smoke-portable.ps1 -ApplicationExe 'dist/DanmakuVoice.exe'
-          ./scripts/package-source.ps1 `
-            -Commit $env:GITHUB_SHA `
-            -FfmpegSourceArchive (Join-Path $inputDir 'ffmpeg-9.0.2.tar.xz') `
-            -FfmpegCopying (Join-Path $inputDir 'COPYING.LGPLv2.1') `
-            -FfmpegLicenseDescription (Join-Path $inputDir 'LICENSE.md') `
-            -OutputZip 'dist/DanmakuVoice-source.zip' `
-            -RequireCleanCheckout
-          ./scripts/verify-bundle-pair.ps1 -PortableZip 'dist/DanmakuVoice-audit-ci.zip' -ApplicationExe 'dist/DanmakuVoice.exe' -SourceZip 'dist/DanmakuVoice-source.zip' -ExpectedCommit $env:GITHUB_SHA
-          python scripts/verify-rust-license-copies.py --portable 'dist/DanmakuVoice-audit-ci.zip' --source 'dist/DanmakuVoice-source.zip'
-          if ($LASTEXITCODE -ne 0) { throw 'Rust license copies differ from their locked source archives' }
-          $sourceExtract = Join-Path $env:RUNNER_TEMP 'danmakuvoice-source-check'
-          Expand-Archive -LiteralPath 'dist/DanmakuVoice-source.zip' -DestinationPath $sourceExtract
-          $sourceRoot = Join-Path $sourceExtract ('DanmakuVoice-source-' + $env:GITHUB_SHA.Substring(0, 12))
-          $previousCargoHome = $env:CARGO_HOME
-          try {
-            # Build the extracted ZIP with an empty Cargo cache. The source
-            # script vendors verified locked archives and runs Cargo --offline.
-            $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'danmakuvoice-source-cargo'
-            & (Join-Path $sourceRoot 'scripts/build-from-source.ps1')
-          } finally {
-            $env:CARGO_HOME = $previousCargoHome
+          $sdk = Join-Path $env:RUNNER_TEMP 'webview2-sdk.nupkg'
+          $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/microsoft.web.webview2.1.0.3800.47.nupkg'
+          Invoke-WebRequest -Uri $url -OutFile $sdk -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $sdk).Hash -ne '56C9F26BDD07916A2D1949FB58A5C7E434DFA1173577DCA879206050C4E718DB') {
+            throw 'Wrong SDK notice input'
           }
-      - name: Package Microsoft Store submission
-        run: |
-          ./scripts/package-msix.ps1 `
-            -AuditZip 'dist/DanmakuVoice-audit-ci.zip' `
-            -ApplicationExe 'dist/DanmakuVoice.exe' `
-            -FfmpegBinary (Join-Path $env:RUNNER_TEMP 'ffmpeg-input/ffmpeg.exe') `
-            -SourceZip 'dist/DanmakuVoice-source.zip' `
-            -Commit $env:GITHUB_SHA -Version $env:RELEASE_VERSION `
-            -OutputDirectory 'dist/store-submission'
+          $validation = $env:RELEASE_VERSION -eq '0.3.8' -or $env:GITHUB_EVENT_NAME -eq 'pull_request'
+          $inputs = @{
+            Commit = $env:GITHUB_SHA
+            Version = $env:RELEASE_VERSION
+            FfmpegDirectory = $inputDir
+            WebView2Sdk = $sdk
+            WorkDirectory = Join-Path $env:RUNNER_TEMP 'dv'
+            OutputDirectory = 'dist/store-submission'
+            ValidationOnly = $validation
+          }
+          ./scripts/package-native-msix.ps1 @inputs
       - uses: actions/upload-artifact@v4
         with:
           name: DanmakuVoice-store-submission
@@ -140,5 +125,6 @@ jobs:
           compression-level: 0
       - name: Explain submission status
         run: |
-          'MSIX 打包完成，尚未经过微软商店签名；请上传 Partner Center 产品 9P4DFD8HGN03。' >> $env:GITHUB_STEP_SUMMARY
-          '构建产物仅包含商店提交包、配套源码及校验信息，不自动发布 EXE 或未签名安装包。' >> $env:GITHUB_STEP_SUMMARY
+          $result = Get-Content -Raw -LiteralPath 'dist/store-submission/submission.json' | ConvertFrom-Json
+          "Windows x64 · $($result.msix_version) · 仅验证 = $($result.validation_only)" >> $env:GITHUB_STEP_SUMMARY
+          '从对应源码包离线重建，未签名，未安装，未自动发布或提交。验证包不可提交。' >> $env:GITHUB_STEP_SUMMARY
