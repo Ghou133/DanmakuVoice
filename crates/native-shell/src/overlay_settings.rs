@@ -1385,12 +1385,18 @@ fn paint_artwork(
                 "拖动或按方向键调整"
             });
         });
-        if ui.input(|i| i.pointer.primary_pressed()) {
-            if resize.is_pointer_button_down_on() {
-                resize.request_focus();
-            } else if response.is_pointer_button_down_on() {
-                response.request_focus();
-            }
+        // A click can arrive entirely between two animation deadlines.
+        // Then egui reports the click, but neither control is still held.
+        // Keep press-time focus for a drag and release-time focus for a tap.
+        let press = ui.input(|i| i.pointer.primary_pressed());
+        if resize.clicked_by(egui::PointerButton::Primary)
+            || (press && resize.is_pointer_button_down_on())
+        {
+            resize.request_focus();
+        } else if response.clicked_by(egui::PointerButton::Primary)
+            || (press && response.is_pointer_button_down_on())
+        {
+            response.request_focus();
         }
         let outline = if response.has_focus() || resize.has_focus() {
             egui::Color32::from_rgb(200, 182, 240)
@@ -2143,6 +2149,67 @@ mod tests {
                 matches!(frame(mouse(save, false)).1, Some(OverlayAction::Save(settings)) if settings.corner == OverlayCorner::BottomRight)
             );
         }
+    }
+
+    #[test]
+    fn scale_grip_keeps_focus_when_press_and_release_arrive_in_one_frame() {
+        let ctx = egui::Context::default();
+        install_preview_test_fonts(&ctx);
+        let stage = Rect::from_min_size(pos2(30., 40.), vec2(340., 191.25));
+        let mut draft = OverlaySettings {
+            corner: OverlayCorner::BottomRight,
+            scale: 0.78,
+            ..Default::default()
+        };
+        let mut edit = CanvasEdit::default();
+        let mut run = |events| {
+            let mut response = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    paint_artwork(
+                        ui,
+                        &mut draft,
+                        &PreviewFeed::default(),
+                        stage,
+                        340. / 1920.,
+                        Some(&mut edit),
+                    );
+                    response = ctx.read_response(ui.id().with("overlay-scale"));
+                },
+            );
+            output.textures_delta.clear();
+            response.expect("visible corner grip")
+        };
+        let pos = run(vec![]).rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = run(vec![
+            egui::Event::PointerMoved(pos),
+            press(true),
+            press(false),
+        ]);
+        assert!(click.clicked());
+        assert!(
+            run(vec![]).has_focus(),
+            "a quick click must focus the slider"
+        );
+        run(vec![egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!((draft.scale * 100.).round(), 83.);
+        assert_eq!(edit.placement_due, Some(0.));
     }
 
     #[test]

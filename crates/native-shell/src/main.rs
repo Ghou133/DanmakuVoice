@@ -9,6 +9,7 @@ mod broadcast_console;
 mod chat;
 mod chrome;
 mod clear_review;
+mod click_target;
 #[cfg(feature = "qa-fixtures")]
 mod controller_login_host;
 #[cfg(feature = "qa-fixtures")]
@@ -387,6 +388,7 @@ impl LeaveQueue {
     }
 }
 struct App {
+    click_target: click_target::ClickTarget,
     #[cfg(windows)]
     surface: visibility::LakeSurface,
     header: lake_header::Clock,
@@ -1108,7 +1110,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.click_target.prepare(ctx, raw);
         // egui uses this width even for the very first, nearly empty glyph
         // atlas. Grow rows on demand at the original DPI and raster size.
         // Smaller hardware limits still win. This does not size the viewport.
@@ -3932,6 +3935,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Box::new(App {
                 #[cfg(windows)]
                 surface: visibility::LakeSurface::new(cc),
+                click_target: Default::default(),
                 header: Default::default(),
                 caption: Default::default(),
                 #[cfg(feature = "native-receive-trial")]
@@ -4025,6 +4029,7 @@ mod navigation_tests {
         App {
             #[cfg(windows)]
             surface: Default::default(),
+            click_target: Default::default(),
             header: Default::default(),
             caption: Default::default(),
             #[cfg(feature = "native-receive-trial")]
