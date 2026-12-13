@@ -22,6 +22,8 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod portable;
+
 const CURRENT_SCHEMA: i64 = 6;
 const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DATABASE_BACKUPS: usize = 5;
@@ -1438,7 +1440,11 @@ impl DataStore {
     }
 
     pub fn connections(&self) -> Result<Vec<ServiceConnection>, StorageError> {
-        let mut statement = self.conn.prepare("SELECT id,name,provider,settings_json,protected_credential IS NOT NULL FROM connections ORDER BY name,id")?;
+        self.read_connections("SELECT id,name,provider,settings_json,protected_credential IS NOT NULL FROM connections ORDER BY name,id")
+    }
+
+    fn read_connections(&self, sql: &'static str) -> Result<Vec<ServiceConnection>, StorageError> {
+        let mut statement = self.conn.prepare(sql)?;
         let rows = statement.query_map([], |row| {
             let id: String = row.get(0)?;
             let name: String = row.get(1)?;
@@ -1944,7 +1950,13 @@ impl DataStore {
     }
 
     pub fn export_configuration(&self) -> Result<ConfigurationExport, StorageError> {
-        let connections = self.connections()?;
+        self.configuration(self.connections()?)
+    }
+
+    fn configuration(
+        &self,
+        connections: Vec<ServiceConnection>,
+    ) -> Result<ConfigurationExport, StorageError> {
         // Older builds could persist a token inside a local service URL. Do
         // not copy such plaintext into an ordinary shareable export.
         for connection in &connections {
@@ -2102,6 +2114,14 @@ impl DataStore {
         &mut self,
         profile: &ReferenceProfile,
     ) -> Result<(), StorageError> {
+        self.store_reference(profile, true)
+    }
+
+    fn store_reference(
+        &mut self,
+        profile: &ReferenceProfile,
+        verify_file: bool,
+    ) -> Result<(), StorageError> {
         if !profile.is_valid() {
             return Err(StorageError::InvalidReferenceProfile);
         }
@@ -2121,7 +2141,12 @@ impl DataStore {
         if provider != provider_name(profile.role.provider()) {
             return Err(StorageError::InvalidReferenceProfile);
         }
-        Self::validate_reference_audio_path(Path::new(&profile.audio_path))?;
+        let path = Path::new(&profile.audio_path);
+        if verify_file {
+            Self::validate_reference_audio_path(path)?;
+        } else if !path.is_absolute() || validated_reference_extension(path).is_err() {
+            return Err(StorageError::ReferenceAudioUnavailable);
+        }
         let json = serde_json::to_string(profile)?;
         self.conn.execute(
             "INSERT INTO reference_profiles(connection_id,role_key,provider,profile_json)
