@@ -122,11 +122,15 @@ class StageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ancestor Cargo configuration"):
             qa.cargo_environment(self.root, self.root / "project", self.root / "vendor")
         config.unlink()
-        with patch.dict(os.environ, {
+        # patch.dict clears the process environment on exit. On Windows that
+        # can drop inherited empty values and break Git in the next test.
+        with patch.object(os, "environ", {
+            "PATH": "synthetic-tools",
             "CARGO_HOME": "fake-user", "CARGO_NET_OFFLINE": "false",
             "RUSTC_WRAPPER": "fake-hook", "GITHUB_TOKEN": "synthetic-credential",
         }):
             env = qa.cargo_environment(self.root, self.root / "project", self.root / "vendor")
+        self.assertEqual(env["PATH"], "synthetic-tools")
         self.assertEqual(env["CARGO_HOME"], str(self.root / "cargo-home"))
         self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
         self.assertNotIn("RUSTC_WRAPPER", env)
