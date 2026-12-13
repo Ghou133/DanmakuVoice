@@ -63,6 +63,12 @@ public static class LakeWin {
 
         if(!PostMessageW(h,0x200,1,xy+1) || !PostMessageW(h,0x200,1,xy) || !PostMessageW(h,0x202,0,xy))throw new Exception("pointer release failed");
     }
+    public static void ClickThenLeave(IntPtr h, int xy, int over) {
+        Click(h,xy);
+        // WM_MOUSEMOVE over another control, then WM_MOUSELEAVE, without
+        // a second press or a system cursor move.
+        if(!PostMessageW(h,0x200,0,over) || !PostMessageW(h,0x2a3,0,0))throw new Exception("pointer leave failed");
+    }
     public static int Owner(IntPtr h) { GetWindowThreadProcessId(h,out var pid); return (int)pid; }
     public static uint ThreadId(IntPtr h) {return GetWindowThreadProcessId(h,out _);}
     public static Box Client(IntPtr h) {
