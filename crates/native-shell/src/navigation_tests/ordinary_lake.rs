@@ -664,8 +664,27 @@ fn ordinary_receiving_room_edit() {
     assert!(platform.finish().is_empty());
 }
 
-#[tokio::test]
-async fn threshold_reopened_profile_drives_live_ingress_scheduler_and_memory_pcm() {
+#[test]
+fn threshold_reopened_profile_drives_live_ingress_scheduler_and_memory_pcm() {
+    // The live/scheduler tasks may still own their last database reference when
+    // the future returns. Finish the runtime before removing the fixture. A
+    // failed Windows close must be attributed to this case, never silently lost.
+    let parent = tempfile::Builder::new()
+        .prefix("gift-threshold-")
+        .tempdir()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(exercise_gift_threshold(&parent));
+    drop(runtime);
+    parent
+        .close()
+        .expect("release the temporary gift threshold profile");
+}
+
+async fn exercise_gift_threshold(parent: &tempfile::TempDir) {
     use danmakuvoice::{
         EventKind,
         app::rule_history::RuleChange,
@@ -695,7 +714,6 @@ async fn threshold_reopened_profile_drives_live_ingress_scheduler_and_memory_pcm
             Ok(JobOutcome::default())
         }
     }
-    let parent = tempfile::tempdir().unwrap();
     drop(OfflinePreview::open_saved(Some(parent.path())).unwrap());
     {
         let mut db = DataStore::open(parent.path().join("DanmakuVoice-native-internal")).unwrap();

@@ -69,6 +69,9 @@ jobs:
           if ($tauri.version -ne $version) { throw 'Tauri and Cargo versions differ' }
           if ($env:REF_TYPE -eq 'tag' -and $env:RELEASE_TAG -cne "v$version") { throw 'Tag and application versions differ' }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      # The auth-DLL license test reads the locked graph offline too.
+      - name: Fetch locked archives for all source resolvers
+        run: cargo fetch --locked
       - name: Test release packaging
         run: python -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/download-artifact@v4
@@ -77,8 +80,6 @@ jobs:
           path: ${{ runner.temp }}/ffmpeg-input
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Fetch locked archives for all source resolvers
-        run: cargo fetch --locked
       - name: Check desktop UI helpers
         run: |
           node --check crates/desktop/ui/app.js
